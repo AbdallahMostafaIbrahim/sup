@@ -5,6 +5,7 @@ export struct Chip { emoji:string, count:int, mine:bool, who:string }
 export struct Row {
     id:int, kind:string, body:string, time:string, mine:bool, edited:bool,
     sender:string, show-sender:bool, sender-color:color,
+    grouped:bool, indent:bool, show-avatar:bool, avatar:image, has-avatar:bool, initials:string,
     selected:bool, focused:bool,
     quote-id:int, quote-sender:string, quote-text:string, quote-thumb:image, has-quote-thumb:bool,
     picture:image, file-name:string, file-meta:string, wave:[float],
@@ -36,6 +37,14 @@ export component Bubble inherits Rectangle {
     private property <bool> photo-kind: msg.kind == "photo";
     private property <bool> sticker: msg.kind == "sticker";
     private property <bool> quoted: msg.quote-id >= 0;
+    // Incoming group messages leave room for the sender's photo.
+    private property <length> lead: msg.indent ? 38px : 0px;
+    // Messages in one sender's run sit 2 px apart. A new sender gets 8 px.
+    private property <length> gap: msg.grouped ? 2px : 8px;
+    private property <length> max-w: min(root.width * 0.84 - lead, 535px);
+    private property <length> stamp-w: stamp.preferred-width + (msg.mine ? 20px : 0px);
+    // The time sits on the last line when the text leaves room for it.
+    private property <bool> inline: msg.body != "" && !sticker && body.preferred-width + stamp-w + 36px <= max-w;
     private property <length> band-top: root.y + root.viewport-y;
     private property <bool> in-band: root.pointer-y >= 0 && root.pointer-y >= band-top && root.pointer-y < band-top + root.height;
     private property <bool> hot: zone.has-hover || react-area.has-hover || (in-band && !root.dragging);
@@ -51,25 +60,27 @@ export component Bubble inherits Rectangle {
 
     background: msg.id == flash-id ? #2c5d51 : msg.selected ? #18352f : transparent;
     animate background { duration: msg.id == flash-id ? 0ms : (Motion.reduce ? 0ms : 700ms); easing: ease-out; }
-    height: bubble.height + (msg.reactions.length > 0 ? 26px : 9px) + (msg.show-sender ? 6px : 0px);
+    height: gap + bubble.height + (msg.reactions.length > 0 ? 22px : 0px);
     accessible-role: list-item;
     accessible-label: (msg.mine ? "You" : msg.sender) + ", " + msg.time + ". " + (msg.body != "" ? msg.body : msg.file-name);
 
     bubble := Rectangle {
-        y: msg.show-sender ? 9px : 3px;
-        x: root.msg.mine ? parent.width - self.width - root.margin : root.margin;
-        width: sticker ? 150px : min(parent.width * 0.84, 535px, max(112px,
+        y: root.gap;
+        x: root.msg.mine ? parent.width - self.width - root.margin : root.margin + root.lead;
+        width: sticker ? 150px : min(root.max-w, max(64px,
             photo-kind ? 344px : 0px,
             msg.kind == "document" ? 300px : 0px,
             msg.kind == "voice" ? 290px : 0px,
-            body.preferred-width + 28px,
+            root.inline ? body.preferred-width + root.stamp-w + 36px : body.preferred-width + 28px,
             name.preferred-width + 28px,
             quoted ? 245px : 0px));
-        height: stamp.y + 23px;
+        height: root.inline ? body.y + body.height + 6px : stamp.y + stamp.height + 5px;
         background: sticker ? transparent : root.msg.mine ? Theme.outgoing : Theme.incoming;
         border-radius: 14px;
-        border-bottom-left-radius: root.msg.mine ? 14px : 4px;
-        border-bottom-right-radius: root.msg.mine ? 4px : 14px;
+        border-top-left-radius: root.msg.mine || !root.msg.grouped ? 14px : 6px;
+        border-top-right-radius: root.msg.mine && root.msg.grouped ? 6px : 14px;
+        border-bottom-left-radius: root.msg.mine ? 14px : 6px;
+        border-bottom-right-radius: root.msg.mine ? 6px : 14px;
         border-width: msg.focused ? 2px : 0px;
         border-color: Theme.mint;
 
@@ -88,13 +99,13 @@ export component Bubble inherits Rectangle {
         }
 
         name := Label {
-            x: 13px; y: 6px; height: msg.show-sender ? 18px : 0px;
+            x: 12px; y: 5px; height: msg.show-sender ? 18px : 0px;
             visible: msg.show-sender;
             text: msg.sender; font-size: 13px; font-weight: 600; color: msg.sender-color;
         }
 
         if quoted: Rectangle {
-            x: 6px; y: name.y + name.height + 2px; width: parent.width - 12px; height: 46px;
+            x: 5px; y: name.y + name.height + (msg.show-sender ? 2px : 0px); width: parent.width - 10px; height: 46px;
             background: quote-area.has-hover ? #00000038 : #00000024; border-radius: 8px;
             Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: Theme.mint; }
             Label { x: 13px; y: 6px; height: 17px; width: parent.width - self.x - (msg.has-quote-thumb ? 50px : 8px); text: msg.quote-sender; font-size: 12px; font-weight: 600; color: Theme.mint; }
@@ -111,7 +122,7 @@ export component Bubble inherits Rectangle {
 
         media := Rectangle {
             x: sticker ? 0px : 5px;
-            y: name.y + name.height + (quoted ? 50px : 0px) + (sticker ? 0px : 3px);
+            y: name.y + name.height + (msg.show-sender ? 2px : 0px) + (quoted ? 50px : 0px) - (sticker ? 5px : 0px);
             width: parent.width - self.x * 2;
             height: photo-kind ? self.width * 0.62 : sticker ? 150px : msg.kind == "document" || msg.kind == "voice" ? 56px : 0px;
             clip: true;
@@ -164,9 +175,9 @@ export component Bubble inherits Rectangle {
         }
 
         body := TextInput {
-            x: 13px;
-            y: media.y + media.height + (media.height > 0 ? 7px : 2px);
-            width: parent.width - 26px;
+            x: 12px;
+            y: media.y + media.height + (media.height > 0 ? 6px : quoted ? 4px : msg.show-sender ? 0px : 1px);
+            width: root.inline ? self.preferred-width : parent.width - 24px;
             height: root.msg.body == "" ? 0px : self.preferred-height;
             visible: root.msg.body != "";
             text: root.msg.body; font-size: 15px; wrap: word-wrap;
@@ -177,21 +188,32 @@ export component Bubble inherits Rectangle {
             key-pressed(e) => { return root.key(e); }
         }
         stamp := Label {
-            x: parent.width - self.preferred-width - (root.msg.mine ? 32px : 12px);
-            y: body.y + body.height + 1px;
+            x: parent.width - self.preferred-width - (root.msg.mine ? 30px : 10px);
+            y: root.inline ? body.y + body.height - 16px : body.y + body.height - (msg.body == "" ? 2px : 0px);
+            height: 15px;
             text: (msg.edited ? "Edited  " : "") + root.msg.time; font-size: 11px;
             color: sticker ? Theme.muted : root.msg.mine ? #add2c8 : Theme.muted;
         }
         if root.msg.mine: Image {
-            x: parent.width - 26px; y: stamp.y; width: 15px; height: 15px;
+            x: parent.width - 25px; y: stamp.y; width: 15px; height: 15px;
             source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.mint;
         }
+    }
+
+    // The sender's photo, or initials, at the top of each run.
+    if msg.show-avatar: Rectangle {
+        x: root.margin; y: bubble.y; width: 30px; height: 30px; border-radius: 15px; clip: true;
+        background: msg.has-avatar ? transparent : msg.sender-color.darker(55%);
+        accessible-role: button; accessible-label: "Profile photo of " + msg.sender;
+        if msg.has-avatar: Image { width: parent.width; height: parent.height; source: msg.avatar; image-fit: cover; }
+        if !msg.has-avatar: Label { text: msg.initials; font-size: 12px; font-weight: 700; color: msg.sender-color; horizontal-alignment: center; }
+        TouchArea { mouse-cursor: pointer; clicked => { root.action("avatar"); } }
     }
 
     // Reaction chips, grouped by emoji.
     chips := HorizontalLayout {
         x: root.msg.mine ? bubble.x + bubble.width - self.preferred-width - 10px : bubble.x + 10px;
-        y: bubble.y + bubble.height - 5px; height: 25px;
+        y: bubble.y + bubble.height - 4px; height: 24px;
         spacing: 4px;
         for chip in msg.reactions: Rectangle {
             width: chip-row.preferred-width + 14px;

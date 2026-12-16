@@ -306,6 +306,35 @@ fn viewer_stays_within_its_list() {
 }
 
 #[test]
+fn group_rows_show_runs_and_avatars() {
+    let (app, _) = window(false);
+    app.invoke_open_chat(1);
+    let rows = app.get_messages();
+    let all: Vec<_> = (0..rows.row_count())
+        .map(|i| rows.row_data(i).unwrap())
+        .collect();
+    for pair in all.windows(2) {
+        let same = pair[0].sender == pair[1].sender && pair[0].mine == pair[1].mine;
+        assert_eq!(pair[1].grouped, same);
+        assert_eq!(pair[1].show_avatar, !pair[1].mine && !same);
+    }
+    let omar = all
+        .iter()
+        .find(|r| r.sender == "Omar Nabil" && r.show_avatar)
+        .unwrap();
+    assert!(omar.has_avatar);
+    let mona = all
+        .iter()
+        .find(|r| r.sender == "Mona Adel" && r.show_avatar)
+        .unwrap();
+    assert!(!mona.has_avatar);
+    assert_eq!(mona.initials, "MA");
+    app.invoke_action("avatar".into(), omar.id);
+    assert_eq!(app.get_modal(), "viewer");
+    assert_eq!(app.get_shown().sender, "Omar Nabil");
+}
+
+#[test]
 fn saves_never_overwrite_files() {
     let dir = std::env::temp_dir().join(format!(
         "sup-{}-{}",

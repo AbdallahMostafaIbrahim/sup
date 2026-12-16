@@ -51,6 +51,9 @@ export component App inherits Window {
     in-out property <length> menu-x;
     in-out property <length> menu-y;
     private property <bool> info;
+    // Details slide in over 160 ms and reverse from wherever they are.
+    private property <float> info-t: info ? 1 : 0;
+    animate info-t { duration: Motion.side; easing: cubic-bezier(0.16, 1, 0.3, 1); }
     private property <bool> viewer-open;
     private property <length> side: clamp(root.width * 0.30, 267px, 350px);
     private property <length> gap: clamp(main.width * 0.046, 28px, 55px);
@@ -184,10 +187,11 @@ export component App inherits Window {
     }
 
     main := Rectangle {
-        x: root.side; width: root.width - self.x - (root.info && root.width >= 1000px ? 260px : 0px); height: root.height;
+        x: root.side; width: root.width - self.x - (root.width >= 1000px ? 260px * root.info-t : 0px); height: root.height;
         Rectangle {
             y: 0; width: parent.width; height: 68px; background: Theme.panel;
             Avatar { x: 21px; width: 40px; height: 40px; photo: root.person.photo; }
+            TouchArea { x: 21px; width: 40px; height: 40px; mouse-cursor: pointer; clicked => { root.action("chat-photo", -1); } }
             Label { x: 74px; y: 12px; text: root.person.name; font-weight: 600; font-size: 16px; }
             Label { x: 74px; y: 36px; text: root.detail; color: Theme.muted; font-size: 12px; }
             TouchArea { x: 0; width: parent.width - 120px; mouse-cursor: pointer; clicked => { root.info = !root.info; } }
@@ -228,7 +232,15 @@ export component App inherits Window {
         }
 
         history := ListView {
-            x: 0; y: root.is-search ? 122px : 80px; width: parent.width; height: compose-box.y - self.y - 10px;
+            // A short conversation sits against the composer, like a chat.
+            property <length> top: root.is-search ? 122px : 80px;
+            property <length> room: compose-box.y - 10px - top;
+            // Set from change handlers: a binding would loop through the
+            // list's own height.
+            property <length> spare;
+            changed content-height => { self.spare = max(0px, self.room - self.content-height); }
+            changed room => { self.spare = max(0px, self.room - self.content-height); }
+            x: 0; y: top + spare; width: parent.width; height: room - spare;
             horizontal-scrollbar-policy: always-off;
             scrolled => { root.pinned = root.at-bottom; }
             changed visible-height => { if root.pinned { root.bottom(); } }
@@ -354,12 +366,17 @@ export component App inherits Window {
         root.action("emoji", -1);
     }
 
-    if root.info: Rectangle {
-        width: 260px; x: root.width - self.width; background: Theme.panel; height: root.height;
+    if root.info-t > 0: Rectangle {
+        width: 260px; x: root.width - self.width * root.info-t; background: Theme.panel; height: root.height;
+        drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: #00000066;
+        accessible-role: groupbox; accessible-label: "Chat details";
+        TouchArea {}
         Rectangle { x: 0; width: 1px; height: parent.height; background: Theme.line; }
         Label { x: 18px; y: 22px; text: "Chat details"; font-size: 16px; font-weight: 600; }
         IconBtn { x: parent.width - 48px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close details"; fired => { root.info = false; } }
-        Avatar { y: 80px; width: 110px; height: 110px; photo: root.person.photo; }
+        Avatar { y: 80px; width: 110px; height: 110px; photo: root.person.photo;
+            TouchArea { mouse-cursor: pointer; clicked => { root.action("chat-photo", -1); } }
+        }
         Label { y: 210px; text: root.person.name; font-size: 19px; font-weight: 600; }
         Label { y: 239px; text: root.detail; color: Theme.muted; }
         MenuItem { x: 12px; y: 280px; width: 236px; label: "Search messages"; icon: @image-url("../../../assets/icons/search.svg"); fired => { root.info = false; root.show-search(); } }

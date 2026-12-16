@@ -171,10 +171,23 @@ impl History {
     fn row(&self, chat: &Chat, position: usize) -> Option<Row> {
         let m = chat.messages().get(position)?;
         let prev = position.checked_sub(1).and_then(|p| chat.messages().get(p));
-        let show_sender = chat.is_group()
-            && !m.mine
-            && !matches!(m.media, Some(Media::Sticker { .. }))
-            && prev.is_none_or(|p| p.sender != m.sender || self.is_filtered());
+        // A run is consecutive messages from one sender. Search results
+        // stand alone, so each shows its sender.
+        let grouped =
+            !self.is_filtered() && prev.is_some_and(|p| p.sender == m.sender && p.mine == m.mine);
+        let indent = chat.is_group() && !m.mine;
+        let show_sender = indent && !grouped && !matches!(m.media, Some(Media::Sticker { .. }));
+        let avatar_key = m
+            .sender
+            .split(' ')
+            .next()
+            .unwrap_or_default()
+            .to_lowercase();
+        let avatar = if indent && !grouped {
+            self.photos.get(&avatar_key)
+        } else {
+            Default::default()
+        };
         let (kind, file_name, file_meta) = match &m.media {
             None => ("text", String::new(), String::new()),
             Some(Media::Photo { .. }) => ("photo", String::new(), String::new()),
@@ -197,6 +210,12 @@ impl History {
             sender: m.sender.as_str().into(),
             show_sender,
             sender_color: sender_color(&m.sender),
+            grouped,
+            indent,
+            show_avatar: indent && !grouped,
+            has_avatar: avatar.size().width > 0,
+            avatar,
+            initials: initials(&m.sender).into(),
             selected: chat.selected.contains(&m.id),
             focused: *self.focused.borrow() == Some(m.id),
             quote_id: quote.map_or(-1, |q| q.id.ui()),
@@ -223,6 +242,14 @@ impl History {
             reactions: chips(m),
         })
     }
+}
+
+fn initials(name: &str) -> String {
+    name.split_whitespace()
+        .filter_map(|w| w.chars().next())
+        .take(2)
+        .collect::<String>()
+        .to_uppercase()
 }
 
 fn extension(name: &str) -> String {

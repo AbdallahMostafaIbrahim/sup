@@ -714,6 +714,44 @@ impl Inbox {
                     return;
                 }
             }
+            "avatar" | "chat-photo" => {
+                let (key, name) = {
+                    let chat = self.chat();
+                    match id
+                        .and_then(|id| chat.get(id))
+                        .filter(|_| action == "avatar")
+                    {
+                        Some(m) => (
+                            m.sender.split(' ').next().unwrap_or("").to_lowercase(),
+                            m.sender.clone(),
+                        ),
+                        None => (chat.avatar.clone(), chat.name.clone()),
+                    }
+                };
+                let picture = self.photos.get(&key);
+                if picture.size().width == 0 {
+                    return;
+                }
+                self.viewer.clear();
+                app.set_from_w(0.0);
+                app.set_shown(Shown {
+                    picture: picture.clone(),
+                    caption: "".into(),
+                    sender: name.into(),
+                    time: "Profile photo".into(),
+                    position: 1,
+                    count: 1,
+                    avatar: picture,
+                });
+                app.set_modal("viewer".into());
+                let weak = app.as_weak();
+                Timer::single_shot(Duration::from_millis(16), move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.invoke_show_viewer();
+                    }
+                });
+                return;
+            }
             "quote" => {
                 let source = id.and_then(|id| {
                     self.chat()

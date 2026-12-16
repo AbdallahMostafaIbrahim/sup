@@ -41,6 +41,30 @@ impl Stats {
     }
 }
 
+/// Count differing pixels inside the history, skipping the scrollbar.
+fn changed_pixels(
+    app: &App,
+    a: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+    b: &slint::SharedPixelBuffer<slint::Rgba8Pixel>,
+) -> usize {
+    if a.width() != b.width() || a.height() != b.height() {
+        return usize::MAX;
+    }
+    let scale = app.window().scale_factor();
+    let width = a.width() as usize;
+    let left = (width as f32 * 0.31) as usize;
+    let right = width - (20.0 * scale) as usize;
+    let (top, bottom) = (
+        (90.0 * scale) as usize,
+        a.height() as usize - (90.0 * scale) as usize,
+    );
+    let (pa, pb) = (a.as_slice(), b.as_slice());
+    (top..bottom)
+        .flat_map(|y| (left..right).map(move |x| y * width + x))
+        .filter(|&i| pa[i] != pb[i])
+        .count()
+}
+
 fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.0
 }
@@ -196,6 +220,47 @@ fn script(
     }
     Stats(jump).row(&mut out, "Jump to a random position, next frame");
 
+    // Load older history while the reader is mid-conversation, then compare
+    // the history pixels. Unchanged pixels mean the reader's line held.
+    let _ = writeln!(
+        out,
+        "
+| History prepend | Rows | Changed history pixels | Time, ms |
+| --- | --- | --- | --- |"
+    );
+    for (label, at_top) in [
+        ("Reader mid-conversation", false),
+        ("Reader at the oldest row", true),
+    ] {
+        let height = app.get_history_height() - app.get_history_visible();
+        app.set_history_y(if at_top { 0.0 } else { -height * 0.5 });
+        frame(app);
+        let before = app.window().take_snapshot().unwrap();
+        let t = Instant::now();
+        {
+            let s = state.borrow();
+            let chat = s.chats[s.current].clone();
+            chat.borrow_mut()
+                .prepend(1000, |i, id| sup_core::demo::history_row(id, i));
+            s.history.prepended(1000);
+        }
+        let took = ms(t.elapsed());
+        frame(app);
+        let after = app.window().take_snapshot().unwrap();
+        let changed = changed_pixels(app, &before, &after);
+        let _ = writeln!(out, "| {label} | 1,000 | {changed} | {took:.2} |");
+    }
+    // Control: a 40 px scroll must change the pixels, or the check is blind.
+    let before = app.window().take_snapshot().unwrap();
+    app.set_history_y(app.get_history_y() - 40.0);
+    frame(app);
+    let after = app.window().take_snapshot().unwrap();
+    let _ = writeln!(
+        out,
+        "| Control, scroll 40 px | 0 | {} | |",
+        changed_pixels(app, &before, &after)
+    );
+
     let memory = process::memory();
     let _ = writeln!(
         out,
@@ -310,6 +375,10 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         "reply" => {
             s.act(app, "reply", find("photo"));
             app.set_draft("Looks great — نشوفك بكرة".into());
+        }
+        "narrow" => {
+            app.window().set_size(slint::LogicalSize::new(740.0, 540.0));
+            app.invoke_action("details".into(), 0);
         }
         _ => {}
     }
