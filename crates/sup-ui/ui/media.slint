@@ -1,0 +1,69 @@
+import {Theme, Label, IconBtn, Motion} from "controls.slint";
+
+// A file waiting in the composer.
+export struct Attachment { name:string, meta:string, thumb:image, has-thumb:bool }
+
+// Files waiting to be sent. The composer text becomes the caption.
+export component AttachTray inherits Rectangle {
+    in property <[Attachment]> items;
+    callback remove(int);
+    height: 64px;
+    clip: true;
+    accessible-role: list;
+    accessible-label: items.length == 1 ? "1 file to send" : items.length + " files to send";
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        for item[i] in root.items: Rectangle {
+            width: item.has-thumb ? 64px : 196px;
+            height: 64px;
+            border-radius: 9px;
+            background: #1c2328;
+            clip: true;
+            accessible-role: list-item;
+            accessible-label: item.name + ", " + item.meta;
+            if item.has-thumb: Image { width: parent.width; height: parent.height; source: item.thumb; image-fit: cover; }
+            if !item.has-thumb: Rectangle {
+                Rectangle {
+                    x: 10px; width: 36px; height: 36px; border-radius: 8px; background: #ffffff1a;
+                    Image { width: 20px; height: 20px; source: @image-url("../../../assets/icons/file-text.svg"); colorize: Theme.text; }
+                }
+                Label { x: 54px; y: 12px; height: 20px; width: parent.width - 86px; text: item.name; font-weight: 600; font-size: 13px; }
+                Label { x: 54px; y: 32px; height: 18px; width: parent.width - 86px; text: item.meta; font-size: 12px; color: Theme.muted; }
+            }
+            Rectangle {
+                x: parent.width - 26px; y: 4px; width: 22px; height: 22px; border-radius: 11px;
+                background: close.has-hover ? #000000c0 : #00000088;
+                accessible-role: button; accessible-label: "Remove " + item.name;
+                accessible-action-default => { root.remove(i); }
+                Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/x.svg"); colorize: Theme.text; }
+                close := TouchArea { mouse-cursor: pointer; clicked => { root.remove(i); } }
+            }
+        }
+    }
+}
+
+// Shown over a photo, sticker or video that is not on this PC yet.
+// `state` is remote, loading, failed or gone.
+export component MediaBadge inherits Rectangle {
+    in property <string> state;
+    in property <string> note;
+    width: row.preferred-width + 24px;
+    height: 34px;
+    border-radius: 17px;
+    background: #0b0e10c8;
+    accessible-role: button;
+    accessible-label: note;
+    row := HorizontalLayout {
+        padding-left: 12px; spacing: 7px; alignment: center;
+        Image {
+            y: 9px; width: 16px; height: 16px;
+            source: root.state == "remote" ? @image-url("../../../assets/icons/download.svg")
+                : root.state == "loading" ? @image-url("../../../assets/icons/clock.svg")
+                : root.state == "gone" ? @image-url("../../../assets/icons/x.svg")
+                : @image-url("../../../assets/icons/circle-alert.svg");
+            colorize: root.state == "failed" ? #ff8a8a : Theme.text;
+        }
+        Label { text: root.note; font-size: 12px; font-weight: 600; }
+    }
+}

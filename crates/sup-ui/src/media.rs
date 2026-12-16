@@ -1,0 +1,826 @@
+//! Media in synced chats: thumbnails, downloaded photos and stickers, voice
+//! playback, saving and opening files.
+//!
+//! - A row that shows a media message asks for its thumbnail, and the rows
+//!   drawn in one frame ask the engine to prefetch their files.
+//! - Decoding runs on a worker thread. At most [`FULL_IMAGES`] decoded
+//!   photos stay in memory; older ones fall back to their thumbnails.
+//! - Save, open, play and view wait for the file when it is not here yet.
+//!   Each failure is reported once.
+
+use crate::{App, assets::Photos, audio};
+use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, VecDeque},
+    path::{Path, PathBuf},
+    rc::{Rc, Weak},
+    time::Duration,
+};
+use sup_core::{MediaInfo, MediaKind, duration, file_size};
+use sup_engine::Request;
+
+/// Decoded photos kept in memory. Each is at most [`BUBBLE_EDGE`] pixels on
+/// its long edge, so this caps decoded images near 120 MB.
+pub const FULL_IMAGES: usize = 32;
+/// The long edge of a photo decoded for the conversation.
+pub const BUBBLE_EDGE: u32 = 960;
+/// The long edge of the photo the viewer shows.
+pub const VIEWER_EDGE: u32 = 4096;
+/// Thumbnails are scaled down this far, so they look soft until the photo
+/// arrives.
+const BLUR_EDGE: u32 = 24;
+
+/// The image key of a synced media message.
+pub fn key(store_id: i64) -> String {
+    format!("m:{store_id}")
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    /// Only details and maybe a thumbnail are here.
+    Remote,
+    Loading,
+    /// The file is in the cache. Photos and stickers are decoded.
+    Ready,
+    /// The download failed. Tapping tries again.
+    Failed(String),
+    /// The server no longer has the file.
+    Gone(String),
+}
+
+/// What waits for a file.
+#[derive(Clone, Debug, PartialEq)]
+pub enum After {
+    Save(PathBuf),
+    Open,
+    Play,
+    View,
+    /// Part of a multi-file save.
+    Batch,
+}
+
+struct Entry {
+    info: MediaInfo,
+    state: State,
+    /// The thumbnail was decoded, or there is none.
+    thumb_done: bool,
+    /// The photo or sticker is decoded and shown.
+    full: bool,
+    /// The engine was asked for this file since it was last shown.
+    asked: bool,
+}
+
+/// A multi-file save in progress.
+struct Batch {
+    folder: PathBuf,
+    names: HashMap<i64, String>,
+    saved: usize,
+    failed: Vec<String>,
+}
+
+/// Voice playback.
+#[derive(Default)]
+struct Playback {
+    id: Option<i64>,
+    pcm: Option<Rc<audio::Pcm>>,
+    playing: bool,
+    /// Where a paused or stopped note resumes.
+    at: Duration,
+    speed: f32,
+}
+
+pub struct View {
+    /// "" when ready, else remote, loading, failed or gone.
+    pub state: &'static str,
+    pub note: String,
+    pub playing: bool,
+    pub progress: f32,
+    pub time: String,
+    pub speed: String,
+}
+
+enum Job {
+    Thumb(i64, Vec<u8>),
+    Full(i64, Vec<u8>, u32),
+    Viewer(i64, Vec<u8>),
+    Audio(i64, Vec<u8>),
+}
+
+enum Done {
+    Thumb(i64, Option<SharedPixelBuffer<Rgba8Pixel>>),
+    Full(i64, Option<SharedPixelBuffer<Rgba8Pixel>>),
+    Viewer(i64, Option<SharedPixelBuffer<Rgba8Pixel>>),
+    Audio(i64, Result<audio::Pcm, String>),
+}
+
+type AskHook = Box<dyn Fn(Request) -> bool>;
+type RowHook = Box<dyn Fn(i64)>;
+type NoticeHook = Box<dyn Fn(&str)>;
+
+thread_local! {
+    static STORE: RefCell<Weak<MediaStore>> = const { RefCell::new(Weak::new()) };
+}
+
+pub struct MediaStore {
+    entries: RefCell<HashMap<i64, Entry>>,
+    photos: Photos,
+    thumbs: RefCell<HashMap<i64, Image>>,
+    /// Store IDs with a decoded photo, oldest first.
+    decoded: RefCell<VecDeque<i64>>,
+    seen: RefCell<Vec<i64>>,
+    prefetch_due: Cell<bool>,
+    pending: RefCell<HashMap<i64, Vec<After>>>,
+    batch: RefCell<Option<Batch>>,
+    playback: RefCell<Playback>,
+    speaker: RefCell<audio::Speaker>,
+    play_timer: Timer,
+    /// The store ID the viewer shows, for the full-size photo.
+    viewing: Cell<Option<i64>>,
+    jobs: RefCell<Option<std::sync::mpsc::Sender<Job>>>,
+    /// Decode on the calling thread. Tests set this.
+    pub inline: Cell<bool>,
+    app: RefCell<slint::Weak<App>>,
+    /// Hooks the inbox sets: send a request, repaint a row, show a notice.
+    pub ask: RefCell<Option<AskHook>>,
+    pub changed: RefCell<Option<RowHook>>,
+    pub notice: RefCell<Option<NoticeHook>>,
+}
+
+impl MediaStore {
+    pub fn new(photos: Photos) -> Rc<Self> {
+        let store = Rc::new(Self {
+            entries: Default::default(),
+            photos,
+            thumbs: Default::default(),
+            decoded: Default::default(),
+            seen: Default::default(),
+            prefetch_due: Cell::new(false),
+            pending: Default::default(),
+            batch: Default::default(),
+            playback: RefCell::new(Playback {
+                speed: 1.0,
+                ..Default::default()
+            }),
+            speaker: Default::default(),
+            play_timer: Timer::default(),
+            viewing: Cell::new(None),
+            jobs: Default::default(),
+            inline: Cell::new(cfg!(test)),
+            app: Default::default(),
+            ask: Default::default(),
+            changed: Default::default(),
+            notice: Default::default(),
+        });
+        STORE.with(|s| *s.borrow_mut() = Rc::downgrade(&store));
+        store
+    }
+
+    pub fn set_app(&self, app: &App) {
+        *self.app.borrow_mut() = app.as_weak();
+    }
+
+    fn ask(&self, request: Request) -> bool {
+        self.ask.borrow().as_ref().is_some_and(|f| f(request))
+    }
+
+    fn repaint(&self, id: i64) {
+        if let Some(f) = &*self.changed.borrow() {
+            f(id);
+        }
+    }
+
+    fn say(&self, text: &str) {
+        if let Some(f) = &*self.notice.borrow() {
+            f(text);
+        }
+    }
+
+    /// Learn a media message's details. Called whenever the archive sends it.
+    pub fn register(&self, id: i64, info: &MediaInfo) {
+        let mut entries = self.entries.borrow_mut();
+        let entry = entries.entry(id).or_insert_with(|| Entry {
+            info: MediaInfo::default(),
+            state: State::Remote,
+            thumb_done: info.thumbnail.is_empty(),
+            full: false,
+            asked: false,
+        });
+        entry.info = MediaInfo {
+            handle: String::new(),
+            ..info.clone()
+        };
+        // Our own sends have no handle: their file is already in the cache.
+    }
+
+    /// The message was deleted, revoked or expired.
+    pub fn forget(&self, id: i64) {
+        self.entries.borrow_mut().remove(&id);
+        self.thumbs.borrow_mut().remove(&id);
+        self.decoded.borrow_mut().retain(|d| *d != id);
+        self.pending.borrow_mut().remove(&id);
+        self.photos.remove(&key(id));
+        if self.playback.borrow().id == Some(id) {
+            self.stop();
+        }
+    }
+
+    pub fn info(&self, id: i64) -> Option<MediaInfo> {
+        self.entries.borrow().get(&id).map(|e| e.info.clone())
+    }
+
+    pub fn state(&self, id: i64) -> Option<State> {
+        self.entries.borrow().get(&id).map(|e| e.state.clone())
+    }
+
+    /// A row with this message is being drawn: decode its thumbnail and
+    /// queue it for prefetch.
+    pub fn shown(&self, id: i64) {
+        let (thumb, prefetch) = {
+            let mut entries = self.entries.borrow_mut();
+            let Some(e) = entries.get_mut(&id) else {
+                return;
+            };
+            let thumb = (!e.thumb_done).then(|| {
+                e.thumb_done = true;
+                e.info.thumbnail.clone()
+            });
+            let wants = matches!(e.state, State::Remote) && !e.asked && !e.full;
+            if wants {
+                e.asked = true;
+            }
+            (thumb, wants)
+        };
+        if let Some(bytes) = thumb {
+            if self.inline.get() {
+                // The row being drawn picks the thumbnail up right away, so
+                // there is nothing to repaint.
+                if let Some(p) = pixels(&bytes, BLUR_EDGE) {
+                    self.set_thumb(id, p, false);
+                }
+            } else {
+                self.run(Job::Thumb(id, bytes));
+            }
+        }
+        if prefetch {
+            self.seen.borrow_mut().push(id);
+            if self.inline.get() {
+                self.flush_prefetch();
+            } else if !self.prefetch_due.replace(true) {
+                // Rows drawn in the same frame go out as one request. A timer
+                // started while the list renders does not fire, so this runs
+                // as the next event instead.
+                let _ = slint::invoke_from_event_loop(|| {
+                    with_store(|s| {
+                        s.prefetch_due.set(false);
+                        s.flush_prefetch();
+                    });
+                });
+            }
+        }
+    }
+
+    pub fn flush_prefetch(&self) {
+        let ids = std::mem::take(&mut *self.seen.borrow_mut());
+        if !ids.is_empty() {
+            self.ask(Request::Prefetch(ids));
+        }
+    }
+
+    /// Ask for a file, then run `after` with it.
+    pub fn fetch(&self, id: i64, keep: bool, after: Option<After>) {
+        if let Some(after) = after {
+            self.pending.borrow_mut().entry(id).or_default().push(after);
+        }
+        {
+            let mut entries = self.entries.borrow_mut();
+            if let Some(e) = entries.get_mut(&id)
+                && !matches!(e.state, State::Ready)
+            {
+                e.state = State::Loading;
+                e.asked = true;
+            }
+        }
+        self.repaint(id);
+        if !self.ask(Request::Download { id, keep }) {
+            self.pending.borrow_mut().remove(&id);
+            self.fail(id, "Sup is busy. Try again in a moment".into(), false);
+        }
+    }
+
+    /// The engine sent a file.
+    pub fn downloaded(&self, id: i64, bytes: Vec<u8>) {
+        let kind = {
+            let mut entries = self.entries.borrow_mut();
+            let Some(e) = entries.get_mut(&id) else {
+                return;
+            };
+            e.asked = true;
+            if !matches!(e.info.kind, MediaKind::Photo | MediaKind::Sticker) {
+                e.state = State::Ready;
+            }
+            e.info.kind
+        };
+        let afters = self.pending.borrow_mut().remove(&id).unwrap_or_default();
+        let decode_bubble = matches!(kind, MediaKind::Photo | MediaKind::Sticker)
+            && !self.entries.borrow().get(&id).is_some_and(|e| e.full);
+        if decode_bubble {
+            self.run(Job::Full(id, bytes.clone(), BUBBLE_EDGE));
+        } else {
+            self.repaint(id);
+        }
+        for after in afters {
+            match after {
+                After::Save(path) => {
+                    let result = std::fs::write(&path, &bytes);
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    match result {
+                        Ok(()) => self.say(&format!("Saved {name}")),
+                        Err(e) => self.say(&format!("Could not save {name}: {e}")),
+                    }
+                }
+                After::Open => {
+                    let info = self.info(id).unwrap_or_default();
+                    if let Err(e) = open_external(&info.save_name(&format!("Sup-{id}")), &bytes) {
+                        self.say(&format!("Could not open the file: {e}"));
+                    }
+                }
+                After::Play => self.run(Job::Audio(id, bytes.clone())),
+                After::View => self.run(Job::Viewer(id, bytes.clone())),
+                After::Batch => self.batch_done(id, Ok(&bytes)),
+            }
+        }
+    }
+
+    /// The engine could not get a file.
+    pub fn failed(&self, id: i64, reason: String, gone: bool) {
+        self.fail(id, reason, gone);
+    }
+
+    fn fail(&self, id: i64, reason: String, gone: bool) {
+        if let Some(e) = self.entries.borrow_mut().get_mut(&id) {
+            e.state = if gone {
+                State::Gone(reason.clone())
+            } else {
+                State::Failed(reason.clone())
+            };
+        }
+        self.repaint(id);
+        let afters = self.pending.borrow_mut().remove(&id).unwrap_or_default();
+        let mut said = false;
+        for after in afters {
+            match after {
+                After::Batch => self.batch_done(id, Err(&reason)),
+                _ if !said => {
+                    said = true;
+                    self.say(&reason);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Save several files into `folder`. Files that are not here download
+    /// first. The report names each failure.
+    pub fn save_batch(&self, folder: &Path, files: Vec<(i64, String)>) {
+        let names: HashMap<i64, String> = files.iter().cloned().collect();
+        *self.batch.borrow_mut() = Some(Batch {
+            folder: folder.to_path_buf(),
+            names,
+            saved: 0,
+            failed: vec![],
+        });
+        for (id, _) in files {
+            self.fetch(id, true, Some(After::Batch));
+        }
+    }
+
+    fn batch_done(&self, id: i64, result: Result<&[u8], &str>) {
+        let report = {
+            let mut batch = self.batch.borrow_mut();
+            let Some(b) = batch.as_mut() else { return };
+            let Some(name) = b.names.remove(&id) else {
+                return;
+            };
+            match result.and_then(|bytes| {
+                save_named(&b.folder, &name, bytes).map_err(|_| "it could not be written")
+            }) {
+                Ok(_) => b.saved += 1,
+                Err(reason) => b.failed.push(format!("{name}: {reason}")),
+            }
+            if !b.names.is_empty() {
+                return;
+            }
+            let b = batch.take().expect("batch");
+            report(b.saved, &b.failed)
+        };
+        self.say(&report);
+    }
+
+    /// The viewer shows this photo. Its full-size version replaces the
+    /// conversation copy when it arrives.
+    pub fn view(&self, id: Option<i64>) {
+        self.viewing.set(id);
+        if let Some(id) = id
+            && matches!(self.state(id), Some(State::Ready))
+        {
+            self.fetch(id, false, Some(After::View));
+        }
+    }
+
+    /// Play or pause a voice note.
+    pub fn toggle_play(&self, id: i64) {
+        let current = {
+            let p = self.playback.borrow();
+            (p.id == Some(id) && p.pcm.is_some()).then_some(p.playing)
+        };
+        match current {
+            Some(true) => {
+                self.speaker.borrow().pause();
+                let mut p = self.playback.borrow_mut();
+                p.at = self.speaker.borrow().position();
+                p.playing = false;
+                drop(p);
+                self.play_timer.stop();
+                self.repaint(id);
+            }
+            Some(false) => self.start(id),
+            None => {
+                if self.playback.borrow().id.is_some() {
+                    self.stop();
+                }
+                self.fetch(id, false, Some(After::Play));
+            }
+        }
+    }
+
+    /// Jump within the voice note `id`, as a fraction of its length.
+    pub fn seek(&self, id: i64, fraction: f32) {
+        let mut p = self.playback.borrow_mut();
+        if p.id != Some(id) {
+            return;
+        }
+        let Some(pcm) = p.pcm.clone() else { return };
+        p.at = pcm.duration().mul_f32(fraction.clamp(0.0, 1.0));
+        if p.playing {
+            self.speaker.borrow().seek(p.at);
+        }
+        drop(p);
+        self.repaint(id);
+    }
+
+    /// Cycle playback speed: 1x, 1.5x, 2x, 0.5x.
+    pub fn next_speed(&self) -> f32 {
+        let mut p = self.playback.borrow_mut();
+        p.speed = match p.speed {
+            s if s < 0.75 => 1.0,
+            s if s < 1.25 => 1.5,
+            s if s < 1.75 => 2.0,
+            _ => 0.5,
+        };
+        self.speaker.borrow().set_speed(p.speed);
+        let (speed, id) = (p.speed, p.id);
+        drop(p);
+        if let Some(id) = id {
+            self.repaint(id);
+        }
+        speed
+    }
+
+    fn start(&self, id: i64) {
+        let (pcm, at, speed) = {
+            let p = self.playback.borrow();
+            (p.pcm.clone(), p.at, p.speed)
+        };
+        let Some(pcm) = pcm else { return };
+        if let Err(e) = self.speaker.borrow_mut().play(&pcm, at, speed) {
+            self.say(&e);
+            return;
+        }
+        self.playback.borrow_mut().playing = true;
+        self.play_timer
+            .start(TimerMode::Repeated, Duration::from_millis(100), || {
+                with_store(|s| s.tick());
+            });
+        self.repaint(id);
+    }
+
+    fn tick(&self) {
+        let Some(id) = self.playback.borrow().id else {
+            return;
+        };
+        if self.speaker.borrow().finished() {
+            let mut p = self.playback.borrow_mut();
+            p.playing = false;
+            p.at = Duration::ZERO;
+            drop(p);
+            self.play_timer.stop();
+        }
+        self.repaint(id);
+    }
+
+    pub fn stop(&self) {
+        self.speaker.borrow().stop();
+        self.play_timer.stop();
+        let speed = self.playback.borrow().speed;
+        let old = std::mem::replace(
+            &mut *self.playback.borrow_mut(),
+            Playback {
+                speed,
+                ..Default::default()
+            },
+        );
+        if let Some(id) = old.id {
+            self.repaint(id);
+        }
+    }
+
+    /// What a row shows for message `id`.
+    pub fn row_view(&self, id: i64) -> Option<View> {
+        let entries = self.entries.borrow();
+        let e = entries.get(&id)?;
+        let (state, note) = match &e.state {
+            State::Remote if e.full => ("", String::new()),
+            State::Remote => ("remote", file_size(e.info.size)),
+            State::Loading => ("loading", "Downloading".into()),
+            State::Ready
+                if !e.full && matches!(e.info.kind, MediaKind::Photo | MediaKind::Sticker) =>
+            {
+                ("loading", "Opening".into())
+            }
+            State::Ready => ("", String::new()),
+            State::Failed(_) => ("failed", "Download failed. Tap to retry".into()),
+            State::Gone(_) => ("gone", "No longer available".into()),
+        };
+        let p = self.playback.borrow();
+        let mine = p.id == Some(id);
+        let total = p
+            .pcm
+            .as_ref()
+            .filter(|_| mine)
+            .map(|pcm| pcm.duration())
+            .unwrap_or(Duration::from_secs(e.info.duration as u64));
+        let at = if mine && p.playing {
+            self.speaker.borrow().position()
+        } else if mine {
+            p.at
+        } else {
+            Duration::ZERO
+        };
+        let progress = if total.is_zero() {
+            0.0
+        } else {
+            (at.as_secs_f32() / total.as_secs_f32()).clamp(0.0, 1.0)
+        };
+        let secs = |d: Duration| duration(d.as_secs() as u32);
+        Some(View {
+            state,
+            note,
+            playing: mine && p.playing,
+            progress,
+            time: if mine {
+                format!("{} / {}", secs(at), secs(total))
+            } else {
+                secs(total)
+            },
+            speed: format!("{}x", p.speed),
+        })
+    }
+
+    /// Run a decode job on the worker, or inline in tests.
+    fn run(&self, job: Job) {
+        if self.inline.get() {
+            self.finish(decode(job));
+            return;
+        }
+        let mut jobs = self.jobs.borrow_mut();
+        let tx = jobs.get_or_insert_with(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<Job>();
+            std::thread::Builder::new()
+                .name("sup-media".into())
+                .spawn(move || {
+                    while let Ok(job) = rx.recv() {
+                        let done = decode(job);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            with_store(|s| s.finish(done));
+                        });
+                    }
+                })
+                .expect("media thread");
+            tx
+        });
+        let _ = tx.send(job);
+    }
+
+    fn finish(&self, done: Done) {
+        match done {
+            Done::Thumb(id, pixels) => {
+                if let Some(pixels) = pixels {
+                    self.set_thumb(id, pixels, true);
+                }
+            }
+            Done::Full(id, pixels) => {
+                let Some(pixels) = pixels else {
+                    // Undecodable: report once and never ask again.
+                    if let Some(e) = self.entries.borrow_mut().get_mut(&id) {
+                        e.state = State::Failed("This image could not be opened".into());
+                    }
+                    self.repaint(id);
+                    return;
+                };
+                if !self.entries.borrow().contains_key(&id) {
+                    return;
+                }
+                self.photos.insert(key(id), Image::from_rgba8(pixels));
+                if let Some(e) = self.entries.borrow_mut().get_mut(&id) {
+                    e.state = State::Ready;
+                    e.full = true;
+                }
+                let evicted = {
+                    let mut decoded = self.decoded.borrow_mut();
+                    decoded.retain(|d| *d != id);
+                    decoded.push_back(id);
+                    let mut out = vec![];
+                    while decoded.len() > FULL_IMAGES {
+                        out.extend(decoded.pop_front());
+                    }
+                    out
+                };
+                for old in evicted {
+                    self.release(old);
+                }
+                self.repaint(id);
+            }
+            Done::Viewer(id, pixels) => {
+                if self.viewing.get() != Some(id) {
+                    return;
+                }
+                if let (Some(pixels), Some(app)) = (pixels, self.app.borrow().upgrade()) {
+                    let mut shown = app.get_shown();
+                    shown.picture = Image::from_rgba8(pixels);
+                    app.set_shown(shown);
+                }
+            }
+            Done::Audio(id, pcm) => match pcm {
+                Ok(pcm) => {
+                    {
+                        let mut p = self.playback.borrow_mut();
+                        p.id = Some(id);
+                        p.pcm = Some(Rc::new(pcm));
+                        p.at = Duration::ZERO;
+                    }
+                    self.start(id);
+                }
+                Err(e) => self.say(&e),
+            },
+        }
+    }
+
+    fn set_thumb(&self, id: i64, pixels: SharedPixelBuffer<Rgba8Pixel>, repaint: bool) {
+        let image = Image::from_rgba8(pixels);
+        self.thumbs.borrow_mut().insert(id, image.clone());
+        if !self.entries.borrow().get(&id).is_some_and(|e| e.full) {
+            self.photos.insert(key(id), image);
+        }
+        if repaint {
+            self.repaint(id);
+        }
+    }
+
+    /// Drop a decoded photo from memory. Its thumbnail shows until the row
+    /// asks for it again, which reads the encrypted cache, not the network.
+    fn release(&self, id: i64) {
+        let thumb = self.thumbs.borrow().get(&id).cloned();
+        match thumb {
+            Some(t) => self.photos.insert(key(id), t),
+            None => self.photos.remove(&key(id)),
+        }
+        if let Some(e) = self.entries.borrow_mut().get_mut(&id) {
+            e.full = false;
+            e.asked = false;
+            e.state = State::Remote;
+        }
+        self.repaint(id);
+    }
+
+    /// How many decoded photos are in memory.
+    pub fn decoded_count(&self) -> usize {
+        self.decoded.borrow().len()
+    }
+}
+
+fn with_store(f: impl FnOnce(&MediaStore)) {
+    if let Some(store) = STORE.with(|s| s.borrow().upgrade()) {
+        f(&store);
+    }
+}
+
+fn decode(job: Job) -> Done {
+    match job {
+        Job::Thumb(id, bytes) => Done::Thumb(id, pixels(&bytes, BLUR_EDGE)),
+        Job::Full(id, bytes, edge) => Done::Full(id, pixels(&bytes, edge)),
+        Job::Viewer(id, bytes) => Done::Viewer(id, pixels(&bytes, VIEWER_EDGE)),
+        Job::Audio(id, bytes) => Done::Audio(id, audio::decode(&bytes)),
+    }
+}
+
+/// Decode an image and fit its long edge within `edge`. Animated stickers
+/// show their first frame.
+pub fn pixels(bytes: &[u8], edge: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let image = image::load_from_memory(bytes).ok()?;
+    let image = if image.width().max(image.height()) > edge {
+        image.resize(edge, edge, image::imageops::FilterType::Triangle)
+    } else {
+        image
+    };
+    let rgba = image.to_rgba8();
+    Some(SharedPixelBuffer::clone_from_slice(
+        rgba.as_raw(),
+        rgba.width(),
+        rgba.height(),
+    ))
+}
+
+/// The summary of a multi-file save.
+pub fn report(saved: usize, failed: &[String]) -> String {
+    let files = |n: usize| format!("{n} {}", if n == 1 { "file" } else { "files" });
+    match (saved, failed.is_empty()) {
+        (n, true) => format!("Saved {}", files(n)),
+        (0, false) => format!("Nothing saved. {}", failed.join(". ")),
+        (n, false) => format!("Saved {}. Not saved: {}", files(n), failed.join(". ")),
+    }
+}
+
+/// Write `bytes` as `name` in `folder`, adding a number when the name is
+/// taken. Never overwrites.
+pub fn save_named(folder: &Path, name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::{ErrorKind, Write};
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, format!(".{e}")),
+        _ => (name, String::new()),
+    };
+    for copy in 0..1000 {
+        let candidate = if copy == 0 {
+            name.to_string()
+        } else {
+            format!("{stem} ({copy}){ext}")
+        };
+        let path = folder.join(&candidate);
+        match std::fs::File::create_new(&path) {
+            Ok(mut file) => {
+                file.write_all(bytes)?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
+/// Where opened files go. Windows opens them in their default app, which
+/// needs a real file. The folder empties when Sup starts.
+pub fn open_dir() -> PathBuf {
+    std::env::temp_dir().join("Sup").join("open")
+}
+
+pub fn clean_open_dir() {
+    let _ = std::fs::remove_dir_all(open_dir());
+}
+
+fn open_external(name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    let dir = open_dir();
+    std::fs::create_dir_all(&dir)?;
+    let path = save_named(&dir, name, bytes)?;
+    #[cfg(windows)]
+    let opener = "explorer";
+    #[cfg(target_os = "macos")]
+    let opener = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let opener = "xdg-open";
+    std::process::Command::new(opener).arg(&path).spawn()?;
+    Ok(())
+}
+
+/// A file dropped on the window. The inbox registers the handler.
+type DropHandler = Box<dyn Fn(PathBuf)>;
+
+thread_local! {
+    static DROP: RefCell<Option<DropHandler>> = const { RefCell::new(None) };
+}
+
+pub fn on_drop(handler: impl Fn(PathBuf) + 'static) {
+    DROP.with(|d| *d.borrow_mut() = Some(Box::new(handler)));
+}
+
+/// Called from the window's event hook.
+pub fn dropped(path: PathBuf) {
+    DROP.with(|d| {
+        if let Some(f) = &*d.borrow() {
+            f(path);
+        }
+    });
+}

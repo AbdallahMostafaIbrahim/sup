@@ -2,10 +2,12 @@
 //! stable identities, so they stay attached when the list changes.
 
 use crate::{
-    App, Chip, Context, Counts, Entry, MenuEntry, Motion, Shown,
+    App, Attachment, Chip, Context, Counts, Entry, MenuEntry, Motion, Shown,
     assets::{Photos, icon},
+    attach::Staged,
     backend::Backend,
     history::{History, Thread, chip_list, sender_color},
+    media::{self, After, MediaStore},
 };
 use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::{
@@ -15,7 +17,7 @@ use std::{
     rc::Rc,
     time::Duration,
 };
-use sup_core::{Chat, Media, MessageId, YOU, demo, search_key};
+use sup_core::{Chat, Media, MediaKind, MessageId, YOU, demo, search_key};
 use sup_core::{Delivery, Message, Quote};
 use sup_engine::{Request, Status, Update};
 use sup_store::StoredMessage;
@@ -59,7 +61,11 @@ pub struct Inbox {
     positions: HashMap<usize, Anchor>,
     viewer: Vec<MessageId>,
     viewer_at: usize,
-    backend: Option<Box<dyn Backend>>,
+    backend: Option<Rc<dyn Backend>>,
+    /// Thumbnails, downloads, playback and saving for synced media.
+    pub media: Rc<MediaStore>,
+    /// Files waiting in the composer, per chat.
+    staged: HashMap<usize, Vec<Staged>>,
     /// Archive IDs of day-old queued messages waiting for the user.
     held: std::collections::HashSet<i64>,
     /// "Mock server" or "WhatsApp", for status text.
@@ -140,7 +146,25 @@ impl Inbox {
             .map(|c| Rc::new(RefCell::new(c)))
             .collect();
         let photos = Photos::default();
-        let history = History::new(chats[0].clone(), photos.clone());
+        let media = MediaStore::new(photos.clone());
+        let history = History::new(chats[0].clone(), photos.clone(), media.clone());
+        {
+            // Repaint the row of a media message when its state changes.
+            let weak = Rc::downgrade(&history);
+            *media.changed.borrow_mut() = Some(Box::new(move |store_id| {
+                let Some(history) = weak.upgrade() else {
+                    return;
+                };
+                let id = history
+                    .chat()
+                    .try_borrow()
+                    .ok()
+                    .and_then(|c| c.by_store_id(store_id));
+                if let Some(id) = id {
+                    history.changed(id);
+                }
+            }));
+        }
         Self {
             order: (0..chats.len()).collect(),
             chats,
@@ -158,6 +182,8 @@ impl Inbox {
             viewer: vec![],
             viewer_at: 0,
             backend: None,
+            media,
+            staged: HashMap::new(),
             held: Default::default(),
             network: "Mock server".into(),
             live: false,
@@ -282,7 +308,18 @@ impl Inbox {
         }
     }
 
+    /// Stop the engine before the process exits, so a write in progress
+    /// finishes first. Dropping the last handle joins its thread.
+    pub fn shutdown(&mut self) {
+        self.media.stop();
+        *self.media.ask.borrow_mut() = None;
+        self.backend = None;
+    }
+
     pub fn set_backend(&mut self, backend: Box<dyn Backend>) {
+        let backend: Rc<dyn Backend> = Rc::from(backend);
+        let for_media = backend.clone();
+        *self.media.ask.borrow_mut() = Some(Box::new(move |r| for_media.request(r)));
         self.backend = Some(backend);
     }
 
@@ -323,6 +360,24 @@ impl Inbox {
             &m.sender_name
         };
         let mut message = Message::new(id, sender, &m.text, m.from_me, &time);
+        message.media = m.media.as_ref().filter(|_| !m.deleted).map(|info| {
+            let key = media::key(m.id);
+            match info.kind {
+                MediaKind::Photo => Media::Photo { key },
+                MediaKind::Video => Media::Video {
+                    key,
+                    seconds: info.duration,
+                },
+                MediaKind::Sticker => Media::Sticker { key },
+                MediaKind::Audio | MediaKind::Voice => Media::Voice {
+                    seconds: info.duration,
+                },
+                MediaKind::Document => Media::Document {
+                    name: info.save_name(&format!("File {}", m.id)),
+                    bytes: info.size,
+                },
+            }
+        });
         message.delivery = m.delivery;
         message.remote_id = Some(m.remote_id.clone());
         message.store_id = Some(m.id);
@@ -372,6 +427,7 @@ impl Inbox {
                 }
                 let count = fresh.len();
                 let snapshot: Vec<StoredMessage> = fresh.into_iter().cloned().collect();
+                self.register_media(&snapshot);
                 let mut c = thread.borrow_mut();
                 if older {
                     // Older pages arrive before the messages they quote, so
@@ -415,6 +471,7 @@ impl Inbox {
                 if thread.borrow().by_store_id(m.id).is_some() {
                     return self.apply(app, Update::Changed(m));
                 }
+                self.register_media(std::slice::from_ref(&m));
                 let inserted_at = {
                     let mut c = thread.borrow_mut();
                     let quote = Self::quote_for(&c, &m);
@@ -450,6 +507,11 @@ impl Inbox {
                 let Some(i) = self.chats.iter().position(|c| c.borrow().jid == m.chat) else {
                     return;
                 };
+                if m.deleted {
+                    self.media.forget(m.id);
+                } else {
+                    self.register_media(std::slice::from_ref(&m));
+                }
                 let id = {
                     let mut c = self.chats[i].borrow_mut();
                     let Some(id) = c.by_store_id(m.id) else {
@@ -469,6 +531,7 @@ impl Inbox {
                         msg.reactions = reactions(&m);
                         if m.deleted {
                             msg.quote = None;
+                            msg.media = None;
                         }
                         chips = Some((before, chip_list(msg)));
                     }
@@ -493,6 +556,7 @@ impl Inbox {
                     c.remove(mid)
                 };
                 self.held.remove(&id);
+                self.media.forget(id);
                 if let (true, Some(p)) = (i == self.current, position) {
                     self.history.removed(p);
                 }
@@ -582,6 +646,10 @@ impl Inbox {
             }
             // Global search arrives with the search panel.
             Update::Results { .. } => {}
+            Update::Downloaded { id, bytes, .. } => self.media.downloaded(id, bytes),
+            Update::DownloadFailed {
+                id, reason, gone, ..
+            } => self.media.failed(id, reason, gone),
             Update::Error(e) => self.notify(app, &e),
         }
         self.render(app);
@@ -603,7 +671,40 @@ impl Inbox {
 
     pub fn attach(&self, app: &App) {
         app.set_messages(ModelRc::from(self.history.clone()));
+        self.media.set_app(app);
+        let weak = app.as_weak();
+        let timer = Rc::new(Timer::default());
+        *self.media.notice.borrow_mut() = Some(Box::new(move |text: &str| {
+            let Some(app) = weak.upgrade() else { return };
+            app.set_notice(text.into());
+            let weak = weak.clone();
+            timer.start(
+                TimerMode::SingleShot,
+                Duration::from_millis(3200),
+                move || {
+                    if let Some(app) = weak.upgrade() {
+                        app.set_notice("".into());
+                    }
+                },
+            );
+        }));
         self.render(app);
+    }
+
+    fn register_media(&self, messages: &[StoredMessage]) {
+        for m in messages {
+            if let (Some(info), false) = (&m.media, m.deleted) {
+                self.media.register(m.id, info);
+            }
+        }
+    }
+
+    /// The archive ID of a synced message with a file.
+    fn media_id(&self, id: Option<MessageId>) -> Option<i64> {
+        let chat = self.chat();
+        let m = chat.get(id?)?;
+        m.media.as_ref()?;
+        m.store_id.filter(|s| self.media.info(*s).is_some())
     }
 
     fn chat(&self) -> std::cell::RefMut<'_, Chat> {
@@ -683,6 +784,26 @@ impl Inbox {
         });
         app.set_context(self.context(&chat));
         app.set_can_back(!self.back.is_empty());
+        app.set_attachments(list(
+            self.staged
+                .get(&self.current)
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|s| Attachment {
+                            name: if s.media.file_name.is_empty() {
+                                s.media.kind.label().into()
+                            } else {
+                                s.media.file_name.as_str().into()
+                            },
+                            meta: s.meta().into(),
+                            has_thumb: s.preview.is_some(),
+                            thumb: s.preview.clone().map(Image::from_rgba8).unwrap_or_default(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        ));
     }
 
     fn context(&self, chat: &Chat) -> Context {
@@ -847,6 +968,31 @@ impl Inbox {
             return;
         }
         let text = app.get_draft().trim().to_string();
+        if let Some(items) = self.staged.remove(&self.current).filter(|s| !s.is_empty()) {
+            // The caption and quote go with the first file, as on the phone.
+            for (i, item) in items.into_iter().enumerate() {
+                self.ask(
+                    app,
+                    Request::SendMedia {
+                        chat: jid.clone(),
+                        media: item.media,
+                        bytes: item.bytes,
+                        caption: if i == 0 { text.clone() } else { String::new() },
+                        quote: if i == 0 { quote.clone() } else { None },
+                    },
+                );
+            }
+            {
+                let mut c = self.chat();
+                c.reply = None;
+                c.draft.clear();
+            }
+            self.save_draft(self.current);
+            app.set_draft("".into());
+            self.render(app);
+            app.invoke_type_here();
+            return;
+        }
         if text.is_empty() {
             return;
         }
@@ -1286,6 +1432,9 @@ impl Inbox {
         let Some(m) = self.viewer.get(self.viewer_at).and_then(|&id| chat.get(id)) else {
             return;
         };
+        // A synced photo shows its conversation copy, then its full size.
+        self.media
+            .view(m.store_id.filter(|s| self.media.info(*s).is_some()));
         let avatar = if m.mine {
             Image::default()
         } else if chat.is_group() {
@@ -1317,6 +1466,7 @@ impl Inbox {
     }
 
     pub fn viewer_closed(&self, app: &App) {
+        self.media.view(None);
         self.refocus(app);
     }
 
@@ -1438,14 +1588,57 @@ impl Inbox {
             app.set_modal("".into());
         }
         let id = target.filter(|&id| self.chat().get(id).is_some());
+        if let Some(fraction) = action.strip_prefix("seek:") {
+            if let (Some(sid), Ok(f)) = (self.media_id(id), fraction.parse::<f32>()) {
+                self.media.seek(sid, f);
+            }
+            return;
+        }
+        let synced_media = self.media_id(id);
         match action {
             "open" => {
+                if let Some(sid) = synced_media {
+                    let kind = self.media.info(sid).map(|i| i.kind);
+                    let ready = matches!(self.media.state(sid), Some(media::State::Ready));
+                    match kind {
+                        Some(MediaKind::Photo) if ready => {}
+                        Some(MediaKind::Photo | MediaKind::Sticker) => {
+                            self.media.fetch(sid, false, None);
+                            return;
+                        }
+                        Some(MediaKind::Voice | MediaKind::Audio) => {
+                            self.media.toggle_play(sid);
+                            return;
+                        }
+                        _ => {
+                            self.media.fetch(sid, true, Some(After::Open));
+                            return;
+                        }
+                    }
+                }
                 if let Some(id) =
                     id.filter(|&id| self.chat().get(id).is_some_and(|m| m.photo().is_some()))
                 {
                     self.open_photo(app, id, None);
                     return;
                 }
+            }
+            "download" => {
+                if let Some(sid) = synced_media {
+                    self.media.fetch(sid, false, None);
+                }
+                return;
+            }
+            "open-file" => {
+                match synced_media {
+                    Some(sid) => self.media.fetch(sid, true, Some(After::Open)),
+                    None => self.notify(app, "Demo files are not on this PC"),
+                }
+                return;
+            }
+            "speed" => {
+                self.media.next_speed();
+                return;
             }
             "avatar" | "chat-photo" => {
                 let (key, name) = {
@@ -1530,6 +1723,32 @@ impl Inbox {
                 self.open_modal(app, "emoji");
                 return;
             }
+            "save" if synced_media.is_some() => {
+                let sid = synced_media.expect("synced media");
+                let name = self
+                    .media
+                    .info(sid)
+                    .map(|i| i.save_name(&format!("Sup-{sid}")))
+                    .unwrap_or_default();
+                let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() else {
+                    return;
+                };
+                self.media.fetch(sid, true, Some(After::Save(path)));
+                self.refocus(app);
+                return;
+            }
+            "save-selection" if self.synced(self.current) => {
+                let files = self.selected_files();
+                if files.is_empty() {
+                    return;
+                }
+                let Some(folder) = rfd::FileDialog::new().pick_folder() else {
+                    return;
+                };
+                self.media.save_batch(&folder, files);
+                self.refocus(app);
+                return;
+            }
             "save" | "save-selection" => {
                 let rows: Vec<_> = {
                     let chat = self.chat();
@@ -1577,7 +1796,10 @@ impl Inbox {
                 return;
             }
             "play" => {
-                self.notify(app, "Voice playback is not available yet");
+                match synced_media {
+                    Some(sid) => self.media.toggle_play(sid),
+                    None => self.notify(app, "Voice playback works in synced chats"),
+                }
                 return;
             }
             "copy" | "copy-selection" => {
@@ -1707,6 +1929,9 @@ impl Inbox {
                 app.invoke_type_here();
                 return;
             }
+            "cancel" if self.cancels_staged() => {
+                self.staged.remove(&self.current);
+            }
             "cancel" => {
                 let mut chat = self.chat();
                 if chat.editing.take().is_some() {
@@ -1715,6 +1940,22 @@ impl Inbox {
                     && let Some(key) = chat.attachment.take()
                 {
                     self.photos.remove(&key);
+                }
+            }
+            "attach" if self.synced(self.current) => {
+                if self.chat().editing.is_some() {
+                    self.notify(app, "Finish editing first");
+                    return;
+                }
+                let Some(paths) = rfd::FileDialog::new()
+                    .add_filter("Photos and files", &["*"])
+                    .add_filter("Photos", &["jpg", "jpeg", "png", "webp"])
+                    .pick_files()
+                else {
+                    return;
+                };
+                for path in paths {
+                    self.attach_path(app, &path);
                 }
             }
             "attach" => {
@@ -1734,6 +1975,122 @@ impl Inbox {
         }
         self.render(app);
         self.refocus(app);
+    }
+
+    /// Esc clears the tray when no reply or edit is open.
+    fn cancels_staged(&self) -> bool {
+        let plain = {
+            let c = self.chat();
+            c.editing.is_none() && c.reply.is_none()
+        };
+        plain
+            && self
+                .staged
+                .get(&self.current)
+                .is_some_and(|s| !s.is_empty())
+    }
+
+    /// Files in the current selection that save to disk, with names.
+    fn selected_files(&self) -> Vec<(i64, String)> {
+        let chat = self.chat();
+        chat.selection()
+            .into_iter()
+            .filter(|m| m.media.as_ref().is_some_and(Media::is_file))
+            .filter_map(|m| {
+                let sid = m.store_id?;
+                let info = self.media.info(sid)?;
+                Some((sid, info.save_name(&format!("Sup-{sid}"))))
+            })
+            .collect()
+    }
+
+    /// Stage a file from the picker or a drop. Synced chats send any file;
+    /// the offline demo takes photos only.
+    pub fn attach_path(&mut self, app: &App, path: &Path) {
+        if !self.synced(self.current) {
+            return self.attach_file(app, path);
+        }
+        if self.chat().editing.is_some() {
+            self.notify(app, "Finish editing first");
+            return;
+        }
+        let path = path.to_path_buf();
+        self.stage(app, move || crate::attach::load(&path));
+    }
+
+    /// Paste an image from the clipboard. Returns false when it holds none,
+    /// so the composer pastes text instead.
+    pub fn paste_image(&mut self, app: &App) -> bool {
+        let Ok(image) = arboard::Clipboard::new().and_then(|mut c| c.get_image()) else {
+            return false;
+        };
+        let (width, height) = (image.width as u32, image.height as u32);
+        let rgba = image.bytes.into_owned();
+        if !self.synced(self.current) {
+            let Some(buffer) = image::RgbaImage::from_raw(width, height, rgba) else {
+                return false;
+            };
+            let pixels = slint::SharedPixelBuffer::clone_from_slice(buffer.as_raw(), width, height);
+            let mut chat = self.chat();
+            if let Some(old) = chat.attachment.take() {
+                self.photos.remove(&old);
+            }
+            let key = format!("attachment-{}-{}", self.current, chat.len());
+            self.photos.insert(key.clone(), Image::from_rgba8(pixels));
+            chat.attachment = Some(key);
+            drop(chat);
+            self.render(app);
+            return true;
+        }
+        self.stage(app, move || crate::attach::from_rgba(width, height, rgba));
+        true
+    }
+
+    /// Prepare a file off the UI thread, then add it to this chat's tray.
+    fn stage(&mut self, app: &App, load: impl FnOnce() -> Result<Staged, String> + Send + 'static) {
+        let chat = self.current;
+        if self.media.inline.get() {
+            let result = load();
+            return self.staged_done(app, chat, result);
+        }
+        std::thread::spawn(move || {
+            let result = load();
+            let _ = slint::invoke_from_event_loop(move || {
+                STAGED.with(|f| {
+                    if let Some(f) = &*f.borrow() {
+                        f(chat, result);
+                    }
+                });
+            });
+        });
+    }
+
+    pub fn staged_done(&mut self, app: &App, chat: usize, result: Result<Staged, String>) {
+        match result {
+            Ok(item) => {
+                let items = self.staged.entry(chat).or_default();
+                if items.len() >= 30 {
+                    self.notify(app, "Send up to 30 files at a time");
+                    return;
+                }
+                items.push(item);
+                self.render(app);
+                if chat == self.current {
+                    app.invoke_type_here();
+                }
+            }
+            Err(e) => self.notify(app, &e),
+        }
+    }
+
+    pub fn remove_attachment(&mut self, app: &App, index: usize) {
+        if let Some(items) = self.staged.get_mut(&self.current)
+            && index < items.len()
+        {
+            items.remove(index);
+        }
+        self.render(app);
+        app.invoke_type_here();
     }
 
     pub fn attach_file(&mut self, app: &App, path: &Path) {
@@ -1821,6 +2178,13 @@ pub fn save_unique(folder: &Path, number: usize, bytes: &[u8]) -> std::io::Resul
         }
     }
     Err(ErrorKind::AlreadyExists.into())
+}
+
+type StagedHandler = Box<dyn Fn(usize, Result<Staged, String>)>;
+
+thread_local! {
+    /// Delivers files prepared off the UI thread. Set by `bind`.
+    pub static STAGED: RefCell<Option<StagedHandler>> = const { RefCell::new(None) };
 }
 
 pub fn scroll_bottom(app: &App) {
