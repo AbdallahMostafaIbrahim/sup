@@ -2,7 +2,7 @@
 
 ## First week
 
-The proposed first milestone is an offline chat prototype on Windows. The schedule depends on the results of these tests.
+The first milestone is an offline chat prototype on Windows. Aim for a usable alpha in a week. Review these tests before linking a device.
 
 | Test | Evidence to collect |
 | --- | --- |
@@ -42,7 +42,7 @@ Release order remains open.
 ## Open decisions
 
 - Which UI and media libraries pass the Windows tests?
-- Which database and key storage configuration should ship?
+- Does SQLCipher protect both databases across a packaged restart?
 - How should Sup display WhatsApp emoji if the artwork is unavailable?
 - What must pass before the first manual account link?
-- Which parts of the proposed first milestone fit the first week?
+- Which message types pass the compatibility tests in the first week?

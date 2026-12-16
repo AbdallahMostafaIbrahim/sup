@@ -16,11 +16,13 @@ Store drafts and queued messages locally. Users can edit or cancel pending sends
 
 Separate each account's session, archive, keys and media. Encrypt both databases, the search index and cached media. Protect keys with Windows user credentials. Files the user saves outside Sup remain ordinary files.
 
-The proposed database is SQLite with SQLCipher. Test the [connection hook](https://github.com/oxidezap/whatsapp-rust/blob/8d17998a49e08ffbc3d7ff24ba0df88819928572/storages/sqlite-storage/src/sqlite_store.rs#L1316-L1347) on every connection before migrations. Check encryption, wrong keys, reconnects and restarts in a packaged build.
+Use SQLite with SQLCipher through rusqlite. Keep the FTS5 search index in the encrypted archive. Test the [connection hook](https://github.com/oxidezap/whatsapp-rust/blob/8d17998a49e08ffbc3d7ff24ba0df88819928572/storages/sqlite-storage/src/sqlite_store.rs#L1316-L1347) on every connection before migrations. Check encryption, wrong keys, reconnects and restarts in a packaged build.
 
 Keep the original message text. Normalize Arabic diacritics and elongation marks for indexing and queries. Test whether searches for `محمد` find `مُحَمَّد`, `كتاب` finds `الكتاب` and `في` works as a short query. Compare index size and query time.
 
 ## Media and power
+
+Evaluate CPAL and Rodio for audio, Opus for voice notes, Symphonia for decoding and Windows Media Foundation or OpenH264 for video. Check image, libwebp and rasterlottie against the sticker samples. Native codecs are acceptable. Record licensing and binary size before shipping.
 
 Load thumbnails near the viewport. Fetch full photos, videos and documents on demand. Prefetch nearby voice notes. Stop offscreen animations and release decoded media under memory pressure.
 
@@ -47,6 +49,8 @@ Measure release builds. Record the hardware, display refresh rate, power mode, d
 Test large histories, bursts of incoming messages, repeated chat switches, media-heavy groups and hours of idle time. Keep diagnostics local. Disable expensive profiling when the panel closes.
 
 ## Test boundaries
+
+Use stable Rust, Tokio for async work, Serde for serialization, thiserror for library errors and anyhow at the app boundary. Use tracing for local diagnostics and windows-rs for Windows integration. Add dependencies when a component needs them. Run tests with nextest and benchmarks with Criterion. Push small commits to main after checks.
 
 Use synthetic data, a controllable clock and the [mock server](https://github.com/oxidezap/whatsapp-rust/blob/main/agent_docs/testing.md). Simulate disconnects, duplicate delivery, expired attachments and failed uploads locally.
 

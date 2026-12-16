@@ -12,6 +12,7 @@ This repository contains the design and test plan. There is no app to run yet.
 | [Interactions](docs/interactions.md) | Keyboard commands, selection, search and media |
 | [Engineering](docs/engineering.md) | Account isolation, local storage and performance targets |
 | [Roadmap](docs/roadmap.md) | First prototype, release scope and open decisions |
+| [Checklist](docs/checklist.md) | Implementation status and verification |
 
 ## Account risk
 
