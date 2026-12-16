@@ -239,20 +239,170 @@ fn reactions_add_replace_remove_from_menu() {
         })
         .collect();
     assert_eq!(labels, ["Reply", "Copy", "Forward", "Delete", "Select"]);
+    app.global::<Motion>().set_reduce(false);
+    let chips = |app: &App| -> Vec<(String, bool, bool)> {
+        row(app, index)
+            .reactions
+            .iter()
+            .map(|c| (c.emoji.to_string(), c.fresh, c.leaving))
+            .collect()
+    };
+    let settle = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(400));
     app.invoke_pick_emoji("👍".into());
     assert!(app.get_modal().is_empty());
-    let chips = row(&app, index).reactions;
-    assert_eq!(chips.row_count(), 1);
-    assert!(chips.row_data(0).unwrap().mine);
+    assert_eq!(
+        chips(&app),
+        [("👍".into(), true, false)],
+        "a new chip grows in"
+    );
+    assert!(row(&app, index).reactions.row_data(0).unwrap().mine);
+    settle();
+    assert_eq!(chips(&app), [("👍".into(), false, false)]);
     app.invoke_open_menu(target.id, 0.0, 0.0, true);
     assert_eq!(app.get_menu_reaction(), "👍");
     app.invoke_action("more-reactions".into(), -2);
     assert_eq!(app.get_modal(), "emoji");
     app.invoke_pick_emoji("🎉".into());
-    let chips = row(&app, index).reactions;
-    assert_eq!(chips.row_data(0).unwrap().emoji, "🎉");
+    assert_eq!(
+        chips(&app),
+        [("👍".into(), false, true), ("🎉".into(), true, false)],
+        "the old chip shrinks in place while the new one grows"
+    );
+    settle();
+    assert_eq!(chips(&app), [("🎉".into(), false, false)]);
     app.invoke_react(target.id, "🎉".into());
+    assert_eq!(chips(&app), [("🎉".into(), false, true)]);
+    settle();
     assert_eq!(row(&app, index).reactions.row_count(), 0);
+    app.global::<Motion>().set_reduce(true);
+    app.invoke_react(target.id, "👍".into());
+    app.invoke_react(target.id, "👍".into());
+    assert_eq!(
+        row(&app, index).reactions.row_count(),
+        0,
+        "reduced motion removes chips at once"
+    );
+}
+
+fn sized_window() -> (App, Rc<RefCell<Inbox>>, Rc<gesture::Gestures>) {
+    let (app, state) = window(false);
+    app.window()
+        .set_size(slint::LogicalSize::new(1120.0, 760.0));
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+    let gestures = gesture::Gestures::new(&app);
+    (app, state, gestures)
+}
+
+#[test]
+fn press_and_hold_selects_a_message() {
+    use gesture::Button::Left;
+    let (app, _, g) = sized_window();
+    let wait = |ms| i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+    let (x, y) = (760.0, 600.0);
+    assert!(app.invoke_in_history(x, y));
+    assert!(!app.invoke_in_history(100.0, y), "the chat list is outside");
+
+    g.press(Left, x, y);
+    wait(300);
+    g.release(Left);
+    wait(300);
+    assert_eq!(app.get_hold_request(), 0, "an early release is a click");
+
+    g.press(Left, x, y);
+    g.moved(x + 4.0, y + 12.0);
+    wait(500);
+    g.release(Left);
+    assert_eq!(app.get_hold_request(), 0, "moving selects text instead");
+
+    g.press(Left, 100.0, 300.0);
+    wait(500);
+    g.release(Left);
+    assert_eq!(
+        app.get_hold_request(),
+        0,
+        "holds outside the history do nothing"
+    );
+
+    g.press(Left, x, y);
+    g.moved(x + 2.0, y - 2.0);
+    wait(460);
+    assert_eq!(app.get_hold_request(), 1);
+    assert_eq!((app.get_hold_x(), app.get_hold_y()), (x, y));
+    assert!(app.get_held(), "the release must not toggle the message");
+    assert_eq!(
+        app.get_counts().total,
+        1,
+        "the row under the pointer is selected"
+    );
+    g.release(Left);
+    wait(1);
+    assert!(!app.get_held());
+}
+
+#[test]
+fn hold_adds_to_the_selection_and_never_removes() {
+    let (app, _) = window(false);
+    let (a, b) = (row(&app, 1).id, row(&app, 2).id);
+    app.invoke_action("hold".into(), a);
+    app.invoke_action("hold".into(), a);
+    assert!(row(&app, 1).selected, "a second hold keeps it selected");
+    app.invoke_action("hold".into(), b);
+    assert_eq!(app.get_counts().total, 2);
+    app.invoke_action("select".into(), b);
+    assert_eq!(app.get_counts().total, 1, "a click still toggles");
+}
+
+#[test]
+fn middle_button_autoscroll_starts_steers_and_stops() {
+    use gesture::Button::{Left, Middle};
+    let (app, _, g) = sized_window();
+    let (x, y) = (760.0, 400.0);
+    assert!(
+        !g.press(Middle, 100.0, y),
+        "the chat list keeps its middle click"
+    );
+    assert!(!app.get_autoscroll());
+
+    assert!(g.press(Middle, x, y), "Slint never sees the press");
+    assert!(app.get_autoscroll());
+    assert_eq!((app.get_autoscroll_x(), app.get_autoscroll_y()), (x, y));
+    assert!(g.release(Middle));
+    assert!(app.get_autoscroll(), "a quick click keeps scrolling");
+    g.moved(x, y - 100.0);
+    assert_eq!(app.get_autoscroll_dir(), -1);
+    g.moved(x + 3.0, y + 5.0);
+    assert_eq!(app.get_autoscroll_dir(), 0, "the dead zone stops");
+    g.moved(x, y + 80.0);
+    assert_eq!(app.get_autoscroll_dir(), 1);
+    assert!(
+        g.press(Left, x, y + 80.0),
+        "the stopping click does nothing else"
+    );
+    assert!(!app.get_autoscroll());
+    assert!(g.release(Left));
+
+    assert!(g.press(Middle, x, y));
+    g.moved(x, y + 60.0);
+    assert!(g.release(Middle));
+    assert!(!app.get_autoscroll(), "releasing a middle drag stops");
+
+    assert!(g.press(Middle, x, y));
+    assert!(g.escape());
+    assert!(!app.get_autoscroll(), "Esc stops");
+    assert!(g.release(Middle));
+    assert!(!g.release(Middle), "only the consumed release is swallowed");
+}
+
+#[test]
+fn autoscroll_speed_grows_with_distance() {
+    use gesture::speed;
+    assert_eq!(speed(0.0), 0.0);
+    assert_eq!(speed(10.0), 0.0);
+    assert_eq!(speed(-10.0), 0.0);
+    assert!(speed(40.0) > 0.0 && speed(-40.0) < 0.0);
+    assert!(speed(200.0) > speed(100.0));
+    assert_eq!(speed(-200.0), -speed(200.0));
+    assert!(speed(100_000.0) <= 5000.0, "speed has a ceiling");
 }
 
 #[test]

@@ -4,7 +4,7 @@
 
 use crate::{Chip, Row, assets::Photos};
 use slint::{Color, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use sup_core::{Chat, Delivery, Media, Message, MessageId, duration, file_size};
 
 pub type Thread = Rc<RefCell<Chat>>;
@@ -16,6 +16,18 @@ pub struct History {
     focused: RefCell<Option<MessageId>>,
     photos: Photos,
     notify: ModelNotify,
+    chips: RefCell<ChipMotion>,
+    /// One chip model per message with reactions. Reusing it keeps the chip
+    /// items alive across row updates, so their changes animate.
+    chip_models: RefCell<HashMap<MessageId, Rc<VecModel<Chip>>>>,
+}
+
+/// Reaction chips that animate. A fresh chip grows in when its row is next
+/// drawn. A leaving chip stays in its old place while it shrinks away.
+#[derive(Default)]
+struct ChipMotion {
+    fresh: Option<(MessageId, String)>,
+    leaving: Option<(MessageId, usize, Chip)>,
 }
 
 const SENDER_COLORS: [(u8, u8, u8); 8] = [
@@ -58,6 +70,8 @@ impl History {
             focused: Default::default(),
             photos,
             notify: Default::default(),
+            chips: Default::default(),
+            chip_models: Default::default(),
         })
     }
 
@@ -70,6 +84,7 @@ impl History {
         *self.chat.borrow_mut() = chat;
         *self.filter.borrow_mut() = None;
         *self.focused.borrow_mut() = None;
+        self.chip_models.borrow_mut().clear();
         self.notify.reset();
     }
 
@@ -116,6 +131,22 @@ impl History {
                 self.notify.row_changed(row + 1);
             }
         }
+    }
+
+    /// Mark the chip for `emoji` on `id` as new, so it grows in.
+    /// Returns true when it replaced a fresh chip.
+    pub fn set_fresh(&self, fresh: Option<(MessageId, String)>) -> bool {
+        std::mem::replace(&mut self.chips.borrow_mut().fresh, fresh).is_some()
+    }
+
+    /// Keep a removed chip at `index` on `id` while it shrinks away.
+    pub fn set_leaving(&self, leaving: Option<(MessageId, usize, Chip)>) {
+        self.chips.borrow_mut().leaving = leaving;
+    }
+
+    /// Drop the leaving chip. Returns true when there was one.
+    pub fn set_leaving_none(&self) -> bool {
+        self.chips.borrow_mut().leaving.take().is_some()
     }
 
     pub fn changed_all(&self) {
@@ -261,7 +292,7 @@ impl History {
             } else {
                 ModelRc::default()
             },
-            reactions: chips(m),
+            reactions: self.chips(m),
             delivery: match m.delivery {
                 Delivery::None if m.mine => "sent",
                 Delivery::None => "",
@@ -290,21 +321,83 @@ fn extension(name: &str) -> String {
         .unwrap_or_else(|| "File".into())
 }
 
-fn chips(m: &Message) -> ModelRc<Chip> {
-    if m.reactions.is_empty() {
-        return ModelRc::default();
-    }
-    let chips: Vec<Chip> = m
-        .reaction_groups()
+/// Reaction chips for `m`, one per emoji.
+pub fn chip_list(m: &Message) -> Vec<Chip> {
+    m.reaction_groups()
         .into_iter()
         .map(|(emoji, who)| Chip {
             emoji: emoji.into(),
             count: who.len() as i32,
             mine: who.iter().any(|w| w == sup_core::YOU),
             who: SharedString::from(who.join(", ")),
+            fresh: false,
+            leaving: false,
         })
-        .collect();
-    Rc::new(VecModel::from(chips)).into()
+        .collect()
+}
+
+impl History {
+    fn chips(&self, m: &Message) -> ModelRc<Chip> {
+        let motion = self.chips.borrow();
+        let leaving = motion.leaving.as_ref().filter(|(id, ..)| *id == m.id);
+        if m.reactions.is_empty() && leaving.is_none() {
+            self.chip_models.borrow_mut().remove(&m.id);
+            return ModelRc::default();
+        }
+        let mut chips = chip_list(m);
+        if let Some((id, emoji)) = &motion.fresh
+            && *id == m.id
+            && let Some(chip) = chips.iter_mut().find(|c| c.emoji == emoji.as_str())
+        {
+            chip.fresh = true;
+        }
+        if let Some((_, index, chip)) = leaving {
+            let chip = Chip {
+                leaving: true,
+                fresh: false,
+                ..chip.clone()
+            };
+            chips.insert((*index).min(chips.len()), chip);
+        }
+        let model = self
+            .chip_models
+            .borrow_mut()
+            .entry(m.id)
+            .or_default()
+            .clone();
+        reconcile(&model, &chips);
+        model.into()
+    }
+}
+
+/// Make `model` hold `want` with the fewest row changes. Rows keep their
+/// items when only their data changes.
+fn reconcile(model: &VecModel<Chip>, want: &[Chip]) {
+    let mut i = 0;
+    while i < model.row_count() {
+        let emoji = model.row_data(i).map(|c| c.emoji).unwrap_or_default();
+        if want.iter().any(|w| w.emoji == emoji) {
+            i += 1;
+        } else {
+            model.remove(i);
+        }
+    }
+    for (j, w) in want.iter().enumerate() {
+        match model.row_data(j) {
+            Some(c) if c.emoji == w.emoji => {
+                if c != *w {
+                    model.set_row_data(j, w.clone());
+                }
+            }
+            _ => model.insert(j, w.clone()),
+        }
+    }
+    while model.row_count() > want.len() {
+        model.remove(want.len());
+    }
+    if model.iter().ne(want.iter().cloned()) {
+        model.set_vec(want.to_vec());
+    }
 }
 
 impl Model for History {

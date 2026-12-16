@@ -1,6 +1,7 @@
-import {Theme, Label, Motion} from "controls.slint";
+import {Theme, Label, Motion, Ease} from "controls.slint";
 
-export struct Chip { emoji:string, count:int, mine:bool, who:string }
+// `fresh` chips grow in. `leaving` chips shrink away before the row drops them.
+export struct Chip { emoji:string, count:int, mine:bool, who:string, fresh:bool, leaving:bool }
 
 export struct Row {
     id:int, kind:string, body:string, time:string, mine:bool, edited:bool,
@@ -24,6 +25,13 @@ export component Bubble inherits Rectangle {
     in property <int> align-id: -1;
     in property <int> align-request;
     in property <length> align-offset;
+    // A press and hold at (hold-x, hold-y), in window coordinates, selects
+    // the row under it. `held` stays true until that press is released, so
+    // the release does not also count as a click.
+    in property <int> hold-request;
+    in property <length> hold-x;
+    in property <length> hold-y;
+    in property <bool> held;
     callback action(string);
     callback menu(length, length);
     callback react-menu(length, length);
@@ -54,6 +62,12 @@ export component Bubble inherits Rectangle {
     changed is-top => { if self.is-top { root.top(root.y); } }
     changed y => { if self.is-top { root.top(root.y); } }
     changed msg => { if self.is-top { root.top(root.y); } }
+    changed hold-request => {
+        if root.hold-x >= self.absolute-position.x && root.hold-x < self.absolute-position.x + self.width
+            && root.hold-y >= self.absolute-position.y && root.hold-y < self.absolute-position.y + self.height {
+            root.action("hold");
+        }
+    }
     changed align-request => {
         if root.msg.id == root.align-id { root.align-to(root.align-offset - root.y); }
     }
@@ -88,7 +102,7 @@ export component Bubble inherits Rectangle {
             mouse-cursor: root.selecting ? pointer : default;
             double-clicked => { if !root.selecting { root.action("reply"); } }
             pointer-event(e) => {
-                if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.has-hover {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.has-hover && !root.held {
                     if e.modifiers.shift { root.action("range"); }
                     else if root.selecting || e.modifiers.control { root.action("select"); }
                 }
@@ -116,7 +130,7 @@ export component Bubble inherits Rectangle {
             }
             quote-area := TouchArea {
                 mouse-cursor: pointer;
-                clicked => { if root.selecting { root.action("select"); } else { root.action("quote"); } }
+                clicked => { if root.held { return; } if root.selecting { root.action("select"); } else { root.action("quote"); } }
             }
         }
 
@@ -135,7 +149,7 @@ export component Bubble inherits Rectangle {
             if photo-kind || sticker: TouchArea {
                 mouse-cursor: pointer;
                 pointer-event(e) => {
-                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.has-hover {
+                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.has-hover && !root.held {
                         if e.modifiers.shift { root.action("range"); }
                         else if root.selecting || e.modifiers.control { root.action("select"); }
                         else if photo-kind {
@@ -225,9 +239,22 @@ export component Bubble inherits Rectangle {
         y: bubble.y + bubble.height - 4px; height: 24px;
         spacing: 4px;
         for chip in msg.reactions: Rectangle {
-            width: chip-row.preferred-width + 14px;
+            // Rust adds a chip as fresh and clears the flag a frame later, and
+            // marks a removed chip as leaving before dropping it. Chip models
+            // persist per message, so both changes animate.
+            property <bool> hidden: chip.fresh || chip.leaving;
+            // The row's padding includes the left 7 px. Add the same on the right.
+            width: hidden ? 0px : chip-row.preferred-width + 7px;
+            transform-scale: hidden ? 0.3 : 1;
+            transform-origin: { x: self.width / 2, y: self.height / 2 };
+            opacity: hidden ? 0 : 1;
+            animate width { duration: Motion.pop; easing: Ease.settle; }
+            animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+            animate opacity { duration: Motion.hover; }
+            clip: true;
             border-radius: 12px; border-width: 2px; border-color: Theme.base;
             background: chip.mine ? #1f5a4b : (chip-area.has-hover ? #3a454c : #303a40);
+            animate background { duration: Motion.hover; }
             accessible-role: button;
             accessible-label: chip.emoji + " " + chip.count + ", " + chip.who;
             chip-row := HorizontalLayout {
@@ -235,7 +262,7 @@ export component Bubble inherits Rectangle {
                 Label { text: chip.emoji; font-size: 13px; }
                 if chip.count > 1: Label { text: chip.count; font-size: 12px; color: chip.mine ? Theme.mint : Theme.muted; }
             }
-            chip-area := TouchArea { mouse-cursor: pointer; clicked => { root.react(chip.emoji); } }
+            chip-area := TouchArea { mouse-cursor: pointer; clicked => { if !chip.leaving { root.react(chip.emoji); } } }
             if chip-area.has-hover: Rectangle {
                 y: -32px; x: 0; width: who.preferred-width + 16px; height: 26px;
                 border-radius: 6px; background: #0b0e10;
@@ -245,11 +272,19 @@ export component Bubble inherits Rectangle {
     }
 
     // Hover control for the reaction strip.
-    if root.hot && !root.selecting && !sticker: Rectangle {
+    Rectangle {
+        property <bool> live: root.hot && !root.selecting && !sticker;
+        visible: self.opacity > 0;
         x: root.msg.mine ? bubble.x - 38px : bubble.x + bubble.width + 6px;
         y: bubble.y + (bubble.height - 30px) / 2;
         width: 30px; height: 30px; border-radius: 15px;
+        transform-scale: !live ? 0.5 : react-area.pressed ? 0.88 : react-area.has-hover ? 1.1 : 1;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        opacity: live ? 1 : 0;
+        animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+        animate opacity { duration: Motion.hover; }
         background: react-area.has-hover ? #3a454c : #262e34;
+        animate background { duration: Motion.hover; }
         Image { width: 17px; height: 17px; source: @image-url("../../../assets/icons/smile-plus.svg"); colorize: react-area.has-hover ? Theme.text : Theme.muted; }
     }
     react-area := TouchArea {
@@ -260,11 +295,26 @@ export component Bubble inherits Rectangle {
         clicked => { root.react-menu(self.absolute-position.x, self.absolute-position.y + 34px); }
     }
 
-    if root.selecting: Rectangle {
+    // Selection checkbox. It grows in when selection starts, and the mint
+    // fill pops in and out as the message is toggled.
+    Rectangle {
+        property <bool> live: root.selecting;
+        visible: live || self.transform-scale > 0.01;
         x: 6px; y: bubble.y + 10px; width: 18px; height: 18px; border-radius: 9px; border-width: 1px;
         border-color: root.msg.selected ? Theme.mint : Theme.muted;
-        background: root.msg.selected ? Theme.mint : transparent;
-        if root.msg.selected: Image { source: @image-url("../../../assets/icons/check.svg"); width: 14px; height: 14px; colorize: Theme.base; }
-        TouchArea { mouse-cursor: pointer; clicked => { root.action("select"); } }
+        transform-scale: live ? 1 : 0;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+        Rectangle {
+            width: parent.width; height: parent.height; border-radius: self.width / 2;
+            background: Theme.mint;
+            transform-scale: root.msg.selected ? 1 : 0;
+            transform-origin: { x: self.width / 2, y: self.height / 2 };
+            opacity: root.msg.selected ? 1 : 0;
+            animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+            animate opacity { duration: Motion.hover; }
+            Image { source: @image-url("../../../assets/icons/check.svg"); width: 14px; height: 14px; colorize: Theme.base; }
+        }
+        TouchArea { enabled: root.selecting; mouse-cursor: pointer; clicked => { if !root.held { root.action("select"); } } }
     }
 }

@@ -20,6 +20,14 @@ export global Motion {
     out property <duration> menu: reduce ? 0ms : 100ms;
     out property <duration> side: reduce ? 0ms : 160ms;
     out property <duration> photo: reduce ? 0ms : 180ms;
+    // Things that appear or change size settle with a small overshoot.
+    out property <duration> pop: reduce ? 0ms : 240ms;
+}
+
+// Easing curves. Kept apart from Motion, which Rust reads.
+export global Ease {
+    out property <easing> spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    out property <easing> settle: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 export component Label inherits Text {
@@ -59,8 +67,10 @@ export component IconBtn inherits Rectangle {
     accessible-label: label;
     accessible-action-default => { if root.enabled { root.fired(); } }
     Image {
-        width: area.pressed && root.enabled ? root.glyph - 3px : root.glyph;
+        width: root.glyph;
         height: self.width;
+        transform-scale: !root.enabled ? 1 : area.pressed ? 0.84 : area.has-hover ? 1.08 : 1;
+        animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
         source: root.icon;
         colorize: root.primary ? #0f3028 : root.active ? Theme.mint : area.has-hover ? Theme.text : #b8c5cd;
     }
