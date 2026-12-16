@@ -2,9 +2,31 @@
 
 # Sup
 
-Sup is a planned native WhatsApp client for Windows. It will open cached chats offline, search Arabic and English messages, and let you work with several attachments at once.
+Sup is a native Rust desktop prototype for Windows. It runs offline with nine sample chats. Messages and drafts live in memory until you quit. Sup does not connect to WhatsApp yet.
 
-This repository contains the design and test plan. There is no app to run yet.
+## Run the demo
+
+Install stable Rust through rustup and the Visual Studio C++ desktop tools with the Windows SDK. Run these commands in the repository root.
+
+```powershell
+cargo run --release --locked
+cargo run --release --locked -- --stress
+```
+
+The second command loads 100,000 messages into the first chat. Both builds embed the [photos](assets/demo/README.md), icons and [Sup logo](assets/icon.svg).
+
+Press Ctrl+K to find a chat or Ctrl+F to search the open conversation. Right-click a message to reply, react, copy or select it. Ctrl+click selects individual messages. Shift+click extends a range. Use the paperclip to add a local JPEG or PNG. Saving photos exports PNG copies to a folder you choose.
+
+## Checks
+
+```powershell
+cargo fmt --all --check
+cargo clippy --release --workspace --all-targets --locked -- -D warnings
+cargo test --release --workspace --locked
+cargo bench -p sup-bench --bench inbox
+```
+
+## Project notes
 
 | Document | What it covers |
 | --- | --- |

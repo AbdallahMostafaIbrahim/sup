@@ -1,0 +1,19 @@
+[package]
+name = "sup-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+sup-core.workspace = true
+slint.workspace = true
+arboard = { version = "3.7", default-features = false }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+rfd = "0.17"
+png = "0.18"
+
+[build-dependencies]
+slint-build = "1.19.1"
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"

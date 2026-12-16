@@ -1,4 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#e11d48"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">S</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="1024" height="1024">
+  <defs>
+    <linearGradient id="green" x2="0" y2="1">
+      <stop stop-color="#25d366"/>
+      <stop offset="1" stop-color="#00ae60"/>
+    </linearGradient>
+    <linearGradient id="corn" x2=".35" y2="1">
+      <stop stop-color="#ffda42"/>
+      <stop offset="1" stop-color="#ffbb0b"/>
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="30" fill="url(#green)"/>
+  <path d="M23.8 91A48.2 48.2 0 1 1 37 104.2L17 111Z"
+        fill="none" stroke="#fff" stroke-width="7" stroke-linejoin="round"/>
+  <g transform="translate(3.84 3.84) scale(.94)">
+    <path fill="url(#corn)" d="M32 89Q28 86 31 79Q42 54 57 31
+      C60.5 25.5 67 25.5 70 31C66.8 36 68.5 40.5 73.6 40.3
+      C70.8 44.9 73.8 49 78 48.1C77.5 52.6 81.3 55 85 53
+      Q92 64 97 73Q100 79 93 81Q63 85 39 90Q35 91 32 89Z"/>
+    <path fill="#f78009" d="M32 89C35 85 51 83 66 79S94 73 97.6 76.5
+      Q97.6 80 93 81Q63 85 39 90Q35 91 32 89Z"/>
+    <path fill="#d96808" d="M59 44Q63 39 63.7 42Q65 46.5 62.5 46.5T59 46Q58 45.5 59 44Z
+      M48.5 60Q49 57.5 53 60Q55 61.3 52.8 62.5L49 64.3Q46.5 65.1 48.5 60Z
+      M72.5 67.3Q78.4 63 77.4 67.2L76.5 70Q76 72 72.4 69.6Q71 68.5 72.5 67.3Z"/>
+  </g>
 </svg>

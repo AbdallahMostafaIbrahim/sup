@@ -51,4 +51,4 @@ Sup connects directly to WhatsApp. It needs no Sup account, hosted backend or te
 
 ## Evidence
 
-The [existing icon](assets/icon.svg) is the only visual asset in the repository. The [performance targets](docs/engineering.md#performance-targets) still need measurements.
+The prototype uses the [Sup logo](assets/icon.svg) and [demo photos](assets/demo/README.md). See the [prototype results](docs/prototype.md) and [performance targets](docs/engineering.md#performance-targets).

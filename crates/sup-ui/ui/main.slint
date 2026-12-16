@@ -1,0 +1,255 @@
+import {ListView} from "std-widgets.slint";
+import {Label, Avatar, Theme, IconBtn, SearchBox, MenuItem} from "controls.slint";
+import {Bubble, Row} from "bubble.slint";
+export { Row }
+
+export struct Entry { id:int, name:string, preview:string, photo:image, time:string, unread:int }
+
+export component App inherits Window {
+    title:"Sup · Offline demo";
+    icon:@image-url("../../../assets/icon.svg");
+    min-width: 740px; min-height: 540px;
+    preferred-width:1120px; preferred-height:760px;
+    default-font-size:14px;
+    background:Theme.base;
+    in property <[Entry]> chats;
+    in property <[Row]> messages;
+    in property <Entry> person;
+    in property <string> detail;
+    in property <[string]> members;
+    in property <int> selected;
+    in property <int> copy-count;
+    in property <int> save-count;
+    private property <bool> multi;
+    private property <bool> with-photo;
+    in property <string> context;
+    in property <image> attachment;
+    in property <bool> attached;
+    in-out property <string> draft <=> composer.text;
+    in-out property <string> filter-query <=> find.query;
+    in-out property <string> query <=> local.query;
+    in-out property <int> filter;
+    in-out property <bool> is-search;
+    in-out property <string> modal;
+    in-out property <image> preview;
+    in-out property <string> notice;
+    private property <bool> info;
+    private property <length> side: clamp(root.width * 0.30, 267px, 350px);
+    private property <length> gap: clamp(main.width*0.046,28px,55px);
+    private property <length> menu-x;
+    private property <length> menu-y;
+    private property <int> menu-id;
+    private property <bool> own;
+    private property <bool> liked;
+    callback refresh();
+    callback open-chat(int);
+    callback action(string,int);
+    callback send();
+    forward-focus:composer;
+
+    public function bottom() {
+        if messages.length > 0 {history.ensure-row-visible(messages.length - 1, ScrollBehavior.instant);}
+    }
+    public function type-here() {composer.focus();}
+    function show-search() { root.is-search = true; local.focus(); }
+    function dismiss() {
+        if modal != "" {modal="";}
+        else if root.selected > 0 {root.action("clear",0);}
+        else if root.is-search { root.is-search=false; query=""; root.refresh(); }
+        else if root.context != "" {root.action("cancel",0);}
+        else {root.info=false;}
+        composer.focus();
+    }
+    function keys(e:KeyEvent) -> EventResult {
+        if e.text == Key.Escape {dismiss();return accept;}
+        if root.modal != "" || root.selected > 0 {return accept;}
+        if e.modifiers.control {
+            if e.text == "k" || (e.text.to-lowercase() == "f" && e.modifiers.shift) { find.focus(); return accept; }
+            if e.text == "f" {show-search();return accept;}
+            if e.text == "/" {modal = "shortcuts"; return accept;}
+        }
+        return reject;
+    }
+    side-panel := Rectangle {
+        x:0; width:root.side; height:parent.height; background:Theme.panel;
+        Rectangle {x:parent.width - 1px; height:parent.height; width:1px; background:Theme.line;}
+        Image {x:17px; y:17px; width:30px; height:30px; source:@image-url("../../../assets/icon.svg");}
+        Label {x:57px; y:14px; height:34px; text:"Chats"; font-size:23px; font-weight:700;}
+        IconBtn { x:parent.width - 51px; y:13px; icon:@image-url("../../../assets/icons/keyboard.svg"); label:"Keyboard shortcuts"; fired=>{root.modal="shortcuts";} }
+        find := SearchBox {
+            x:16px; y:61px; width:parent.width - 32px; hint:"Search chats and messages";
+            shortcut(e)=>{return root.keys(e);}
+            changed-query=>{root.refresh();}
+            close=>{self.query="";root.refresh();composer.focus();}
+            submit=>{if root.chats.length > 0 {root.open-chat(root.chats[0].id);}}
+        }
+        for name[i] in ["All", "Unread", "Groups"]: Rectangle {
+            x: i == 0 ? 16px : i == 1 ? 68px : 149px; y:111px;
+            width:i == 0 ? 45px : 74px; height:28px;
+            background: root.filter == i ? #214a40 : hit.has-hover ? #343d44 : Theme.surface;
+            border-radius:14px;
+            Label { text:name; font-size:13px; font-weight:600; color:root.filter == i ? Theme.mint : #c3cdd3; }
+            hit := TouchArea {mouse-cursor:pointer; clicked=>{root.filter=i;root.refresh();}}
+        }
+        ListView {
+            x:8px; y:152px; width:parent.width - 16px; height:parent.height - 202px;
+            horizontal-scrollbar-policy:always-off;
+            for c in root.chats: Rectangle {
+                width:parent.visible-width; height:68px;
+                Rectangle {
+                    width:parent.width; height:64px; border-radius:11px;
+                    background: c.id == root.person.id ? #223b37 : hot.has-hover ? #22292f : transparent;
+                    animate background {duration:90ms;}
+                    Avatar { x:10px; width:44px;height:44px; photo:c.photo; }
+                    Label { x:66px; y:10px; text:c.name; font-size:15px; font-weight:600; width:parent.width - 124px; }
+                    Label { x:66px; y:34px; height:20px; text:c.preview; font-size:13px; width:parent.width - (c.unread > 0 ? 106px : 80px); color: #aebbc2; }
+                    Label { x:parent.width - 50px; y:14px; text:c.time; font-size:11px; color:c.unread>0 ? Theme.mint : Theme.muted; }
+                    if c.unread > 0: Rectangle {
+                        x:parent.width - 32px; y:34px; width:19px; height:19px; border-radius:10px; background:Theme.mint;
+                        Label {text:c.unread; color:#13372d; font-weight:700; font-size:11px;}
+                    }
+                    hot := TouchArea { mouse-cursor:pointer; clicked=>{root.open-chat(c.id);} }
+                    TouchArea { x:10px; width:44px;height:44px; mouse-cursor:pointer;clicked=>{root.preview=c.photo;root.modal="photo";} }
+                }
+            }
+        }
+        if root.chats.length==0: Label { y:186px; text:"No matching chats";color:Theme.muted; }
+        Rectangle {
+            y:parent.height - 48px; height:48px; width:parent.width;
+            Rectangle {y:0; height:1px; width:parent.width; background:Theme.line;}
+            Label { x:17px; text:"Sup";font-weight:700;}
+            Label { x:parent.width - self.preferred-width - 16px; text:"Offline demo";font-size:12px;color:Theme.muted;}
+        }
+    }
+    main := Rectangle {
+        x:root.side; width:root.width - self.x - (root.info && root.width >= 1000px ? 260px : 0px); height:root.height;
+        Rectangle {
+            y:0; width:parent.width; height:68px; background:Theme.panel;
+            Avatar {x:21px;width:40px;height:40px;photo:root.person.photo;}
+            Label { x:74px;y:12px; text:root.person.name; font-weight:600; font-size:16px; }
+            Label { x:74px;y:36px; text:root.detail; color:Theme.muted;font-size:12px; }
+            TouchArea {x:0;width:parent.width - 120px; mouse-cursor:pointer;clicked=>{root.info=!root.info;}}
+            TouchArea {x:21px;width:40px;height:40px;mouse-cursor:pointer;clicked=>{root.preview=root.person.photo;root.modal="photo";}}
+            IconBtn { x:parent.width - 100px;icon:@image-url("../../../assets/icons/search.svg");label:"Search this chat";active:root.is-search;fired=>{if root.is-search {root.dismiss();}else {root.show-search();}} }
+            IconBtn { x:parent.width - 56px;icon:@image-url("../../../assets/icons/panel-right.svg");label:"Chat details";active:root.info; fired=>{root.info=!root.info;} }
+        }
+        local := SearchBox { y:76px; x:root.gap; width:parent.width - root.gap*2; visible:root.is-search;
+            hint:"Filter messages in this chat";changed-query=>{root.refresh();}close=>{root.dismiss();}shortcut(e)=>{return root.keys(e);} }
+        history := ListView {
+            x:0; y:root.is-search ? 122px : 80px; width:parent.width; height:compose-box.y - self.y - 10px;
+            horizontal-scrollbar-policy: always-off;
+            for row in root.messages: Bubble {
+                msg:row; width:history.visible-width; margin:root.gap;
+                selecting:root.selected>0;
+                action(a)=>{root.action(a,row.id);}
+                menu(mx,my)=>{
+                    root.menu-id=row.id;root.menu-x=mx;root.menu-y=my;root.own=row.mine;root.liked=row.liked;
+                    root.multi=row.selected;root.with-photo=row.has-photo;root.modal="menu";
+                }
+            }
+        }
+        if root.messages.length == 0: Label { text:"No matching messages";color:Theme.muted; }
+        compose-box := Rectangle {
+            x:root.gap - 6px; width:parent.width - self.x*2;
+            y:parent.height - self.height - 18px; height:input-row.height + (root.context != "" ? 42px : 0px);
+            background:Theme.surface; border-radius:15px;
+            if root.context != "": Rectangle {
+                y:4px; width:parent.width; height:40px;
+                if root.attached: Image {x:10px; width:38px; height:36px; source:root.attachment; image-fit:cover;}
+                Label {x:root.attached ? 58px : 16px; text:root.context; width:parent.width - self.x - 50px; color: Theme.mint;}
+                IconBtn {x:parent.width - 44px; icon:@image-url("../../../assets/icons/x.svg"); label:"Cancel"; fired=>{root.action("cancel",0);} }
+            }
+            input-row := Rectangle {
+                y:parent.height - self.height; height:clamp(composer.preferred-height + 24px,54px,140px); width:parent.width;
+                IconBtn { x:9px; icon:@image-url("../../../assets/icons/paperclip.svg");label:"Choose photo";fired=>{root.action("attach",0);} }
+                if root.draft == "": Label {x:54px;width:parent.width - 156px;text:"Write a message";color:Theme.muted;font-size:15px;}
+                composer := TextInput {
+                    x:54px; width:parent.width - 156px; height:parent.height - 14px; font-size:15px; color:Theme.text;
+                    vertical-alignment:center;single-line:false;wrap:word-wrap;
+                    key-pressed(e)=>{
+                        if e.text == Key.Return && !e.modifiers.shift {root.send(); return accept;}
+                        return root.keys(e);
+                    }
+                }
+                IconBtn {x:parent.width - 90px; icon:@image-url("../../../assets/icons/smile.svg"); label:"Emoji"; fired=>{root.modal="emoji";} }
+                IconBtn {x:parent.width - 45px; primary:true; icon:@image-url("../../../assets/icons/send-horizontal.svg"); label:"Send locally"; fired=>{root.send();} }
+            }
+            if root.selected > 0: Rectangle {
+                width:parent.width;height:parent.height; background:#214a40;border-radius:15px;
+                Label {x:20px; text:root.selected + " selected"; }
+                if root.copy-count>0: MenuItem {x:parent.width - 151px;width:102px;label:"Copy " + root.copy-count;icon:@image-url("../../../assets/icons/copy.svg");fired=>{root.action("copy-selection",0);} }
+                if root.save-count>0: MenuItem {x:parent.width - (root.copy-count > 0 ? 254px : 151px);width:102px;label:"Save " + root.save-count;icon:@image-url("../../../assets/icons/download.svg");fired=>{root.action("save-selection",0);} }
+                IconBtn {x:parent.width - 46px;icon:@image-url("../../../assets/icons/x.svg");label:"Clear selection";fired=>{root.action("clear",0);} }
+            }
+        }
+    }
+
+    if root.info: Rectangle {
+        width:260px; x:root.width - self.width; background:Theme.panel; height:root.height;
+        Rectangle {x:0; width:1px; height:parent.height; background:Theme.line;}
+        Label {x:18px; y:22px; text:"Chat details";font-size:16px;font-weight:600;}
+        IconBtn {x:parent.width - 48px;y:14px;icon:@image-url("../../../assets/icons/x.svg"); label:"Close details"; fired=>{root.info=false;}}
+        Avatar { y:80px; width:110px; height:110px;photo:root.person.photo;
+            TouchArea {mouse-cursor:pointer;clicked=>{root.preview=root.person.photo;root.modal="photo";}}
+        }
+        Label { y:210px; text:root.person.name;font-size:19px;font-weight:600; }
+        Label { y:239px; text:root.detail;color:Theme.muted; }
+        MenuItem { x:12px;y:280px;width:236px;label:"Search messages";icon:@image-url("../../../assets/icons/search.svg");fired=>{root.info=false;root.show-search();} }
+        if root.members.length > 0: Label { x:21px;y:350px;text:"Members";color:Theme.muted; }
+        for m[i] in root.members: Label { x:21px; y:385px+i*30px; text:m; }
+    }
+    if root.modal != "": Rectangle {
+        background:root.modal=="photo" ? #ed0a0d10 : root.modal=="shortcuts" ? #a0000000 : transparent;
+        TouchArea { clicked=>{root.dismiss();} }
+        if root.modal=="photo": Image {
+            source:root.preview; width:parent.width*0.88; height:parent.height*0.86; image-fit:contain;
+        }
+        if root.modal=="photo": IconBtn {x:parent.width - 60px;y:18px;icon:@image-url("../../../assets/icons/x.svg");label:"Close image";fired=>{root.dismiss();}}
+        if root.modal=="menu": Rectangle {
+            width:188px;height:12px + (root.multi ? (1 + (root.copy-count > 0 ? 1 : 0) + (root.save-count > 0 ? 1 : 0)) : (4 + (root.own ? 1 : 0) + (root.with-photo ? 1 : 0))) * 36px;
+            property <bool> ready;
+            init=>{ready=true;}
+            opacity: ready ? 1 : 0.25;
+            animate opacity {duration:95ms;easing:ease-out;}
+            x: clamp(root.menu-x,8px,root.width - self.width - 8px);
+            y: clamp(root.menu-y,8px,root.height - self.height - 8px);
+            border-radius:12px; background:#2a333a; border-width:1px;border-color:#455159;
+            drop-shadow-blur:18px;drop-shadow-offset-y:6px;drop-shadow-color:#66000000;
+            VerticalLayout {
+                padding:6px;
+                if root.multi && root.copy-count>0: MenuItem {label:"Copy text ("+root.copy-count+")";icon:@image-url("../../../assets/icons/copy.svg");fired=>{root.action("copy-selection",0);}}
+                if root.multi && root.save-count>0: MenuItem {label:"Save photos ("+root.save-count+")";icon:@image-url("../../../assets/icons/download.svg");fired=>{root.action("save-selection",0);}}
+                if !root.multi && root.with-photo: MenuItem {label:"Save photo";icon:@image-url("../../../assets/icons/download.svg");fired=>{root.action("save",root.menu-id);}}
+                if !root.multi: MenuItem {label:"Reply";icon:@image-url("../../../assets/icons/reply.svg");fired=>{root.action("reply",root.menu-id);}}
+                if !root.multi: MenuItem {label:root.liked ? "Remove heart" : "Add heart";icon:@image-url("../../../assets/icons/heart.svg");fired=>{root.action("like",root.menu-id);}}
+                if !root.multi: MenuItem {label:"Copy";icon:@image-url("../../../assets/icons/copy.svg");fired=>{root.action("copy",root.menu-id);}}
+                MenuItem {label:"Toggle selection";icon:@image-url("../../../assets/icons/check.svg");fired=>{root.action("select",root.menu-id);}}
+                if !root.multi && root.own: MenuItem {label:"Edit";icon:@image-url("../../../assets/icons/pencil.svg");fired=>{root.action("edit",root.menu-id);}}
+            }
+        }
+        if root.modal=="emoji": Rectangle {
+            width:308px; height:104px; x:main.x+compose-box.x+compose-box.width - self.width; y:compose-box.y - self.height - 8px;
+            border-radius:12px; background:#293137; border-width:1px;border-color:#39474d;
+            for emoji[i] in ["😀","😂","🥰","😅","😍","😎","🥳","👍","❤️","🙌","🔥","🎉","👌","✨"]: Rectangle {
+                x:7px + mod(i,7)*42px; y:8px + floor(i/7)*44px; width:42px;height:44px;
+                background:ea.has-hover ? #435058 : transparent;border-radius:8px;
+                Label {text:emoji; font-size:23px;}
+                ea := TouchArea {mouse-cursor:pointer;clicked=>{root.draft+=emoji;root.dismiss();}}
+            }
+        }
+        if root.modal=="shortcuts": Rectangle {
+            width:372px;height:318px;border-radius:16px;background:Theme.surface;
+            Label { x:22px; y:22px; font-weight:600; font-size:18px; text:"Keyboard shortcuts"; }
+            IconBtn {x:320px;y:14px;icon:@image-url("../../../assets/icons/x.svg");label:"Close"; fired=>{root.dismiss();}}
+            for key[i] in ["Ctrl+K","Ctrl+F","Ctrl+click","Shift+click","Enter","Esc","Ctrl+/"]: Rectangle {
+                x:22px;y:59px+i*35px; width:parent.width - 44px; height:35px;
+                Label {x:0;text:["Find a chat","Search here","Select message","Select range","Send locally","Back","Keyboard shortcuts"][i];}
+                Label {x:parent.width - self.preferred-width;text:key;color:Theme.mint;}
+            }
+        }
+    }
+    if root.notice!="": Rectangle {
+        width: min(root.width - 48px, toast.preferred-width+36px); height:38px; y:78px; background:#36434c; border-radius:12px;
+        toast := Label { text:root.notice; width:parent.width - 28px; horizontal-alignment:center; }
+    }
+}

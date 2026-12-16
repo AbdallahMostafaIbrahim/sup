@@ -1,0 +1,37 @@
+name: Windows
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  desktop:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/release
+          key: windows-release-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.154,cargo-audit
+      - run: cargo nextest run --release --workspace --locked
+      - run: cargo build --release --locked -p sup
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sup-offline-windows-x64
+          path: target/release/sup.exe
+          if-no-files-found: error
+      - run: cargo audit
