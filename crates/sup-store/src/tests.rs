@@ -106,7 +106,7 @@ fn restart_restores_history_and_session() {
         s.session.set("token", b"t-1").unwrap();
     }
     let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
-    assert_eq!(s.archive.version().unwrap(), 5);
+    assert_eq!(s.archive.version().unwrap(), 6);
     assert_eq!(s.archive.message_count().unwrap(), 50);
     assert_eq!(s.archive.chats().unwrap()[0].unread, 50);
     let page = s.archive.messages("c1", None, 20).unwrap();
@@ -512,4 +512,151 @@ fn history_never_triggers_read_receipts() {
     a.insert(&note("c1", "live1", "arrived while linked"))
         .unwrap();
     assert_eq!(a.mark_read("c1").unwrap().len(), 1);
+}
+
+fn photo(handle: &str) -> sup_core::MediaInfo {
+    sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Photo,
+        mime: "image/jpeg".into(),
+        size: 2048,
+        width: 640,
+        height: 480,
+        thumbnail: vec![0xFF, 0xD8, 1, 2, 3],
+        handle: handle.into(),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn media_details_survive_reload_and_leave_with_revokes() {
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &store.archive;
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    let pic = photo("HANDLE-SECRET-1");
+    let mut m = note("c1", "p1", "sunset caption");
+    m.media = Some(&pic);
+    let Inserted::New(stored) = a.insert(&m).unwrap() else {
+        panic!()
+    };
+    assert_eq!(stored.media.as_ref(), Some(&pic));
+    let doc = sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Document,
+        file_name: "Quarterly تقرير.pdf".into(),
+        mime: "application/pdf".into(),
+        size: 10,
+        handle: "h2".into(),
+        ..Default::default()
+    };
+    let mut d = note("c1", "d1", "");
+    d.media = Some(&doc);
+    d.ts = 2_000;
+    assert_eq!(a.insert_many(&[d.clone(), d]).unwrap(), 1);
+    let mut once = note("c1", "o1", "");
+    once.view_once = true;
+    once.media = Some(&pic);
+    once.ts = 3_000;
+    a.insert(&once).unwrap();
+
+    let page = a.messages("c1", None, 10).unwrap();
+    assert_eq!(page[1].media.as_ref().unwrap().file_name, doc.file_name);
+    assert!(page[2].media.is_none(), "view-once media is never stored");
+    // File names are searchable, and edits keep them in the index.
+    assert_eq!(a.search("quarterly", 10).unwrap().len(), 1);
+    assert_eq!(a.search("تقرير", 10).unwrap().len(), 1);
+    a.edit("c1", "d1", "new caption").unwrap();
+    assert_eq!(a.search("quarterly", 10).unwrap().len(), 1);
+    assert_eq!(a.search("caption", 10).unwrap().len(), 2);
+
+    let revoked = a.revoke("c1", "p1").unwrap().unwrap();
+    assert!(revoked.media.is_none());
+    assert!(a.get(stored.id).unwrap().unwrap().media.is_none());
+    drop(store);
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let page = store.archive.messages("c1", None, 10).unwrap();
+    assert_eq!(
+        page[1].media.as_ref().unwrap().kind,
+        sup_core::MediaKind::Document
+    );
+    drop(store);
+    assert!(files_containing(&root.path().join("accounts/alpha"), b"HANDLE-SECRET-1").is_empty());
+}
+
+#[test]
+fn media_cache_is_encrypted_and_chunked() {
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    // A file larger than one chunk, with a marker at the start and the end.
+    let mut file = b"MEDIA-MARKER-5521".to_vec();
+    file.resize(3 * 1024 * 1024 + 17, 0x5a);
+    file.extend_from_slice(b"TAIL-MARKER-9930");
+    store.media.put("c1", "m1", &file, false, 1).unwrap();
+    assert_eq!(store.media.get("c1", "m1", 2).unwrap().unwrap(), file);
+    assert!(store.media.get("c1", "other", 2).unwrap().is_none());
+    let dir = store.dir.clone();
+    assert!(dir.join("media.key").exists());
+    for needle in [
+        &b"MEDIA-MARKER-5521"[..],
+        b"TAIL-MARKER-9930",
+        b"SQLite format 3",
+    ] {
+        assert_eq!(files_containing(&dir, needle), Vec::<String>::new());
+    }
+    drop(store);
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    assert_eq!(
+        store.media.get("c1", "m1", 3).unwrap().unwrap().len(),
+        file.len()
+    );
+    drop(store);
+    // Another key cannot open the cache.
+    let wrong = MediaCache::open(&dir.join("media.db"), &Key::random().unwrap(), 10);
+    assert!(matches!(wrong, Err(StoreError::WrongKey)));
+}
+
+#[test]
+fn media_cache_evicts_least_recent_and_never_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = MediaCache::open(&root.path().join("m.db"), &Key::random().unwrap(), 300).unwrap();
+    let file = vec![1u8; 100];
+    assert!(cache.put("c", "a", &file, false, 1).unwrap().is_empty());
+    assert!(cache.put("c", "kept", &file, true, 2).unwrap().is_empty());
+    assert!(cache.put("c", "b", &file, false, 3).unwrap().is_empty());
+    // Reading `a` makes `b` the least recently used.
+    cache.get("c", "a", 4).unwrap();
+    let gone = cache.put("c", "d", &file, false, 5).unwrap();
+    assert_eq!(
+        gone.iter()
+            .map(|g| g.remote_id.as_str())
+            .collect::<Vec<_>>(),
+        ["b"]
+    );
+    assert!(cache.contains("c", "a").unwrap() && cache.contains("c", "kept").unwrap());
+    // A smaller budget evicts every file that is not kept.
+    cache.set_budget(50);
+    let gone = cache.evict().unwrap();
+    assert_eq!(gone.len(), 2);
+    assert!(
+        cache.contains("c", "kept").unwrap(),
+        "kept files stay over budget"
+    );
+    assert_eq!(
+        cache.usage().unwrap(),
+        media::Usage {
+            items: 1,
+            bytes: 100,
+            kept: 100
+        }
+    );
+    // Keeping marks a cached file; replacing it keeps the mark.
+    cache.set_budget(1000);
+    cache.put("c", "e", &file, false, 6).unwrap();
+    assert!(cache.keep("c", "e").unwrap());
+    assert!(!cache.keep("c", "missing").unwrap());
+    cache.put("c", "e", &file, false, 7).unwrap();
+    assert!(cache.is_kept("c", "e").unwrap());
+    // Deleting the message drops even a kept file.
+    assert!(cache.remove("c", "e").unwrap());
+    assert!(!cache.contains("c", "e").unwrap());
+    assert_eq!(media::DEFAULT_BUDGET, 5 * 1024 * 1024 * 1024);
 }
