@@ -1,0 +1,1027 @@
+//! One action registry for the context menu, the command menu (Ctrl+K) and
+//! the shortcut guide (Ctrl+/). Each action has an ID, a label, a default
+//! shortcut, a test for when it applies and a place in the guide. The
+//! inbox runs actions by ID.
+
+use std::collections::HashMap;
+use sup_core::search_key;
+
+/// Where a shortcut works.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// Anywhere in Sup. The shortcut needs Ctrl or Alt, or a function key,
+    /// so typing never triggers it.
+    Global,
+    /// Only while the message history has focus. Single keys are allowed.
+    History,
+    /// A gesture or editing key. Listed in the guide, never rebound.
+    Fixed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    General,
+    Navigation,
+    Messages,
+    Selection,
+    Composer,
+    Mouse,
+}
+
+impl Group {
+    pub const ORDER: [Group; 6] = [
+        Group::General,
+        Group::Navigation,
+        Group::Messages,
+        Group::Selection,
+        Group::Composer,
+        Group::Mouse,
+    ];
+    pub fn title(self) -> &'static str {
+        match self {
+            Group::General => "General",
+            Group::Navigation => "Navigation",
+            Group::Messages => "Messages",
+            Group::Selection => "Selection",
+            Group::Composer => "Composer",
+            Group::Mouse => "Mouse",
+        }
+    }
+}
+
+/// Which context menu lists an action.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Menu {
+    None,
+    /// The menu for one message.
+    Message,
+    /// The menu for a selection of messages.
+    Selection,
+}
+
+/// What an action can see when deciding whether it applies.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Ctx {
+    /// A message is the target: the focused row or the one under the menu.
+    pub message: bool,
+    pub mine: bool,
+    pub has_text: bool,
+    pub file: bool,
+    pub photo: bool,
+    pub forwardable: bool,
+    pub editable: bool,
+    /// Queued and never sent.
+    pub queued: bool,
+    /// Held for being a day old.
+    pub held: bool,
+    pub failed: bool,
+    /// Ours, recent enough to delete for everyone.
+    pub revocable: bool,
+    /// The target is in the selection.
+    pub selected: bool,
+    /// The chat syncs through the engine.
+    pub synced: bool,
+    pub selection: usize,
+    pub selection_text: usize,
+    pub selection_files: usize,
+    pub selection_forward: usize,
+    pub can_back: bool,
+    pub can_forward: bool,
+    pub chats: usize,
+}
+
+pub struct Action {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub group: Group,
+    /// Default shortcut, empty for none.
+    pub keys: &'static str,
+    pub scope: Scope,
+    pub menu: Menu,
+    pub icon: &'static str,
+    /// Extra words the command menu matches.
+    pub alias: &'static str,
+    /// Whether the command menu can run it.
+    pub runnable: bool,
+    pub when: fn(&Ctx) -> bool,
+}
+
+impl Action {
+    pub fn available(&self, ctx: &Ctx) -> bool {
+        (self.when)(ctx)
+    }
+
+    /// The label, with counts for selection actions.
+    pub fn label(&self, ctx: &Ctx) -> String {
+        match self.id {
+            "copy-selection" => format!("Copy text ({})", ctx.selection_text),
+            "save-selection" => format!(
+                "Save {} {}",
+                ctx.selection_files,
+                if ctx.selection_files == 1 {
+                    "file"
+                } else {
+                    "files"
+                }
+            ),
+            "forward-selection" => format!("Forward {}", ctx.selection_forward),
+            "delete" if ctx.synced => "Delete for me".into(),
+            "select" if ctx.selected => "Deselect".into(),
+            _ => self.label.into(),
+        }
+    }
+}
+
+const fn act(
+    id: &'static str,
+    label: &'static str,
+    group: Group,
+    keys: &'static str,
+    scope: Scope,
+    when: fn(&Ctx) -> bool,
+) -> Action {
+    Action {
+        id,
+        label,
+        group,
+        keys,
+        scope,
+        menu: Menu::None,
+        icon: "",
+        alias: "",
+        runnable: true,
+        when,
+    }
+}
+
+const fn menu(mut a: Action, menu: Menu, icon: &'static str) -> Action {
+    a.menu = menu;
+    a.icon = icon;
+    a
+}
+
+const fn alias(mut a: Action, words: &'static str) -> Action {
+    a.alias = words;
+    a
+}
+
+/// Listed in the guide only.
+const fn shown(mut a: Action) -> Action {
+    a.runnable = false;
+    a
+}
+
+fn always(_: &Ctx) -> bool {
+    true
+}
+fn never(_: &Ctx) -> bool {
+    false
+}
+
+/// Every action, in context menu order within each menu.
+pub static ACTIONS: &[Action] = &[
+    // General
+    alias(
+        act(
+            "palette",
+            "Find a chat or run a command",
+            Group::General,
+            "Ctrl+K",
+            Scope::Global,
+            always,
+        ),
+        "switch jump goto",
+    ),
+    act(
+        "shortcuts",
+        "Keyboard shortcuts",
+        Group::General,
+        "Ctrl+/",
+        Scope::Global,
+        always,
+    ),
+    alias(
+        act(
+            "search-all",
+            "Search all chats",
+            Group::General,
+            "Ctrl+Shift+F",
+            Scope::Global,
+            always,
+        ),
+        "find messages global",
+    ),
+    alias(
+        act(
+            "search-chat",
+            "Search this chat",
+            Group::General,
+            "Ctrl+F",
+            Scope::Global,
+            |c| c.chats > 0,
+        ),
+        "find filter",
+    ),
+    alias(
+        act(
+            "details",
+            "Chat details",
+            Group::General,
+            "Ctrl+I",
+            Scope::Global,
+            |c| c.chats > 0,
+        ),
+        "info members profile",
+    ),
+    shown(act(
+        "dismiss",
+        "Close, cancel or move to history",
+        Group::General,
+        "Esc",
+        Scope::Fixed,
+        always,
+    )),
+    // Navigation
+    act(
+        "back",
+        "Go back",
+        Group::Navigation,
+        "Alt+Left",
+        Scope::Global,
+        |c| c.can_back,
+    ),
+    act(
+        "forward",
+        "Go forward",
+        Group::Navigation,
+        "Alt+Right",
+        Scope::Global,
+        |c| c.can_forward,
+    ),
+    act(
+        "next-chat",
+        "Next chat",
+        Group::Navigation,
+        "Alt+Down",
+        Scope::Global,
+        |c| c.chats > 1,
+    ),
+    act(
+        "previous-chat",
+        "Previous chat",
+        Group::Navigation,
+        "Alt+Up",
+        Scope::Global,
+        |c| c.chats > 1,
+    ),
+    shown(act(
+        "move",
+        "Move through messages",
+        Group::Navigation,
+        "Up  Down",
+        Scope::Fixed,
+        always,
+    )),
+    shown(act(
+        "extend",
+        "Extend the selection",
+        Group::Navigation,
+        "Shift+Up  Shift+Down",
+        Scope::Fixed,
+        always,
+    )),
+    shown(act(
+        "menu",
+        "Open the message menu",
+        Group::Navigation,
+        "Shift+F10",
+        Scope::Fixed,
+        always,
+    )),
+    // Messages, in context menu order.
+    menu(
+        act(
+            "reply",
+            "Reply",
+            Group::Messages,
+            "R",
+            Scope::History,
+            |c| c.message,
+        ),
+        Menu::Message,
+        "reply",
+    ),
+    menu(
+        act("copy", "Copy", Group::Messages, "C", Scope::History, |c| {
+            c.message && c.has_text
+        }),
+        Menu::Message,
+        "copy",
+    ),
+    menu(
+        act("save", "Save", Group::Messages, "S", Scope::History, |c| {
+            c.message && c.file
+        }),
+        Menu::Message,
+        "download",
+    ),
+    menu(
+        act(
+            "forward-message",
+            "Forward",
+            Group::Messages,
+            "F",
+            Scope::History,
+            |c| c.message && c.forwardable,
+        ),
+        Menu::Message,
+        "forward",
+    ),
+    menu(
+        act(
+            "send-held",
+            "Send now",
+            Group::Messages,
+            "",
+            Scope::History,
+            |c| c.message && c.held,
+        ),
+        Menu::Message,
+        "forward",
+    ),
+    menu(
+        act(
+            "discard-held",
+            "Discard",
+            Group::Messages,
+            "",
+            Scope::History,
+            |c| c.message && c.held,
+        ),
+        Menu::Message,
+        "x",
+    ),
+    menu(
+        act("edit", "Edit", Group::Messages, "E", Scope::History, |c| {
+            c.message && c.editable
+        }),
+        Menu::Message,
+        "pencil",
+    ),
+    menu(
+        act(
+            "withdraw",
+            "Withdraw",
+            Group::Messages,
+            "",
+            Scope::History,
+            |c| c.message && c.queued && !c.held,
+        ),
+        Menu::Message,
+        "x",
+    ),
+    menu(
+        act(
+            "delete",
+            "Delete",
+            Group::Messages,
+            "Delete",
+            Scope::History,
+            |c| c.message && !(c.synced && c.queued),
+        ),
+        Menu::Message,
+        "x",
+    ),
+    menu(
+        act(
+            "delete-all",
+            "Delete for everyone",
+            Group::Messages,
+            "",
+            Scope::History,
+            |c| c.message && c.synced && c.revocable && !c.queued,
+        ),
+        Menu::Message,
+        "x",
+    ),
+    menu(
+        alias(
+            act(
+                "select",
+                "Select",
+                Group::Messages,
+                "Space",
+                Scope::History,
+                |c| c.message,
+            ),
+            "mark",
+        ),
+        Menu::Message,
+        "check",
+    ),
+    act(
+        "open",
+        "Open photo",
+        Group::Messages,
+        "Enter",
+        Scope::History,
+        |c| c.message && c.photo,
+    ),
+    alias(
+        act(
+            "more-reactions",
+            "React",
+            Group::Messages,
+            "",
+            Scope::History,
+            |c| c.message,
+        ),
+        "emoji reaction",
+    ),
+    act(
+        "retry",
+        "Retry sending",
+        Group::Messages,
+        "",
+        Scope::History,
+        |c| c.message && c.failed,
+    ),
+    // Selection
+    menu(
+        act(
+            "copy-selection",
+            "Copy selected text",
+            Group::Selection,
+            "",
+            Scope::Global,
+            |c| c.selection_text > 0,
+        ),
+        Menu::Selection,
+        "copy",
+    ),
+    menu(
+        act(
+            "save-selection",
+            "Save selected files",
+            Group::Selection,
+            "",
+            Scope::Global,
+            |c| c.selection_files > 0,
+        ),
+        Menu::Selection,
+        "download",
+    ),
+    menu(
+        act(
+            "forward-selection",
+            "Forward selected",
+            Group::Selection,
+            "",
+            Scope::Global,
+            |c| c.selection_forward > 0,
+        ),
+        Menu::Selection,
+        "forward",
+    ),
+    menu(
+        act(
+            "clear",
+            "Clear selection",
+            Group::Selection,
+            "Esc",
+            Scope::Fixed,
+            |c| c.selection > 0,
+        ),
+        Menu::Selection,
+        "x",
+    ),
+    shown(act(
+        "toggle",
+        "Select a message",
+        Group::Mouse,
+        "Ctrl+click",
+        Scope::Fixed,
+        never,
+    )),
+    shown(act(
+        "range",
+        "Select a range",
+        Group::Mouse,
+        "Shift+click",
+        Scope::Fixed,
+        never,
+    )),
+    shown(act(
+        "hold",
+        "Add a message to the selection",
+        Group::Mouse,
+        "Press and hold",
+        Scope::Fixed,
+        never,
+    )),
+    shown(act(
+        "drag",
+        "Select messages",
+        Group::Mouse,
+        "Drag in margin",
+        Scope::Fixed,
+        never,
+    )),
+    shown(act(
+        "autoscroll",
+        "Scroll by pointing",
+        Group::Mouse,
+        "Middle-click",
+        Scope::Fixed,
+        never,
+    )),
+    // Composer
+    act(
+        "edit-last",
+        "Edit your last message",
+        Group::Composer,
+        "Up",
+        Scope::Fixed,
+        |c| c.chats > 0,
+    ),
+    shown(act(
+        "line-break",
+        "Insert a line break",
+        Group::Composer,
+        "Shift+Enter",
+        Scope::Fixed,
+        always,
+    )),
+    alias(
+        act(
+            "emoji",
+            "Insert emoji",
+            Group::Composer,
+            "",
+            Scope::Global,
+            |c| c.chats > 0,
+        ),
+        "smiley",
+    ),
+    alias(
+        act(
+            "attach",
+            "Choose photo",
+            Group::Composer,
+            "",
+            Scope::Global,
+            |c| c.chats > 0,
+        ),
+        "attach image picture",
+    ),
+];
+
+pub fn action(id: &str) -> Option<&'static Action> {
+    ACTIONS.iter().find(|a| a.id == id)
+}
+
+/// Named keys, as Slint reports them.
+fn key_name(text: &str) -> Option<&'static str> {
+    use slint::platform::Key;
+    let named = [
+        (Key::LeftArrow, "Left"),
+        (Key::RightArrow, "Right"),
+        (Key::UpArrow, "Up"),
+        (Key::DownArrow, "Down"),
+        (Key::Return, "Enter"),
+        (Key::Delete, "Delete"),
+        (Key::Backspace, "Backspace"),
+        (Key::Tab, "Tab"),
+        (Key::Backtab, "Tab"),
+        (Key::Home, "Home"),
+        (Key::End, "End"),
+        (Key::PageUp, "PageUp"),
+        (Key::PageDown, "PageDown"),
+        (Key::Insert, "Insert"),
+        (Key::Escape, "Esc"),
+        (Key::F1, "F1"),
+        (Key::F2, "F2"),
+        (Key::F3, "F3"),
+        (Key::F4, "F4"),
+        (Key::F5, "F5"),
+        (Key::F6, "F6"),
+        (Key::F7, "F7"),
+        (Key::F8, "F8"),
+        (Key::F9, "F9"),
+        (Key::F10, "F10"),
+        (Key::F11, "F11"),
+        (Key::F12, "F12"),
+    ];
+    named.into_iter().find_map(|(k, name)| {
+        let s: slint::SharedString = k.into();
+        (s == text).then_some(name)
+    })
+}
+
+/// Whether the key is a modifier pressed on its own.
+pub fn is_modifier(text: &str) -> bool {
+    use slint::platform::Key;
+    [
+        Key::Shift,
+        Key::ShiftR,
+        Key::Control,
+        Key::ControlR,
+        Key::Alt,
+        Key::AltGr,
+        Key::Meta,
+        Key::MetaR,
+    ]
+    .into_iter()
+    .any(|k| slint::SharedString::from(k) == text)
+}
+
+/// A key event as a shortcut name, such as `Ctrl+Shift+F` or `Alt+Left`.
+/// Shift is part of a symbol already, so Shift+/ on a layout that needs it
+/// reads `Ctrl+/`. Returns `None` for modifiers alone and empty keys.
+pub fn combo(text: &str, ctrl: bool, alt: bool, shift: bool) -> Option<String> {
+    if text.is_empty() || is_modifier(text) {
+        return None;
+    }
+    let (key, letter) = match key_name(text) {
+        Some(name) => (name.to_string(), true),
+        None if text == " " => ("Space".into(), true),
+        None => {
+            let mut chars = text.chars();
+            let c = chars.next()?;
+            if chars.next().is_some() || c.is_control() {
+                return None;
+            }
+            // Private-use code points are other special keys.
+            if ('\u{E000}'..='\u{F8FF}').contains(&c) {
+                return None;
+            }
+            if c.is_alphabetic() {
+                (c.to_uppercase().collect(), true)
+            } else {
+                (c.to_string(), false)
+            }
+        }
+    };
+    let mut out = String::new();
+    if ctrl {
+        out.push_str("Ctrl+");
+    }
+    if alt {
+        out.push_str("Alt+");
+    }
+    if shift && letter {
+        out.push_str("Shift+");
+    }
+    out.push_str(&key);
+    Some(out)
+}
+
+/// How a shortcut reads in menus: `Delete` shows as `Del`.
+pub fn display(keys: &str) -> String {
+    keys.replace("Delete", "Del")
+}
+
+fn has_modifier(combo: &str) -> bool {
+    combo.starts_with("Ctrl+") || combo.starts_with("Alt+") || {
+        let key = combo.rsplit('+').next().unwrap_or("");
+        key.len() >= 2 && key.starts_with('F') && key[1..].chars().all(|c| c.is_ascii_digit())
+    }
+}
+
+/// Why a shortcut cannot work for an action.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Fixed,
+    /// A global shortcut without Ctrl, Alt or a function key would fire
+    /// while typing.
+    NeedsModifier,
+    /// Another action already uses the shortcut where both work.
+    Taken(&'static str),
+}
+
+/// Shortcuts the user changed, over the defaults.
+#[derive(Clone, Debug, Default)]
+pub struct Keymap {
+    custom: HashMap<&'static str, String>,
+}
+
+impl Keymap {
+    /// The action's shortcut now, empty for none.
+    pub fn keys(&self, id: &str) -> &str {
+        let Some(a) = action(id) else { return "" };
+        self.custom.get(a.id).map(String::as_str).unwrap_or(a.keys)
+    }
+
+    /// The action a shortcut runs. In the history, history shortcuts work
+    /// too.
+    pub fn lookup(&self, combo: &str, in_history: bool) -> Option<&'static Action> {
+        ACTIONS.iter().find(|a| {
+            let reachable = match a.scope {
+                Scope::Global => true,
+                Scope::History => in_history,
+                Scope::Fixed => false,
+            };
+            reachable && !combo.is_empty() && self.keys(a.id) == combo
+        })
+    }
+
+    /// The other action that already uses `combo` where `id` would work.
+    /// Global shortcuts work in the history too, so they clash with
+    /// history shortcuts.
+    pub fn conflict(&self, id: &str, combo: &str) -> Option<&'static Action> {
+        let me = action(id)?;
+        ACTIONS.iter().find(|a| {
+            a.id != me.id
+                && self.keys(a.id) == combo
+                && match (me.scope, a.scope) {
+                    (Scope::Fixed, _) | (_, Scope::Fixed) => {
+                        // Fixed keys still occupy their combination.
+                        a.keys == combo
+                    }
+                    _ => true,
+                }
+        })
+    }
+
+    /// Check a new shortcut for an action.
+    pub fn check(&self, id: &str, combo: &str) -> Result<(), Refusal> {
+        let Some(a) = action(id) else {
+            return Err(Refusal::Fixed);
+        };
+        if a.scope == Scope::Fixed {
+            return Err(Refusal::Fixed);
+        }
+        if a.scope == Scope::Global && !has_modifier(combo) {
+            return Err(Refusal::NeedsModifier);
+        }
+        match self.conflict(id, combo) {
+            Some(other) => Err(Refusal::Taken(other.id)),
+            None => Ok(()),
+        }
+    }
+
+    /// Set an action's shortcut. An empty combination removes it. Returns
+    /// the value to save: `None` when it matches the default again.
+    pub fn set(&mut self, id: &str, combo: &str) -> Option<String> {
+        let a = action(id)?;
+        if combo == a.keys {
+            self.custom.remove(a.id);
+            None
+        } else {
+            self.custom.insert(a.id, combo.to_string());
+            Some(combo.to_string())
+        }
+    }
+
+    /// Restore a saved shortcut.
+    pub fn load(&mut self, id: &str, combo: &str) {
+        if let Some(a) = action(id)
+            && a.scope != Scope::Fixed
+        {
+            self.custom.insert(a.id, combo.to_string());
+        }
+    }
+
+    /// IDs whose shortcut differs from the default.
+    pub fn changed(&self) -> Vec<&'static str> {
+        let mut ids: Vec<_> = self.custom.keys().copied().collect();
+        ids.sort();
+        ids
+    }
+
+    pub fn reset(&mut self) {
+        self.custom.clear();
+    }
+}
+
+/// Score how well `query` matches `text`, both folded as search does.
+/// Higher is better; `None` when the letters do not appear in order. A
+/// match at the start, at word starts and in runs scores more.
+pub fn fuzzy(query: &str, text: &str) -> Option<i32> {
+    let q: Vec<char> = search_key(query)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
+    if q.is_empty() {
+        return Some(0);
+    }
+    let t: Vec<char> = search_key(text).chars().collect();
+    let word_start = |i: usize| i == 0 || !t[i - 1].is_alphanumeric();
+    // A plain substring beats any scattered match.
+    let joined: String = q.iter().collect();
+    let flat: String = t.iter().collect();
+    if let Some(byte) = flat.find(&joined) {
+        let at = flat[..byte].chars().count();
+        let bonus = if at == 0 {
+            300
+        } else if word_start(at) {
+            200
+        } else {
+            100
+        };
+        return Some(1000 + bonus - at as i32 - t.len() as i32 / 4);
+    }
+    let mut score = 0;
+    let mut last: Option<usize> = None;
+    let mut ti = 0;
+    for &c in &q {
+        // Prefer the next word start that has this letter, then any.
+        let rest = ti..t.len();
+        let found = rest
+            .clone()
+            .find(|&i| t[i] == c && word_start(i))
+            .or_else(|| rest.clone().find(|&i| t[i] == c));
+        // A run continues only when the very next letter matches.
+        let found = match (last, found) {
+            (Some(l), _) if l + 1 < t.len() && t[l + 1] == c => Some(l + 1),
+            (_, f) => f,
+        };
+        let i = found?;
+        score += 10;
+        if word_start(i) {
+            score += 15;
+        }
+        if last.is_some_and(|l| i == l + 1) {
+            score += 12;
+        }
+        score -= (i - ti).min(8) as i32;
+        last = Some(i);
+        ti = i + 1;
+    }
+    Some(score - t.len() as i32 / 4)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_are_unique_and_defaults_do_not_clash() {
+        let map = Keymap::default();
+        for (i, a) in ACTIONS.iter().enumerate() {
+            assert!(
+                ACTIONS[i + 1..].iter().all(|b| b.id != a.id),
+                "duplicate {}",
+                a.id
+            );
+            if a.scope != Scope::Fixed && !a.keys.is_empty() {
+                assert_eq!(map.conflict(a.id, a.keys).map(|b| b.id), None, "{}", a.id);
+                if a.scope == Scope::Global {
+                    assert!(has_modifier(a.keys), "{} would fire while typing", a.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn availability_follows_context() {
+        let reply = action("reply").unwrap();
+        let edit = action("edit").unwrap();
+        let back = action("back").unwrap();
+        let mut ctx = Ctx::default();
+        assert!(!reply.available(&ctx), "no target message");
+        ctx.message = true;
+        assert!(reply.available(&ctx));
+        assert!(!edit.available(&ctx));
+        ctx.editable = true;
+        assert!(edit.available(&ctx));
+        assert!(!back.available(&ctx));
+        ctx.can_back = true;
+        assert!(back.available(&ctx));
+        let delete = action("delete").unwrap();
+        assert_eq!(delete.label(&ctx), "Delete");
+        ctx.synced = true;
+        assert_eq!(delete.label(&ctx), "Delete for me");
+        ctx.queued = true;
+        assert!(
+            !delete.available(&ctx),
+            "queued synced messages withdraw instead"
+        );
+        ctx.selection = 3;
+        ctx.selection_files = 1;
+        let save = action("save-selection").unwrap();
+        assert!(save.available(&ctx));
+        assert_eq!(save.label(&ctx), "Save 1 file");
+        assert!(!action("copy-selection").unwrap().available(&ctx));
+    }
+
+    #[test]
+    fn combos_name_keys_like_the_guide() {
+        use slint::platform::Key;
+        let s = |k: Key| slint::SharedString::from(k).to_string();
+        assert_eq!(combo("k", true, false, false).as_deref(), Some("Ctrl+K"));
+        assert_eq!(
+            combo("F", true, false, true).as_deref(),
+            Some("Ctrl+Shift+F")
+        );
+        assert_eq!(
+            combo(&s(Key::LeftArrow), false, true, false).as_deref(),
+            Some("Alt+Left")
+        );
+        assert_eq!(
+            combo("/", true, false, true).as_deref(),
+            Some("Ctrl+/"),
+            "shift is in the symbol"
+        );
+        assert_eq!(combo(" ", false, false, false).as_deref(), Some("Space"));
+        assert_eq!(
+            combo(&s(Key::Delete), false, false, false).as_deref(),
+            Some("Delete")
+        );
+        assert_eq!(combo("ر", false, false, false).as_deref(), Some("ر"));
+        assert_eq!(combo(&s(Key::Control), true, false, false), None);
+        assert_eq!(combo("", false, false, false), None);
+    }
+
+    #[test]
+    fn lookups_respect_scope() {
+        let map = Keymap::default();
+        assert_eq!(map.lookup("Ctrl+K", false).map(|a| a.id), Some("palette"));
+        assert_eq!(
+            map.lookup("R", false).map(|a| a.id),
+            None,
+            "letters stay text in the composer"
+        );
+        assert_eq!(map.lookup("R", true).map(|a| a.id), Some("reply"));
+        assert_eq!(
+            map.lookup("Esc", true).map(|a| a.id),
+            None,
+            "fixed keys stay in the UI"
+        );
+    }
+
+    #[test]
+    fn conflicts_and_rebinding() {
+        let mut map = Keymap::default();
+        assert_eq!(
+            map.check("search-all", "Ctrl+K"),
+            Err(Refusal::Taken("palette"))
+        );
+        assert_eq!(map.check("reply", "C"), Err(Refusal::Taken("copy")));
+        assert_eq!(
+            map.check("reply", "Ctrl+K"),
+            Err(Refusal::Taken("palette")),
+            "global shortcuts also work in the history"
+        );
+        assert_eq!(map.check("palette", "P"), Err(Refusal::NeedsModifier));
+        assert_eq!(map.check("palette", "F2"), Ok(()));
+        assert_eq!(map.check("dismiss", "Ctrl+Q"), Err(Refusal::Fixed));
+        assert_eq!(map.check("reply", "Esc"), Err(Refusal::Taken("dismiss")));
+        assert_eq!(map.set("palette", "Ctrl+P"), Some("Ctrl+P".into()));
+        assert_eq!(map.lookup("Ctrl+P", false).map(|a| a.id), Some("palette"));
+        assert_eq!(map.lookup("Ctrl+K", false).map(|a| a.id), None);
+        assert_eq!(
+            map.check("search-all", "Ctrl+K"),
+            Ok(()),
+            "the old key is free"
+        );
+        assert_eq!(map.set("palette", "Ctrl+K"), None, "back to the default");
+        assert!(map.changed().is_empty());
+        map.load("reply", "");
+        assert_eq!(map.keys("reply"), "");
+        assert_eq!(map.lookup("R", true).map(|a| a.id), None);
+        map.load("dismiss", "Ctrl+Q");
+        assert_eq!(map.keys("dismiss"), "Esc", "fixed keys never load");
+    }
+
+    #[test]
+    fn fuzzy_ranks_starts_runs_and_words() {
+        fn rank<'a>(q: &str, items: &[&'a str]) -> Vec<&'a str> {
+            let mut scored: Vec<_> = items
+                .iter()
+                .filter_map(|t| fuzzy(q, t).map(|s| (s, *t)))
+                .collect();
+            scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+            scored.into_iter().map(|(_, t)| t).collect::<Vec<_>>()
+        }
+        assert_eq!(
+            rank("sa", &["Search all chats", "Sara Zaki", "Lina Osman"]),
+            ["Sara Zaki", "Search all chats", "Lina Osman"],
+            "a prefix, then word starts, then scattered letters"
+        );
+        assert_eq!(
+            rank("sac", &["Save selected files", "Search all chats"]),
+            ["Search all chats", "Save selected files"],
+            "word starts: Search All Chats"
+        );
+        assert_eq!(
+            rank("nk", &["Nadia Karim", "Next chat", "Lina Osman"]),
+            ["Nadia Karim"]
+        );
+        assert!(
+            fuzzy("reply", "Reply").unwrap() > fuzzy("reply", "Reply to the whole group").unwrap()
+        );
+        assert!(fuzzy("zzz", "Reply").is_none());
+        assert_eq!(fuzzy("", "anything"), Some(0));
+    }
+
+    #[test]
+    fn fuzzy_folds_arabic() {
+        assert!(fuzzy("احمد", "أحمد سامي").is_some());
+        assert!(fuzzy("رحلات", "رِحلات الصيف").is_some());
+        assert!(
+            fuzzy("رص", "رحلات الصيف").is_some(),
+            "word starts across Arabic words"
+        );
+    }
+}

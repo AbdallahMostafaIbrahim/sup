@@ -370,7 +370,8 @@ mod process {
 }
 
 /// `SUP_STAGE=<name>` sets up a state for screenshots: `menu`, `picker`,
-/// `viewer`, `select` or `reply`.
+/// `viewer`, `select`, `reply`, `search`, `search-arabic`, `search-jump`,
+/// `search-filters`, `search-narrow`, `palette`, `guide` or `guide-capture`.
 pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
     use slint::Model;
     let rows = app.get_messages();
@@ -427,6 +428,41 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         ),
         "narrow" => {
             app.window().set_size(slint::LogicalSize::new(740.0, 540.0));
+        }
+        // Global search, the command menu and the shortcut guide.
+        "search" | "search-arabic" | "search-jump" | "search-narrow" => {
+            if name == "search-narrow" {
+                app.window().set_size(slint::LogicalSize::new(900.0, 640.0));
+            }
+            let query = match name {
+                "search-arabic" => "جاي",
+                "search-jump" => "coastal",
+                _ => "the",
+            };
+            s.open_search(app);
+            app.set_search_query(query.into());
+            s.search_changed(app);
+            if name == "search-jump" {
+                s.open_hit(app, 0);
+            }
+        }
+        "search-filters" => {
+            s.open_search(app);
+            app.set_search_query(r#"in:"weekend hikers" from:sara has:link trail"#.into());
+            s.search_changed(app);
+            app.set_search_query("from:sara trail".into());
+            s.search_changed(app);
+        }
+        "palette" => {
+            s.open_palette(app);
+            app.set_palette_query("se".into());
+            s.palette_changed(app);
+        }
+        "guide" => s.open_guide(app),
+        "guide-capture" => {
+            s.open_guide(app);
+            s.guide_capture(app, "search-all");
+            s.guide_key(app, "k", true, false, false);
         }
         _ => {}
     }

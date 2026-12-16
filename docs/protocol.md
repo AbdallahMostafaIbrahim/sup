@@ -34,6 +34,8 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 - Words of three or more characters use an FTS5 trigram index, so `كتاب` finds `الكتاب`.
 - Shorter words, such as `في`, match the start of a word.
 - Search in one chat scans that chat's rows. Search across chats walks the index newest first and stops at the limit.
+- `Archive::search_filtered` adds filters for sender, chat name, content kind and date range, with pages that continue from the last result. Names fold through a `sup_fold` SQL function. Content kinds read the stored labels, such as `Photo: caption`. Starring is not stored yet, so `is:starred` finds nothing.
+- [query.rs](../crates/sup-core/src/query.rs) parses the query syntax: `from:`, `in:"chat"`, `has:image|document|voice|link`, `before:` and `after:` with `YYYY-MM-DD`, and `is:starred`. After is inclusive and before is exclusive, at local midnight.
 - `cargo run --release -p sup-bench --example search_scale` builds an encrypted archive of 1,000,000 synthetic messages across 10,000 chats and times queries. Results are in [the prototype notes](prototype.md#search-at-scale).
 
 ## Engine rules

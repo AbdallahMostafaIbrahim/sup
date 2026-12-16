@@ -1,0 +1,166 @@
+import {ListView} from "std-widgets.slint";
+import {Label, Theme, Motion, IconBtn, SearchBox} from "controls.slint";
+
+export struct SearchHit { chat:string, sender:string, pre:string, hit:string, post:string, time:string, rtl:bool }
+export struct FilterChip { key:string, label:string, active:bool, removable:bool }
+
+// One line of message text with the match highlighted. Arabic lines run
+// from the right, so the pieces are placed from the right edge.
+component Snippet inherits Rectangle {
+    in property <string> pre;
+    in property <string> hit;
+    in property <string> post;
+    in property <bool> rtl;
+    clip: true;
+    height: 20px;
+    property <length> pre-w: min(a.preferred-width, self.width);
+    property <length> hit-w: min(b.preferred-width, max(0px, self.width - pre-w));
+    a := Text {
+        x: root.rtl ? root.width - root.pre-w : 0;
+        width: root.pre-w; height: parent.height;
+        text: root.pre; color: #c3cdd3; font-size: 13px; vertical-alignment: center; overflow: elide;
+    }
+    if root.hit != "": Rectangle {
+        x: b.x - 2px; width: root.hit-w + 4px; height: 18px; y: 1px;
+        border-radius: 4px; background: Theme.mint-deep;
+    }
+    b := Text {
+        x: root.rtl ? root.width - root.pre-w - root.hit-w : root.pre-w;
+        width: root.hit-w; height: parent.height;
+        text: root.hit; color: Theme.mint; font-weight: 700; font-size: 13px; vertical-alignment: center; overflow: elide;
+    }
+    Text {
+        x: root.rtl ? 0 : root.pre-w + root.hit-w;
+        width: max(0px, root.width - root.pre-w - root.hit-w); height: parent.height;
+        horizontal-alignment: root.rtl ? right : left;
+        text: root.post; color: #c3cdd3; font-size: 13px; vertical-alignment: center; overflow: elide;
+    }
+}
+
+component FilterButton inherits Rectangle {
+    in property <FilterChip> chip;
+    callback toggled();
+    height: 28px;
+    width: name.preferred-width + (chip.removable ? 40px : 24px);
+    border-radius: 14px;
+    background: chip.active ? Theme.mint-deep : area.has-hover ? Theme.hover : Theme.surface;
+    animate background { duration: Motion.hover; }
+    accessible-role: button;
+    accessible-label: chip.removable ? "Remove " + chip.label : chip.label;
+    accessible-checked: chip.active;
+    name := Label {
+        x: 12px; width: self.preferred-width;
+        text: chip.label; font-size: 12px; font-weight: 600;
+        color: chip.active ? Theme.mint : #c3cdd3;
+    }
+    if chip.removable: Image {
+        x: parent.width - 22px; width: 12px; height: 12px;
+        source: @image-url("../../../assets/icons/x.svg"); colorize: Theme.mint;
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+}
+
+// Search across every chat. Results load a page at a time as the list
+// nears its end. The query, filters, selection and scroll position live on
+// the window, so closing and reopening the panel keeps them.
+export component SearchPanel inherits Rectangle {
+    in property <[SearchHit]> hits;
+    // Kind chips, then Starred and the filters typed into the query.
+    in property <[FilterChip]> kinds;
+    in property <[FilterChip]> extra;
+    in property <string> status;
+    in property <string> count;
+    in property <bool> more;
+    in-out property <string> query;
+    in-out property <int> index;
+    in-out property <length> scroll;
+    callback changed-query();
+    callback open-hit(int);
+    callback load-more();
+    callback chip(string);
+    callback close();
+    callback shortcut(KeyEvent) -> EventResult;
+    background: Theme.panel;
+    accessible-role: groupbox;
+    accessible-label: "Search all chats";
+    forward-focus: input;
+    public function focus-query() { input.focus(); }
+
+    function step(delta: int) {
+        if root.hits.length == 0 { return; }
+        root.index = clamp(root.index + delta, 0, root.hits.length - 1);
+        list.ensure-row-visible(root.index, ScrollBehavior.instant);
+    }
+    function near-end() {
+        if root.more && list.content-y < list.visible-height - list.content-height + 320px { root.load-more(); }
+    }
+
+    TouchArea {}
+    Rectangle { x: 0; width: 1px; height: parent.height; background: Theme.line; }
+    Label { x: 20px; y: 12px; height: 44px; text: "Search all chats"; font-size: 16px; font-weight: 600; }
+    IconBtn { x: parent.width - 52px; y: 16px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close search (Esc)"; fired => { root.close(); } }
+    input := SearchBox {
+        x: 16px; y: 68px; width: parent.width - 32px;
+        query <=> root.query;
+        hint: "Search messages, or try from: or has:";
+        changed-query => { root.index = 0; root.scroll = 0; root.changed-query(); }
+        close => { root.close(); }
+        submit => { if root.hits.length > 0 { root.open-hit(root.index); } }
+        shortcut(e) => {
+            if e.text == Key.DownArrow { root.step(1); return accept; }
+            if e.text == Key.UpArrow { root.step(-1); return accept; }
+            if e.text == Key.PageDown { root.step(6); return accept; }
+            if e.text == Key.PageUp { root.step(-6); return accept; }
+            return root.shortcut(e);
+        }
+    }
+    Rectangle {
+        x: 16px; y: 116px; width: parent.width - 32px; height: 28px; clip: true;
+    HorizontalLayout {
+        spacing: 6px; alignment: start;
+        for c in root.kinds: FilterButton {
+            chip: c;
+            toggled => { root.index = 0; root.scroll = 0; root.chip(c.key); }
+        }
+    }
+    }
+    // Starred and the filters typed into the query, each removable.
+    Rectangle {
+        x: 16px; y: 150px; width: parent.width - 32px; height: 28px; clip: true;
+        HorizontalLayout {
+            spacing: 6px; alignment: start;
+            for c in root.extra: FilterButton {
+                chip: c;
+                toggled => { root.index = 0; root.scroll = 0; root.chip(c.key); }
+            }
+        }
+    }
+    Label { x: 20px; y: 186px; height: 20px; text: root.count; font-size: 12px; color: Theme.muted; }
+    list := ListView {
+        x: 0; y: 210px; width: parent.width - 1px; height: parent.height - self.y;
+        horizontal-scrollbar-policy: always-off;
+        content-y <=> root.scroll;
+        changed content-y => { root.near-end(); }
+        changed content-height => { root.near-end(); }
+        for h[i] in root.hits: Rectangle {
+            // Direct chats have no sender line.
+            height: h.sender == "" ? 58px : 76px;
+            Rectangle {
+                x: 8px; width: parent.width - 22px; height: parent.height - 4px; y: 2px; border-radius: 10px;
+                background: i == root.index ? #223b37 : hot.has-hover ? #22292f : transparent;
+                animate background { duration: Motion.hover; }
+                accessible-role: list-item;
+                accessible-label: h.chat + ", " + h.sender + ": " + h.pre + h.hit + h.post + ", " + h.time;
+                Label { x: 12px; y: 8px; height: 20px; width: parent.width - 24px - when.preferred-width - 8px; text: h.chat; font-weight: 600; }
+                when := Label { x: parent.width - self.preferred-width - 12px; y: 8px; height: 20px; text: h.time; font-size: 11px; color: Theme.muted; }
+                Label { x: 12px; y: 29px; height: 18px; width: parent.width - 24px; text: h.sender; font-size: 12px; color: Theme.muted; }
+                Snippet { x: 12px; y: h.sender == "" ? 29px : 47px; width: parent.width - 24px; pre: h.pre; hit: h.hit; post: h.post; rtl: h.rtl; }
+                hot := TouchArea { mouse-cursor: pointer; clicked => { root.index = i; root.open-hit(i); } }
+            }
+        }
+    }
+    if root.hits.length == 0: Text {
+        x: 32px; y: 240px; width: parent.width - 64px;
+        text: root.status; color: Theme.muted; font-size: 13px; wrap: word-wrap; horizontal-alignment: center;
+    }
+}

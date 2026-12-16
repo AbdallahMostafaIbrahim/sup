@@ -3,7 +3,9 @@ import {Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, MenuItem} from "
 import {Bubble, Row, Chip} from "bubble.slint";
 import {ContextMenu, EmojiPicker, MenuEntry, Quick} from "menu.slint";
 import {Viewer, Shown} from "viewer.slint";
-export { Row, Chip, MenuEntry, Shown, Motion }
+import {SearchPanel, SearchHit, FilterChip} from "search.slint";
+import {Palette, PaletteItem, Guide, GuideRow} from "palette.slint";
+export { Row, Chip, MenuEntry, Shown, Motion, SearchHit, FilterChip, PaletteItem, GuideRow }
 
 export struct Entry { id:int, name:string, preview:string, photo:image, initials:string, tint:color, time:string, unread:int }
 export struct Context { kind:string, title:string, text:string, thumb:image, has-thumb:bool }
@@ -40,6 +42,36 @@ export component App inherits Window {
     in property <string> menu-reaction;
     in property <string> picker-title;
     in property <bool> can-back;
+    in property <bool> can-forward;
+    // The last step back returns from a jump, so the pill offers it.
+    in property <bool> jumped;
+    // Global search. See src/search.rs.
+    in-out property <bool> search-open;
+    in-out property <string> search-query;
+    in-out property <int> search-index;
+    in-out property <length> search-scroll;
+    in property <[SearchHit]> search-hits;
+    in property <[FilterChip]> search-kinds;
+    in property <[FilterChip]> search-extra;
+    in property <string> search-status;
+    in property <string> search-count;
+    in property <bool> search-more;
+    // Side by side on wide windows, over the conversation on narrow ones.
+    out property <bool> search-overlays: root.width < 1060px;
+    private property <float> search-t: search-open ? 1 : 0;
+    animate search-t { duration: Motion.side; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    private property <length> search-w: clamp(root.width * 0.3, 300px, 380px);
+    changed search-open => { if self.search-open { info = false; } }
+    // Command menu and shortcut guide. See src/overlay.rs.
+    in property <[PaletteItem]> palette-items;
+    in-out property <string> palette-query;
+    in-out property <int> palette-index;
+    in-out property <bool> palette-all;
+    in property <[GuideRow]> guide-rows;
+    in-out property <string> guide-query;
+    in-out property <int> guide-index: 1;
+    in property <string> guide-note;
+    in property <bool> guide-capturing;
     in property <Shown> shown;
     in property <length> from-x;
     in property <length> from-y;
@@ -118,6 +150,19 @@ export component App inherits Window {
     callback viewer-closed();
     callback viewer-show();
     callback back();
+    // A key with modifiers. Returns true when it ran an action. `history`
+    // is true while the message history has focus.
+    callback shortcut(string, bool, bool, bool, bool) -> bool;
+    callback search-changed();
+    callback search-open-hit(int);
+    callback search-load-more();
+    callback search-chip(string);
+    callback palette-changed();
+    callback palette-run(int);
+    callback guide-changed();
+    callback guide-capture(string);
+    callback guide-key(string, bool, bool, bool);
+    callback guide-reset();
     callback history-key(string) -> bool;
     pure callback emoji-backspace(string, int) -> int;
     forward-focus: composer;
@@ -155,14 +200,21 @@ export component App inherits Window {
     }
     public function type-here() { history-focus = false; composer.focus(); }
     public function focus-history() { history-focus = true; history-keys.focus(); root.history-key("focus"); }
+    // Focus the history without asking Rust to focus a row, for Rust code
+    // that already holds the inbox.
+    public function focus-history-quiet() { history-focus = true; history-keys.focus(); }
+    // Return focus to the composer or the history after an overlay closes.
+    public function restore-focus() { if history-focus { history-keys.focus(); } else { composer.focus(); } }
+    public function focus-search() { root.search-open = true; search-panel.focus-query(); }
+    public function toggle-info() { root.info = !root.info; if root.info { root.search-open = false; } }
     public function menu-at-focus() { menu-request += 1; }
     public function show-viewer() { viewer-open = true; }
-    function show-search() { root.is-search = true; local.focus(); }
+    public function show-search() { root.is-search = true; local.focus(); }
     public function dismiss() {
         if root.dragging { root.dragging = false; root.drag-blocked = true; root.drag-cancel(); return; }
         // The live warning and pairing screens need an explicit choice.
         if modal == "live-warning" || modal == "pairing" { return; }
-        if modal != "" { modal = ""; }
+        if modal != "" { modal = ""; restore-focus(); return; }
         else if root.counts.total > 0 { root.action("clear", 0); }
         else if root.is-search { root.is-search = false; query = ""; root.refresh(); }
         else if root.context.kind != "" { root.action("cancel", 0); }
@@ -170,24 +222,23 @@ export component App inherits Window {
         else if !root.history-focus && root.messages.length > 0 { root.focus-history(); return; }
         root.type-here();
     }
+    // Shortcuts come from the action registry in src/commands.rs, so they
+    // can be rebound. Esc stays here.
     function keys(e: KeyEvent) -> EventResult {
         if e.text == Key.Escape { dismiss(); return accept; }
         if root.modal != "" { return accept; }
-        if e.modifiers.alt && e.text == Key.LeftArrow && root.can-back { root.back(); return accept; }
-        if e.modifiers.control {
-            if e.text == "k" || (e.text.to-lowercase() == "f" && e.modifiers.shift) { find.focus(); return accept; }
-            if e.text == "f" { show-search(); return accept; }
-            if e.text == "/" { modal = "shortcuts"; return accept; }
-        }
+        if root.shortcut(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, false) { return accept; }
         return reject;
     }
+    function close-search() { root.search-open = false; restore-focus(); }
 
     side-panel := Rectangle {
         x: 0; width: root.side; height: parent.height; background: Theme.panel;
         Rectangle { x: parent.width - 1px; height: parent.height; width: 1px; background: Theme.line; }
         Image { x: 17px; y: 17px; width: 30px; height: 30px; source: @image-url("../../../assets/icon.svg"); }
         Label { x: 57px; y: 14px; height: 34px; text: "Chats"; font-size: 23px; font-weight: 700; }
-        IconBtn { x: parent.width - 51px; y: 13px; icon: @image-url("../../../assets/icons/keyboard.svg"); label: "Keyboard shortcuts"; fired => { root.modal = "shortcuts"; } }
+        IconBtn { x: parent.width - 51px; y: 13px; icon: @image-url("../../../assets/icons/keyboard.svg"); label: "Keyboard shortcuts (Ctrl+/)"; fired => { root.action("shortcuts", -1); } }
+        IconBtn { x: parent.width - 91px; y: 13px; icon: @image-url("../../../assets/icons/search.svg"); label: "Search all chats (Ctrl+Shift+F)"; active: root.search-open; fired => { if root.search-open { root.close-search(); } else { root.action("search-all", -1); } } }
         find := SearchBox {
             x: 16px; y: 61px; width: parent.width - 32px; hint: "Search chats and messages";
             shortcut(e) => { return root.keys(e); }
@@ -243,7 +294,7 @@ export component App inherits Window {
     }
 
     main := Rectangle {
-        x: root.side; width: root.width - self.x - (root.width >= 1000px ? 260px * root.info-t : 0px); height: root.height;
+        x: root.side; width: root.width - self.x - (root.width >= 1000px ? 260px * root.info-t : 0px) - (root.search-overlays ? 0px : root.search-w * root.search-t); height: root.height;
         // Doodle wallpaper behind the conversation. Faint, so text stays readable.
         Image {
             y: 68px; width: parent.width; height: parent.height - self.y;
@@ -342,21 +393,20 @@ export component App inherits Window {
             x: history.x; y: history.y; width: 0; height: 0;
             key-pressed(e) => {
                 if e.text == Key.Escape { root.dismiss(); return accept; }
-                if root.keys(e) == EventResult.accept { return accept; }
+                if root.modal != "" { return accept; }
                 if (e.text == Key.F10 && e.modifiers.shift) || e.text == Key.Menu { root.menu-at-focus(); return accept; }
-                if e.text == Key.UpArrow { return root.history-key(e.modifiers.shift ? "shift-up" : "up") ? accept : reject; }
-                if e.text == Key.DownArrow { return root.history-key(e.modifiers.shift ? "shift-down" : "down") ? accept : reject; }
-                if e.text == Key.Return { return root.history-key("enter") ? accept : reject; }
-                if e.text == " " { return root.history-key("space") ? accept : reject; }
-                if !e.modifiers.control && !e.modifiers.alt && e.text != "" {
-                    return root.history-key(e.text.to-lowercase()) ? accept : reject;
+                if !e.modifiers.control && !e.modifiers.alt {
+                    if e.text == Key.UpArrow { return root.history-key(e.modifiers.shift ? "shift-up" : "up") ? accept : reject; }
+                    if e.text == Key.DownArrow { return root.history-key(e.modifiers.shift ? "shift-down" : "down") ? accept : reject; }
                 }
-                return reject;
+                // Letters such as R and E work here, and every global shortcut.
+                return root.shortcut(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, true) ? accept : reject;
             }
         }
 
-        if root.can-back: Rectangle {
-            y: history.y + 12px; x: (parent.width - self.width) / 2; height: 34px; width: back-label.preferred-width + 52px;
+        // Low in the history, so it never covers the message it jumped to.
+        if root.jumped: Rectangle {
+            y: compose-box.y - self.height - (root.send-locked ? 62px : 14px); x: (parent.width - self.width) / 2; height: 34px; width: back-label.preferred-width + 52px;
             border-radius: 17px; background: back-area.has-hover ? #3b4a50 : #2c383e;
             drop-shadow-blur: 10px; drop-shadow-offset-y: 3px; drop-shadow-color: #00000055;
             accessible-role: button; accessible-label: "Back to where you were";
@@ -416,7 +466,7 @@ export component App inherits Window {
                     selection-background-color: #3a7d6b;
                     key-pressed(e) => {
                         if e.text == Key.Return && !e.modifiers.shift { root.send(); return accept; }
-                        if e.text == Key.UpArrow && self.text == "" && root.counts.total == 0 { root.action("edit-last", 0); return accept; }
+                        if e.text == Key.UpArrow && !e.modifiers.alt && !e.modifiers.control && self.text == "" && root.counts.total == 0 { root.action("edit-last", 0); return accept; }
                         if e.text == Key.Backspace && !self.has-selection {
                             // Delete multi-part emoji whole. See src/text.rs.
                             let start = root.emoji-backspace(self.text, self.cursor-position-byte-offset);
@@ -470,8 +520,31 @@ export component App inherits Window {
         for m[i] in root.members: Label { x: 21px; y: 380px + i * 28px; text: m; width: parent.width - 40px; }
     }
 
+    // Always built, so it keeps its scroll position and takes focus at once.
+    search-panel := SearchPanel {
+        visible: root.search-open || root.search-t > 0;
+        width: root.search-w; height: root.height;
+        x: root.width - self.width * root.search-t;
+        drop-shadow-blur: root.search-overlays ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: #00000066;
+        query <=> root.search-query;
+        index <=> root.search-index;
+        scroll <=> root.search-scroll;
+        hits: root.search-hits;
+        kinds: root.search-kinds;
+        extra: root.search-extra;
+        status: root.search-status;
+        count: root.search-count;
+        more: root.search-more;
+        changed-query => { root.search-changed(); }
+        open-hit(i) => { root.search-open-hit(i); }
+        load-more => { root.search-load-more(); }
+        chip(k) => { root.search-chip(k); }
+        close => { root.close-search(); }
+        shortcut(e) => { return root.keys(e); }
+    }
+
     if root.modal != "" && root.modal != "viewer": Rectangle {
-        background: root.modal == "shortcuts" ? #000000a0 : transparent;
+        background: root.modal == "shortcuts" || root.modal == "palette" ? #00000090 : transparent;
         TouchArea { clicked => { root.dismiss(); } }
         if root.modal == "menu": ContextMenu {
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
@@ -539,16 +612,30 @@ export component App inherits Window {
             Text { x: 26px; y: 428px; width: parent.width - 52px; text: root.pairing-note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
             MenuItem { x: parent.width - 122px; y: parent.height - 56px; width: 96px; label: "Quit"; icon: @image-url("../../../assets/icons/x.svg"); fired => { root.action("live-quit", 0); } }
         }
-        if root.modal == "shortcuts": Rectangle {
-            width: 400px; height: 66px + 14 * 31px; border-radius: 16px; background: Theme.surface;
-            accessible-role: list; accessible-label: "Keyboard shortcuts";
-            Label { x: 22px; y: 22px; font-weight: 600; font-size: 18px; text: "Keyboard shortcuts"; }
-            IconBtn { x: parent.width - 52px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close"; fired => { root.dismiss(); } }
-            for key[i] in ["Ctrl+K", "Ctrl+F", "Ctrl+/", "Esc", "Up", "Shift+F10", "R  E  C", "Space", "Ctrl+click", "Shift+click", "Press and hold", "Drag in margin", "Middle-click", "Alt+Left"]: Rectangle {
-                x: 22px; y: 59px + i * 31px; width: parent.width - 44px; height: 31px;
-                Label { x: 0; width: parent.width - 120px; text: ["Find a chat", "Search this chat", "Keyboard shortcuts", "Close, cancel or move to history", "Edit your last message", "Message menu in history", "Reply, edit or copy in history", "Select in history", "Select a message", "Select a range", "Select a message", "Select messages", "Scroll by pointing", "Back to where you were"][i]; }
-                Label { x: parent.width - self.preferred-width; text: key; color: Theme.mint; }
-            }
+        if root.modal == "shortcuts": Guide {
+            height: min(root.height - 60px, 640px);
+            open: root.menu-open;
+            rows: root.guide-rows;
+            query <=> root.guide-query;
+            index <=> root.guide-index;
+            note: root.guide-note;
+            capturing: root.guide-capturing;
+            changed-query => { root.guide-changed(); }
+            capture(id) => { root.guide-capture(id); }
+            key(t, c, a, s) => { root.guide-key(t, c, a, s); }
+            reset => { root.guide-reset(); }
+            close => { root.dismiss(); }
+        }
+        if root.modal == "palette": Palette {
+            y: clamp(root.height * 0.14, 24px, 120px);
+            open: root.menu-open;
+            items: root.palette-items;
+            query <=> root.palette-query;
+            index <=> root.palette-index;
+            all <=> root.palette-all;
+            changed-query => { root.palette-changed(); }
+            run(i) => { root.palette-run(i); }
+            close => { root.dismiss(); }
         }
     }
 

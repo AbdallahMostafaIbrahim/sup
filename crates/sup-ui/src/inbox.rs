@@ -20,6 +20,15 @@ use sup_core::{Delivery, Message, Quote};
 use sup_engine::{Request, Status, Update};
 use sup_store::StoredMessage;
 
+// Search, navigation and the action registry live in their own files. As
+// children of this module they reach the inbox's private state.
+#[path = "nav.rs"]
+mod nav;
+#[path = "overlay.rs"]
+mod overlay;
+#[path = "search.rs"]
+mod search;
+
 /// A reading position: the message at the top of the history and how far it
 /// sits from the top edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,8 +60,13 @@ pub struct Inbox {
     menu_target: Option<MessageId>,
     picker: Picker,
     drag: Drag,
-    /// Reading positions to return to after jumping to a quote.
-    back: Vec<Anchor>,
+    /// Back and forward through chats, jumps and search results.
+    nav: nav::Nav,
+    search: search::Search,
+    pub keymap: crate::commands::Keymap,
+    overlay: overlay::Overlay,
+    /// A search result waiting for its history to load: chat and archive ID.
+    pending_jump: Option<(usize, i64)>,
     /// Reading position before a search filtered the chat.
     before_search: Option<Anchor>,
     /// Reading position per chat, restored when the chat opens again.
@@ -152,7 +166,11 @@ impl Inbox {
             menu_target: None,
             picker: Picker::Composer,
             drag: Drag::default(),
-            back: vec![],
+            nav: Default::default(),
+            search: Default::default(),
+            keymap: Default::default(),
+            overlay: Default::default(),
+            pending_jump: None,
             before_search: None,
             positions: HashMap::new(),
             viewer: vec![],
@@ -408,6 +426,7 @@ impl Inbox {
                         }
                     }
                 }
+                self.finish_jump(app);
             }
             Update::Message(m) => {
                 let i = self.chat_index(&m.chat, "", sup_protocol::is_group(&m.chat));
@@ -513,6 +532,7 @@ impl Inbox {
                     .collect();
             }
             Update::State(values) => {
+                self.load_keys(&values);
                 if self.live && values.iter().any(|(k, v)| k == "live.send" && v == "on") {
                     self.send_enabled = true;
                     app.set_send_locked(false);
@@ -580,8 +600,11 @@ impl Inbox {
                     _ => {}
                 }
             }
-            // Global search arrives with the search panel.
-            Update::Results { .. } => {}
+            Update::Results {
+                filter,
+                before,
+                messages,
+            } => self.search_results(app, filter, before, messages),
             Update::Error(e) => self.notify(app, &e),
         }
         self.render(app);
@@ -603,6 +626,7 @@ impl Inbox {
 
     pub fn attach(&self, app: &App) {
         app.set_messages(ModelRc::from(self.history.clone()));
+        self.attach_search(app);
         self.render(app);
     }
 
@@ -682,7 +706,7 @@ impl Inbox {
             forward: c.forward as i32,
         });
         app.set_context(self.context(&chat));
-        app.set_can_back(!self.back.is_empty());
+        self.nav_state(app);
     }
 
     fn context(&self, chat: &Chat) -> Context {
@@ -875,11 +899,18 @@ impl Inbox {
         app.invoke_type_here();
     }
 
+    /// Open a chat from the list or the command menu. Back returns here.
     pub fn open(&mut self, app: &App, id: usize) {
         if id == self.current {
             app.invoke_type_here();
             return;
         }
+        self.remember(app, false);
+        self.switch(app, id);
+    }
+
+    /// Show another chat at its saved reading position.
+    fn switch(&mut self, app: &App, id: usize) {
         if let Some(anchor) = self.anchor(app) {
             self.positions.insert(self.current, anchor);
         }
@@ -892,7 +923,6 @@ impl Inbox {
         }
         self.save_draft(self.current);
         self.current = id;
-        self.back.clear();
         self.before_search = None;
         let first_unread = {
             let c = self.chat();
@@ -998,81 +1028,12 @@ impl Inbox {
         let chat = thread.borrow();
         let Some(m) = chat.get(id) else { return };
         self.menu_target = Some(id);
-        let mut entries = vec![];
         let multi = chat.selected.contains(&id) && !strip_only;
-        if multi {
-            let c = chat.counts();
-            if c.text > 0 {
-                entries.push(entry(
-                    &format!("Copy text ({})", c.text),
-                    "",
-                    "copy-selection",
-                    "copy",
-                ));
-            }
-            if c.files > 0 {
-                entries.push(entry(
-                    &format!("Save {}", plural(c.files, "file", "files")),
-                    "",
-                    "save-selection",
-                    "download",
-                ));
-            }
-            if c.forward > 0 {
-                entries.push(entry(
-                    &format!("Forward {}", c.forward),
-                    "",
-                    "forward-selection",
-                    "forward",
-                ));
-            }
-            entries.push(entry("Clear selection", "Esc", "clear", "x"));
-        } else if !strip_only {
-            entries.push(entry("Reply", "R", "reply", "reply"));
-            if m.has_text() {
-                entries.push(entry("Copy", "C", "copy", "copy"));
-            }
-            if m.media.as_ref().is_some_and(Media::is_file) {
-                entries.push(entry("Save", "S", "save", "download"));
-            }
-            if m.forwardable {
-                entries.push(entry("Forward", "F", "forward", "forward"));
-            }
-            let queued =
-                matches!(m.delivery, Delivery::Pending | Delivery::Failed) && m.store_id.is_some();
-            let held = m.store_id.is_some_and(|id| self.held.contains(&id));
-            if held {
-                entries.push(entry("Send now", "", "send-held", "forward"));
-                entries.push(entry("Discard", "", "discard-held", "x"));
-            }
-            let synced = !chat.jid.is_empty() && self.backend.is_some();
-            let editable = if synced { editable_synced(m) } else { m.mine };
-            if editable && !m.deleted && (m.has_text() || m.media.is_none()) {
-                entries.push(entry("Edit", "E", "edit", "pencil"));
-            }
-            if queued && !held {
-                entries.push(entry("Withdraw", "", "withdraw", "x"));
-            }
-            if !synced {
-                entries.push(entry("Delete", "D", "delete", "x"));
-            } else if !queued {
-                entries.push(entry("Delete for me", "D", "delete-me", "x"));
-                let recent = sup_protocol::now_ms() - m.ts <= sup_engine::REVOKE_WINDOW_MS;
-                if m.mine && !m.deleted && recent {
-                    entries.push(entry("Delete for everyone", "", "delete-all", "x"));
-                }
-            }
-            entries.push(entry(
-                if chat.selected.contains(&id) {
-                    "Deselect"
-                } else {
-                    "Select"
-                },
-                "Space",
-                "select",
-                "check",
-            ));
-        }
+        let entries = if strip_only {
+            vec![]
+        } else {
+            self.menu_entries(id, multi)
+        };
         app.set_menu_reaction(m.reaction_of(YOU).unwrap_or_default().into());
         app.set_menu_strip(!multi);
         app.set_menu_entries(list(entries));
@@ -1197,9 +1158,12 @@ impl Inbox {
         );
     }
 
-    fn refocus(&self, app: &App) {
+    fn refocus(&mut self, app: &App) {
         if app.get_history_focus() {
-            app.invoke_focus_history();
+            // The quiet version: the Slint one calls back into the inbox,
+            // which is borrowed here.
+            app.invoke_focus_history_quiet();
+            self.history_key(app, "focus");
         } else {
             app.invoke_type_here();
         }
@@ -1316,7 +1280,7 @@ impl Inbox {
         self.show_photo(app);
     }
 
-    pub fn viewer_closed(&self, app: &App) {
+    pub fn viewer_closed(&mut self, app: &App) {
         self.refocus(app);
     }
 
@@ -1335,9 +1299,13 @@ impl Inbox {
             self.notify(app, "The original message is not loaded");
             return;
         }
-        if let Some(anchor) = self.anchor(app) {
-            self.back.push(anchor);
-        }
+        self.remember(app, true);
+        self.reveal(app, id, true);
+    }
+
+    /// Scroll to a message in the open chat and highlight it. A chat filter
+    /// that hides it is cleared.
+    fn reveal(&mut self, app: &App, id: MessageId, refocus: bool) {
         if self.history.row_of(id).is_none() {
             app.set_query("".into());
             app.set_is_search(false);
@@ -1355,15 +1323,9 @@ impl Inbox {
         }
         self.highlight(app, id);
         self.render(app);
-        self.refocus(app);
-    }
-
-    pub fn go_back(&mut self, app: &App) {
-        if let Some(anchor) = self.back.pop() {
-            self.restore(app, anchor);
+        if refocus {
+            self.refocus(app);
         }
-        self.render(app);
-        self.refocus(app);
     }
 
     /// Keys while the history has focus. Returns whether the key was used.
@@ -1407,23 +1369,8 @@ impl Inbox {
             "down" | "shift-down" => {
                 move_to((current + 1).min(rows - 1), key == "shift-down", self)
             }
-            _ => {
-                let Some(id) = focused else { return false };
-                let action = match key {
-                    "enter" => "open",
-                    "space" => "select",
-                    "r" => "reply",
-                    "e" => "edit",
-                    "c" => "copy",
-                    "s" => "save",
-                    "f" => "forward",
-                    _ => return false,
-                };
-                if self.history.focused().is_none() {
-                    self.history.focus(Some(id));
-                }
-                self.act(app, action, id.ui());
-            }
+            // Letter keys go through the action registry. See shortcut().
+            _ => return false,
         }
         true
     }
@@ -1439,6 +1386,12 @@ impl Inbox {
         }
         let id = target.filter(|&id| self.chat().get(id).is_some());
         match action {
+            // Registry actions that are not about one message.
+            "palette" | "shortcuts" | "search-all" | "search-chat" | "details" | "next-chat"
+            | "previous-chat" => {
+                self.run_action(app, action, id);
+                return;
+            }
             "open" => {
                 if let Some(id) =
                     id.filter(|&id| self.chat().get(id).is_some_and(|m| m.photo().is_some()))
