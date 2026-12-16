@@ -131,15 +131,16 @@ To sign later:
 
 ## Test evidence
 
-Measured on December 16, 2026, on the development machine with the offline flavor of 0.1.0. Nothing connected to WhatsApp.
+Measured on December 16, 2026, on the development machine with version 0.1.0. Nothing connected to WhatsApp.
 
 - `scripts/package.ps1 -Flavor offline` passed format, Clippy and 71 tests, regenerated the notices and wrote a 12.9 MB installer.
 - A silent install of a 0.0.9 build into a temporary folder created `sup.exe`, the notices, the uninstaller, both Start menu shortcuts with the right arguments and the uninstall entry. Explorer reported version 0.1.0, "Sup desktop (offline)".
 - The installed `sup.exe` rendered the demo with `SUP_SNAPSHOT` and quit cleanly.
 - Installing 0.1.0 over it updated the uninstall entry to 0.1.0 in the same folder and kept the data folder.
 - A silent uninstall removed the app, shortcuts and entry, and kept the data folder. A silent uninstall with `/REMOVEDATA` deleted it. Both runs used `SUP_DATA_DIR` pointing at a temporary folder.
+- `scripts/package.ps1 -Flavor live` also passed Clippy with `--features live`. A silent install of the live installer into a temporary folder reported "Sup desktop (live)" and created "Sup" with `--live` and "Sup (mock)" with `--mock`. A silent uninstall kept the data folder. Live mode was not started.
 
-Not yet checked: the interactive uninstall dialog, an install over the owner's existing copy, and the live installer on a clean account.
+Not yet checked: the interactive uninstall dialog and the live notice page, because the test session had no visible desktop; an install over the owner's existing copy; the release workflow on GitHub.
 
 ## Licenses
 
