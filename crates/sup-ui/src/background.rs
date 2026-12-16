@@ -1,0 +1,893 @@
+//! Sup in the background: the tray, notifications, privacy mode, the app
+//! lock and their settings. Platform calls sit behind [`System`] and
+//! [`Toaster`], so tests drive this code with a fake clock.
+//!
+//! Engine updates arrive through [`observe`] after the inbox applied them.
+//! Tray, toast and Windows Hello events come from other threads or window
+//! procedures, so they are queued onto the event loop first.
+
+use crate::{
+    App, Locker, Prefs,
+    inbox::Inbox,
+    lock::{self, Attempt, Lock},
+    notify::{self, Incoming, Moment, Notice, Notifications, Reveal},
+    privacy,
+    settings::{self, LOCK_STEPS, Settings},
+};
+use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
+use sup_engine::Update;
+use sup_platform::{
+    toast::Activation,
+    tray::{MenuItem, Tray, TrayEvent},
+};
+use sup_store::StoredMessage;
+
+/// Shows and withdraws notifications.
+pub trait Toaster {
+    fn show(&self, notice: &Notice);
+    fn remove(&self, tag: &str);
+    fn clear(&self);
+}
+
+/// Clock, idle time, startup and Windows Hello.
+pub trait System {
+    /// Unix milliseconds.
+    fn now_ms(&self) -> i64;
+    /// Minutes after local midnight.
+    fn minute(&self) -> u16;
+    /// Time since the last keyboard or mouse input.
+    fn idle(&self) -> Duration;
+    fn autostart(&self) -> bool;
+    /// Returns false when Windows refused the change.
+    fn set_autostart(&self, on: bool) -> bool;
+    /// Calls `done` on the UI thread with Windows Hello's availability.
+    fn check_hello(&self, done: Box<dyn FnOnce(bool) + Send>);
+    /// Calls `done` on the UI thread with the verification result.
+    fn verify_hello(&self, app: &App, done: Box<dyn FnOnce(bool) + Send>);
+}
+
+const OPEN: u32 = 1;
+const PRIVACY: u32 = 2;
+const LOCK: u32 = 3;
+const QUIT: u32 = 4;
+/// How often the idle lock checks the time since the last input.
+const IDLE_CHECK: Duration = Duration::from_secs(15);
+const HINT: &str = "tray-hint";
+
+/// What the background needs from an engine update.
+pub enum Seen {
+    Message(StoredMessage),
+    State(Vec<(String, String)>),
+    /// Chats with nothing unread, perhaps read on the phone.
+    Read(Vec<String>),
+}
+
+impl Seen {
+    pub fn of(update: &Update) -> Option<Self> {
+        match update {
+            Update::Message(m) if !m.from_me => Some(Self::Message(m.clone())),
+            Update::State(values) => Some(Self::State(values.clone())),
+            Update::Chats(list) => Some(Self::Read(
+                list.iter()
+                    .filter(|c| c.unread == 0)
+                    .map(|c| c.jid.clone())
+                    .collect(),
+            )),
+            _ => None,
+        }
+    }
+}
+
+pub struct Background {
+    app: slint::Weak<App>,
+    inbox: Rc<RefCell<Inbox>>,
+    system: Box<dyn System>,
+    toaster: Option<Box<dyn Toaster>>,
+    tray: RefCell<Option<Tray>>,
+    settings: RefCell<Settings>,
+    notes: RefCell<Notifications>,
+    lock: RefCell<Lock>,
+    visible: Cell<bool>,
+    hello_available: Cell<bool>,
+    /// A chat a notification asked for while locked.
+    open_after_unlock: RefCell<Option<String>>,
+    due: Timer,
+    idle: Timer,
+}
+
+thread_local! {
+    static BG: RefCell<Option<Rc<Background>>> = const { RefCell::new(None) };
+}
+
+fn with(f: impl FnOnce(&Rc<Background>)) {
+    if let Some(bg) = BG.with(|b| b.borrow().clone()) {
+        f(&bg);
+    }
+}
+
+/// Queue `f` onto the event loop, for callers on other threads or inside
+/// window procedures.
+fn later(f: impl FnOnce(&Rc<Background>) + Send + 'static) {
+    let _ = slint::invoke_from_event_loop(move || with(f));
+}
+
+/// An engine update was applied.
+pub fn observe(seen: Option<Seen>) {
+    if let Some(seen) = seen {
+        with(|bg| bg.observe(seen));
+    }
+}
+
+/// The user opened `jid`.
+pub fn opened(jid: &str) {
+    with(|bg| bg.opened(jid));
+}
+
+/// The window gained focus.
+pub fn focused() {
+    with(|bg| {
+        if let Ok(jid) = bg.inbox.try_borrow().map(|i| i.current_jid()) {
+            bg.opened(&jid);
+        }
+    });
+}
+
+/// Remove the tray icon and toasts. Call after the event loop ends.
+pub fn stop() {
+    if let Some(bg) = BG.with(|b| b.borrow_mut().take()) {
+        bg.tray.borrow_mut().take();
+        if let Some(t) = &bg.toaster {
+            t.clear();
+        }
+    }
+}
+
+/// Start the real thing: Windows toasts, the tray and the registry.
+/// `background` is false for screenshots and measurements, which get no
+/// tray or toasts. `instance` names the hidden tray window.
+pub fn start(
+    app: &App,
+    inbox: Rc<RefCell<Inbox>>,
+    background: bool,
+    instance: &str,
+    mode: &str,
+    hidden: bool,
+) -> Rc<Background> {
+    let mut args: Vec<String> = vec![];
+    if !mode.is_empty() {
+        args.push(mode.into());
+    }
+    args.push("--tray".into());
+    let toaster: Option<Box<dyn Toaster>> = if background {
+        sup_platform::toast::Notifier::start("Sup.Desktop", "Sup", ICON_PNG, |a| {
+            later(move |bg| bg.activated(a))
+        })
+        .ok()
+        .map(|n| Box::new(WindowsToasts(n)) as Box<dyn Toaster>)
+    } else {
+        None
+    };
+    let bg = install(app, inbox, Box::new(Desktop { args }), toaster, !hidden);
+    if background {
+        let tray = Tray::new(instance, "Sup", ICON_PNG, true, |event| {
+            later(move |bg| bg.tray_event(event))
+        });
+        *bg.tray.borrow_mut() = tray.ok();
+        app.global::<Prefs>().set_tray(bg.tray.borrow().is_some());
+        bg.refresh_tray();
+    }
+    if let Ok(stage) = std::env::var("SUP_STAGE") {
+        bg.stage(&stage);
+    }
+    bg
+}
+
+/// Wire the background to `app`. Tests call this with fakes.
+pub fn install(
+    app: &App,
+    inbox: Rc<RefCell<Inbox>>,
+    system: Box<dyn System>,
+    toaster: Option<Box<dyn Toaster>>,
+    visible: bool,
+) -> Rc<Background> {
+    let bg = Rc::new(Background {
+        app: app.as_weak(),
+        inbox,
+        system,
+        toaster,
+        tray: RefCell::new(None),
+        settings: RefCell::new(Settings::default()),
+        notes: RefCell::new(Notifications::default()),
+        lock: RefCell::new(Lock::default()),
+        visible: Cell::new(visible),
+        hello_available: Cell::new(false),
+        open_after_unlock: RefCell::new(None),
+        due: Timer::default(),
+        idle: Timer::default(),
+    });
+    BG.with(|b| *b.borrow_mut() = Some(bg.clone()));
+    let prefs = app.global::<Prefs>();
+    prefs.on_set(|key, value| with(|bg| bg.set(&key, &value)));
+    prefs.on_set_passcode(|a, b| with(|bg| bg.set_passcode(&a, &b)));
+    let locker = app.global::<Locker>();
+    locker.on_unlock(|code| with(|bg| bg.unlock(&code)));
+    locker.on_hello_unlock(|| with(|bg| bg.hello_unlock()));
+    app.window().on_close_requested(|| {
+        let mut response = CloseRequestResponse::HideWindow;
+        with(|bg| response = bg.close_requested());
+        response
+    });
+    bg.system.check_hello(Box::new(|ok| {
+        with(|bg| {
+            bg.hello_available.set(ok);
+            bg.sync_ui();
+        })
+    }));
+    bg.sync_ui();
+    bg
+}
+
+fn on(value: &str) -> bool {
+    value == "on"
+}
+
+/// Move a clock time 30 minutes forward or back.
+fn step_clock(minute: u16, value: &str) -> u16 {
+    let day = 24 * 60;
+    let next = if value == "+" {
+        minute as i32 + 30
+    } else {
+        minute as i32 - 30
+    };
+    next.rem_euclid(day) as u16
+}
+
+fn lock_text(minutes: u32) -> String {
+    match minutes {
+        0 => "Never".into(),
+        60 => "1 hour".into(),
+        m if m % 60 == 0 => format!("{} hours", m / 60),
+        m => format!("{m} min"),
+    }
+}
+
+impl Background {
+    fn app(&self) -> Option<App> {
+        self.app.upgrade()
+    }
+
+    fn locked(&self) -> bool {
+        self.lock.borrow().locked
+    }
+
+    fn moment(&self) -> Moment {
+        let locked = self.locked();
+        let s = self.settings.borrow();
+        let (current, can_send) = self
+            .inbox
+            .try_borrow()
+            .map(|i| (i.current_jid(), i.can_send()))
+            .unwrap_or_default();
+        let focused = self.visible.get() && self.app().is_some_and(|a| a.get_window_active());
+        Moment {
+            now: self.system.now_ms(),
+            minute: self.system.minute(),
+            reading: (focused && !locked && !current.is_empty()).then_some(current),
+            reveal: if locked {
+                Reveal::Hidden
+            } else if s.privacy || !s.previews {
+                Reveal::Private
+            } else {
+                Reveal::Full
+            },
+            can_reply: can_send && !locked,
+        }
+    }
+
+    fn show(&self, notices: Vec<Notice>) {
+        if let Some(t) = &self.toaster {
+            for n in &notices {
+                t.show(n);
+            }
+        }
+    }
+
+    fn withdraw(&self, jid: &str) {
+        let tag = self.notes.borrow_mut().read(jid);
+        if let (Some(tag), Some(t)) = (tag, &self.toaster) {
+            t.remove(&tag);
+        }
+    }
+
+    fn schedule(&self, now: i64) {
+        match self.notes.borrow().due() {
+            Some(due) => self.due.start(
+                TimerMode::SingleShot,
+                Duration::from_millis((due - now).max(20) as u64),
+                || with(|bg| bg.tick()),
+            ),
+            None => self.due.stop(),
+        }
+    }
+
+    /// Flush coalesced notifications whose wait is over.
+    pub fn tick(&self) {
+        let at = self.moment();
+        let out = self.notes.borrow_mut().tick(&at);
+        self.show(out);
+        self.schedule(at.now);
+    }
+
+    pub fn observe(&self, seen: Seen) {
+        match seen {
+            Seen::State(values) => {
+                *self.settings.borrow_mut() = Settings::load(&values);
+                self.apply_settings();
+                // A saved passcode means Sup starts locked.
+                self.lock_now();
+            }
+            Seen::Message(m) => {
+                let (name, group) = self
+                    .inbox
+                    .try_borrow()
+                    .ok()
+                    .and_then(|i| i.chat_title(&m.chat))
+                    .unwrap_or_else(|| (m.chat.clone(), sup_protocol::is_group(&m.chat)));
+                let sender = if m.sender_name.is_empty() {
+                    m.sender.clone()
+                } else {
+                    m.sender_name.clone()
+                };
+                let text = if m.text.trim().is_empty() {
+                    "Message".to_string()
+                } else {
+                    m.text.clone()
+                };
+                let incoming = Incoming {
+                    chat: m.chat.clone(),
+                    chat_name: name,
+                    group,
+                    sender,
+                    text,
+                    ts: m.ts,
+                    from_me: m.from_me,
+                };
+                let at = self.moment();
+                let out = self
+                    .notes
+                    .borrow_mut()
+                    .incoming(&incoming, &self.settings.borrow(), &at);
+                if let Ok(out) = out {
+                    self.show(out);
+                }
+                self.schedule(at.now);
+            }
+            Seen::Read(chats) => {
+                for jid in chats {
+                    self.withdraw(&jid);
+                }
+            }
+        }
+    }
+
+    pub fn opened(&self, jid: &str) {
+        if self.locked() || jid.is_empty() {
+            return;
+        }
+        self.withdraw(jid);
+        if let Some(app) = self.app() {
+            app.global::<Prefs>()
+                .set_muted(self.settings.borrow().muted.contains(jid));
+        }
+    }
+
+    fn show_window(&self) {
+        let Some(app) = self.app() else { return };
+        let _ = app.show();
+        self.visible.set(true);
+        use slint::winit_030::WinitWindowAccessor;
+        app.window().with_winit_window(|w| {
+            w.set_minimized(false);
+            w.focus_window();
+        });
+    }
+
+    fn quit(&self) {
+        let _ = slint::quit_event_loop();
+    }
+
+    pub fn tray_event(&self, event: TrayEvent) {
+        match event {
+            TrayEvent::Open | TrayEvent::Activate | TrayEvent::Command(OPEN) => self.show_window(),
+            TrayEvent::Command(PRIVACY) => {
+                let next = if self.settings.borrow().privacy {
+                    "off"
+                } else {
+                    "on"
+                };
+                self.set("privacy", next);
+            }
+            TrayEvent::Command(LOCK) => self.lock_now(),
+            TrayEvent::Command(QUIT) => self.quit(),
+            TrayEvent::SessionLocked if self.settings.borrow().lock_with_windows => {
+                self.lock_now();
+            }
+            _ => {}
+        }
+    }
+
+    fn refresh_tray(&self) {
+        let s = self.settings.borrow();
+        if let Some(tray) = &*self.tray.borrow() {
+            tray.set_menu(vec![
+                MenuItem {
+                    default: true,
+                    ..MenuItem::new(OPEN, "Open Sup")
+                },
+                MenuItem {
+                    checked: s.privacy,
+                    ..MenuItem::new(PRIVACY, "Privacy mode")
+                },
+                MenuItem {
+                    enabled: s.lock_enabled() && !self.locked(),
+                    ..MenuItem::new(LOCK, "Lock Sup")
+                },
+                MenuItem::separator(),
+                MenuItem::new(QUIT, "Quit Sup"),
+            ]);
+        }
+    }
+
+    pub fn close_requested(&self) -> CloseRequestResponse {
+        let keep = self.tray.borrow().is_some() && self.settings.borrow().close_to_tray;
+        if !keep {
+            self.quit();
+            return CloseRequestResponse::HideWindow;
+        }
+        self.visible.set(false);
+        if !self.settings.borrow().tray_hinted {
+            if let Some(t) = &self.toaster {
+                t.show(&Notice {
+                    tag: HINT.into(),
+                    chat: String::new(),
+                    title: "Sup is still running".into(),
+                    lines: vec!["Find it in the notification area. Quit from its menu.".into()],
+                    reply: false,
+                    mark_read: false,
+                });
+            }
+            let old = self.settings.borrow().clone();
+            let mut new = old.clone();
+            new.tray_hinted = true;
+            self.commit(old, new);
+        }
+        CloseRequestResponse::HideWindow
+    }
+
+    /// A click on a notification or one of its buttons.
+    pub fn activated(&self, a: Activation) {
+        let (verb, jid) = a.arguments.split_once(':').unwrap_or(("open", ""));
+        let Some(app) = self.app() else { return };
+        let locked = self.locked();
+        match (verb, a.reply) {
+            // Buttons do nothing while locked. Locked toasts have none.
+            ("read" | "reply", _) if locked => {}
+            ("read", _) => {
+                if let Ok(mut inbox) = self.inbox.try_borrow_mut() {
+                    inbox.mark_read(&app, jid);
+                }
+                self.withdraw(jid);
+            }
+            ("reply", Some(text)) => {
+                let sent = match self.inbox.try_borrow_mut() {
+                    Ok(mut inbox) => inbox.quick_reply(&app, jid, &text).inspect(|_| {
+                        inbox.mark_read(&app, jid);
+                    }),
+                    Err(_) => Err("Sup is busy. Try again in a moment"),
+                };
+                match sent {
+                    Ok(()) => self.withdraw(jid),
+                    Err(e) => self.show(vec![Notice {
+                        tag: notify::tag(jid),
+                        chat: jid.into(),
+                        title: "Reply not sent".into(),
+                        lines: vec![e.into()],
+                        reply: false,
+                        mark_read: false,
+                    }]),
+                }
+            }
+            _ => {
+                self.show_window();
+                if locked {
+                    *self.open_after_unlock.borrow_mut() = Some(jid.into());
+                } else {
+                    self.open_jid(&app, jid);
+                }
+            }
+        }
+    }
+
+    fn open_jid(&self, app: &App, jid: &str) {
+        if jid.is_empty() {
+            return;
+        }
+        if let Ok(mut inbox) = self.inbox.try_borrow_mut() {
+            inbox.open_jid(app, jid);
+        }
+        self.opened(jid);
+    }
+
+    /// Lock now, when a passcode is set.
+    pub fn lock_now(&self) {
+        if !self.lock.borrow_mut().lock(&self.settings.borrow()) {
+            return;
+        }
+        // Withdraw toasts that show names or text.
+        self.notes.borrow_mut().clear();
+        if let Some(t) = &self.toaster {
+            t.clear();
+        }
+        if let Some(app) = self.app() {
+            let modal = app.get_modal();
+            // The live warning and pairing screens wait under the lock.
+            if modal != "live-warning" && modal != "pairing" {
+                app.set_modal("".into());
+            }
+            let locker = app.global::<Locker>();
+            locker.set_error("".into());
+            locker.set_hello(self.settings.borrow().hello && self.hello_available.get());
+            locker.set_locked(true);
+        }
+        self.refresh_tray();
+    }
+
+    fn unlocked(&self) {
+        let Some(app) = self.app() else { return };
+        let locker = app.global::<Locker>();
+        locker.set_locked(false);
+        locker.set_error("".into());
+        app.invoke_type_here();
+        self.refresh_tray();
+        if let Some(t) = &self.toaster {
+            t.remove(notify::LOCKED);
+        }
+        match self.open_after_unlock.borrow_mut().take() {
+            Some(jid) if !jid.is_empty() => self.open_jid(&app, &jid),
+            _ => focused(),
+        }
+    }
+
+    pub fn unlock(&self, code: &str) {
+        let Some(app) = self.app() else { return };
+        let now = self.system.now_ms();
+        let wait = self.lock.borrow().waiting(now);
+        let attempt = match wait {
+            Some(w) => Attempt::Wait(w),
+            None => {
+                let ok = self
+                    .settings
+                    .borrow()
+                    .passcode
+                    .as_deref()
+                    .is_some_and(|h| lock::verify(code, h));
+                self.lock.borrow_mut().attempt(ok, now)
+            }
+        };
+        let error = match attempt {
+            Attempt::Unlocked => return self.unlocked(),
+            Attempt::Wrong { wait: 0 } => "Wrong passcode".to_string(),
+            Attempt::Wrong { wait } => {
+                format!("Wrong passcode. Try again in {}", lock::wait_text(wait))
+            }
+            Attempt::Wait(wait) => {
+                format!("Too many tries. Try again in {}", lock::wait_text(wait))
+            }
+        };
+        app.global::<Locker>().set_error(error.into());
+    }
+
+    pub fn hello_unlock(&self) {
+        let Some(app) = self.app() else { return };
+        if !self.settings.borrow().hello || !self.locked() {
+            return;
+        }
+        app.global::<Locker>().set_error("".into());
+        self.system.verify_hello(
+            &app,
+            Box::new(|ok| {
+                with(|bg| {
+                    if !ok {
+                        if let Some(app) = bg.app() {
+                            app.global::<Locker>()
+                                .set_error("Windows Hello did not confirm it is you".into());
+                        }
+                        return;
+                    }
+                    // Windows Hello is its own proof, so it skips any wait.
+                    bg.lock.borrow_mut().open();
+                    bg.unlocked();
+                })
+            }),
+        );
+    }
+
+    fn check_idle(&self) {
+        if !self.locked() && lock::idle_expired(&self.settings.borrow(), self.system.idle()) {
+            self.lock_now();
+        }
+    }
+
+    fn notify_user(&self, text: &str) {
+        if let (Some(app), Ok(inbox)) = (self.app(), self.inbox.try_borrow()) {
+            inbox.notify(&app, text);
+        }
+    }
+
+    /// A control in the settings panel, a shortcut or the tray changed a
+    /// setting.
+    pub fn set(&self, key: &str, value: &str) {
+        let old = self.settings.borrow().clone();
+        let mut s = old.clone();
+        match key {
+            "notifications" => s.notifications = on(value),
+            "previews" => s.previews = on(value),
+            "quiet" => s.quiet.on = on(value),
+            "quiet-from" => s.quiet.from = step_clock(s.quiet.from, value),
+            "quiet-to" => s.quiet.to = step_clock(s.quiet.to, value),
+            "privacy" => s.privacy = on(value),
+            "close-to-tray" => s.close_to_tray = on(value),
+            "lock-with-windows" => s.lock_with_windows = on(value),
+            "hello" => s.hello = on(value) && s.lock_enabled() && self.hello_available.get(),
+            "lock-after" => {
+                let i = LOCK_STEPS
+                    .iter()
+                    .position(|&m| m >= s.lock_after)
+                    .unwrap_or(0);
+                let i = if value == "+" {
+                    (i + 1).min(LOCK_STEPS.len() - 1)
+                } else {
+                    i.saturating_sub(1)
+                };
+                s.lock_after = LOCK_STEPS[i];
+            }
+            "remove-passcode" => {
+                s.passcode = None;
+                s.hello = false;
+            }
+            "mute" => {
+                let jid = self
+                    .inbox
+                    .try_borrow()
+                    .map(|i| i.current_jid())
+                    .unwrap_or_default();
+                if jid.is_empty() {
+                    return self.notify_user("This chat has no notifications");
+                }
+                if on(value) {
+                    s.muted.insert(jid);
+                } else {
+                    s.muted.remove(&jid);
+                }
+            }
+            "autostart" => {
+                if !self.system.set_autostart(on(value)) {
+                    self.notify_user("Windows did not allow the change");
+                }
+                return self.sync_ui();
+            }
+            "lock-now" => {
+                if !old.lock_enabled() {
+                    return self.notify_user("Set a passcode in Settings first");
+                }
+                return self.lock_now();
+            }
+            _ => return,
+        }
+        let privacy_on = s.privacy && !old.privacy;
+        self.commit(old, s);
+        if privacy_on {
+            // Toasts already on screen may show text.
+            self.notes.borrow_mut().clear();
+            if let Some(t) = &self.toaster {
+                t.clear();
+            }
+        }
+    }
+
+    pub fn set_passcode(&self, a: &str, b: &str) {
+        let Some(app) = self.app() else { return };
+        let prefs = app.global::<Prefs>();
+        let error = if a.chars().count() < lock::MIN_LENGTH {
+            format!("Use at least {} characters", lock::MIN_LENGTH)
+        } else if a != b {
+            "The passcodes do not match".to_string()
+        } else {
+            match lock::hash(a) {
+                Some(hash) => {
+                    let old = self.settings.borrow().clone();
+                    let mut s = old.clone();
+                    s.passcode = Some(hash);
+                    self.commit(old, s);
+                    self.notify_user("Passcode set. Press Ctrl+L to lock");
+                    String::new()
+                }
+                None => "Could not save the passcode".to_string(),
+            }
+        };
+        prefs.set_passcode_error(error.into());
+    }
+
+    /// Store `new`, save what changed and update everything that shows it.
+    fn commit(&self, old: Settings, new: Settings) {
+        let changes = new.changes(&old);
+        *self.settings.borrow_mut() = new;
+        if let Ok(inbox) = self.inbox.try_borrow() {
+            for (key, value) in changes {
+                inbox.save_state(&key, value);
+            }
+        }
+        self.apply_settings();
+    }
+
+    fn apply_settings(&self) {
+        let privacy = self.settings.borrow().privacy;
+        if privacy::set(privacy)
+            && let (Some(app), Ok(inbox)) = (self.app(), self.inbox.try_borrow())
+        {
+            inbox.refresh_pictures(&app);
+        }
+        self.sync_ui();
+        self.refresh_tray();
+        let s = self.settings.borrow();
+        if s.lock_enabled() && s.lock_after > 0 {
+            if !self.idle.running() {
+                self.idle.start(TimerMode::Repeated, IDLE_CHECK, || {
+                    with(|bg| bg.check_idle())
+                });
+            }
+        } else {
+            self.idle.stop();
+        }
+    }
+
+    fn sync_ui(&self) {
+        let Some(app) = self.app() else { return };
+        let s = self.settings.borrow();
+        let p = app.global::<Prefs>();
+        p.set_notifications(s.notifications);
+        p.set_previews(s.previews);
+        p.set_quiet_on(s.quiet.on);
+        p.set_quiet_from(settings::clock(s.quiet.from).into());
+        p.set_quiet_to(settings::clock(s.quiet.to).into());
+        p.set_privacy(s.privacy);
+        p.set_close_to_tray(s.close_to_tray);
+        p.set_autostart(self.system.autostart());
+        p.set_tray(self.tray.borrow().is_some());
+        p.set_passcode_set(s.lock_enabled());
+        p.set_lock_after(lock_text(s.lock_after).into());
+        p.set_lock_with_windows(s.lock_with_windows);
+        p.set_hello(s.hello);
+        p.set_hello_available(self.hello_available.get());
+        if let Ok(inbox) = self.inbox.try_borrow() {
+            p.set_persists(inbox.persists());
+            p.set_muted(s.muted.contains(&inbox.current_jid()));
+        }
+    }
+
+    /// Screenshot stages: settings, lock and privacy.
+    fn stage(&self, name: &str) {
+        let Some(app) = self.app() else { return };
+        match name {
+            "settings" => app.set_modal("settings".into()),
+            "privacy" => self.set("privacy", "on"),
+            "lock" => {
+                let old = self.settings.borrow().clone();
+                let mut s = old.clone();
+                s.passcode = lock::hash("0000");
+                self.commit(old, s);
+                self.lock_now();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The logo for toasts and the tray fallback, rendered at build time.
+#[cfg(windows)]
+const ICON_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sup-256.png"));
+#[cfg(not(windows))]
+const ICON_PNG: &[u8] = &[];
+
+struct WindowsToasts(sup_platform::toast::Notifier);
+
+impl Toaster for WindowsToasts {
+    fn show(&self, n: &Notice) {
+        self.0.show(sup_platform::toast::Toast {
+            tag: n.tag.clone(),
+            title: n.title.clone(),
+            lines: n.lines.clone(),
+            launch: format!("open:{}", n.chat),
+            reply: n.reply.then(|| format!("reply:{}", n.chat)),
+            buttons: if n.mark_read {
+                vec![("Mark as read".into(), format!("read:{}", n.chat))]
+            } else {
+                vec![]
+            },
+        });
+    }
+    fn remove(&self, tag: &str) {
+        self.0.remove(tag);
+    }
+    fn clear(&self) {
+        self.0.clear();
+    }
+}
+
+struct Desktop {
+    /// Arguments for the startup command, such as `--mock --tray`.
+    args: Vec<String>,
+}
+
+fn hwnd(app: &App) -> Option<isize> {
+    use slint::winit_030::{
+        WinitWindowAccessor,
+        winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
+    };
+    app.window()
+        .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            _ => None,
+        })
+        .flatten()
+}
+
+impl System for Desktop {
+    fn now_ms(&self) -> i64 {
+        sup_protocol::now_ms()
+    }
+    fn minute(&self) -> u16 {
+        use chrono::Timelike;
+        let t = chrono::Local::now();
+        (t.hour() * 60 + t.minute()) as u16
+    }
+    fn idle(&self) -> Duration {
+        sup_platform::startup::idle_time()
+    }
+    fn autostart(&self) -> bool {
+        sup_platform::startup::autostart()
+    }
+    fn set_autostart(&self, on: bool) -> bool {
+        use sup_platform::startup::{launch_command, set_autostart};
+        let args: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        let command = if on { launch_command(&args).ok() } else { None };
+        if on && command.is_none() {
+            return false;
+        }
+        set_autostart(command.as_deref()).is_ok()
+    }
+    fn check_hello(&self, done: Box<dyn FnOnce(bool) + Send>) {
+        std::thread::spawn(move || {
+            let ok = sup_platform::hello::available();
+            let _ = slint::invoke_from_event_loop(move || done(ok));
+        });
+    }
+    fn verify_hello(&self, app: &App, done: Box<dyn FnOnce(bool) + Send>) {
+        let Some(hwnd) = hwnd(app) else {
+            return done(false);
+        };
+        std::thread::spawn(move || {
+            let ok = sup_platform::hello::verify(hwnd, "Unlock Sup");
+            let _ = slint::invoke_from_event_loop(move || done(ok));
+        });
+    }
+}
+
+#[cfg(test)]
+#[path = "background_tests.rs"]
+mod tests;

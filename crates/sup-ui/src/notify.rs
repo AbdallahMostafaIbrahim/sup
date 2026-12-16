@@ -1,0 +1,555 @@
+//! When to notify about a new message, and what the notification says.
+//!
+//! Rules:
+//! - Only live incoming messages notify. History imports never reach here.
+//! - Skip our own messages, muted chats, quiet hours and the chat the user
+//!   is reading.
+//! - One notification per chat. Messages within [`BURST`] of the last one
+//!   for that chat wait, then show together with a count.
+//! - Messages older than [`STALE`] on arrival, such as a backlog after
+//!   sleep, collect into one summary.
+//! - Privacy mode or previews off: no message text. Locked: no chat name,
+//!   no text and no actions, and one notification for all chats.
+
+use crate::settings::Settings;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Coalescing window per chat, in milliseconds.
+pub const BURST: i64 = 5_000;
+/// Older messages count as a backlog, in milliseconds.
+pub const STALE: i64 = 10 * 60_000;
+const PREVIEW_CHARS: usize = 120;
+/// The tag for the backlog summary.
+pub const CATCHUP: &str = "catchup";
+/// The tag for every notification while locked.
+pub const LOCKED: &str = "locked";
+
+/// How much a notification may show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reveal {
+    Full,
+    /// Chat name and count, no message text.
+    Private,
+    /// Nothing but "New messages".
+    Hidden,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Incoming {
+    pub chat: String,
+    pub chat_name: String,
+    pub group: bool,
+    pub sender: String,
+    pub text: String,
+    pub ts: i64,
+    pub from_me: bool,
+}
+
+/// The state of the app when a message arrives or a timer fires.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Moment {
+    /// Unix milliseconds.
+    pub now: i64,
+    /// Minutes after local midnight, for quiet hours.
+    pub minute: u16,
+    /// The chat on screen in a focused, unlocked window.
+    pub reading: Option<String>,
+    pub reveal: Reveal,
+    /// Quick reply is allowed: sending is on and the app is unlocked.
+    pub can_reply: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Skip {
+    Disabled,
+    Mine,
+    Muted,
+    Reading,
+    Quiet,
+}
+
+/// A notification to show. A later one with the same tag replaces it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Notice {
+    pub tag: String,
+    /// The chat to open on click. Empty opens Sup.
+    pub chat: String,
+    pub title: String,
+    pub lines: Vec<String>,
+    pub reply: bool,
+    pub mark_read: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Slot {
+    name: String,
+    group: bool,
+    sender: String,
+    text: String,
+    /// Messages since the chat was last read.
+    count: usize,
+    shown_at: Option<i64>,
+    /// A coalesced notification waits until this time.
+    due: Option<i64>,
+}
+
+#[derive(Default)]
+pub struct Notifications {
+    chats: BTreeMap<String, Slot>,
+    catchup: Slot,
+    catchup_chats: BTreeSet<String>,
+    /// While locked, every chat shares one notification.
+    hidden: Slot,
+}
+
+/// A short tag for a chat. Windows limits tags to 64 characters.
+pub fn tag(chat: &str) -> String {
+    // FNV-1a keeps tags stable across runs.
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in chat.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("c{h:016x}")
+}
+
+fn excerpt(text: &str) -> String {
+    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() <= PREVIEW_CHARS {
+        return line;
+    }
+    let cut: String = line.chars().take(PREVIEW_CHARS - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
+fn new_messages(n: usize) -> String {
+    if n == 1 {
+        "New message".into()
+    } else {
+        format!("{n} new messages")
+    }
+}
+
+/// When a slot can show next: now, or at the end of its burst window.
+fn schedule(slot: &mut Slot, now: i64) -> bool {
+    if slot.due.is_some() {
+        return false;
+    }
+    match slot.shown_at {
+        Some(at) if now - at < BURST => {
+            slot.due = Some(at + BURST);
+            false
+        }
+        _ => true,
+    }
+}
+
+impl Notifications {
+    pub fn incoming(
+        &mut self,
+        m: &Incoming,
+        settings: &Settings,
+        at: &Moment,
+    ) -> Result<Vec<Notice>, Skip> {
+        if m.from_me {
+            return Err(Skip::Mine);
+        }
+        if !settings.notifications {
+            return Err(Skip::Disabled);
+        }
+        if settings.muted.contains(&m.chat) {
+            return Err(Skip::Muted);
+        }
+        if at.reading.as_deref() == Some(m.chat.as_str()) {
+            return Err(Skip::Reading);
+        }
+        if settings.quiet.covers(at.minute) {
+            return Err(Skip::Quiet);
+        }
+        if at.reveal == Reveal::Hidden {
+            self.hidden.count += 1;
+            if schedule(&mut self.hidden, at.now) {
+                return Ok(vec![self.show_hidden(at)]);
+            }
+            return Ok(vec![]);
+        }
+        if at.now - m.ts > STALE {
+            self.catchup.count += 1;
+            self.catchup_chats.insert(m.chat.clone());
+            if schedule(&mut self.catchup, at.now) {
+                return Ok(vec![self.show_catchup(at)]);
+            }
+            return Ok(vec![]);
+        }
+        let slot = self.chats.entry(m.chat.clone()).or_default();
+        slot.name = m.chat_name.clone();
+        slot.group = m.group;
+        slot.sender = m.sender.clone();
+        slot.text = m.text.clone();
+        slot.count += 1;
+        if schedule(slot, at.now) {
+            return Ok(vec![self.show(&m.chat, at)]);
+        }
+        Ok(vec![])
+    }
+
+    /// The next time [`Notifications::tick`] has work.
+    pub fn due(&self) -> Option<i64> {
+        self.chats
+            .values()
+            .chain([&self.catchup, &self.hidden])
+            .filter_map(|s| s.due)
+            .min()
+    }
+
+    /// Show coalesced notifications whose wait is over.
+    pub fn tick(&mut self, at: &Moment) -> Vec<Notice> {
+        let ready: Vec<String> = self
+            .chats
+            .iter()
+            .filter(|(_, s)| s.due.is_some_and(|d| d <= at.now))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut out = vec![];
+        for chat in ready {
+            // A chat read while waiting has no slot left.
+            if at.reading.as_deref() == Some(chat.as_str()) {
+                self.read(&chat);
+                continue;
+            }
+            out.push(self.show(&chat, at));
+        }
+        if self.catchup.due.is_some_and(|d| d <= at.now) {
+            out.push(self.show_catchup(at));
+        }
+        if self.hidden.due.is_some_and(|d| d <= at.now) {
+            out.push(self.show_hidden(at));
+        }
+        out
+    }
+
+    /// The chat was read. Returns the tag to withdraw, if one was shown.
+    pub fn read(&mut self, chat: &str) -> Option<String> {
+        let slot = self.chats.remove(chat)?;
+        slot.shown_at.map(|_| tag(chat))
+    }
+
+    /// Forget everything, as when the app locks and withdraws its toasts.
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn show_hidden(&mut self, at: &Moment) -> Notice {
+        let h = &mut self.hidden;
+        h.shown_at = Some(at.now);
+        h.due = None;
+        Notice {
+            tag: LOCKED.into(),
+            chat: String::new(),
+            title: "Sup".into(),
+            lines: vec![new_messages(h.count)],
+            reply: false,
+            mark_read: false,
+        }
+    }
+
+    fn show(&mut self, chat: &str, at: &Moment) -> Notice {
+        let slot = self.chats.get_mut(chat).expect("slot exists");
+        slot.shown_at = Some(at.now);
+        slot.due = None;
+        let count = slot.count;
+        match at.reveal {
+            // Unlocked since it was queued: say no more than the lock did.
+            Reveal::Hidden | Reveal::Private => Notice {
+                tag: tag(chat),
+                chat: chat.into(),
+                title: slot.name.clone(),
+                lines: vec![new_messages(count)],
+                reply: false,
+                mark_read: true,
+            },
+            Reveal::Full => {
+                let text = excerpt(&slot.text);
+                let first = if slot.group && !slot.sender.is_empty() {
+                    format!("{}: {text}", slot.sender)
+                } else {
+                    text
+                };
+                let mut lines = vec![first];
+                if count > 1 {
+                    lines.push(new_messages(count));
+                }
+                Notice {
+                    tag: tag(chat),
+                    chat: chat.into(),
+                    title: slot.name.clone(),
+                    lines,
+                    reply: at.can_reply,
+                    mark_read: true,
+                }
+            }
+        }
+    }
+
+    fn show_catchup(&mut self, at: &Moment) -> Notice {
+        let c = &mut self.catchup;
+        c.shown_at = Some(at.now);
+        c.due = None;
+        let line = match (at.reveal, self.catchup_chats.len()) {
+            (Reveal::Hidden, _) => "New messages".to_string(),
+            (_, 1) => new_messages(c.count),
+            (_, chats) => format!("{} in {chats} chats", new_messages(c.count)),
+        };
+        Notice {
+            tag: CATCHUP.into(),
+            chat: String::new(),
+            title: "Sup".into(),
+            lines: vec![line],
+            reply: false,
+            mark_read: false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: i64 = 1_800_000_000_000;
+
+    fn moment(now: i64) -> Moment {
+        Moment {
+            now,
+            minute: 12 * 60,
+            reading: None,
+            reveal: Reveal::Full,
+            can_reply: true,
+        }
+    }
+
+    fn msg(chat: &str, text: &str, ts: i64) -> Incoming {
+        Incoming {
+            chat: chat.into(),
+            chat_name: format!("Chat {chat}"),
+            group: chat.ends_with("@g.us"),
+            sender: "Mira".into(),
+            text: text.into(),
+            ts,
+            from_me: false,
+        }
+    }
+
+    #[test]
+    fn first_message_shows_with_preview_and_actions() {
+        let mut n = Notifications::default();
+        let s = Settings::default();
+        let out = n
+            .incoming(&msg("a@s", "Hi there", NOW), &s, &moment(NOW))
+            .unwrap();
+        assert_eq!(
+            out,
+            vec![Notice {
+                tag: tag("a@s"),
+                chat: "a@s".into(),
+                title: "Chat a@s".into(),
+                lines: vec!["Hi there".into()],
+                reply: true,
+                mark_read: true,
+            }]
+        );
+        let group = n
+            .incoming(&msg("g@g.us", "صباح الخير", NOW), &s, &moment(NOW))
+            .unwrap();
+        assert_eq!(group[0].lines, vec!["Mira: صباح الخير".to_string()]);
+    }
+
+    #[test]
+    fn bursts_coalesce_into_one_notification_with_a_count() {
+        let mut n = Notifications::default();
+        let s = Settings::default();
+        assert_eq!(
+            n.incoming(&msg("a", "1", NOW), &s, &moment(NOW))
+                .unwrap()
+                .len(),
+            1
+        );
+        for i in 1..=4 {
+            let t = NOW + i * 500;
+            assert!(
+                n.incoming(&msg("a", &i.to_string(), t), &s, &moment(t))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        assert_eq!(n.due(), Some(NOW + BURST));
+        assert!(n.tick(&moment(NOW + BURST - 1)).is_empty());
+        let out = n.tick(&moment(NOW + BURST));
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            out[0].lines,
+            vec!["4".to_string(), "5 new messages".to_string()]
+        );
+        assert_eq!(n.due(), None);
+        // Another chat is not held back by the first one's burst.
+        assert_eq!(
+            n.incoming(&msg("b", "x", NOW + 100), &s, &moment(NOW + 100))
+                .unwrap()
+                .len(),
+            1
+        );
+        // After a quiet gap the next message shows at once.
+        let later = NOW + BURST * 3;
+        assert_eq!(
+            n.incoming(&msg("a", "6", later), &s, &moment(later))
+                .unwrap()[0]
+                .lines[1],
+            "6 new messages"
+        );
+    }
+
+    #[test]
+    fn suppression_rules() {
+        let mut n = Notifications::default();
+        let mut s = Settings::default();
+        let mut mine = msg("a", "x", NOW);
+        mine.from_me = true;
+        assert_eq!(n.incoming(&mine, &s, &moment(NOW)), Err(Skip::Mine));
+        let reading = Moment {
+            reading: Some("a".into()),
+            ..moment(NOW)
+        };
+        assert_eq!(
+            n.incoming(&msg("a", "x", NOW), &s, &reading),
+            Err(Skip::Reading)
+        );
+        assert_eq!(
+            n.incoming(&msg("b", "x", NOW), &s, &reading).unwrap().len(),
+            1
+        );
+        s.muted.insert("c".into());
+        assert_eq!(
+            n.incoming(&msg("c", "x", NOW), &s, &moment(NOW)),
+            Err(Skip::Muted)
+        );
+        s.quiet = crate::settings::Quiet {
+            on: true,
+            from: 22 * 60,
+            to: 7 * 60,
+        };
+        let night = Moment {
+            minute: 23 * 60,
+            ..moment(NOW)
+        };
+        assert_eq!(
+            n.incoming(&msg("d", "x", NOW), &s, &night),
+            Err(Skip::Quiet)
+        );
+        assert!(n.incoming(&msg("d", "x", NOW), &s, &moment(NOW)).is_ok());
+        s.notifications = false;
+        assert_eq!(
+            n.incoming(&msg("e", "x", NOW), &s, &moment(NOW)),
+            Err(Skip::Disabled)
+        );
+    }
+
+    #[test]
+    fn privacy_and_lock_hide_content() {
+        let s = Settings::default();
+        let private = Moment {
+            reveal: Reveal::Private,
+            ..moment(NOW)
+        };
+        let out = Notifications::default()
+            .incoming(&msg("a", "secret", NOW), &s, &private)
+            .unwrap();
+        assert_eq!(out[0].title, "Chat a");
+        assert_eq!(out[0].lines, vec!["New message".to_string()]);
+        assert!(!out[0].reply && out[0].mark_read);
+
+        let mut n = Notifications::default();
+        let locked = Moment {
+            reveal: Reveal::Hidden,
+            can_reply: false,
+            ..moment(NOW)
+        };
+        let first = n.incoming(&msg("a", "secret", NOW), &s, &locked).unwrap();
+        assert_eq!(first[0].tag, LOCKED);
+        assert_eq!(first[0].lines, vec!["New message".to_string()]);
+        // Every chat shares one notification while locked.
+        assert!(
+            n.incoming(&msg("b", "secret", NOW), &s, &locked)
+                .unwrap()
+                .is_empty()
+        );
+        let out = n.tick(&Moment {
+            now: NOW + BURST,
+            ..locked.clone()
+        });
+        assert_eq!(
+            out,
+            vec![Notice {
+                tag: LOCKED.into(),
+                chat: String::new(),
+                title: "Sup".into(),
+                lines: vec!["2 new messages".into()],
+                reply: false,
+                mark_read: false,
+            }]
+        );
+        let text = format!("{out:?}");
+        assert!(!text.contains("secret") && !text.contains("Chat"));
+    }
+
+    #[test]
+    fn a_backlog_collects_into_one_summary() {
+        let mut n = Notifications::default();
+        let s = Settings::default();
+        let old = NOW - STALE - 1;
+        let out = n.incoming(&msg("a", "x", old), &s, &moment(NOW)).unwrap();
+        assert_eq!(out[0].tag, CATCHUP);
+        assert_eq!(out[0].lines, vec!["New message".to_string()]);
+        for (i, chat) in ["a", "b", "c"].iter().enumerate() {
+            let t = NOW + 10 + i as i64;
+            assert!(
+                n.incoming(&msg(chat, "x", old), &s, &moment(t))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let out = n.tick(&moment(NOW + BURST));
+        assert_eq!(out[0].lines, vec!["4 new messages in 3 chats".to_string()]);
+        assert!(!format!("{out:?}").contains("Chat"));
+    }
+
+    #[test]
+    fn reading_a_chat_withdraws_its_notification_and_resets_the_count() {
+        let mut n = Notifications::default();
+        let s = Settings::default();
+        n.incoming(&msg("a", "1", NOW), &s, &moment(NOW)).unwrap();
+        n.incoming(&msg("a", "2", NOW + 1), &s, &moment(NOW + 1))
+            .unwrap();
+        assert_eq!(n.read("a"), Some(tag("a")));
+        assert_eq!(n.read("a"), None);
+        assert_eq!(n.due(), None);
+        let t = NOW + 2;
+        let out = n.incoming(&msg("a", "3", t), &s, &moment(t)).unwrap();
+        assert_eq!(out[0].lines, vec!["3".to_string()]);
+        // A chat opened while its burst waited shows nothing later.
+        n.incoming(&msg("a", "4", t + 1), &s, &moment(t + 1))
+            .unwrap();
+        let reading = Moment {
+            reading: Some("a".into()),
+            ..moment(t + BURST)
+        };
+        assert!(n.tick(&reading).is_empty());
+    }
+
+    #[test]
+    fn tags_are_short_and_stable() {
+        let t = tag("120363012345678901@g.us");
+        assert_eq!(t, tag("120363012345678901@g.us"));
+        assert_ne!(t, tag("120363012345678902@g.us"));
+        assert!(t.len() <= 64);
+        assert_eq!(excerpt(&"word ".repeat(100)).chars().count(), PREVIEW_CHARS);
+    }
+}

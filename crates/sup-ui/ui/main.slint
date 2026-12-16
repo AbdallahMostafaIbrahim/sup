@@ -3,7 +3,9 @@ import {Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, MenuItem} from "
 import {Bubble, Row, Chip} from "bubble.slint";
 import {ContextMenu, EmojiPicker, MenuEntry, Quick} from "menu.slint";
 import {Viewer, Shown} from "viewer.slint";
-export { Row, Chip, MenuEntry, Shown, Motion }
+import {SettingsPanel, Prefs} from "settings.slint";
+import {LockScreen, Locker} from "lock.slint";
+export { Row, Chip, MenuEntry, Shown, Motion, Prefs, Locker }
 
 export struct Entry { id:int, name:string, preview:string, photo:image, initials:string, tint:color, time:string, unread:int }
 export struct Context { kind:string, title:string, text:string, thumb:image, has-thumb:bool }
@@ -142,7 +144,7 @@ export component App inherits Window {
     }
     // A hold may start here: over the history, with no menu or drag open.
     public pure function hold-target(x: length, y: length) -> bool {
-        return root.modal == "" && !root.dragging && in-history(x, y);
+        return root.modal == "" && !root.dragging && !Locker.locked && in-history(x, y);
     }
     // Select the message under (x, y). Each row checks the point.
     public function hold-at(x: length, y: length) {
@@ -178,16 +180,22 @@ export component App inherits Window {
             if e.text == "k" || (e.text.to-lowercase() == "f" && e.modifiers.shift) { find.focus(); return accept; }
             if e.text == "f" { show-search(); return accept; }
             if e.text == "/" { modal = "shortcuts"; return accept; }
+            if e.text == "," { modal = "settings"; return accept; }
+            if e.text == "l" { Prefs.set("lock-now", ""); return accept; }
+            if e.modifiers.shift && e.text.to-lowercase() == "h" { Prefs.set("privacy", Prefs.privacy ? "off" : "on"); return accept; }
         }
         return reject;
     }
 
     side-panel := Rectangle {
         x: 0; width: root.side; height: parent.height; background: Theme.panel;
+        visible: !Locker.locked;
         Rectangle { x: parent.width - 1px; height: parent.height; width: 1px; background: Theme.line; }
         Image { x: 17px; y: 17px; width: 30px; height: 30px; source: @image-url("../../../assets/icon.svg"); }
         Label { x: 57px; y: 14px; height: 34px; text: "Chats"; font-size: 23px; font-weight: 700; }
         IconBtn { x: parent.width - 51px; y: 13px; icon: @image-url("../../../assets/icons/keyboard.svg"); label: "Keyboard shortcuts"; fired => { root.modal = "shortcuts"; } }
+        IconBtn { x: parent.width - 91px; y: 13px; icon: @image-url("../../../assets/icons/settings.svg"); label: "Settings (Ctrl+,)"; fired => { root.modal = "settings"; } }
+        if Prefs.privacy: IconBtn { x: parent.width - 131px; y: 13px; active: true; icon: @image-url("../../../assets/icons/eye-off.svg"); label: "Privacy mode is on (Ctrl+Shift+H)"; fired => { Prefs.set("privacy", "off"); } }
         find := SearchBox {
             x: 16px; y: 61px; width: parent.width - 32px; hint: "Search chats and messages";
             shortcut(e) => { return root.keys(e); }
@@ -244,6 +252,7 @@ export component App inherits Window {
 
     main := Rectangle {
         x: root.side; width: root.width - self.x - (root.width >= 1000px ? 260px * root.info-t : 0px); height: root.height;
+        visible: !Locker.locked;
         // Doodle wallpaper behind the conversation. Faint, so text stays readable.
         Image {
             y: 68px; width: parent.width; height: parent.height - self.y;
@@ -452,7 +461,7 @@ export component App inherits Window {
         root.picker-up = true;
     }
 
-    if root.info-t > 0: Rectangle {
+    if root.info-t > 0 && !Locker.locked: Rectangle {
         width: 260px; x: root.width - self.width * root.info-t; background: Theme.panel; height: root.height;
         drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: #00000066;
         accessible-role: groupbox; accessible-label: "Chat details";
@@ -466,12 +475,13 @@ export component App inherits Window {
         Label { y: 210px; text: root.person.name; font-size: 19px; font-weight: 600; }
         Label { y: 239px; text: root.detail; color: Theme.muted; }
         MenuItem { x: 12px; y: 280px; width: 236px; label: "Search messages"; icon: @image-url("../../../assets/icons/search.svg"); fired => { root.info = false; root.show-search(); } }
+        MenuItem { x: 12px; y: 316px; width: 236px; label: Prefs.muted ? "Unmute notifications" : "Mute notifications"; icon: Prefs.muted ? @image-url("../../../assets/icons/bell.svg") : @image-url("../../../assets/icons/bell-off.svg"); fired => { Prefs.set("mute", Prefs.muted ? "off" : "on"); } }
         if root.members.length > 0: Label { x: 21px; y: 350px; text: "Members"; color: Theme.muted; }
         for m[i] in root.members: Label { x: 21px; y: 380px + i * 28px; text: m; width: parent.width - 40px; }
     }
 
-    if root.modal != "" && root.modal != "viewer": Rectangle {
-        background: root.modal == "shortcuts" ? #000000a0 : transparent;
+    if root.modal != "" && root.modal != "viewer" && !Locker.locked: Rectangle {
+        background: root.modal == "shortcuts" || root.modal == "settings" ? #000000a0 : transparent;
         TouchArea { clicked => { root.dismiss(); } }
         if root.modal == "menu": ContextMenu {
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
@@ -539,20 +549,24 @@ export component App inherits Window {
             Text { x: 26px; y: 428px; width: parent.width - 52px; text: root.pairing-note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
             MenuItem { x: parent.width - 122px; y: parent.height - 56px; width: 96px; label: "Quit"; icon: @image-url("../../../assets/icons/x.svg"); fired => { root.action("live-quit", 0); } }
         }
+        if root.modal == "settings": SettingsPanel {
+            width: min(root.width - 32px, 480px); height: min(root.height - 32px, 660px);
+            close => { root.dismiss(); }
+        }
         if root.modal == "shortcuts": Rectangle {
-            width: 400px; height: 66px + 14 * 31px; border-radius: 16px; background: Theme.surface;
+            width: 400px; height: 66px + 17 * 31px; border-radius: 16px; background: Theme.surface;
             accessible-role: list; accessible-label: "Keyboard shortcuts";
             Label { x: 22px; y: 22px; font-weight: 600; font-size: 18px; text: "Keyboard shortcuts"; }
             IconBtn { x: parent.width - 52px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close"; fired => { root.dismiss(); } }
-            for key[i] in ["Ctrl+K", "Ctrl+F", "Ctrl+/", "Esc", "Up", "Shift+F10", "R  E  C", "Space", "Ctrl+click", "Shift+click", "Press and hold", "Drag in margin", "Middle-click", "Alt+Left"]: Rectangle {
+            for key[i] in ["Ctrl+K", "Ctrl+F", "Ctrl+/", "Esc", "Up", "Shift+F10", "R  E  C", "Space", "Ctrl+click", "Shift+click", "Press and hold", "Drag in margin", "Middle-click", "Alt+Left", "Ctrl+,", "Ctrl+Shift+H", "Ctrl+L"]: Rectangle {
                 x: 22px; y: 59px + i * 31px; width: parent.width - 44px; height: 31px;
-                Label { x: 0; width: parent.width - 120px; text: ["Find a chat", "Search this chat", "Keyboard shortcuts", "Close, cancel or move to history", "Edit your last message", "Message menu in history", "Reply, edit or copy in history", "Select in history", "Select a message", "Select a range", "Select a message", "Select messages", "Scroll by pointing", "Back to where you were"][i]; }
+                Label { x: 0; width: parent.width - 120px; text: ["Find a chat", "Search this chat", "Keyboard shortcuts", "Close, cancel or move to history", "Edit your last message", "Message menu in history", "Reply, edit or copy in history", "Select in history", "Select a message", "Select a range", "Select a message", "Select messages", "Scroll by pointing", "Back to where you were", "Settings", "Privacy mode", "Lock Sup"][i]; }
                 Label { x: parent.width - self.preferred-width; text: key; color: Theme.mint; }
             }
         }
     }
 
-    if root.modal == "viewer": Viewer {
+    if root.modal == "viewer" && !Locker.locked: Viewer {
         shown: root.shown;
         from-x: root.from-x; from-y: root.from-y; from-w: root.from-w; from-h: root.from-h;
         open <=> root.viewer-open;
@@ -590,4 +604,6 @@ export component App inherits Window {
         width: min(root.width - 48px, toast.preferred-width + 36px); height: 38px; y: 78px; background: #36434c; border-radius: 12px;
         toast := Label { text: root.notice; width: parent.width - 28px; horizontal-alignment: center; }
     }
+
+    if Locker.locked: LockScreen {}
 }
