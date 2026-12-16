@@ -104,6 +104,7 @@ async fn run(
             text,
             ts: ctx.info.timestamp.as_millis(),
             quote: None,
+            ..Default::default()
         });
         async move {
             if let Some(m) = incoming {

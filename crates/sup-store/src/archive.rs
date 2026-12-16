@@ -157,6 +157,8 @@ pub struct StoredReaction {
     pub emoji: String,
 }
 
+// Short-lived return value; boxing the stored message would only add an allocation.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq)]
 pub enum Inserted {
     New(StoredMessage),
