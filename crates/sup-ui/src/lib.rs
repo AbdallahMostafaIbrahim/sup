@@ -6,6 +6,7 @@ slint::include_modules!();
 
 mod assets;
 mod backend;
+mod commands;
 mod gesture;
 mod history;
 mod inbox;
@@ -88,6 +89,29 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_viewer_closed, |s, app| s.viewer_closed(&app));
     on!(on_viewer_show, |s, app| s.viewer_show(&app));
     on!(on_back, |s, app| s.go_back(&app));
+    on!(on_shortcut, |s, app, text, ctrl, alt, shift, history| s
+        .shortcut(&app, &text, ctrl, alt, shift, history));
+    on!(on_search_changed, |s, app| s.search_changed(&app));
+    on!(on_search_open_hit, |s, app, i| s.open_hit(&app, i as usize));
+    on!(on_search_chip, |s, app, key| s.search_chip(&app, &key));
+    {
+        // Fired from a scroll change handler, which may run while the
+        // inbox is busy. The next scroll asks again.
+        let weak = app.as_weak();
+        let data = state.clone();
+        app.on_search_load_more(move || {
+            if let (Some(app), Ok(mut s)) = (weak.upgrade(), data.try_borrow_mut()) {
+                s.search_more(&app);
+            }
+        });
+    }
+    on!(on_palette_changed, |s, app| s.palette_changed(&app));
+    on!(on_palette_run, |s, app, i| s.palette_run(&app, i as usize));
+    on!(on_guide_changed, |s, app| s.guide_changed(&app));
+    on!(on_guide_capture, |s, app, id| s.guide_capture(&app, &id));
+    on!(on_guide_key, |s, app, text, ctrl, alt, shift| s
+        .guide_key(&app, &text, ctrl, alt, shift));
+    on!(on_guide_reset, |s, app| s.guide_reset(&app));
     on!(on_history_key, |s, app, key| s.history_key(&app, &key));
     app.on_emoji_backspace(|text, cursor| {
         text::emoji_cluster_start(&text, cursor.max(0) as usize).map_or(-1, |s| s as i32)

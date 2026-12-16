@@ -76,8 +76,8 @@ Keep the user's [logo](../assets/icon.svg). Use Impeccable and Design Taste for 
 
 - [ ] Connect local replies, reactions and edits to the protocol. Add deletion, starring, mentions, link previews, formatting, spell checking, undo, redo, paste modes and emoji autocomplete.
 - [ ] Complete batch operations. Copy plain text, formatted transcripts, links or files. Save individual files or ZIP archives. Filter or invert selection. Forward eligible items in order with a recipient preview, limits and per-recipient failures.
-- [ ] Use one action registry for right-click menus, the Ctrl+K switcher and Ctrl+/ shortcut guide. Add fuzzy search, execution, rebinding, conflict detection, available and all views. Restore focus after use.
-- [ ] Add focused history navigation, configurable reply gestures and browser-style back and forward history. Preserve queries, panes and positions. Keep typing separate from letter shortcuts.
+- [x] Use one action registry for right-click menus, the Ctrl+K switcher and Ctrl+/ shortcut guide. Add fuzzy search, execution, rebinding, conflict detection, available and all views. Restore focus after use. See [commands.rs](../crates/sup-ui/src/commands.rs).
+- [ ] Add focused history navigation, configurable reply gestures and browser-style back and forward history. Preserve queries, panes and positions. Keep typing separate from letter shortcuts. Done: Alt+Left and Alt+Right across chat switches, jumps and search results, with positions and the search panel. Letter shortcuts work only in the history. Open: configurable reply gestures.
 - [ ] Finish resizable panes, compact and dense layouts, comfortable spacing, font scaling, themes, accents and wallpapers. Check contrast, focus, screen reader labels and reduced motion.
 
 **Exit check.** Find a chat, reply, edit, select, copy, forward and return to the starting point using only the keyboard. Repeat with the mouse.
@@ -96,7 +96,7 @@ Keep the user's [logo](../assets/icon.svg). Use Impeccable and Design Taste for 
 
 ## Week 6. Search, groups and Windows
 
-- [ ] Search all chats or one conversation. Index names, message text, captions, filenames and links. Normalize Arabic variants and digits while preserving originals. Handle substrings and short words. Add sender, type, date and starred filters, query syntax and jumps back to results.
+- [ ] Search all chats or one conversation. Index names, message text, captions, filenames and links. Normalize Arabic variants and digits while preserving originals. Handle substrings and short words. Add sender, type, date and starred filters, query syntax and jumps back to results. Done: the global search panel, filter chips, query syntax, paging and jumps with a way back. Open: names, filenames and links as separate fields, starring and one-chat search through the archive.
 - [ ] Benchmark one million messages across 10,000 conversations. Measure query time, indexing cost and disk growth. Confirm edits, deletions and expiry update results.
 - [ ] Complete contact and group sidebars. Add profile pictures, descriptions, searchable members, roles, shared content tabs, sender filters and bulk actions. Support pin, archive, mute, mark read or unread, favorites, filters, custom folders and bulk management.
 - [ ] Add tray restore and quit, optional startup, native notifications, quick replies, grouping, quiet hours and per-chat settings. Suppress history floods and dismiss notifications read elsewhere.

@@ -31,6 +31,14 @@ fn with(app: &App, modifier: Key, text: impl Into<SharedString>) {
     });
 }
 
+fn with_two(app: &App, first: Key, second: Key, text: impl Into<SharedString>) {
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: first.into() });
+    with(app, second, text);
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text: first.into() });
+}
+
 fn row(app: &App, index: usize) -> Row {
     app.get_messages().row_data(index).expect("row")
 }
@@ -1217,4 +1225,386 @@ fn read_receipts_wait_for_the_window() {
     assert_eq!(reads(&log), 1);
     state.borrow_mut().window_focused(&app);
     assert_eq!(reads(&log), 1, "only once");
+}
+
+fn hits(app: &App) -> Vec<SearchHit> {
+    let model = app.get_search_hits();
+    (0..model.row_count())
+        .map(|i| model.row_data(i).unwrap())
+        .collect()
+}
+
+/// A wide window, so the search panel sits beside the conversation.
+fn wide() -> (App, Rc<RefCell<Inbox>>) {
+    let (app, state) = window(false);
+    app.window()
+        .set_size(slint::LogicalSize::new(1200.0, 760.0));
+    (app, state)
+}
+
+fn search_for(app: &App, query: &str) -> Vec<SearchHit> {
+    app.set_search_query(query.into());
+    app.invoke_search_changed();
+    hits(app)
+}
+
+fn palette(app: &App) -> Vec<PaletteItem> {
+    let model = app.get_palette_items();
+    (0..model.row_count())
+        .map(|i| model.row_data(i).unwrap())
+        .collect()
+}
+
+fn palette_for(app: &App, query: &str) -> Vec<PaletteItem> {
+    app.set_palette_query(query.into());
+    app.invoke_palette_changed();
+    palette(app)
+}
+
+#[test]
+fn global_search_opens_results_and_returns() {
+    let (app, _) = wide();
+    with_two(&app, Key::Control, Key::Shift, "F");
+    assert!(app.get_search_open(), "Ctrl+Shift+F opens the panel");
+    assert!(app.get_search_status().contains("from:"));
+    key(&app, "coastal");
+    assert_eq!(app.get_search_query(), "coastal", "the query has focus");
+    let found = hits(&app);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].chat, "Lina Osman");
+    assert_eq!(found[0].hit, "coastal");
+    assert_eq!(found[0].pre, "Do you still have the ");
+    assert_eq!(app.get_search_count(), "1 result");
+    let before = app.get_person().name;
+    key(&app, Key::Return);
+    assert_eq!(app.get_person().name, "Lina Osman");
+    let (_, target) = find(&app, |r| r.body.contains("coastal"));
+    assert_eq!(app.get_flash_id(), target.id, "the message is highlighted");
+    assert!(app.get_jumped(), "Back to where you were is offered");
+    assert!(
+        app.get_search_open(),
+        "the panel stays open on a wide window"
+    );
+
+    with(&app, Key::Alt, Key::LeftArrow);
+    assert_eq!(app.get_person().name, before, "Alt+Left returns");
+    assert!(app.get_can_forward());
+    assert_eq!(app.get_search_query(), "coastal", "the query stays");
+    with(&app, Key::Alt, Key::RightArrow);
+    assert_eq!(
+        app.get_person().name,
+        "Lina Osman",
+        "Alt+Right goes forward"
+    );
+
+    // Close and reopen: query and results are still there.
+    key(&app, Key::Escape);
+    assert!(!app.get_search_open(), "Esc closes the panel");
+    with_two(&app, Key::Control, Key::Shift, "F");
+    assert_eq!(app.get_search_query(), "coastal");
+    assert_eq!(hits(&app).len(), 1);
+}
+
+#[test]
+fn search_filters_chips_and_arabic() {
+    let (app, _) = wide();
+    app.invoke_action("search-all".into(), -1);
+    let photos = search_for(&app, "has:image");
+    assert_eq!(photos.len(), 6, "every demo photo");
+    assert!(app.get_search_kinds().row_data(0).unwrap().active);
+    app.invoke_search_chip("has:image".into());
+    assert_eq!(app.get_search_query(), "");
+    assert!(hits(&app).is_empty());
+    app.invoke_search_chip("has:document".into());
+    assert_eq!(app.get_search_query(), "has:document");
+    let docs = hits(&app);
+    assert_eq!(docs.len(), 1);
+    assert_eq!(docs[0].post, "Print proofs.pdf");
+    assert_eq!(docs[0].chat, "Studio crew");
+
+    let arabic = search_for(&app, "المنظر");
+    assert_eq!(arabic.len(), 1);
+    assert!(arabic[0].rtl);
+    assert_eq!(arabic[0].hit, "المنظر");
+    let mixed = search_for(&app, "cairo موعدنا");
+    assert_eq!(mixed.len(), 1, "Arabic and English words together");
+    assert_eq!(mixed[0].chat, "Youssef Ali");
+
+    let scoped = search_for(&app, r#"in:"road trips" from:sara"#);
+    assert_eq!(scoped.len(), 1);
+    assert_eq!(scoped[0].post, "We have to go back sometime.");
+    let extra = app.get_search_extra();
+    let labels: Vec<_> = (0..extra.row_count())
+        .map(|i| extra.row_data(i).unwrap().label.to_string())
+        .collect();
+    assert_eq!(labels, ["Starred", "From sara", "In road trips"]);
+    app.invoke_search_chip("from".into());
+    assert_eq!(app.get_search_query(), r#"in:"road trips""#);
+
+    assert_eq!(
+        search_for(&app, "from:me").len(),
+        23,
+        "our own demo messages"
+    );
+    assert!(search_for(&app, "is:starred").is_empty());
+    assert_eq!(
+        app.get_search_status(),
+        "Starred messages are not available yet."
+    );
+    assert!(search_for(&app, "zebra").is_empty());
+    assert_eq!(app.get_search_status(), "No messages found.");
+}
+
+#[test]
+fn back_and_forward_across_chats() {
+    let (app, _) = window(false);
+    let name = |app: &App| app.get_person().name.to_string();
+    let first = name(&app);
+    app.invoke_open_chat(2);
+    app.invoke_open_chat(3);
+    assert!(app.get_can_back());
+    assert!(!app.get_jumped(), "a chat switch is not a jump");
+    with(&app, Key::Alt, Key::LeftArrow);
+    assert_eq!(name(&app), "Youssef Ali");
+    with(&app, Key::Alt, Key::LeftArrow);
+    assert_eq!(name(&app), first);
+    assert!(!app.get_can_back());
+    with(&app, Key::Alt, Key::RightArrow);
+    assert_eq!(name(&app), "Youssef Ali");
+    app.invoke_open_chat(5);
+    assert!(!app.get_can_forward(), "a new step clears forward");
+    with(&app, Key::Alt, Key::UpArrow);
+    assert_ne!(name(&app), "Omar Nabil", "Alt+Up opens the chat above");
+}
+
+#[test]
+fn command_menu_finds_chats_and_commands() {
+    let (app, _) = wide();
+    with(&app, Key::Control, "k");
+    assert_eq!(app.get_modal(), "palette");
+    let start = palette(&app);
+    assert_eq!(start[0].kind, "chat", "recent chats first");
+    let lina = palette_for(&app, "lina");
+    assert_eq!(lina[0].label, "Lina Osman");
+    app.invoke_palette_run(0);
+    assert_eq!(app.get_modal(), "");
+    assert_eq!(app.get_person().name, "Lina Osman");
+
+    with(&app, Key::Control, "k");
+    let items = palette_for(&app, "sac");
+    assert_eq!(items[0].label, "Search all chats");
+    assert_eq!(items[0].hint, "Ctrl+Shift+F");
+    app.invoke_palette_run(0);
+    assert!(app.get_search_open());
+
+    // Message actions need a message: available from the history only.
+    app.set_search_open(false);
+    app.invoke_restore_focus();
+    with(&app, Key::Control, "k");
+    assert!(
+        palette_for(&app, "reply")
+            .iter()
+            .all(|i| i.label != "Reply")
+    );
+    app.set_palette_all(true);
+    let all = palette_for(&app, "reply");
+    let reply = all.iter().find(|i| i.label == "Reply").unwrap();
+    assert!(!reply.enabled, "the All view shows it dimmed");
+    key(&app, Key::Escape);
+    assert_eq!(app.get_modal(), "");
+
+    key(&app, Key::Escape);
+    assert!(app.get_history_focus());
+    with(&app, Key::Control, "k");
+    let items = palette_for(&app, "reply");
+    assert_eq!(items[0].label, "Reply");
+    assert!(items[0].enabled);
+    let index = items.iter().position(|i| i.label == "Reply").unwrap();
+    app.invoke_palette_run(index as i32);
+    assert_eq!(app.get_context().kind, "reply");
+}
+
+#[test]
+fn guide_lists_searches_and_rebinds() {
+    let (app, state) = window(false);
+    with(&app, Key::Control, "/");
+    assert_eq!(app.get_modal(), "shortcuts");
+    let rows = app.get_guide_rows();
+    let first = rows.row_data(0).unwrap();
+    assert!(first.header);
+    assert_eq!(first.label, "General");
+    app.set_guide_query("reply".into());
+    app.invoke_guide_changed();
+    let rows = app.get_guide_rows();
+    assert_eq!(rows.row_data(1).unwrap().label, "Reply");
+    assert_eq!(rows.row_data(1).unwrap().keys, "R");
+
+    app.invoke_guide_capture("search-all".into());
+    assert!(app.get_guide_capturing());
+    app.invoke_guide_key("p".into(), false, false, false);
+    assert!(app.get_guide_note().contains("Add Ctrl or Alt"));
+    app.invoke_guide_key("k".into(), true, false, false);
+    assert!(app.get_guide_note().contains("used by Find a chat"));
+    assert!(app.get_guide_capturing());
+    app.invoke_guide_key("k".into(), true, false, false);
+    assert!(!app.get_guide_capturing());
+    assert_eq!(state.borrow().keymap.keys("search-all"), "Ctrl+K");
+    assert_eq!(state.borrow().keymap.keys("palette"), "");
+    key(&app, Key::Escape);
+    assert_eq!(app.get_modal(), "");
+    with(&app, Key::Control, "k");
+    assert!(app.get_search_open(), "Ctrl+K now searches all chats");
+
+    // Single keys work for history actions.
+    app.invoke_action("shortcuts".into(), -1);
+    app.invoke_guide_capture("reply".into());
+    app.invoke_guide_key("ق".into(), false, false, false);
+    assert_eq!(state.borrow().keymap.keys("reply"), "ق");
+    app.invoke_guide_reset();
+    assert_eq!(state.borrow().keymap.keys("palette"), "Ctrl+K");
+    assert_eq!(state.borrow().keymap.keys("reply"), "R");
+}
+
+#[test]
+fn context_menu_shows_registry_shortcuts() {
+    let (app, _) = window(false);
+    let (_, target) = find(&app, |r| r.kind == "text" && r.mine);
+    app.invoke_open_menu(target.id, 10.0, 10.0, false);
+    let entries = app.get_menu_entries();
+    let all: Vec<_> = (0..entries.row_count())
+        .map(|i| {
+            let e = entries.row_data(i).unwrap();
+            (e.label.to_string(), e.hint.to_string())
+        })
+        .collect();
+    assert!(all.contains(&("Edit".into(), "E".into())), "{all:?}");
+    assert!(all.contains(&("Delete".into(), "Del".into())), "{all:?}");
+    key(&app, Key::Escape);
+    // A selection menu counts what it acts on.
+    app.invoke_action("select".into(), target.id);
+    app.invoke_open_menu(target.id, 10.0, 10.0, false);
+    let entries = app.get_menu_entries();
+    assert_eq!(entries.row_data(0).unwrap().label, "Copy text (1)");
+}
+
+#[test]
+fn synced_search_pages_through_the_engine_and_loads_back() {
+    use backend::MIRA;
+    use sup_core::Delivery;
+    use sup_engine::{Request, Update};
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    let log = Rc::new(RefCell::new(vec![]));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(log.clone())));
+    app.show().unwrap();
+    let apply = |u: Update| state.borrow_mut().apply(&app, u);
+    apply(Update::History {
+        chat: MIRA.into(),
+        messages: vec![stored(
+            50,
+            MIRA,
+            "r50",
+            false,
+            "newest",
+            Delivery::None,
+            None,
+        )],
+        older: false,
+    });
+    app.invoke_action("search-all".into(), -1);
+    search_for(&app, "from:mira plan");
+    let Some(Request::Search {
+        filter,
+        before,
+        limit,
+    }) = log.borrow().last().cloned()
+    else {
+        panic!("no search request")
+    };
+    assert_eq!(filter.text, "plan");
+    assert_eq!(filter.from.as_deref(), Some("mira"));
+    assert_eq!((before, limit), (None, 40));
+    assert_eq!(app.get_search_status(), "Searching…");
+
+    let page: Vec<_> = (0..40)
+        .map(|i| {
+            stored(
+                40 - i,
+                MIRA,
+                &format!("r{}", 40 - i),
+                false,
+                "the plan",
+                Delivery::None,
+                None,
+            )
+        })
+        .collect();
+    apply(Update::Results {
+        filter: filter.clone(),
+        before: None,
+        messages: page,
+    });
+    assert_eq!(hits(&app).len(), 40);
+    assert_eq!(app.get_search_count(), "40+ results");
+    // A late page for an older query is dropped.
+    apply(Update::Results {
+        filter: sup_core::query::Query::parse("other").filter(0),
+        before: None,
+        messages: vec![stored(9, MIRA, "x", false, "other", Delivery::None, None)],
+    });
+    assert_eq!(hits(&app).len(), 40);
+
+    app.invoke_search_load_more();
+    assert_eq!(
+        log.borrow().last(),
+        Some(&Request::Search {
+            filter: filter.clone(),
+            before: Some(1),
+            limit: 40
+        })
+    );
+
+    // The hit is older than what is loaded: load back to it, then jump.
+    app.invoke_search_open_hit(39);
+    assert_eq!(
+        log.borrow().last(),
+        Some(&Request::LoadThrough {
+            chat: MIRA.into(),
+            before: Some(50),
+            target: 1
+        })
+    );
+    apply(Update::History {
+        chat: MIRA.into(),
+        messages: vec![stored(
+            1,
+            MIRA,
+            "r1",
+            false,
+            "the plan",
+            Delivery::None,
+            None,
+        )],
+        older: true,
+    });
+    let (_, target) = find(&app, |r| r.body == "the plan");
+    assert_eq!(app.get_flash_id(), target.id);
+    assert!(app.get_jumped());
+
+    // Rebinding saves to the archive, and saved keys load at startup.
+    app.invoke_action("shortcuts".into(), -1);
+    app.invoke_guide_capture("details".into());
+    app.invoke_guide_key("d".into(), true, true, false);
+    assert!(log.borrow().contains(&Request::SaveState {
+        key: "keys.details".into(),
+        value: Some("Ctrl+Alt+D".into())
+    }));
+    apply(Update::State(vec![(
+        "keys.palette".into(),
+        "Ctrl+P".into(),
+    )]));
+    assert_eq!(state.borrow().keymap.keys("palette"), "Ctrl+P");
 }

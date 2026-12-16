@@ -19,7 +19,7 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-use sup_core::Delivery;
+use sup_core::{Delivery, query::SearchFilter};
 use sup_protocol::{Command, Connector, Event, Incoming, Link, Receipt, new_message_id, now_ms};
 use sup_store::{AccountStore, ChatRecord, Inserted, Member, NewMessage, Protector, StoredMessage};
 use tokio::sync::mpsc;
@@ -132,11 +132,20 @@ pub enum Request {
         id: i64,
         everyone: bool,
     },
-    /// Search the archive. `chat` limits it to one conversation.
+    /// Search the archive with filters, newest first. `before` continues
+    /// after the last result of the previous page.
     Search {
-        query: String,
-        chat: Option<String>,
+        filter: SearchFilter,
+        before: Option<i64>,
         limit: usize,
+    },
+    /// Load older history from `before` back to and including `target`, so
+    /// a search result can open in place. Without `before` it starts at the
+    /// newest message. Arrives as one older page.
+    LoadThrough {
+        chat: String,
+        before: Option<i64>,
+        target: i64,
     },
     /// Save or clear a UI value, such as a draft or reading position.
     SaveState {
@@ -189,10 +198,11 @@ pub enum Update {
     },
     /// Saved UI values, sent once at startup.
     State(Vec<(String, String)>),
-    /// Search results, newest first, for the query that produced them.
+    /// Search results, newest first, for the filter and page that produced
+    /// them.
     Results {
-        query: String,
-        chat: Option<String>,
+        filter: SearchFilter,
+        before: Option<i64>,
         messages: Vec<StoredMessage>,
     },
     /// Queued messages older than a day wait for [`Request::ConfirmStale`].
@@ -959,16 +969,57 @@ impl<P: Fn(Update)> Worker<P> {
                 })
                 .await;
             }
-            Request::Search { query, chat, limit } => {
+            Request::Search {
+                filter,
+                before,
+                limit,
+            } => {
                 if let Some(messages) =
-                    self.report(self.store.archive.search_in(&query, chat.as_deref(), limit))
+                    self.report(self.store.archive.search_filtered(&filter, before, limit))
                 {
                     (self.publish)(Update::Results {
-                        query,
-                        chat,
+                        filter,
+                        before,
                         messages,
                     });
                 }
+            }
+            Request::LoadThrough {
+                chat,
+                before,
+                target,
+            } => {
+                let Some(Some(goal)) = self.report(self.store.archive.get(target)) else {
+                    return;
+                };
+                if goal.chat != chat {
+                    return;
+                }
+                // Page back until the target is in hand. Each page is in
+                // time order, and older pages go in front.
+                let mut loaded: Vec<StoredMessage> = vec![];
+                let mut cursor = before;
+                loop {
+                    let Some(page) = self.report(self.store.archive.messages(
+                        &chat,
+                        cursor,
+                        self.config.page.max(200),
+                    )) else {
+                        return;
+                    };
+                    let Some(first) = page.first() else { break };
+                    cursor = Some(first.id);
+                    let found = page.iter().any(|m| m.id == target);
+                    loaded.splice(..0, page);
+                    if found {
+                        break;
+                    }
+                }
+                (self.publish)(Update::History {
+                    chat,
+                    messages: loaded,
+                    older: true,
+                });
             }
             Request::SaveState { key, value } => {
                 self.report(self.store.archive.set_state(&key, value.as_deref()));

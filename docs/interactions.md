@@ -33,6 +33,8 @@ The command menu, shortcut guide and context menus share the same actions. Show 
 | Ctrl+K | Find a chat or run a command |
 | Ctrl+/ | Open the shortcut guide |
 | Ctrl+F or Ctrl+Shift+F | Search this chat or all chats |
+| Ctrl+I | Show or hide chat details |
+| Alt+Up or Alt+Down | Open the previous or next chat |
 | Alt+Left or Alt+Right | Go back or forward through chats, profiles and searches |
 | Ctrl+click or Shift+click | Toggle one message or extend a range |
 | Shift+F10 | Open the focused item's menu |

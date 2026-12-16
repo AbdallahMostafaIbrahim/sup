@@ -1,0 +1,235 @@
+import {ListView} from "std-widgets.slint";
+import {Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem} from "controls.slint";
+
+export struct PaletteItem { kind:string, label:string, detail:string, hint:string, enabled:bool, initials:string, tint:color, photo:image }
+export struct GuideRow { header:bool, id:string, label:string, keys:string, fixed:bool, capturing:bool }
+
+component KeyCap inherits Rectangle {
+    in property <string> keys;
+    in property <bool> dim;
+    in property <bool> live;
+    height: 24px;
+    width: cap.preferred-width + 16px;
+    border-radius: 6px;
+    background: root.live ? Theme.mint-deep : #1c2328;
+    border-width: 1px;
+    border-color: root.live ? Theme.mint : #3a454c;
+    cap := Label { text: root.keys; font-size: 12px; color: root.dim ? Theme.muted : Theme.mint; horizontal-alignment: center; }
+}
+
+component QueryInput inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> hint;
+    callback edited();
+    callback key(KeyEvent) -> EventResult;
+    forward-focus: input;
+    height: 52px;
+    Image { x: 18px; width: 18px; height: 18px; source: @image-url("../../../assets/icons/search.svg"); colorize: Theme.muted; }
+    if input.text == "": Label { x: 48px; width: parent.width - 60px; text: root.hint; color: Theme.muted; font-size: 15px; }
+    input := TextInput {
+        x: 48px; width: parent.width - 60px; height: parent.height;
+        font-size: 15px; color: Theme.text; vertical-alignment: center; single-line: true;
+        selection-background-color: #3a7d6b;
+        edited => { root.edited(); }
+        key-pressed(e) => { return root.key(e); }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+}
+
+// Find a chat or run a command. Available actions come first. Tab shows
+// every action, including ones that do not apply here.
+export component Palette inherits Rectangle {
+    in property <[PaletteItem]> items;
+    in-out property <string> query;
+    in-out property <int> index;
+    in-out property <bool> all;
+    in property <bool> open: true;
+    callback changed-query();
+    callback run(int);
+    callback close();
+    private property <bool> ready: open;
+    private property <int> shown: min(root.items.length, 8);
+    width: 560px;
+    height: 52px + max(1, shown) * 48px + 12px + 34px;
+    border-radius: 14px; background: Theme.raised; border-width: 1px; border-color: #455159;
+    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
+    opacity: ready ? 1 : 0;
+    transform-scale: ready ? 1 : 0.96;
+    animate opacity { duration: Motion.menu; easing: ease-out; }
+    animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+    accessible-role: groupbox;
+    accessible-label: "Find a chat or run a command";
+    init => { field.focus(); }
+    forward-focus: field;
+
+    function step(delta: int) {
+        if root.items.length == 0 { return; }
+        root.index = clamp(root.index + delta, 0, root.items.length - 1);
+        list.ensure-row-visible(root.index, ScrollBehavior.instant);
+    }
+
+    TouchArea {}
+    field := QueryInput {
+        y: 0; width: parent.width;
+        text <=> root.query;
+        hint: "Find a chat or run a command";
+        edited => { root.index = 0; root.changed-query(); }
+        key(e) => {
+            if e.text == Key.Escape { root.close(); return accept; }
+            if e.text == Key.DownArrow { root.step(1); return accept; }
+            if e.text == Key.UpArrow { root.step(-1); return accept; }
+            if e.text == Key.PageDown { root.step(6); return accept; }
+            if e.text == Key.PageUp { root.step(-6); return accept; }
+            if e.text == Key.Return { if root.items.length > 0 { root.run(root.index); } return accept; }
+            if e.text == Key.Tab || e.text == Key.Backtab { root.all = !root.all; root.index = 0; root.changed-query(); return accept; }
+            return reject;
+        }
+    }
+    list := ListView {
+        x: 0; y: 58px; width: parent.width; height: max(1, root.shown) * 48px;
+        horizontal-scrollbar-policy: always-off;
+        for item[i] in root.items: Rectangle {
+            height: 48px;
+            Rectangle {
+                x: 6px; width: parent.width - 20px; height: 46px; y: 1px; border-radius: 9px;
+                background: i == root.index ? #37434b : hot.has-hover ? #313b42 : transparent;
+                accessible-role: list-item;
+                accessible-label: item.label + (item.hint != "" ? ", " + item.hint : "") + (item.enabled ? "" : ", not available here");
+                if item.kind == "chat": Avatar { x: 10px; width: 30px; height: 30px; photo: item.photo; initials: item.initials; tint: item.tint; }
+                if item.kind != "chat": Rectangle {
+                    x: 10px; width: 30px; height: 30px; border-radius: 8px; background: #1c2328;
+                    Image { width: 16px; height: 16px; source: @image-url("../../../assets/icons/keyboard.svg"); colorize: item.enabled ? Theme.mint : Theme.muted; }
+                }
+                Label {
+                    x: 52px; width: parent.width - self.x - (item.hint != "" ? hint.width + 24px : 12px) - kind.preferred-width - 12px;
+                    text: item.label; font-size: 14px; color: item.enabled ? Theme.text : Theme.muted;
+                }
+                kind := Label {
+                    x: parent.width - self.preferred-width - (item.hint != "" ? hint.width + 24px : 12px);
+                    text: item.detail; font-size: 12px; color: Theme.muted;
+                }
+                hint := KeyCap { x: parent.width - self.width - 12px; visible: item.hint != ""; keys: item.hint; dim: !item.enabled; }
+                hot := TouchArea { mouse-cursor: pointer; clicked => { root.index = i; root.run(i); } }
+            }
+        }
+    }
+    if root.items.length == 0: Label { y: 58px; height: 48px; x: 20px; text: "No matching chats or commands"; color: Theme.muted; }
+    Rectangle {
+        y: parent.height - 34px; height: 34px; width: parent.width;
+        Rectangle { y: 0; height: 1px; background: Theme.line; }
+        Label { x: 16px; width: parent.width - 200px; text: "Up and Down to move. Enter to run. Tab switches the list."; font-size: 12px; color: Theme.muted; }
+        for name[i] in ["Available", "All"]: Rectangle {
+            x: parent.width - (i == 0 ? 158px : 70px); y: 5px; height: 24px; width: i == 0 ? 82px : 54px;
+            border-radius: 12px;
+            background: (i == 1) == root.all ? Theme.mint-deep : seg.has-hover ? Theme.hover : transparent;
+            accessible-role: button; accessible-label: name; accessible-checked: (i == 1) == root.all;
+            Label { text: name; font-size: 12px; font-weight: 600; color: (i == 1) == root.all ? Theme.mint : #c3cdd3; horizontal-alignment: center; }
+            seg := TouchArea { mouse-cursor: pointer; clicked => { root.all = i == 1; root.index = 0; root.changed-query(); field.focus(); } }
+        }
+    }
+}
+
+// Every action and its shortcut, grouped and searchable. Enter or a click
+// on a shortcut records a new one.
+export component Guide inherits Rectangle {
+    in property <[GuideRow]> rows;
+    in-out property <string> query;
+    in-out property <int> index: 1;
+    in property <string> note;
+    in property <bool> capturing;
+    in property <bool> open: true;
+    callback changed-query();
+    callback capture(string);
+    // A key pressed while recording: text, Ctrl, Alt, Shift.
+    callback key(string, bool, bool, bool);
+    callback reset();
+    callback close();
+    private property <bool> ready: open;
+    width: 560px;
+    border-radius: 16px; background: Theme.surface; border-width: 1px; border-color: #3a454c;
+    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
+    opacity: ready ? 1 : 0;
+    transform-scale: ready ? 1 : 0.96;
+    animate opacity { duration: Motion.menu; easing: ease-out; }
+    animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+    accessible-role: groupbox;
+    accessible-label: "Keyboard shortcuts";
+    init => { field.focus(); }
+    forward-focus: field;
+    changed capturing => { if self.capturing { grab.focus(); } else { field.focus(); } }
+
+    function step(delta: int) {
+        if root.rows.length == 0 { return; }
+        let raw = clamp(root.index + delta, 0, root.rows.length - 1);
+        // Headers are never selected. Groups always have a row.
+        let next = root.rows[raw].header ? clamp(raw + (delta > 0 ? 1 : -1), 0, root.rows.length - 1) : raw;
+        if !root.rows[next].header { root.index = next; }
+        list.ensure-row-visible(root.index, ScrollBehavior.instant);
+    }
+
+    TouchArea {}
+    Label { x: 22px; y: 16px; height: 30px; font-weight: 600; font-size: 18px; text: "Keyboard shortcuts"; }
+    IconBtn { x: parent.width - 52px; y: 12px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; fired => { root.close(); } }
+    field := QueryInput {
+        y: 54px; width: parent.width;
+        text <=> root.query;
+        hint: "Search shortcuts";
+        edited => { root.index = 1; root.changed-query(); }
+        key(e) => {
+            if e.text == Key.Escape { root.close(); return accept; }
+            if e.text == Key.DownArrow { root.step(1); return accept; }
+            if e.text == Key.UpArrow { root.step(-1); return accept; }
+            if e.text == Key.Return {
+                if root.index < root.rows.length && !root.rows[root.index].header && !root.rows[root.index].fixed { root.capture(root.rows[root.index].id); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    // Takes keys while recording a shortcut.
+    grab := FocusScope {
+        width: 0; height: 0;
+        key-pressed(e) => { root.key(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift); return accept; }
+    }
+    list := ListView {
+        x: 0; y: 112px; width: parent.width; height: parent.height - self.y - 58px;
+        horizontal-scrollbar-policy: always-off;
+        for row[i] in root.rows: Rectangle {
+            height: row.header ? 38px : 34px;
+            if row.header: Label { x: 22px; y: 12px; height: 22px; text: row.label; font-size: 12px; font-weight: 700; color: Theme.mint; }
+            if !row.header: Rectangle {
+                x: 10px; width: parent.width - 34px; height: 32px; y: 1px; border-radius: 8px;
+                background: i == root.index ? #313b42 : hot.has-hover ? #2c353b : transparent;
+                accessible-role: list-item;
+                accessible-label: row.label + ", " + row.keys;
+                hot := TouchArea { clicked => { root.index = i; field.focus(); } }
+                Label { x: 12px; width: parent.width - cap.width - 36px; text: row.label; }
+                cap := KeyCap {
+                    x: parent.width - self.width - 8px;
+                    keys: row.capturing ? "Press keys" : row.keys;
+                    dim: row.fixed || row.keys == "None";
+                    live: row.capturing;
+                    TouchArea {
+                        mouse-cursor: row.fixed ? default : pointer;
+                        clicked => { root.index = i; if !row.fixed { root.capture(row.id); } }
+                    }
+                }
+            }
+        }
+    }
+    if root.rows.length == 0: Label { x: 22px; y: 124px; text: "No matching shortcuts"; color: Theme.muted; }
+    Rectangle {
+        y: parent.height - 58px; height: 58px; width: parent.width;
+        Rectangle { y: 0; height: 1px; background: Theme.line; }
+        Text {
+            x: 22px; width: parent.width - 190px; height: parent.height;
+            text: root.note != "" ? root.note : "Select a shortcut and press Enter to change it.";
+            color: root.capturing ? Theme.text : Theme.muted; font-size: 12px; wrap: word-wrap; vertical-alignment: center;
+        }
+        MenuItem {
+            x: parent.width - 162px; y: 11px; width: 146px;
+            label: "Reset all"; icon: @image-url("../../../assets/icons/x.svg");
+            fired => { root.reset(); }
+        }
+    }
+}

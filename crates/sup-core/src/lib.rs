@@ -3,6 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 pub mod demo;
+pub mod query;
 
 /// Fold Arabic variants, diacritics and digits so queries match the stored text.
 pub fn search_key(text: &str) -> String {

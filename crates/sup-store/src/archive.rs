@@ -7,7 +7,11 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-use sup_core::{Delivery, index_text};
+use sup_core::{
+    Delivery, index_text,
+    query::{Kind, SearchFilter, means_me},
+    search_key,
+};
 
 /// Migrations for the history archive, in order. Never edit a released step.
 const STEPS: &[&str] = &[
@@ -229,6 +233,27 @@ fn reindex(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+/// `sup_fold(text)` folds text as search does, so names compare the way
+/// queries are typed: case, Arabic variants and digits aside.
+fn add_functions(conn: &Connection) -> Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function(
+        "sup_fold",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let text: Option<String> = ctx.get(0)?;
+            Ok(search_key(text.as_deref().unwrap_or("")))
+        },
+    )?;
+    Ok(())
+}
+
+/// Escape LIKE wildcards with `!`, so `%` in a query is plain text.
+fn like(w: &str) -> String {
+    w.replace('!', "!!").replace('%', "!%").replace('_', "!_")
+}
+
 /// The message archive. One writer and a few readers, each keyed when it
 /// opens, before migrations run.
 pub struct Archive {
@@ -240,13 +265,18 @@ pub struct Archive {
 impl Archive {
     pub fn open(path: &Path, key: &Key, readers: usize) -> Result<Self> {
         let mut writer = open_keyed(path, key)?;
+        add_functions(&writer)?;
         let before: u32 = writer.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         migrate(&mut writer, STEPS)?;
         if before > 0 && before < 4 {
             reindex(&mut writer)?;
         }
         let readers = (0..readers)
-            .map(|_| open_keyed(path, key).map(Mutex::new))
+            .map(|_| {
+                let conn = open_keyed(path, key)?;
+                add_functions(&conn)?;
+                Ok(Mutex::new(conn))
+            })
             .collect::<Result<_>>()?;
         Ok(Self {
             writer: Mutex::new(writer),
@@ -584,48 +614,126 @@ impl Archive {
         chat: Option<&str>,
         limit: usize,
     ) -> Result<Vec<StoredMessage>> {
-        let folded = index_text(query);
-        let words: Vec<&str> = folded.split_whitespace().collect();
-        if words.is_empty() {
+        self.search_filtered(
+            &SearchFilter {
+                text: query.into(),
+                chat: chat.map(Into::into),
+                ..Default::default()
+            },
+            None,
+            limit,
+        )
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<StoredMessage>> {
+        self.search_in(query, None, limit)
+    }
+
+    /// Search with filters, newest first by archive order. `before` continues
+    /// from the last result of the previous page. Text words match as in
+    /// [`Archive::search_in`]. A filter with only a chat returns nothing.
+    /// Starring is not stored yet, so a starred filter finds nothing.
+    pub fn search_filtered(
+        &self,
+        f: &SearchFilter,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<StoredMessage>> {
+        use rusqlite::types::Value;
+        if f.is_empty() || f.starred {
             return Ok(vec![]);
         }
-        // Escape LIKE wildcards with `!`, so `%` in a query is plain text.
-        let like = |w: &str| w.replace('!', "!!").replace('%', "!%").replace('_', "!_");
+        let folded = index_text(&f.text);
+        let words: Vec<&str> = folded.split_whitespace().collect();
         const LIKE: &str = " AND m.search LIKE ? ESCAPE '!'";
         let columns = COLUMNS
             .split(", ")
             .map(|c| format!("m.{c}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let mut args: Vec<String> = vec![];
-        let mut sql;
+        // Conditions every path shares. Deleted and view-once rows keep no
+        // text, so filters alone must skip them too.
+        let mut filters = String::from(" AND m.deleted = 0 AND m.view_once = 0");
+        let mut filter_args: Vec<Value> = vec![];
+        if let Some(chat) = &f.chat {
+            filters.push_str(" AND m.chat = ?");
+            filter_args.push(chat.clone().into());
+        }
+        if let Some(name) = f
+            .chat_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            filters.push_str(
+                " AND m.chat IN (SELECT jid FROM chats WHERE sup_fold(name) LIKE ? ESCAPE '!')",
+            );
+            filter_args.push(format!("%{}%", like(&search_key(name))).into());
+        }
+        if let Some(from) = f.from.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            if means_me(from) {
+                filters.push_str(" AND m.from_me = 1");
+            } else {
+                filters.push_str(
+                    " AND m.from_me = 0 AND (sup_fold(m.sender_name) LIKE ? ESCAPE '!'
+                       OR m.sender IN (SELECT jid FROM contacts WHERE sup_fold(name) LIKE ? ESCAPE '!'))",
+                );
+                let pattern: Value = format!("%{}%", like(&search_key(from))).into();
+                filter_args.push(pattern.clone());
+                filter_args.push(pattern);
+            }
+        }
+        match f.kind {
+            Some(Kind::Image) => {
+                filters.push_str(" AND (m.text = 'Photo' OR substr(m.text, 1, 7) = 'Photo: ')")
+            }
+            Some(Kind::Document) => filters
+                .push_str(" AND (m.text = 'Document' OR substr(m.text, 1, 10) = 'Document: ')"),
+            Some(Kind::Voice) => filters.push_str(" AND m.text = 'Voice message'"),
+            Some(Kind::Link) => filters.push_str(
+                " AND (m.text LIKE '%http://%' OR m.text LIKE '%https://%' OR m.text LIKE '%www.%')",
+            ),
+            None => {}
+        }
+        if let Some(after) = f.after {
+            filters.push_str(" AND m.ts >= ?");
+            filter_args.push(after.into());
+        }
+        if let Some(end) = f.before {
+            filters.push_str(" AND m.ts < ?");
+            filter_args.push(end.into());
+        }
+        if let Some(id) = before {
+            filters.push_str(" AND m.id < ?");
+            filter_args.push(id.into());
+        }
+
+        let mut args: Vec<Value> = vec![];
         let long: Vec<&str> = words
             .iter()
             .copied()
             .filter(|w| w.chars().count() >= 3)
             .collect();
-        if let Some(chat) = chat {
-            // One chat is small: scan its rows through the chat index and
-            // stop at the limit. Long words match anywhere, short words at
-            // the start of a word.
-            sql = format!("SELECT {columns} FROM messages m WHERE m.chat = ?");
-            args.push(chat.into());
-            for w in &words {
-                sql.push_str(LIKE);
-                args.push(if w.chars().count() >= 3 {
-                    format!("%{}%", like(w))
-                } else {
-                    format!("% {}%", like(w))
-                });
-            }
-            sql.push_str(" ORDER BY m.id DESC");
-        } else if long.is_empty() {
-            // Only short words: walk messages newest first and stop early.
+        let short = |w: &str| format!("% {}%", like(w));
+        let mut sql;
+        if f.chat.is_some() || long.is_empty() {
+            // One chat is small, and short words cannot use the trigram
+            // index: walk rows newest first and stop at the limit. Long
+            // words match anywhere, short words at the start of a word.
             sql = format!("SELECT {columns} FROM messages m WHERE 1");
             for w in &words {
                 sql.push_str(LIKE);
-                args.push(format!("% {}%", like(w)));
+                args.push(
+                    if w.chars().count() >= 3 {
+                        format!("%{}%", like(w))
+                    } else {
+                        short(w)
+                    }
+                    .into(),
+                );
             }
+            sql.push_str(&filters);
+            args.extend(filter_args);
             sql.push_str(" ORDER BY m.id DESC");
         } else {
             // The trigram index returns rows newest first by row ID, so the
@@ -638,12 +746,15 @@ impl Archive {
                 long.iter()
                     .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
                     .collect::<Vec<_>>()
-                    .join(" "),
+                    .join(" ")
+                    .into(),
             );
             for w in words.iter().filter(|w| w.chars().count() < 3) {
                 sql.push_str(LIKE);
-                args.push(format!("% {}%", like(w)));
+                args.push(short(w).into());
             }
+            sql.push_str(&filters);
+            args.extend(filter_args);
             sql.push_str(" ORDER BY t.rowid DESC");
         }
         sql.push_str(&format!(" LIMIT {limit}"));
@@ -652,10 +763,6 @@ impl Archive {
                 .query_map(rusqlite::params_from_iter(args.iter()), message)?
                 .collect()
         })
-    }
-
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<StoredMessage>> {
-        self.search_in(query, None, limit)
     }
 
     /// Store many messages in one transaction, as history sync and imports
