@@ -36,6 +36,7 @@ cargo bench -p sup-bench --bench inbox
 | [Interactions](docs/interactions.md) | Keyboard commands, selection, search and media |
 | [Engineering](docs/engineering.md) | Account isolation, local storage and performance targets |
 | [Protocol](docs/protocol.md) | Storage, the engine, the mock server and the whatsapp-rust adapter |
+| [Live test](docs/live-test.md) | How the owner links their own account for a manual test, and the risks |
 | [Roadmap](docs/roadmap.md) | First prototype, release scope and open decisions |
 | [Checklist](docs/checklist.md) | Implementation status and verification |
 

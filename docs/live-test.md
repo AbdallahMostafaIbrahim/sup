@@ -1,0 +1,50 @@
+# Live test
+
+This guide is for the owner's first manual test with their own WhatsApp account. No automated test ever runs against a real account.
+
+## Risk
+
+Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804439436/?locale=en_US) that linking one can lead to a temporary or permanent ban, even with light use. The live build reduces unusual traffic, but it cannot remove the risk.
+
+## What the test build does
+
+- Shows a warning screen. Nothing connects until you accept it.
+- Links through a QR code, like WhatsApp Web.
+- Receives messages, history, contact names and groups.
+- Keeps sending off until you press **Turn on sending**. Sup remembers that choice.
+- Spaces sends at least a second apart.
+- Sends read receipts only for new messages in the open chat while the Sup window is in front. History never triggers receipts.
+- Supports replies, reactions, edits within 15 minutes, and delete for me or for everyone.
+- Stops on a ban, rate limit, replaced session or outdated client, and does not retry on its own.
+- Shows photos, voice notes and other media as text placeholders. Sup cannot open media yet.
+
+## Steps
+
+1. Build and start the live test in the repository folder:
+
+   ```powershell
+   cargo run --release --features live -- --live
+   ```
+
+   The first build takes several minutes. It needs Strawberry Perl, as described in the README.
+
+2. Read the warning, then choose **I understand, link it**.
+3. On your phone, open WhatsApp, then **Settings**, **Linked devices**, **Link a device**, and scan the code.
+4. Wait for chats to appear. The first sync can take a few minutes.
+5. Open a few chats and read. Check names, groups, quotes and dates.
+6. When you are ready, press **Turn on sending**. Send one message to yourself or a trusted contact first.
+
+## Stop or undo
+
+- Quit Sup to disconnect.
+- To unlink, open **Linked devices** on your phone and remove Sup.
+- Sup's data lives in `%LOCALAPPDATA%\Sup\live`. Your Windows account protects the keys. Delete the folder to remove everything Sup stored.
+
+## If something goes wrong
+
+- The footer shows the connection state. "Stopped" means WhatsApp ended the session. Sup will not retry until you restart it.
+- A local diagnostics log is at `%LOCALAPPDATA%\Sup\live\sup.log`. It holds connection events from Sup and whatsapp-rust, with phone numbers redacted and no message text. Read it before sharing it.
+
+## Not checked before this test
+
+The adapter is unit tested offline. It has never exchanged a message with a WhatsApp server, because the library's test server image is private. This test is the first real run.
