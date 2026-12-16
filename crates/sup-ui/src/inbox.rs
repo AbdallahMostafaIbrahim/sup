@@ -388,6 +388,8 @@ impl Inbox {
                 Status::Offline => "Mock server · offline".into(),
                 Status::LoggedOut => "Mock server · signed out".into(),
             }),
+            // Global search arrives with the search panel.
+            Update::Results { .. } => {}
             Update::Error(e) => self.notify(app, &e),
         }
         self.render(app);

@@ -598,3 +598,31 @@ fn saved_state_returns_after_restart() {
     assert!(state.contains(&("draft:x".to_string(), "half a thought".to_string())));
     assert!(state.contains(&("selected".to_string(), B.to_string())));
 }
+
+#[test]
+fn search_runs_in_the_engine() {
+    let s = server();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = start(da.path(), "a", &s);
+    let b = start(db.path(), "b", &s);
+    a.pair(&s, A);
+    b.pair(&s, B);
+    b.request(Request::Send {
+        chat: A.into(),
+        text: "اشتريت الكتاب".into(),
+        quote: None,
+    });
+    a.message("اشتريت الكتاب");
+    a.request(Request::Search {
+        query: "كتاب".into(),
+        chat: None,
+        limit: 20,
+    });
+    let found = a.wait("results", |u| match u {
+        Update::Results {
+            query, messages, ..
+        } if query == "كتاب" => Some(messages.clone()),
+        _ => None,
+    });
+    assert_eq!(found.len(), 1);
+}

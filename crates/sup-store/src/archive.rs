@@ -7,7 +7,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-use sup_core::{Delivery, search_key};
+use sup_core::{Delivery, index_text};
 
 /// Migrations for the history archive, in order. Never edit a released step.
 const STEPS: &[&str] = &[
@@ -61,6 +61,24 @@ const STEPS: &[&str] = &[
      ALTER TABLE messages ADD COLUMN expires_at INTEGER;
      CREATE INDEX messages_by_time ON messages (chat, ts, id);
      CREATE INDEX messages_expiring ON messages (expires_at) WHERE expires_at IS NOT NULL;",
+    // A trigram index finds substrings, so `كتاب` matches `الكتاب`. Queries
+    // shorter than three characters fall back to word-prefix matching.
+    "DROP TRIGGER messages_ai;
+     DROP TRIGGER messages_ad;
+     DROP TRIGGER messages_au;
+     DROP TABLE messages_fts;
+     CREATE VIRTUAL TABLE messages_tri USING fts5(search, content='messages', content_rowid='id', tokenize='trigram');
+     CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
+         INSERT INTO messages_tri (rowid, search) VALUES (new.id, new.search);
+     END;
+     CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
+         INSERT INTO messages_tri (messages_tri, rowid, search) VALUES ('delete', old.id, old.search);
+     END;
+     CREATE TRIGGER messages_au AFTER UPDATE OF search ON messages BEGIN
+         INSERT INTO messages_tri (messages_tri, rowid, search) VALUES ('delete', old.id, old.search);
+         INSERT INTO messages_tri (rowid, search) VALUES (new.id, new.search);
+     END;
+     INSERT INTO messages_tri (messages_tri) VALUES ('rebuild');",
 ];
 
 /// Text kept for content Sup must not store, such as view-once media.
@@ -169,6 +187,24 @@ fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
     })
 }
 
+/// Recompute the search column with the current folding rules. The update
+/// trigger refreshes the index.
+fn reindex(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    let rows: Vec<(i64, String)> = tx
+        .prepare("SELECT id, text FROM messages WHERE deleted = 0 AND view_once = 0")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, text) in rows {
+        tx.execute(
+            "UPDATE messages SET search = ?2 WHERE id = ?1",
+            params![id, index_text(&text)],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// The message archive. One writer and a few readers, each keyed when it
 /// opens, before migrations run.
 pub struct Archive {
@@ -180,7 +216,11 @@ pub struct Archive {
 impl Archive {
     pub fn open(path: &Path, key: &Key, readers: usize) -> Result<Self> {
         let mut writer = open_keyed(path, key)?;
+        let before: u32 = writer.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         migrate(&mut writer, STEPS)?;
+        if before > 0 && before < 4 {
+            reindex(&mut writer)?;
+        }
         let readers = (0..readers)
             .map(|_| open_keyed(path, key).map(Mutex::new))
             .collect::<Result<_>>()?;
@@ -262,7 +302,7 @@ impl Archive {
                 m.sender,
                 m.from_me,
                 if m.view_once { VIEW_ONCE_TEXT } else { m.text },
-                if m.view_once { String::new() } else { search_key(m.text) },
+                if m.view_once { String::new() } else { index_text(m.text) },
                 m.ts,
                 rank(m.delivery),
                 m.quote,
@@ -405,29 +445,124 @@ impl Archive {
         Ok(unseen)
     }
 
-    /// Full-text search over folded text. Each word matches as a prefix.
-    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<StoredMessage>> {
-        let terms: Vec<String> = search_key(query)
-            .split_whitespace()
-            .map(|w| format!("\"{}\"*", w.replace('"', "\"\"")))
-            .collect();
-        if terms.is_empty() {
+    /// Search folded text, newest first. Words of three or more characters
+    /// match anywhere through the trigram index; shorter words match the
+    /// start of a word. `chat` limits the search to one conversation.
+    pub fn search_in(
+        &self,
+        query: &str,
+        chat: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<StoredMessage>> {
+        let folded = index_text(query);
+        let words: Vec<&str> = folded.split_whitespace().collect();
+        if words.is_empty() {
             return Ok(vec![]);
         }
-        let fts = terms.join(" ");
-        self.read(|c| {
-            c.prepare_cached(&format!(
-                "SELECT {} FROM messages_fts f JOIN messages m ON m.id = f.rowid
-                 WHERE messages_fts MATCH ?1 ORDER BY m.id DESC LIMIT ?2",
-                COLUMNS
-                    .split(", ")
-                    .map(|col| format!("m.{col}"))
+        // Escape LIKE wildcards with `!`, so `%` in a query is plain text.
+        let like = |w: &str| w.replace('!', "!!").replace('%', "!%").replace('_', "!_");
+        const LIKE: &str = " AND m.search LIKE ? ESCAPE '!'";
+        let columns = COLUMNS
+            .split(", ")
+            .map(|c| format!("m.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut args: Vec<String> = vec![];
+        let mut sql;
+        let long: Vec<&str> = words
+            .iter()
+            .copied()
+            .filter(|w| w.chars().count() >= 3)
+            .collect();
+        if let Some(chat) = chat {
+            // One chat is small: scan its rows through the chat index and
+            // stop at the limit. Long words match anywhere, short words at
+            // the start of a word.
+            sql = format!("SELECT {columns} FROM messages m WHERE m.chat = ?");
+            args.push(chat.into());
+            for w in &words {
+                sql.push_str(LIKE);
+                args.push(if w.chars().count() >= 3 {
+                    format!("%{}%", like(w))
+                } else {
+                    format!("% {}%", like(w))
+                });
+            }
+            sql.push_str(" ORDER BY m.id DESC");
+        } else if long.is_empty() {
+            // Only short words: walk messages newest first and stop early.
+            sql = format!("SELECT {columns} FROM messages m WHERE 1");
+            for w in &words {
+                sql.push_str(LIKE);
+                args.push(format!("% {}%", like(w)));
+            }
+            sql.push_str(" ORDER BY m.id DESC");
+        } else {
+            // The trigram index returns rows newest first by row ID, so the
+            // limit stops the scan instead of sorting every match.
+            sql = format!(
+                "SELECT {columns} FROM messages_tri t JOIN messages m ON m.id = t.rowid
+                 WHERE messages_tri MATCH ?"
+            );
+            args.push(
+                long.iter()
+                    .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
                     .collect::<Vec<_>>()
-                    .join(", ")
-            ))?
-            .query_map(params![fts, limit as i64], message)?
-            .collect()
+                    .join(" "),
+            );
+            for w in words.iter().filter(|w| w.chars().count() < 3) {
+                sql.push_str(LIKE);
+                args.push(format!("% {}%", like(w)));
+            }
+            sql.push_str(" ORDER BY t.rowid DESC");
+        }
+        sql.push_str(&format!(" LIMIT {limit}"));
+        self.read(|c| {
+            c.prepare_cached(&sql)?
+                .query_map(rusqlite::params_from_iter(args.iter()), message)?
+                .collect()
         })
+    }
+
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<StoredMessage>> {
+        self.search_in(query, None, limit)
+    }
+
+    /// Store many messages in one transaction, as history sync and imports
+    /// do. Duplicates are skipped.
+    pub fn insert_many(&self, messages: &[NewMessage]) -> Result<usize> {
+        let mut conn = self.write();
+        let tx = conn.transaction()?;
+        let mut added = 0;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery, quote, seen, expires_at, view_once)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?5, ?11, ?12)
+                 ON CONFLICT (chat, remote_id) DO NOTHING",
+            )?;
+            for m in messages {
+                added += insert.execute(params![
+                    m.chat,
+                    m.remote_id,
+                    m.sender,
+                    m.sender_name,
+                    m.from_me,
+                    if m.view_once { VIEW_ONCE_TEXT } else { m.text },
+                    if m.view_once {
+                        String::new()
+                    } else {
+                        index_text(m.text)
+                    },
+                    m.ts,
+                    rank(m.delivery),
+                    m.quote,
+                    m.expires_at,
+                    m.view_once
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(added)
     }
 
     pub fn upsert_contact(&self, jid: &str, name: &str) -> Result<()> {
@@ -566,7 +701,7 @@ impl Archive {
         let changed = self.write().execute(
             "UPDATE messages SET text = ?2, search = ?3
              WHERE id = ?1 AND from_me = 1 AND delivery IN (1, 5) AND attempts = 0",
-            params![id, text, search_key(text)],
+            params![id, text, index_text(text)],
         )?;
         if changed == 0 {
             return Ok(None);

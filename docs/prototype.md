@@ -95,6 +95,34 @@ Switch the default renderer to Skia. Its full frames take 6 to 7 ms against 14 t
 
 Proposal, not yet measured: compare GPU Skia with Skia software on a visible 150% display before Week 7. Pick the default from live frame times and memory.
 
+## Search at scale
+
+Measured December 16, 2026 on the same machine with `search_scale`: 1,000,000 synthetic messages across 10,000 chats in an encrypted archive, release build, 50 results per query, seven runs each.
+
+| Measure | Result |
+| --- | --- |
+| Indexing in batches of 10,000 | 216 s, about 4,600 messages per second |
+| Disk, including the write-ahead log | 431 MB, about 450 bytes per message |
+| Reopen with the key | 10 ms |
+| Latest page of one chat | 0.4 ms |
+| Revoke a message and search again | 9.4 ms, the message is gone from results |
+
+| Query | Scope | Median ms | Worst ms |
+| --- | --- | --- | --- |
+| `في` | All chats | 0.2 | 0.8 |
+| `كتاب` | All chats | 0.6 | 2.9 |
+| `محمد` | All chats | 0.5 | 1.7 |
+| `cairo` | All chats | 1.0 | 4.3 |
+| `coffee train` | All chats | 2.5 | 8.7 |
+| `invoice report` | All chats | 2.7 | 9.8 |
+| `zzzz`, no matches | All chats | 0.1 | 0.6 |
+| `في` | One chat | 0.2 | 6.0 |
+| `كتاب` | One chat | 0.2 | 0.2 |
+
+The first run sorted every match by time and filtered chat searches after the global index. Common words took 0.9 to 2.5 s, and up to 8.8 s at worst. Walking the index newest first and scanning one chat's rows fixed both.
+
+Limits: the synthetic vocabulary has 30 words, so every query matches many rows. A query whose trigrams are common but whose whole phrase is rare may verify many candidates before it finds 50 results. Re-run with real-shaped text before Week 6 sign-off.
+
 ## What remains
 
 The demo uses local data. It has no WhatsApp transport, persistent account, database or background service. The next storage test must cover SQLCipher keys, a packaged restart and Arabic queries against a million messages. Keep account linking manual.

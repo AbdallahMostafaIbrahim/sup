@@ -9,7 +9,7 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Synthetic chat | Verified | [Desktop tests](../crates/sup-ui/src/tests.rs) cover drafts, chat switching, editing and local sends |
 | Large history | In progress | Stable message IDs. The list updates rows in place, so a prepend above the viewport keeps the reader's line. Check real scrolling on prepend |
 | Encrypted storage | Verified | [Store tests](../crates/sup-store/src/tests.rs) cover encrypted pages, journal and FTS5 index, wrong keys, restarts, interrupted migrations, account isolation and DPAPI key files. Expiry waits for Week 2 |
-| Search | Prototype | In-memory filters work. Index a million messages and check short Arabic queries |
+| Search | In progress | The encrypted archive answers Arabic, substring and short-word queries across 1,000,000 messages in under 10 ms. [Results](prototype.md#search-at-scale). Connect the search panel and add filters |
 | Protocol | In progress | [Engine tests](../crates/sup-engine/tests/alpha.rs) pass against Sup's mock server. The whatsapp-rust adapter compiles and shares the SQLCipher store. The library's mock server image is private, so no live protocol run yet. See [protocol notes](protocol.md) |
 | Offline queue | Verified (mock) | Pending sends survive restarts and resend with the same IDs. Queued messages change or withdraw, day-old ones wait for confirmation, sends are paced and failures retry. [Engine tests](../crates/sup-engine/tests/alpha.rs) |
 | Chat actions | Prototype | Local edits, replies with previews and quote jumps, and grouped reactions work. Add deletion, stars, forwards and group mentions |

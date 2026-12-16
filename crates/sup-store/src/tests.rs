@@ -106,7 +106,7 @@ fn restart_restores_history_and_session() {
         s.session.set("token", b"t-1").unwrap();
     }
     let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
-    assert_eq!(s.archive.version().unwrap(), 3);
+    assert_eq!(s.archive.version().unwrap(), 4);
     assert_eq!(s.archive.message_count().unwrap(), 50);
     assert_eq!(s.archive.chats().unwrap()[0].unread, 50);
     let page = s.archive.messages("c1", None, 20).unwrap();
@@ -383,4 +383,70 @@ fn contacts_members_state_and_queue_changes() {
     };
     assert!(a.cancel(q2.id).unwrap().is_some());
     assert!(a.get(q2.id).unwrap().is_none());
+}
+
+#[test]
+fn arabic_search_folds_matches_substrings_and_short_words() {
+    let root = tempfile::tempdir().unwrap();
+    let a = Archive::open(&root.path().join("s.db"), &Key::random().unwrap(), 1).unwrap();
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    a.upsert_chat("c2", "Other", false).unwrap();
+    for (chat, id, text) in [
+        ("c1", "1", "قابلت مُحَمَّد في المحطة"),
+        ("c1", "2", "اشتريت الكتاب أمس"),
+        ("c1", "3", "Meet me in Cairo at ٥"),
+        ("c2", "4", "فيها كلام كثير"),
+        ("c2", "5", "100% sure_thing"),
+    ] {
+        a.insert(&note(chat, id, text)).unwrap();
+    }
+    let hits = |q: &str| {
+        let mut ids: Vec<_> = a
+            .search(q, 10)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.remote_id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    assert_eq!(hits("محمد"), ["1"], "diacritics fold");
+    assert_eq!(hits("كتاب"), ["2"], "substrings match inside الكتاب");
+    assert_eq!(
+        hits("في"),
+        ["1", "4"],
+        "a two-letter query matches word starts"
+    );
+    assert_eq!(
+        hits("cairo 5"),
+        ["3"],
+        "English and Arabic-Indic digits fold"
+    );
+    assert_eq!(hits("airo"), ["3"]);
+    assert_eq!(
+        hits("%"),
+        Vec::<String>::new(),
+        "punctuation is not a wildcard"
+    );
+    assert_eq!(hits("sure thing"), ["5"]);
+    assert_eq!(a.search_in("في", Some("c2"), 10).unwrap().len(), 1);
+    assert!(hits("").is_empty());
+}
+
+#[test]
+fn bulk_inserts_skip_duplicates() {
+    let root = tempfile::tempdir().unwrap();
+    let a = Archive::open(&root.path().join("b.db"), &Key::random().unwrap(), 1).unwrap();
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    let batch: Vec<_> = (0..100)
+        .map(|i| {
+            note(
+                "c1",
+                Box::leak(format!("m{}", i % 60).into_boxed_str()),
+                "bulk",
+            )
+        })
+        .collect();
+    assert_eq!(a.insert_many(&batch).unwrap(), 60);
+    assert_eq!(a.search("bulk", 1000).unwrap().len(), 60);
 }

@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 sup-core.workspace = true
+sup-store.workspace = true
 
 [dev-dependencies]
 criterion = "0.7"

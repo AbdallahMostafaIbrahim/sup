@@ -27,6 +27,15 @@ Each account lives in `%LOCALAPPDATA%\Sup\accounts\<id>\` with `history.db`, `se
 
 Building SQLCipher compiles OpenSSL from source. On Windows that needs a full Perl, such as Strawberry Perl. Git's Perl lacks `Locale::Maketext::Simple`. The GitHub Windows runner includes Strawberry Perl.
 
+## Search
+
+The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic digits, turns punctuation into spaces and keeps the original text.
+
+- Words of three or more characters use an FTS5 trigram index, so `كتاب` finds `الكتاب`.
+- Shorter words, such as `في`, match the start of a word.
+- Search in one chat scans that chat's rows. Search across chats walks the index newest first and stops at the limit.
+- `cargo run --release -p sup-bench --example search_scale` builds an encrypted archive of 1,000,000 synthetic messages across 10,000 chats and times queries. Results are in [the prototype notes](prototype.md#search-at-scale).
+
 ## Engine rules
 
 1. Publish cached chats before connecting.

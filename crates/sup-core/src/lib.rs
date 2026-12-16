@@ -17,6 +17,22 @@ pub fn search_key(text: &str) -> String {
         .collect()
 }
 
+/// Text as the search index stores it: folded, punctuation turned into
+/// spaces and padded with a space on each side, so a short query can match
+/// the start of a word.
+pub fn index_text(text: &str) -> String {
+    let folded: String = search_key(text)
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
+    let words: Vec<&str> = folded.split_whitespace().collect();
+    if words.is_empty() {
+        String::new()
+    } else {
+        format!(" {} ", words.join(" "))
+    }
+}
+
 /// Local identity of a message. It never changes when history loads, results
 /// filter or the message is edited. Values stay below `i32::MAX` so the UI can
 /// carry them.

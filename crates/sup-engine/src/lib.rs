@@ -94,6 +94,12 @@ pub enum Request {
         chat: String,
         before: i64,
     },
+    /// Search the archive. `chat` limits it to one conversation.
+    Search {
+        query: String,
+        chat: Option<String>,
+        limit: usize,
+    },
     /// Save or clear a UI value, such as a draft or reading position.
     SaveState {
         key: String,
@@ -140,6 +146,12 @@ pub enum Update {
     },
     /// Saved UI values, sent once at startup.
     State(Vec<(String, String)>),
+    /// Search results, newest first, for the query that produced them.
+    Results {
+        query: String,
+        chat: Option<String>,
+        messages: Vec<StoredMessage>,
+    },
     /// Queued messages older than a day wait for [`Request::ConfirmStale`].
     Stale(Vec<StoredMessage>),
     Status(Status),
@@ -625,6 +637,17 @@ impl<P: Fn(Update)> Worker<P> {
                         chat,
                         messages,
                         older: true,
+                    });
+                }
+            }
+            Request::Search { query, chat, limit } => {
+                if let Some(messages) =
+                    self.report(self.store.archive.search_in(&query, chat.as_deref(), limit))
+                {
+                    (self.publish)(Update::Results {
+                        query,
+                        chat,
+                        messages,
                     });
                 }
             }
