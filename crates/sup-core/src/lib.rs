@@ -48,12 +48,181 @@ impl MessageId {
     }
 }
 
+/// The kind of a media message, as the protocol and the archive name it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MediaKind {
+    #[default]
+    Photo,
+    Video,
+    /// A music or audio file.
+    Audio,
+    /// A voice note recorded in the chat.
+    Voice,
+    Document,
+    Sticker,
+}
+
+impl MediaKind {
+    pub const ALL: [MediaKind; 6] = [
+        MediaKind::Photo,
+        MediaKind::Video,
+        MediaKind::Audio,
+        MediaKind::Voice,
+        MediaKind::Document,
+        MediaKind::Sticker,
+    ];
+
+    /// The name the archive stores.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            MediaKind::Photo => "photo",
+            MediaKind::Video => "video",
+            MediaKind::Audio => "audio",
+            MediaKind::Voice => "voice",
+            MediaKind::Document => "document",
+            MediaKind::Sticker => "sticker",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == name)
+    }
+
+    /// A short label for previews and placeholders.
+    pub fn label(self) -> &'static str {
+        match self {
+            MediaKind::Photo => "Photo",
+            MediaKind::Video => "Video",
+            MediaKind::Audio => "Audio",
+            MediaKind::Voice => "Voice message",
+            MediaKind::Document => "Document",
+            MediaKind::Sticker => "Sticker",
+        }
+    }
+}
+
+/// What Sup knows about a media message before its file arrives. The caption
+/// travels as the message text.
+#[derive(Clone, Default, PartialEq)]
+pub struct MediaInfo {
+    pub kind: MediaKind,
+    pub mime: String,
+    /// File size in bytes, as the sender declared it.
+    pub size: u64,
+    pub file_name: String,
+    /// Length in seconds for audio, voice and video.
+    pub duration: u32,
+    pub width: u32,
+    pub height: u32,
+    /// A small inline preview, usually JPEG, when the sender included one.
+    pub thumbnail: Vec<u8>,
+    /// How the protocol adapter finds the file again. Opaque to everything
+    /// above the adapter. Empty for our own sends.
+    pub handle: String,
+}
+
+impl std::fmt::Debug for MediaInfo {
+    // The handle carries the file's decryption key, so it never appears in logs.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MediaInfo")
+            .field("kind", &self.kind)
+            .field("mime", &self.mime)
+            .field("size", &self.size)
+            .field("file_name", &self.file_name)
+            .field("duration", &self.duration)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("thumbnail", &self.thumbnail.len())
+            .field("handle", &(!self.handle.is_empty()))
+            .finish()
+    }
+}
+
+impl MediaInfo {
+    /// A file name for saving: the sender's name, or one built from the kind
+    /// and MIME type.
+    pub fn save_name(&self, fallback_stem: &str) -> String {
+        let name = self
+            .file_name
+            .trim()
+            .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+        if !name.is_empty() {
+            return name;
+        }
+        format!("{fallback_stem}.{}", extension_for(&self.mime, self.kind))
+    }
+}
+
+/// A file extension for a MIME type, with a default per kind.
+pub fn extension_for(mime: &str, kind: MediaKind) -> &'static str {
+    let base = mime.split(';').next().unwrap_or("").trim();
+    match base {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "video/mp4" => "mp4",
+        "audio/ogg" => "ogg",
+        "audio/mpeg" => "mp3",
+        "audio/mp4" | "audio/aac" => "m4a",
+        "audio/wav" | "audio/x-wav" => "wav",
+        "application/pdf" => "pdf",
+        "text/plain" => "txt",
+        _ => match kind {
+            MediaKind::Photo => "jpg",
+            MediaKind::Video => "mp4",
+            MediaKind::Audio | MediaKind::Voice => "ogg",
+            MediaKind::Sticker => "webp",
+            MediaKind::Document => "bin",
+        },
+    }
+}
+
+/// A MIME type for a file name, for attachments.
+pub fn mime_for(name: &str) -> &'static str {
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "mp4" => "video/mp4",
+        "ogg" | "opus" => "audio/ogg; codecs=opus",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "wav" => "audio/wav",
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "zip" => "application/zip",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        _ => "application/octet-stream",
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Media {
-    Photo { key: String },
-    Document { name: String, bytes: u64 },
-    Voice { seconds: u32 },
-    Sticker { key: String },
+    Photo {
+        key: String,
+    },
+    /// A video. `key` names its preview image.
+    Video {
+        key: String,
+        seconds: u32,
+    },
+    Document {
+        name: String,
+        bytes: u64,
+    },
+    Voice {
+        seconds: u32,
+    },
+    Sticker {
+        key: String,
+    },
 }
 
 impl Media {
@@ -61,12 +230,16 @@ impl Media {
     pub fn is_file(&self) -> bool {
         matches!(
             self,
-            Media::Photo { .. } | Media::Document { .. } | Media::Voice { .. }
+            Media::Photo { .. }
+                | Media::Video { .. }
+                | Media::Document { .. }
+                | Media::Voice { .. }
         )
     }
     pub fn label(&self) -> String {
         match self {
             Media::Photo { .. } => "Photo".into(),
+            Media::Video { seconds, .. } => format!("Video ({})", duration(*seconds)),
             Media::Document { name, .. } => name.clone(),
             Media::Voice { seconds } => format!("Voice message ({})", duration(*seconds)),
             Media::Sticker { .. } => "Sticker".into(),
@@ -74,7 +247,7 @@ impl Media {
     }
     pub fn image_key(&self) -> Option<&str> {
         match self {
-            Media::Photo { key } | Media::Sticker { key } => Some(key),
+            Media::Photo { key } | Media::Sticker { key } | Media::Video { key, .. } => Some(key),
             _ => None,
         }
     }
