@@ -7,11 +7,11 @@ publish.workspace = true
 # The adapter builds only with `--features whatsapp`, so everyday workspace
 # builds stay fast and offline. The pinned revision matches docs/engineering.md.
 [features]
-whatsapp = ["dep:whatsapp-rust", "dep:whatsapp-rust-sqlite-storage", "dep:wacore", "dep:diesel", "dep:sup-store"]
+whatsapp = ["dep:sup-protocol", "dep:tokio", "dep:whatsapp-rust", "dep:whatsapp-rust-sqlite-storage", "dep:wacore", "dep:diesel", "dep:sup-store"]
 
 [dependencies]
-sup-protocol.workspace = true
-tokio = { version = "1.54", features = ["rt", "sync", "macros"] }
+sup-protocol = { workspace = true, optional = true }
+tokio = { version = "1.54", features = ["rt", "sync", "macros"], optional = true }
 # Linking sup-store selects the SQLCipher build of libsqlite3-sys 0.40, which
 # whatsapp-rust's Diesel store then shares.
 sup-store = { workspace = true, optional = true }
