@@ -19,10 +19,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let output = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("sup.ico");
     directory.write(fs::File::create(&output)?)?;
+    // The workspace version in Cargo.toml is the only version source.
+    // Explorer's Details tab and the installer both read it from here.
+    let version = env::var("CARGO_PKG_VERSION")?;
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_LIVE");
+    let flavor = if env::var_os("CARGO_FEATURE_LIVE").is_some() {
+        "live"
+    } else {
+        "offline"
+    };
     winresource::WindowsResource::new()
         .set_icon(output.to_str().unwrap())
         .set("ProductName", "Sup")
-        .set("FileDescription", "Sup desktop")
+        .set("FileDescription", &format!("Sup desktop ({flavor})"))
+        .set("FileVersion", &version)
+        .set("ProductVersion", &format!("{version} {flavor}"))
+        .set("CompanyName", "Sup")
+        .set("LegalCopyright", "Copyright 2026 the Sup authors")
+        .set("OriginalFilename", "sup.exe")
+        .set("InternalName", "sup")
         .compile()?;
     Ok(())
 }
