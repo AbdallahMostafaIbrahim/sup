@@ -1,0 +1,139 @@
+# Sup implementation timeline
+
+Planning handoff, December 16, 2026. Start from commit `13f5e1a` on private `main`. The schedule below estimates focused work by one implementer. Count weeks from the implementation start. Recheck the estimates after Week 1. Protocol gaps, Windows input bugs or a renderer change can extend them.
+
+## Start here
+
+Read [AGENTS.md](../AGENTS.md), [the product brief](../PRODUCT.md), [interactions](interactions.md), [engineering](engineering.md) and [the prototype results](prototype.md). Use [the checklist](checklist.md) for status and this file for order. Keep [the roadmap](roadmap.md) as the scope summary.
+
+The current Windows app uses Rust and Slint 1.19.1. It has nine synthetic chats, in-memory drafts, local messages, replies, a heart toggle, photo previews, selection, filters and eight passing local tests. The stress case loads 100,000 messages into RAM. Nothing connects to WhatsApp. Check the [first CI run](https://github.com/AbdallahMostafaIbrahim/sup/actions/runs/49822303841) before relying on remote builds.
+
+Keep the user's [logo](../assets/icon.svg). Use Impeccable and Design Taste for UI work and Unslop for writing. Keep keyboard shortcuts inside Sup. Keep the repository private.
+
+**Account boundary.** The owner has one number. Use synthetic fixtures and the [protocol mock server](https://github.com/oxidezap/whatsapp-rust/blob/main/agent_docs/testing.md) for all automated tests. Never read or reuse ZapFast's session. Never send test traffic to a real account. [Linking an unofficial client can trigger a ban](https://faq.whatsapp.com/378279804439436/?locale=en_US) even at low volume. Leave the first live link to the owner after the Week 7 review.
+
+## Milestones
+
+| When | Deliverable | Depends on |
+| --- | --- | --- |
+| Days 1 to 3 | Decide whether to keep Slint | Existing demo |
+| Days 4 to 7 | Aim for a text alpha against the mock server | UI decision, encrypted storage and protocol checks |
+| Week 2 | Recoverable chat history and reliable delivery | First mock send and receive |
+| Week 3 | Daily chat actions and keyboard workflows | Stable message IDs and delivery state |
+| Weeks 4 and 5 | Media, transfers and remaining message types | Message lifecycle and encrypted cache |
+| Week 6 | Search, groups, notifications and privacy | Indexed content and account state |
+| Week 7 | Packaged release candidate and manual review | All V1 workflows tested offline |
+| Week 8 | V1 decision and fixes | Review findings and any owner-run compatibility checks |
+| Weeks 9 to 12 | Optional productivity releases | Stable V1 |
+| Later | Local AI, Wrapped and MCP experiments | Separate scope and privacy decisions |
+
+## Week 1. Prove the desktop experience
+
+### Day 1. Reproduce the rough edges
+
+- [ ] Run the regular and stress builds. Record startup to first usable content, chat switching, input latency, scrolling, CPU and memory. Compare the same workflows with ZapFast and WhatsApp Desktop where possible. Use no private content in recordings or fixtures.
+- [ ] Fix the chat list scrollbar in [main.slint](../crates/sup-ui/ui/main.slint). Reserve a gutter outside the row highlight and hit area. Check hover, unread badges, resizing and 100%, 125% and 150% scaling.
+- [ ] Give each message a stable identity. Keep selections, reactions, quotes and scroll anchors attached to it when results change or history loads. Add fixtures for multiple photos, a document, a voice note, a sticker and a busy group.
+
+### Day 2. Selection, reactions and replies
+
+- [ ] In [bubble.slint](../crates/sup-ui/ui/bubble.slint), hold and drag across messages to select. Show the live range, shrink it when reversing, scroll at the edges and cancel with Esc. Preserve text drag selection, Ctrl+click and Shift+click. Never select hidden search results or open a photo after a drag.
+- [ ] Replace the heart toggle with a quick reaction strip and a full picker. Allow adding, replacing and removing a reaction. Group counts by emoji and show who reacted. Support right-click and keyboard access.
+- [ ] Add a reply preview with sender, excerpt, media thumbnail and cancel control. Restore the previous draft when editing ends. Clicking the sent quote should highlight its source. Back should return to the same reading position.
+- [ ] Test a mixed selection of three photos, one PDF and two texts. Show exact eligible counts for saving, copying and forwarding. Keep the selection after saving. Report failures by file.
+
+### Day 3. Viewer and framework decision
+
+- [ ] Animate the thumbnail into the viewer and back. Add a backdrop, caption, sender, timestamp, close button, zoom, pan and arrow navigation. Stay within the originating search or gallery. Esc restores focus and scroll position.
+- [ ] Test interruptible menus around 100 ms, sidebars around 160 ms and photo transitions around 180 ms. Honor Windows reduced motion. Accept input during transitions and stop rendering when idle.
+- [ ] Exercise Arabic and English in one line, cursor movement across direction changes, selection, copy, emoji deletion and input method composition. Prepend history and decode photos during scrolling. Test keyboard-only navigation and narrow windows.
+- [ ] Record results and decide whether Slint passes. Keep it if the checks pass. If it fails, isolate the failing case and compare alternatives on that case before rewriting the UI. The egui probe previously reversed the letters in "Cairo".
+
+### Days 4 and 5. Storage and protocol
+
+- [ ] Separate the UI from storage, protocol, media and Windows integration. Add the planned crates as each gains real work. Use typed events, bounded queues, Tokio and background workers. Keep blocking disk work and decoding off the UI thread.
+- [ ] Add account-scoped SQLCipher databases for sessions and history. Protect separate keys with Windows credentials. Key every pooled connection before migrations. Verify encryption, wrong-key failure, restart, migration recovery and account isolation. Include journals and the FTS5 index.
+- [ ] Test [the pinned whatsapp-rust revision](https://github.com/oxidezap/whatsapp-rust/tree/8d17998a49e08ffbc3d7ff24ba0df88819928572) with calling disabled. Check SQLite compatibility before adding more storage dependencies. Keep protocol types inside the adapter.
+- [ ] Make the mock server reproducible. Test supported pairing flows, session resume, logout and reconnect. Document anything the mock cannot exercise. Keep the synthetic demo available without network access.
+
+### Days 6 and 7. First complete text workflow
+
+- [ ] Load cached chats before connecting. Wire direct and group text, sender identity, timestamps, incoming events and pending, sent, delivered, read and failed states.
+- [ ] Persist each incoming message once before publishing changes. Queue offline sends. Simulate disconnects and restart mid-send. Reconcile acknowledgments before retrying.
+- [ ] Produce a Windows build and record known gaps. The alpha passes when two mock clients exchange messages, a restart restores history and a reconnect creates no duplicate. If a dependency slips, move the alpha date and keep the demo offline.
+
+## Week 2. History and delivery
+
+- [ ] Sync contacts, groups, avatars, roles, unread counts and history in pages. Handle partial history, duplicate events, out-of-order updates, device removal and unavailable media.
+- [ ] Replace the in-memory stress model with a bounded working set. Preserve anchors across pagination, resize, edits and deletions. Add sticky dates, sender grouping, unread dividers, mention jumps and a new-message count.
+- [ ] Persist drafts, cursor, quote, attachments and per-chat reading position. Restore the selected chat and window state. Make encrypted draft recovery optional.
+- [ ] Allow queued edits, cancellation and retry. Confirm sends older than 24 hours. Cap retries, back off after errors and respect rate limits. Test crashes with a controllable clock.
+- [ ] Apply deletion, expiry and view-once restrictions to storage, caches, search, exports, notifications and statistics. Fail closed when a protected type cannot be handled.
+
+**Exit check.** Restart offline, browse older history and reconnect during a burst. Verify order, deduplication, unread counts, expiry and scroll position.
+
+## Week 3. Chat and keyboard workflows
+
+- [ ] Connect local replies, reactions and edits to the protocol. Add deletion, starring, mentions, link previews, formatting, spell checking, undo, redo, paste modes and emoji autocomplete.
+- [ ] Complete batch operations. Copy plain text, formatted transcripts, links or files. Save individual files or ZIP archives. Filter or invert selection. Forward eligible items in order with a recipient preview, limits and per-recipient failures.
+- [ ] Use one action registry for right-click menus, the Ctrl+K switcher and Ctrl+/ shortcut guide. Add fuzzy search, execution, rebinding, conflict detection, available and all views. Restore focus after use.
+- [ ] Add focused history navigation, configurable reply gestures and browser-style back and forward history. Preserve queries, panes and positions. Keep typing separate from letter shortcuts.
+- [ ] Finish resizable panes, compact and dense layouts, comfortable spacing, font scaling, themes, accents and wallpapers. Check contrast, focus, screen reader labels and reduced motion.
+
+**Exit check.** Find a chat, reply, edit, select, copy, forward and return to the starting point using only the keyboard. Repeat with the mouse.
+
+## Weeks 4 and 5. Media and message coverage
+
+- [ ] Week 4. Build an encrypted media cache with a 5 GB default disk budget, bounded decoded images, visible thumbnails, adjacent prefetch and eviction. Never evict explicit downloads. Handle expired files and stop offscreen animations.
+- [ ] Accept paste, drag and drop and file picker input. Preview, reorder, remove and caption multiple items. Offer original or compressed media. Add progress, cancel, retry, pause and resume where supported, download history, reveal in Explorer and jump to message.
+- [ ] Complete the shared viewer with a filmstrip, fullscreen, rotate, copy, save, forward and drag to Explorer. Test large images, corrupt files, slow downloads and low disk space.
+- [ ] Week 5. Record voice notes with hold or click, pause, preview, cancel and microphone choice. Add waveforms, seeking, speed, resume and playback across chats. Test audio, video, round video, albums, documents, GIFs and animated stickers. Review codec size and licenses.
+- [ ] Add emoji search, tones, aliases, recent items, sticker favorites, packs, importing and creation. Verify sync limits. Use licensed artwork and record any differences from WhatsApp.
+- [ ] Complete polls, contacts, locations, events, RSVP, edits and cancellation where verified. Render incoming live locations, business messages, buttons, system events and call records. Explain unsupported content in place.
+- [ ] Track each [V1 message type](../PRODUCT.md#v1-scope) by receive, render, create, send, edit, forward, save and expiry support. Distinguish mock checks, manual checks and unsupported operations.
+
+**Exit check.** Exercise the coverage table with synthetic fixtures. Retry a partial batch without duplicates. Verify restricted media never enters an export.
+
+## Week 6. Search, groups and Windows
+
+- [ ] Search all chats or one conversation. Index names, message text, captions, filenames and links. Normalize Arabic variants and digits while preserving originals. Handle substrings and short words. Add sender, type, date and starred filters, query syntax and jumps back to results.
+- [ ] Benchmark one million messages across 10,000 conversations. Measure query time, indexing cost and disk growth. Confirm edits, deletions and expiry update results.
+- [ ] Complete contact and group sidebars. Add profile pictures, descriptions, searchable members, roles, shared content tabs, sender filters and bulk actions. Support pin, archive, mute, mark read or unread, favorites, filters, custom folders and bulk management.
+- [ ] Add tray restore and quit, optional startup, native notifications, quick replies, grouping, quiet hours and per-chat settings. Suppress history floods and dismiss notifications read elsewhere.
+- [ ] Check viewport-based read receipts, presence and typing preferences. Add privacy mode, preview controls, Windows Hello or local passcode, inactivity lock and lock on Windows lock.
+- [ ] Add storage management, power modes and local diagnostics. Cover per-chat usage, cache cleanup, duplicates, exclusions, storage location, transfer status and resource measurements. Keep message content and secrets out of logs.
+
+**Exit check.** Find a document by sender and date, open its message and return. Verify a locked window reveals no previews. Closing frees UI resources and quitting ends the process.
+
+## Weeks 7 and 8. Release
+
+- [ ] Week 7. Package the app with the existing logo. Test clean install, upgrade, migration, recovery, logout and uninstall. Decide signing and optional updates. Review licenses, dependencies, crash logs, key storage and data cleanup.
+- [ ] Run CI, integration tests and long idle, network failure, battery and burst tests. Compare release builds against [the performance targets](engineering.md#performance-targets). Record hardware, refresh rate, datasets, typical and slow timings and missed frames.
+- [ ] Review the account warning, missing protocol coverage and recovery plan with the owner. Keep the build offline unless the owner chooses to link manually. Do not automate real messages.
+- [ ] Week 8. Resolve blockers, rerun failed checks and publish a private build with release notes, known limitations, recovery steps and test evidence. Label unverified live behavior explicitly.
+
+**V1 decision.** Keep the alpha label while there are unresolved data loss, duplicate send, privacy, Arabic editing or core messaging failures. Track unsupported operations and missed performance targets individually. Calls, Status, Channels, group administration and community management remain outside V1.
+
+## After V1
+
+- [ ] Weeks 9 and 10. Add tabs, two-pane conversations, separate windows, shared caches, a cross-chat media library, private bookmarks, collections and reminders.
+- [ ] Weeks 11 and 12. Add snippets, smart folders, screenshot annotation, image tools, video trimming and theme import or export. Evaluate individual scheduled messages with overdue confirmation and an optional combined timeline.
+- [ ] Revisit local AI on December 23, 2026. The reminder is scheduled. Decide separately on prioritization, transcription, translation, OCR, summaries and semantic search. Keep models optional, local and unloaded by default.
+- [ ] Prepare opt-in statistics once storage is stable. Respect deletion and expiry. Plan a 2027 Sup Wrapped with coverage dates, favorite contacts, groups and emoji, a reset control and a private sharing preview.
+- [ ] Evaluate a disabled-by-default local MCP server with read-only access to explicitly selected conversations. Decide access controls before exposing data. Keep sending out of scope.
+- [ ] Reassess multiple active accounts, outgoing live location, Linux and macOS after Windows stabilizes.
+
+## Handoff for each work session
+
+Start with the first unchecked task whose prerequisites pass. Work in small commits on private main. Run the relevant checks and update the checklist after each verified change. Record the commit, evidence, remaining failures and next task. Do not call a mock result a live result.
+
+```powershell
+cargo run --release --locked
+cargo run --release --locked -- --stress
+cargo fmt --all --check
+cargo clippy --release --workspace --all-targets --locked -- -D warnings
+cargo nextest run --release --workspace --locked
+cargo bench -p sup-bench --bench inbox
+```
+
+If nextest is unavailable, use `cargo test --release --workspace --locked` and record the substitution. Keep sample data synthetic and screenshots free of personal information.
