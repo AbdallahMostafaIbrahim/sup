@@ -84,6 +84,9 @@ pub fn icon(name: &str) -> Image {
         "archive" => svg!("archive"),
         "trash" => svg!("trash-2"),
         "mail" => svg!("mail"),
+        "play" => svg!("play"),
+        "external-link" => svg!("external-link"),
+        "paperclip" => svg!("paperclip"),
         _ => svg!("x"),
     };
     Image::load_from_svg_data(bytes).unwrap_or_default()

@@ -3,10 +3,13 @@
 //! sends delivery and read receipts, queues messages for offline accounts
 //! and recognizes repeated message IDs. Faults reproduce lost
 //! acknowledgments, refused sends, duplicate deliveries and unreachable
-//! networks. It is Sup's own mock and does not model the real protocol's
-//! encryption or framing.
+//! networks. It stores sent files and serves downloads; faults expire a
+//! file or interrupt a download. It is Sup's own mock and does not model the
+//! real protocol's encryption or framing.
 
-use crate::{Command, Connector, Contact, Event, Incoming, Jid, Link, Receipt, is_group, now_ms};
+use crate::{
+    Command, Connector, Contact, Event, Incoming, Jid, Link, MediaInfo, Receipt, is_group, now_ms,
+};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
@@ -22,6 +25,10 @@ pub enum Fault {
     FailNextSend,
     /// Deliver the next message twice.
     DuplicateNextDelivery,
+    /// Answer the next download as if the server deleted the file.
+    ExpireNextDownload,
+    /// Interrupt the next download. Trying again works.
+    FailNextDownload,
 }
 
 #[derive(Default)]
@@ -63,6 +70,13 @@ struct State {
     reads: usize,
     auto_pair: Option<Jid>,
     next: u64,
+    /// Files by handle, as the media server keeps them.
+    media: HashMap<String, Vec<u8>>,
+    expired: HashSet<String>,
+    downloads: usize,
+    /// While set, downloads wait in `parked` until released.
+    hold_downloads: bool,
+    parked: Vec<(u64, Command)>,
 }
 
 #[derive(Clone, Default)]
@@ -135,6 +149,54 @@ impl MockServer {
                 },
             );
         }
+    }
+
+    /// Keep a file on the media server under `handle`.
+    pub fn seed_media(&self, handle: &str, bytes: Vec<u8>) {
+        self.state().media.insert(handle.into(), bytes);
+    }
+
+    /// The server deletes the file, as WhatsApp does after some weeks.
+    pub fn expire_media(&self, handle: &str) {
+        self.state().expired.insert(handle.into());
+    }
+
+    /// How many downloads the server answered or parked.
+    pub fn downloads(&self) -> usize {
+        self.state().downloads
+    }
+
+    /// Park downloads instead of answering them, to observe how many run at
+    /// once. Releasing answers the parked ones in order.
+    pub fn hold_downloads(&self, hold: bool) {
+        let mut s = self.state();
+        s.hold_downloads = hold;
+        if !hold {
+            for (client, cmd) in std::mem::take(&mut s.parked) {
+                s.handle(client, cmd);
+            }
+        }
+    }
+
+    /// Downloads waiting while [`MockServer::hold_downloads`] is on.
+    pub fn parked_downloads(&self) -> usize {
+        self.state().parked.len()
+    }
+
+    /// `sender` sends a message to `to`, a contact or group, as if from
+    /// their phone. Returns the message ID. A file in `media` is stored and
+    /// its handle filled in.
+    pub fn send_as(
+        &self,
+        sender: &str,
+        to: &str,
+        text: &str,
+        media: Option<(MediaInfo, Vec<u8>)>,
+    ) -> String {
+        let id = crate::new_message_id();
+        self.state()
+            .route(None, sender, &id, to, text.into(), None, media);
+        id
     }
 
     pub fn inject(&self, fault: Fault) {
@@ -443,101 +505,188 @@ impl State {
         }
     }
 
+    /// Accept a message from `me` and hand it to its recipients. `client`
+    /// gets the acknowledgment, when the sender has a connection.
+    #[allow(clippy::too_many_arguments)]
+    fn route(
+        &mut self,
+        client: Option<u64>,
+        me: &str,
+        id: &str,
+        to: &str,
+        text: String,
+        quote: Option<String>,
+        media: Option<(MediaInfo, Vec<u8>)>,
+    ) {
+        let id = id.to_string();
+        let reply = |s: &Self, event: Event| {
+            if let Some(c) = client {
+                s.reply(c, event);
+            }
+        };
+        if self.take(Fault::FailNextSend) {
+            reply(
+                self,
+                Event::SendFailed {
+                    id,
+                    reason: "The server refused the message".into(),
+                },
+            );
+            return;
+        }
+        let first = self
+            .accounts
+            .get_mut(me)
+            .is_some_and(|a| a.sent.insert(id.clone()));
+        // The server acknowledges before it routes, as WhatsApp does.
+        if !self.take(Fault::DropNextAck) {
+            reply(self, Event::Ack { id: id.clone() });
+        }
+        if !first {
+            return;
+        }
+        let me_name = self
+            .accounts
+            .get(me)
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        let (chat, chat_name, recipients) = if is_group(to) {
+            let Some(g) = self.groups.get(to) else {
+                reply(
+                    self,
+                    Event::SendFailed {
+                        id,
+                        reason: "Unknown group".into(),
+                    },
+                );
+                return;
+            };
+            let members = g
+                .members
+                .iter()
+                .filter(|m| *m != me)
+                .cloned()
+                .collect::<Vec<_>>();
+            (to.to_string(), g.name.clone(), members)
+        } else {
+            if !self.accounts.contains_key(to) {
+                reply(
+                    self,
+                    Event::SendFailed {
+                        id,
+                        reason: "Unknown recipient".into(),
+                    },
+                );
+                return;
+            }
+            (me.to_string(), me_name.clone(), vec![to.to_string()])
+        };
+        let media = media.map(|(mut info, bytes)| {
+            info.handle = format!("mock-media-{id}");
+            info.size = bytes.len() as u64;
+            self.media.insert(info.handle.clone(), bytes);
+            info
+        });
+        let incoming = Incoming {
+            id: id.clone(),
+            chat,
+            chat_name,
+            sender: me.to_string(),
+            sender_name: me_name,
+            from_me: false,
+            text,
+            ts: now_ms(),
+            quote,
+            media,
+            ..Default::default()
+        };
+        self.waiting
+            .insert(id.clone(), (me.to_string(), recipients.len()));
+        self.authors
+            .insert(id.clone(), (me.to_string(), to.to_string()));
+        for r in recipients {
+            self.deliver(&r, Event::Message(incoming.clone()));
+        }
+    }
+
     /// Returns false when the connection should close.
     fn handle(&mut self, client: u64, cmd: Command) -> bool {
         let Some(me) = self.clients.get(&client).and_then(|c| c.account.clone()) else {
-            if let Command::Send { id, .. } = cmd {
-                self.reply(
+            match cmd {
+                Command::Send { id, .. } | Command::SendMedia { id, .. } => self.reply(
                     client,
                     Event::SendFailed {
                         id,
                         reason: "This device is not linked".into(),
                     },
-                );
+                ),
+                Command::Download { chat, id, .. } => self.reply(
+                    client,
+                    Event::DownloadFailed {
+                        chat,
+                        id,
+                        reason: "This device is not linked".into(),
+                        gone: false,
+                    },
+                ),
+                _ => {}
             }
             return true;
         };
+        if self.hold_downloads && matches!(cmd, Command::Download { .. }) {
+            self.parked.push((client, cmd));
+            return true;
+        }
         match cmd {
             Command::Send {
                 id,
                 to,
                 text,
                 quote,
-            } => {
-                if self.take(Fault::FailNextSend) {
-                    self.reply(
-                        client,
-                        Event::SendFailed {
-                            id,
-                            reason: "The server refused the message".into(),
-                        },
-                    );
-                    return true;
-                }
-                let first = self
-                    .accounts
-                    .get_mut(&me)
-                    .is_some_and(|a| a.sent.insert(id.clone()));
-                // The server acknowledges before it routes, as WhatsApp does.
-                if !self.take(Fault::DropNextAck) {
-                    self.reply(client, Event::Ack { id: id.clone() });
-                }
-                if first {
-                    let me_name = self
-                        .accounts
-                        .get(&me)
-                        .map(|a| a.name.clone())
-                        .unwrap_or_default();
-                    let (chat, chat_name, recipients) = if is_group(&to) {
-                        let Some(g) = self.groups.get(&to) else {
-                            self.reply(
-                                client,
-                                Event::SendFailed {
-                                    id,
-                                    reason: "Unknown group".into(),
-                                },
-                            );
-                            return true;
-                        };
-                        let members = g
-                            .members
-                            .iter()
-                            .filter(|m| **m != me)
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        (to.clone(), g.name.clone(), members)
-                    } else {
-                        if !self.accounts.contains_key(&to) {
-                            self.reply(
-                                client,
-                                Event::SendFailed {
-                                    id,
-                                    reason: "Unknown recipient".into(),
-                                },
-                            );
-                            return true;
-                        }
-                        (me.clone(), me_name.clone(), vec![to.clone()])
-                    };
-                    let incoming = Incoming {
-                        id: id.clone(),
+            } => self.route(Some(client), &me, &id, &to, text, quote, None),
+            Command::SendMedia {
+                id,
+                to,
+                media,
+                bytes,
+                caption,
+                quote,
+            } => self.route(
+                Some(client),
+                &me,
+                &id,
+                &to,
+                caption,
+                quote,
+                Some((media, bytes)),
+            ),
+            Command::Download { chat, id, handle } => {
+                self.downloads += 1;
+                let event = if self.take(Fault::ExpireNextDownload)
+                    || self.expired.contains(&handle)
+                    || !self.media.contains_key(&handle)
+                {
+                    Event::DownloadFailed {
                         chat,
-                        chat_name,
-                        sender: me.clone(),
-                        sender_name: me_name,
-                        from_me: false,
-                        text,
-                        ts: now_ms(),
-                        quote,
-                        ..Default::default()
-                    };
-                    self.waiting
-                        .insert(id.clone(), (me.clone(), recipients.len()));
-                    self.authors.insert(id.clone(), (me.clone(), to.clone()));
-                    for r in recipients {
-                        self.deliver(&r, Event::Message(incoming.clone()));
+                        id,
+                        reason: "The file is no longer on the server".into(),
+                        gone: true,
                     }
-                }
+                } else if self.take(Fault::FailNextDownload) {
+                    Event::DownloadFailed {
+                        chat,
+                        id,
+                        reason: "The download was interrupted".into(),
+                        gone: false,
+                    }
+                } else {
+                    Event::Downloaded {
+                        chat,
+                        id,
+                        bytes: self.media[&handle].clone(),
+                    }
+                };
+                self.reply(client, event);
             }
             Command::Read { ids, .. } => {
                 self.reads += 1;
@@ -690,7 +839,10 @@ pub fn spawn_bot(
                 .send(Command::Send {
                     id: crate::new_message_id(),
                     to,
-                    text: reply(&m.text),
+                    text: reply(match (&m.media, m.text.as_str()) {
+                        (Some(media), "") => media.kind.label(),
+                        _ => &m.text,
+                    }),
                     quote: Some(m.id),
                 })
                 .await;
@@ -859,6 +1011,70 @@ mod tests {
         a.commands.send(send("m1")).await.unwrap();
         assert_eq!(next(&mut a).await, Event::Ack { id: "m1".into() });
         assert_eq!(s.deliveries("m1"), 1);
+    }
+
+    #[tokio::test]
+    async fn media_routes_downloads_and_expires() {
+        let s = server();
+        let (mut a, _) = linked(&s, "a@s.whatsapp.net").await;
+        let (mut b, _) = linked(&s, "b@s.whatsapp.net").await;
+        let photo = MediaInfo {
+            kind: crate::MediaKind::Photo,
+            mime: "image/png".into(),
+            thumbnail: vec![1, 2, 3],
+            ..Default::default()
+        };
+        a.commands
+            .send(Command::SendMedia {
+                id: "p1".into(),
+                to: "b@s.whatsapp.net".into(),
+                media: photo,
+                bytes: vec![9; 1000],
+                caption: "مرحبا sunset".into(),
+                quote: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(next(&mut a).await, Event::Ack { id: "p1".into() });
+        let Event::Message(m) = next(&mut b).await else {
+            panic!()
+        };
+        let media = m.media.expect("media metadata");
+        assert_eq!((m.text.as_str(), media.size), ("مرحبا sunset", 1000));
+        assert_eq!(media.thumbnail, [1, 2, 3]);
+        let download = |handle: &str| Command::Download {
+            chat: m.chat.clone(),
+            id: "p1".into(),
+            handle: handle.into(),
+        };
+        b.commands.send(download(&media.handle)).await.unwrap();
+        assert!(matches!(
+            next(&mut b).await,
+            Event::Downloaded { bytes, .. } if bytes.len() == 1000
+        ));
+        s.inject(Fault::FailNextDownload);
+        b.commands.send(download(&media.handle)).await.unwrap();
+        assert!(matches!(
+            next(&mut b).await,
+            Event::DownloadFailed { gone: false, .. }
+        ));
+        s.expire_media(&media.handle);
+        b.commands.send(download(&media.handle)).await.unwrap();
+        assert!(matches!(
+            next(&mut b).await,
+            Event::DownloadFailed { gone: true, .. }
+        ));
+        s.seed_media("seeded", vec![7; 3]);
+        s.hold_downloads(true);
+        b.commands.send(download("seeded")).await.unwrap();
+        b.commands.send(download("seeded")).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(s.parked_downloads(), 2);
+        s.hold_downloads(false);
+        for _ in 0..2 {
+            assert!(matches!(next(&mut b).await, Event::Downloaded { .. }));
+        }
+        assert_eq!(s.downloads(), 5);
     }
 
     #[tokio::test]

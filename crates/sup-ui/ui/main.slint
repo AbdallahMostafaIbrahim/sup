@@ -8,7 +8,8 @@ import {SearchPanel, SearchHit, FilterChip} from "search.slint";
 import {Palette, PaletteItem, Guide, GuideRow} from "palette.slint";
 import {SettingsPanel, Prefs} from "settings.slint";
 import {LockScreen, Locker} from "lock.slint";
-export { Row, Chip, MenuEntry, Shown, Motion, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker }
+import {AttachTray, Attachment} from "media.slint";
+export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker }
 
 export struct Context { kind:string, title:string, text:string, thumb:image, has-thumb:bool }
 export struct Counts { total:int, files:int, text:int, forward:int }
@@ -39,6 +40,8 @@ export component App inherits Window {
     in property <[string]> members;
     in property <Counts> counts;
     in property <Context> context;
+    // Files waiting in the composer. The draft becomes their caption.
+    in property <[Attachment]> attachments;
     in property <[MenuEntry]> menu-entries;
     in property <bool> menu-strip;
     in property <string> menu-reaction;
@@ -182,6 +185,9 @@ export component App inherits Window {
     callback chat-menu(int, length, length);
     callback chat-key(string) -> bool;
     callback open-starred(int);
+    callback remove-attachment(int);
+    // Ctrl+V: attach a clipboard image. False lets the composer paste text.
+    callback paste-image() -> bool;
     pure callback emoji-backspace(string, int) -> int;
     forward-focus: composer;
 
@@ -250,6 +256,7 @@ export component App inherits Window {
         else if root.counts.total > 0 { root.action("clear", 0); }
         else if root.is-search { root.is-search = false; query = ""; root.refresh(); }
         else if root.context.kind != "" { root.action("cancel", 0); }
+        else if root.attachments.length > 0 { root.action("cancel", 0); }
         else if root.info { root.info = false; }
         else if !root.history-focus && root.messages.length > 0 { root.focus-history(); return; }
         root.type-here();
@@ -524,7 +531,8 @@ export component App inherits Window {
         }
         compose-box := Rectangle {
             x: root.gap - 6px; width: parent.width - self.x * 2;
-            y: parent.height - self.height - 18px; height: input-row.height + (root.context.kind != "" ? 54px : 0px);
+            y: parent.height - self.height - 18px;
+            height: input-row.height + (root.context.kind != "" ? 54px : 0px) + (root.attachments.length > 0 ? 72px : 0px);
             background: Theme.surface; border-radius: 15px;
             if root.context.kind != "": Rectangle {
                 x: 8px; y: 8px; width: parent.width - 16px; height: 48px;
@@ -538,15 +546,21 @@ export component App inherits Window {
                 Label { x: root.context.has-thumb ? 60px : 14px; y: 24px; height: 18px; width: parent.width - self.x - 52px; text: root.context.text; font-size: 13px; color: #c3cdd3; }
                 IconBtn { x: parent.width - 42px; y: 6px; icon: @image-url("../../../assets/icons/x.svg"); label: "Cancel (Esc)"; fired => { root.action("cancel", 0); } }
             }
+            if root.attachments.length > 0: AttachTray {
+                x: 10px; y: root.context.kind != "" ? 62px : 8px; width: parent.width - 20px;
+                items: root.attachments;
+                remove(i) => { root.remove-attachment(i); }
+            }
             input-row := Rectangle {
                 y: parent.height - self.height; height: clamp(composer.preferred-height + 24px, 54px, 140px); width: parent.width;
-                IconBtn { x: 9px; icon: @image-url("../../../assets/icons/paperclip.svg"); label: "Choose photo"; fired => { root.action("attach", 0); } }
-                if root.draft == "": Label { x: 54px; width: parent.width - 156px; text: "Write a message"; color: Theme.muted; font-size: 15px; }
+                IconBtn { x: 9px; icon: @image-url("../../../assets/icons/paperclip.svg"); label: "Attach photos or files"; fired => { root.action("attach", 0); } }
+                if root.draft == "": Label { x: 54px; width: parent.width - 156px; text: root.attachments.length > 0 ? "Add a caption" : "Write a message"; color: Theme.muted; font-size: 15px; }
                 composer := TextInput {
                     x: 54px; width: parent.width - 156px; height: parent.height - 14px; font-size: 15px; color: Theme.text;
                     vertical-alignment: center; single-line: false; wrap: word-wrap;
                     selection-background-color: #3a7d6b;
                     key-pressed(e) => {
+                        if e.modifiers.control && !e.modifiers.shift && (e.text == "v" || e.text == "V") && root.paste-image() { return accept; }
                         if e.text == Key.Return && !e.modifiers.shift { root.send(); return accept; }
                         if e.text == Key.UpArrow && !e.modifiers.alt && !e.modifiers.control && self.text == "" && root.counts.total == 0 { root.action("edit-last", 0); return accept; }
                         if e.text == Key.Backspace && !self.has-selection {

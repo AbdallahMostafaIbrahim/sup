@@ -372,8 +372,9 @@ mod process {
 /// `SUP_STAGE=<name>` sets up a state for screenshots: `menu`, `picker`,
 /// `viewer`, `select`, `reply`, `search`, `search-arabic`, `search-jump`,
 /// `search-filters`, `search-narrow`, `palette`, `guide`, `guide-capture`,
-/// `chats`, `archived`, `starred`, `chat-menu`, `chat-select`, `confirm`
-/// or `header-narrow`.
+/// `chats`, `archived`, `starred`, `chat-menu`, `chat-select`, `confirm`,
+/// `attach`, `media` or `header-narrow`. `a+b` runs b two seconds after a.
+/// `SUP_STAGE_DELAY` (ms) waits for mock history first.
 pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
     use slint::Model;
     let rows = app.get_messages();
@@ -404,7 +405,15 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             );
             s.act(app, "more-reactions", -2);
         }
-        "viewer" => s.open_photo(app, sup_core::MessageId(find("photo") as u32), None),
+        "viewer" => {
+            // The newest photo that is still available.
+            let id = (0..rows.row_count())
+                .rev()
+                .filter_map(|i| rows.row_data(i))
+                .find(|r| r.kind == "photo" && r.media_state != "gone")
+                .map_or_else(|| find("photo"), |r| r.id);
+            s.open_photo(app, sup_core::MessageId(id as u32), None)
+        }
         "select" => {
             for i in 0..6 {
                 if let Some(r) = rows.row_data(i) {
@@ -428,6 +437,23 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
                 "2@synthetic-pairing-code-for-screenshots,not-a-real-session".into(),
             )),
         ),
+        // Draw one frame, so rows load thumbnails and prefetch even when
+        // Windows does not paint the window, as on a hidden desktop.
+        "media" => {
+            drop(s);
+            let _ = app.window().take_snapshot();
+        }
+        // Two synthetic files in the composer tray, with a caption.
+        "attach" => {
+            let chat = s.current;
+            let photo =
+                crate::attach::from_bytes("sunset.png", crate::attach::sample_png(640, 420, 30));
+            let doc =
+                crate::attach::from_bytes("Synthetic plan.pdf", b"%PDF-1.4 synthetic".to_vec());
+            s.staged_done(app, chat, photo);
+            s.staged_done(app, chat, doc);
+            app.set_draft("Plans for Friday — خطة الجمعة".into());
+        }
         "narrow" => {
             app.window().set_size(slint::LogicalSize::new(740.0, 540.0));
         }

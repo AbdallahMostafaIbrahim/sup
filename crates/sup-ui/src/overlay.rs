@@ -62,6 +62,24 @@ impl Inbox {
             ctx.has_text = m.has_text();
             ctx.file = m.media.as_ref().is_some_and(Media::is_file);
             ctx.photo = m.photo().is_some();
+            // Synced media: what the cache and the engine can do with it.
+            if let Some(sid) = m
+                .store_id
+                .filter(|_| m.media.is_some())
+                .filter(|s| self.media.info(*s).is_some())
+            {
+                use crate::media::State;
+                ctx.voice = matches!(m.media, Some(Media::Voice { .. }));
+                ctx.playing = self.media.is_playing(sid);
+                ctx.downloadable = matches!(
+                    self.media.state(sid),
+                    Some(State::Remote | State::Failed(_))
+                ) && !matches!(m.media, Some(Media::Voice { .. }));
+                ctx.openable = matches!(
+                    m.media,
+                    Some(Media::Document { .. } | Media::Video { .. } | Media::Voice { .. })
+                ) && !matches!(self.media.state(sid), Some(State::Gone(_)));
+            }
             ctx.forwardable = m.forwardable;
             ctx.queued = queued;
             ctx.held = m.store_id.is_some_and(|id| self.held.contains(&id));

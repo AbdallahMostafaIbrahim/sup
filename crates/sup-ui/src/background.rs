@@ -61,7 +61,7 @@ const HINT: &str = "tray-hint";
 
 /// What the background needs from an engine update.
 pub enum Seen {
-    Message(StoredMessage),
+    Message(Box<StoredMessage>),
     State(Vec<(String, String)>),
     /// Chats with nothing unread, perhaps read on the phone.
     Read(Vec<String>),
@@ -70,7 +70,7 @@ pub enum Seen {
 impl Seen {
     pub fn of(update: &Update) -> Option<Self> {
         match update {
-            Update::Message(m) if !m.from_me => Some(Self::Message(m.clone())),
+            Update::Message(m) if !m.from_me => Some(Self::Message(Box::new(m.clone()))),
             Update::State(values) => Some(Self::State(values.clone())),
             Update::Chats(list) => Some(Self::Read(
                 list.iter()
@@ -182,7 +182,9 @@ pub fn start(
         bg.refresh_tray();
     }
     if let Ok(stage) = std::env::var("SUP_STAGE") {
-        bg.stage(&stage);
+        for part in stage.split('+') {
+            bg.stage(part);
+        }
     }
     bg
 }
@@ -343,11 +345,7 @@ impl Background {
                 } else {
                     m.sender_name.clone()
                 };
-                let text = if m.text.trim().is_empty() {
-                    "Message".to_string()
-                } else {
-                    m.text.clone()
-                };
+                let text = notify::preview_text(&m.text, m.media.as_ref());
                 let incoming = Incoming {
                     chat: m.chat.clone(),
                     chat_name: name,
@@ -538,6 +536,11 @@ impl Background {
         }
         // Withdraw toasts that show names or text.
         self.notes.borrow_mut().clear();
+        // Voice notes stop and the viewer forgets its photo.
+        if let Ok(inbox) = self.inbox.try_borrow() {
+            inbox.media.stop();
+            inbox.media.view(None);
+        }
         if let Some(t) = &self.toaster {
             t.clear();
         }

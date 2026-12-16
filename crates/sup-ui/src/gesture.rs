@@ -328,6 +328,10 @@ pub fn install(app: &App, gestures: Rc<Gestures>, on_focus: impl Fn(bool) + 'sta
             {
                 gestures.escape()
             }
+            WindowEvent::DroppedFile(path) => {
+                crate::media::dropped(path.clone());
+                false
+            }
             WindowEvent::Focused(focused) => {
                 if !focused {
                     gestures.cancel();

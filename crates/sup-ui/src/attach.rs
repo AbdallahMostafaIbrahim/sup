@@ -1,0 +1,216 @@
+//! Files waiting to be sent: from the paperclip picker, a paste or a drop.
+//! Each one gets a kind, a MIME type and, for photos, a small JPEG
+//! thumbnail that travels with the message.
+
+use std::path::Path;
+use sup_core::{MediaInfo, MediaKind, file_size, mime_for};
+
+/// The largest file Sup sends. WhatsApp allows more for documents; Sup
+/// holds files in memory while it sends them, so it stops here for now.
+pub const MAX_BYTES: u64 = 100 * 1024 * 1024;
+/// The long edge of the thumbnail sent with a photo.
+const THUMB_EDGE: u32 = 96;
+/// The long edge of the preview in the attachment tray.
+const PREVIEW_EDGE: u32 = 160;
+
+/// A file staged in the composer.
+#[derive(Clone)]
+pub struct Staged {
+    pub media: MediaInfo,
+    pub bytes: Vec<u8>,
+    /// The tray preview for photos.
+    pub preview: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+}
+
+impl Staged {
+    /// The tray's second line: kind and size.
+    pub fn meta(&self) -> String {
+        format!(
+            "{}  ·  {}",
+            self.media.kind.label(),
+            file_size(self.bytes.len() as u64)
+        )
+    }
+}
+
+/// The kind a file is sent as.
+pub fn kind_for(name: &str) -> MediaKind {
+    match mime_for(name) {
+        "image/jpeg" | "image/png" | "image/webp" => MediaKind::Photo,
+        "video/mp4" => MediaKind::Video,
+        m if m.starts_with("audio/") => MediaKind::Audio,
+        _ => MediaKind::Document,
+    }
+}
+
+/// Read and prepare a file. Runs off the UI thread.
+pub fn load(path: &Path) -> Result<Staged, String> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "File".into());
+    let size = std::fs::metadata(path)
+        .map_err(|_| format!("Could not read {name}"))?
+        .len();
+    if size > MAX_BYTES {
+        return Err(format!("{name} is larger than 100 MB"));
+    }
+    let bytes = std::fs::read(path).map_err(|_| format!("Could not read {name}"))?;
+    from_bytes(&name, bytes)
+}
+
+/// Prepare file contents with a name.
+pub fn from_bytes(name: &str, bytes: Vec<u8>) -> Result<Staged, String> {
+    if bytes.is_empty() {
+        return Err(format!("{name} is empty"));
+    }
+    let mut kind = kind_for(name);
+    let mut media = MediaInfo {
+        kind,
+        mime: mime_for(name).into(),
+        size: bytes.len() as u64,
+        file_name: name.into(),
+        ..Default::default()
+    };
+    let mut preview = None;
+    if kind == MediaKind::Photo {
+        match image::load_from_memory(&bytes) {
+            Ok(image) => {
+                media.width = image.width();
+                media.height = image.height();
+                media.thumbnail = jpeg_thumbnail(&image);
+                let small = image.thumbnail(PREVIEW_EDGE, PREVIEW_EDGE).to_rgba8();
+                preview = Some(slint::SharedPixelBuffer::clone_from_slice(
+                    small.as_raw(),
+                    small.width(),
+                    small.height(),
+                ));
+                // Photos carry no file name, as on the phone.
+                media.file_name.clear();
+            }
+            // Not a readable image: send it as a document instead.
+            Err(_) => {
+                kind = MediaKind::Document;
+                media.kind = kind;
+                media.mime = "application/octet-stream".into();
+            }
+        }
+    }
+    Ok(Staged {
+        media,
+        bytes,
+        preview,
+    })
+}
+
+/// A pasted image: RGBA pixels from the clipboard, sent as PNG.
+pub fn from_rgba(width: u32, height: u32, rgba: Vec<u8>) -> Result<Staged, String> {
+    let image = image::RgbaImage::from_raw(width, height, rgba)
+        .ok_or_else(|| "The pasted image could not be read".to_string())?;
+    let mut png = std::io::Cursor::new(vec![]);
+    image::DynamicImage::ImageRgba8(image)
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|_| "The pasted image could not be read".to_string())?;
+    let stamp = chrono::Local::now().format("%Y-%m-%d %H.%M.%S");
+    from_bytes(&format!("Pasted {stamp}.png"), png.into_inner())
+}
+
+fn jpeg_thumbnail(image: &image::DynamicImage) -> Vec<u8> {
+    let small = image.thumbnail(THUMB_EDGE, THUMB_EDGE).to_rgb8();
+    let mut out = std::io::Cursor::new(vec![]);
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 60);
+    match small.write_with_encoder(encoder) {
+        Ok(()) => out.into_inner(),
+        Err(_) => vec![],
+    }
+}
+
+/// A synthetic photo for mock mode and tests: a soft gradient.
+pub fn sample_png(width: u32, height: u32, hue: u8) -> Vec<u8> {
+    let image = image::RgbImage::from_fn(width, height, |x, y| {
+        let fx = x as f32 / width as f32;
+        let fy = y as f32 / height as f32;
+        image::Rgb([
+            (40.0 + 180.0 * fx) as u8 ^ hue,
+            (60.0 + 120.0 * fy) as u8,
+            (150.0 + 80.0 * (1.0 - fx)) as u8,
+        ])
+    });
+    let mut out = std::io::Cursor::new(vec![]);
+    let _ = image::DynamicImage::ImageRgb8(image).write_to(&mut out, image::ImageFormat::Png);
+    out.into_inner()
+}
+
+/// A synthetic sticker for mock mode and tests: a WebP circle.
+pub fn sample_webp(edge: u32) -> Vec<u8> {
+    let c = edge as f32 / 2.0;
+    let image = image::RgbaImage::from_fn(edge, edge, |x, y| {
+        let d = ((x as f32 - c).powi(2) + (y as f32 - c).powi(2)).sqrt();
+        if d < c * 0.9 {
+            image::Rgba([255, 204, 77, 255])
+        } else {
+            image::Rgba([0, 0, 0, 0])
+        }
+    });
+    let mut out = vec![];
+    let _ = image::codecs::webp::WebPEncoder::new_lossless(&mut out).encode(
+        image.as_raw(),
+        edge,
+        edge,
+        image::ExtendedColorType::Rgba8,
+    );
+    out
+}
+
+/// A JPEG thumbnail of image bytes, for synthetic messages.
+pub fn thumbnail_of(bytes: &[u8]) -> Vec<u8> {
+    image::load_from_memory(bytes)
+        .map(|i| jpeg_thumbnail(&i))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn photos_get_size_thumbnail_and_preview() {
+        let staged = from_bytes("beach.PNG", sample_png(400, 300, 0)).unwrap();
+        assert_eq!(staged.media.kind, MediaKind::Photo);
+        assert_eq!((staged.media.width, staged.media.height), (400, 300));
+        assert_eq!(
+            &staged.media.thumbnail[..2],
+            &[0xFF, 0xD8],
+            "a JPEG thumbnail"
+        );
+        assert!(staged.media.file_name.is_empty());
+        let preview = staged.preview.unwrap();
+        assert_eq!(preview.width().max(preview.height()), 160);
+    }
+
+    #[test]
+    fn other_files_go_as_documents_audio_or_video() {
+        let doc = from_bytes("تقرير Q3.pdf", b"%PDF-1.4".to_vec()).unwrap();
+        assert_eq!(doc.media.kind, MediaKind::Document);
+        assert_eq!(doc.media.file_name, "تقرير Q3.pdf");
+        assert_eq!(doc.media.mime, "application/pdf");
+        assert!(doc.meta().starts_with("Document"));
+        assert_eq!(kind_for("clip.mp4"), MediaKind::Video);
+        assert_eq!(kind_for("song.mp3"), MediaKind::Audio);
+        // A broken image goes as a document.
+        let broken = from_bytes("fake.jpg", b"not a jpeg".to_vec()).unwrap();
+        assert_eq!(broken.media.kind, MediaKind::Document);
+        assert!(from_bytes("empty.txt", vec![]).is_err());
+    }
+
+    #[test]
+    fn pasted_pixels_become_a_png_photo() {
+        let staged = from_rgba(2, 2, vec![255; 16]).unwrap();
+        assert_eq!(staged.media.kind, MediaKind::Photo);
+        assert_eq!(staged.media.mime, "image/png");
+        assert!(from_rgba(3, 3, vec![0; 4]).is_err());
+        let sticker = sample_webp(64);
+        assert_eq!(&sticker[..4], b"RIFF");
+        assert!(crate::media::pixels(&sticker, 512).is_some());
+    }
+}

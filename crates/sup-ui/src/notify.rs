@@ -113,6 +113,18 @@ pub fn tag(chat: &str) -> String {
     format!("c{h:016x}")
 }
 
+/// What a notification says about a message: its text, or a short label
+/// such as "Photo" for media, with the caption after it.
+pub fn preview_text(text: &str, media: Option<&sup_core::MediaInfo>) -> String {
+    let text = text.trim();
+    match media.map(|m| m.kind.label()) {
+        Some(label) if text.is_empty() => label.to_string(),
+        Some(label) => format!("{label}: {text}"),
+        None if text.is_empty() => "Message".to_string(),
+        None => text.to_string(),
+    }
+}
+
 fn excerpt(text: &str) -> String {
     let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if line.chars().count() <= PREVIEW_CHARS {
@@ -337,6 +349,32 @@ mod tests {
             ts,
             from_me: false,
         }
+    }
+
+    #[test]
+    fn media_messages_show_a_short_label() {
+        use sup_core::{MediaInfo, MediaKind};
+        let voice = MediaInfo {
+            kind: MediaKind::Voice,
+            ..Default::default()
+        };
+        let photo = MediaInfo {
+            kind: MediaKind::Photo,
+            ..Default::default()
+        };
+        assert_eq!(preview_text("", Some(&voice)), "Voice message");
+        assert_eq!(preview_text("  ", Some(&photo)), "Photo");
+        assert_eq!(preview_text("sunset", Some(&photo)), "Photo: sunset");
+        assert_eq!(preview_text("", None), "Message");
+        assert_eq!(preview_text("hi", None), "hi");
+        // Privacy mode says only how many messages came.
+        let mut n = Notifications::default();
+        let s = Settings::default();
+        let mut at = moment(NOW);
+        at.reveal = Reveal::Private;
+        let m = msg("a@s", &preview_text("", Some(&voice)), NOW);
+        let out = n.incoming(&m, &s, &at).unwrap();
+        assert!(!format!("{out:?}").contains("Voice"));
     }
 
     #[test]

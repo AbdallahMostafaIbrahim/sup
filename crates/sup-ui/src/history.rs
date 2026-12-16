@@ -2,7 +2,7 @@
 //! incrementally, so the list keeps its scroll position when a message
 //! changes or older history loads above the viewport.
 
-use crate::{Chip, Row, assets::Photos};
+use crate::{Chip, Row, assets::Photos, media::MediaStore};
 use slint::{Color, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use sup_core::{Chat, Delivery, Media, Message, MessageId, duration, file_size};
@@ -40,6 +40,7 @@ pub struct History {
     /// The first unread message when the chat opened, for the divider.
     unread_from: RefCell<Option<MessageId>>,
     photos: Photos,
+    media: Rc<MediaStore>,
     notify: ModelNotify,
     chips: RefCell<ChipMotion>,
     /// One chip model per message with reactions. Reusing it keeps the chip
@@ -88,13 +89,14 @@ fn wave(id: MessageId) -> ModelRc<f32> {
 }
 
 impl History {
-    pub fn new(chat: Thread, photos: Photos) -> Rc<Self> {
+    pub fn new(chat: Thread, photos: Photos, media: Rc<MediaStore>) -> Rc<Self> {
         Rc::new(Self {
             chat: RefCell::new(chat),
             filter: Default::default(),
             focused: Default::default(),
             unread_from: Default::default(),
             photos,
+            media,
             notify: Default::default(),
             chips: Default::default(),
             chip_models: Default::default(),
@@ -291,9 +293,15 @@ impl History {
         } else {
             Default::default()
         };
+        // Synced media: draw its thumbnail and ask for its file.
+        let synced = m.store_id.filter(|_| m.media.is_some()).and_then(|id| {
+            self.media.shown(id);
+            self.media.row_view(id)
+        });
         let (kind, file_name, file_meta) = match &m.media {
             None => ("text", String::new(), String::new()),
             Some(Media::Photo { .. }) => ("photo", String::new(), String::new()),
+            Some(Media::Video { seconds, .. }) => ("video", String::new(), duration(*seconds)),
             Some(Media::Document { name, bytes }) => (
                 "document",
                 name.clone(),
@@ -349,6 +357,23 @@ impl History {
                 SharedString::default()
             },
             unread_mark: unread_mark.into(),
+            media_state: synced.as_ref().map(|v| v.state).unwrap_or_default().into(),
+            media_note: synced
+                .as_ref()
+                .map(|v| v.note.as_str())
+                .unwrap_or_default()
+                .into(),
+            playing: synced.as_ref().is_some_and(|v| v.playing),
+            progress: synced.as_ref().map_or(0.0, |v| v.progress),
+            play_time: match &synced {
+                Some(v) => v.time.as_str().into(),
+                None => SharedString::default(),
+            },
+            speed: synced
+                .as_ref()
+                .map(|v| v.speed.as_str())
+                .unwrap_or("1x")
+                .into(),
             delivery: match m.delivery {
                 Delivery::None if m.mine => "sent",
                 Delivery::None => "",

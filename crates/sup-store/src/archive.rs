@@ -9,13 +9,13 @@ use std::{
     },
 };
 use sup_core::{
-    Delivery, index_text,
+    Delivery, MediaInfo, MediaKind, index_text,
     query::{Kind, SearchFilter, means_me},
     search_key,
 };
 
 /// Migrations for the history archive, in order. Never edit a released step.
-const STEPS: &[&str] = &[
+pub(crate) const STEPS: &[&str] = &[
     "CREATE TABLE chats (
         jid TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -103,6 +103,17 @@ const STEPS: &[&str] = &[
      ALTER TABLE messages ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;
      CREATE INDEX messages_starred ON messages (ts) WHERE starred = 1;
      CREATE INDEX members_by_jid ON members (jid);",
+    // Media details stay on the message row, so every query returns them.
+    // The file itself lives in the media cache.
+    "ALTER TABLE messages ADD COLUMN media_kind TEXT;
+     ALTER TABLE messages ADD COLUMN media_mime TEXT;
+     ALTER TABLE messages ADD COLUMN media_size INTEGER;
+     ALTER TABLE messages ADD COLUMN media_name TEXT;
+     ALTER TABLE messages ADD COLUMN media_seconds INTEGER;
+     ALTER TABLE messages ADD COLUMN media_width INTEGER;
+     ALTER TABLE messages ADD COLUMN media_height INTEGER;
+     ALTER TABLE messages ADD COLUMN media_thumb BLOB;
+     ALTER TABLE messages ADD COLUMN media_handle TEXT;",
 ];
 
 /// WhatsApp allows three pinned chats.
@@ -152,6 +163,8 @@ pub struct NewMessage<'a> {
     pub expires_at: Option<i64>,
     /// View-once content is never stored. Only a notice is kept.
     pub view_once: bool,
+    /// Photo, video, audio, document or sticker details. `text` is the caption.
+    pub media: Option<&'a MediaInfo>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -181,6 +194,7 @@ pub struct StoredMessage {
     pub starred: bool,
     /// One reaction per sender, oldest first.
     pub reactions: Vec<StoredReaction>,
+    pub media: Option<MediaInfo>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -222,7 +236,38 @@ fn delivery(rank: i64) -> Delivery {
     }
 }
 
-const COLUMNS: &str = "id, chat, remote_id, sender, sender_name, from_me, text, ts, delivery, quote, attempts, edited, deleted, view_once, expires_at, starred";
+const COLUMNS: &str = "id, chat, remote_id, sender, sender_name, from_me, text, ts, delivery, quote, attempts, edited, deleted, view_once, expires_at, starred, media_kind, media_mime, media_size, media_name, media_seconds, media_width, media_height, media_thumb, media_handle";
+
+/// What the search index holds for a message: its text and a file name.
+fn searchable(text: &str, media: Option<&MediaInfo>) -> String {
+    name_search(text, media.map(|m| m.file_name.as_str()))
+}
+
+fn name_search(text: &str, name: Option<&str>) -> String {
+    match name.filter(|n| !n.is_empty()) {
+        Some(name) => index_text(&format!("{text} {name}")),
+        None => index_text(text),
+    }
+}
+
+fn media(r: &Row) -> rusqlite::Result<Option<MediaInfo>> {
+    let Some(kind) = r.get::<_, Option<String>>(16)? else {
+        return Ok(None);
+    };
+    let number =
+        |i: usize| -> rusqlite::Result<i64> { Ok(r.get::<_, Option<i64>>(i)?.unwrap_or_default()) };
+    Ok(Some(MediaInfo {
+        kind: MediaKind::parse(&kind).unwrap_or(MediaKind::Document),
+        mime: r.get::<_, Option<String>>(17)?.unwrap_or_default(),
+        size: number(18)?.max(0) as u64,
+        file_name: r.get::<_, Option<String>>(19)?.unwrap_or_default(),
+        duration: number(20)?.clamp(0, u32::MAX as i64) as u32,
+        width: number(21)?.clamp(0, u32::MAX as i64) as u32,
+        height: number(22)?.clamp(0, u32::MAX as i64) as u32,
+        thumbnail: r.get::<_, Option<Vec<u8>>>(23)?.unwrap_or_default(),
+        handle: r.get::<_, Option<String>>(24)?.unwrap_or_default(),
+    }))
+}
 
 fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
     Ok(StoredMessage {
@@ -243,6 +288,7 @@ fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
         expires_at: r.get(14)?,
         starred: r.get(15)?,
         reactions: vec![],
+        media: media(r)?,
     })
 }
 
@@ -263,18 +309,42 @@ fn chat_record(r: &Row) -> rusqlite::Result<ChatRecord> {
     })
 }
 
+fn set_media(conn: &Connection, id: i64, media: Option<&MediaInfo>) -> rusqlite::Result<()> {
+    let Some(m) = media else { return Ok(()) };
+    conn.execute(
+        "UPDATE messages SET media_kind = ?2, media_mime = ?3, media_size = ?4, media_name = ?5,
+             media_seconds = ?6, media_width = ?7, media_height = ?8, media_thumb = ?9,
+             media_handle = ?10
+         WHERE id = ?1",
+        params![
+            id,
+            m.kind.as_str(),
+            m.mime,
+            m.size as i64,
+            m.file_name,
+            m.duration,
+            m.width,
+            m.height,
+            (!m.thumbnail.is_empty()).then_some(&m.thumbnail),
+            m.handle
+        ],
+    )?;
+    Ok(())
+}
+
 /// Recompute the search column with the current folding rules. The update
 /// trigger refreshes the index.
 fn reindex(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
-    let rows: Vec<(i64, String)> = tx
-        .prepare("SELECT id, text FROM messages WHERE deleted = 0 AND view_once = 0")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+    let rows: Vec<(i64, String, String)> = tx
+        .prepare("SELECT id, text, coalesce(media_name, '') FROM messages WHERE deleted = 0 AND view_once = 0")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    for (id, text) in rows {
+    for (id, text, name) in rows {
+        let search = name_search(&text, Some(&name));
         tx.execute(
             "UPDATE messages SET search = ?2 WHERE id = ?1",
-            params![id, index_text(&text)],
+            params![id, search],
         )?;
     }
     tx.commit()?;
@@ -422,7 +492,11 @@ impl Archive {
                 m.sender,
                 m.from_me,
                 if m.view_once { VIEW_ONCE_TEXT } else { m.text },
-                if m.view_once { String::new() } else { index_text(m.text) },
+                if m.view_once {
+                    String::new()
+                } else {
+                    searchable(m.text, m.media)
+                },
                 m.ts,
                 rank(m.delivery),
                 m.quote,
@@ -432,6 +506,9 @@ impl Archive {
             ],
         )?;
         let id = tx.last_insert_rowid();
+        if !m.view_once {
+            set_media(&tx, id, m.media)?;
+        }
         tx.execute(
             "UPDATE chats SET updated_at = max(updated_at, ?2), unread = unread + ?3 WHERE jid = ?1",
             params![m.chat, m.ts, !m.from_me as i64],
@@ -620,11 +697,21 @@ impl Archive {
 
     /// Replace a message's text after its author edited it.
     pub fn edit(&self, chat: &str, remote_id: &str, text: &str) -> Result<Option<StoredMessage>> {
-        let changed = self.write().execute(
+        let conn = self.write();
+        let name: Option<String> = conn
+            .query_row(
+                "SELECT coalesce(media_name, '') FROM messages WHERE chat = ?1 AND remote_id = ?2",
+                params![chat, remote_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let search = name_search(text, name.as_deref());
+        let changed = conn.execute(
             "UPDATE messages SET text = ?3, search = ?4, edited = 1
              WHERE chat = ?1 AND remote_id = ?2 AND deleted = 0 AND view_once = 0",
-            params![chat, remote_id, text, index_text(text)],
+            params![chat, remote_id, text, search],
         )?;
+        drop(conn);
         if changed == 0 {
             return Ok(None);
         }
@@ -809,13 +896,21 @@ impl Archive {
                 filter_args.push(pattern);
             }
         }
+        // Media rows carry their kind. Rows stored before media details
+        // existed kept a text label such as `Photo: caption` instead.
         match f.kind {
-            Some(Kind::Image) => {
-                filters.push_str(" AND (m.text = 'Photo' OR substr(m.text, 1, 7) = 'Photo: ')")
-            }
-            Some(Kind::Document) => filters
-                .push_str(" AND (m.text = 'Document' OR substr(m.text, 1, 10) = 'Document: ')"),
-            Some(Kind::Voice) => filters.push_str(" AND m.text = 'Voice message'"),
+            Some(Kind::Image) => filters.push_str(
+                " AND (m.media_kind = 'photo' OR (m.media_kind IS NULL
+                   AND (m.text = 'Photo' OR substr(m.text, 1, 7) = 'Photo: ')))",
+            ),
+            Some(Kind::Document) => filters.push_str(
+                " AND (m.media_kind = 'document' OR (m.media_kind IS NULL
+                   AND (m.text = 'Document' OR substr(m.text, 1, 10) = 'Document: ')))",
+            ),
+            Some(Kind::Voice) => filters.push_str(
+                " AND (m.media_kind IN ('voice', 'audio')
+                   OR (m.media_kind IS NULL AND m.text = 'Voice message'))",
+            ),
             Some(Kind::Link) => filters.push_str(
                 " AND (m.text LIKE '%http://%' OR m.text LIKE '%https://%' OR m.text LIKE '%www.%')",
             ),
@@ -910,7 +1005,7 @@ impl Archive {
                 "UPDATE chats SET updated_at = max(updated_at, ?2) WHERE jid = ?1",
             )?;
             for m in messages {
-                added += insert.execute(params![
+                let inserted = insert.execute(params![
                     m.chat,
                     m.remote_id,
                     m.sender,
@@ -920,7 +1015,7 @@ impl Archive {
                     if m.view_once {
                         String::new()
                     } else {
-                        index_text(m.text)
+                        searchable(m.text, m.media)
                     },
                     m.ts,
                     rank(m.delivery),
@@ -928,6 +1023,10 @@ impl Archive {
                     m.expires_at,
                     m.view_once
                 ])?;
+                if inserted == 1 && !m.view_once {
+                    set_media(&tx, tx.last_insert_rowid(), m.media)?;
+                }
+                added += inserted;
                 touch.execute(params![m.chat, m.ts])?;
             }
         }
@@ -1121,7 +1220,10 @@ impl Archive {
     pub fn revoke(&self, chat: &str, remote_id: &str) -> Result<Option<StoredMessage>> {
         let conn = self.write();
         let changed = conn.execute(
-            "UPDATE messages SET text = '', search = '', quote = NULL, deleted = 1
+            "UPDATE messages SET text = '', search = '', quote = NULL, deleted = 1,
+                 media_kind = NULL, media_mime = NULL, media_size = NULL, media_name = NULL,
+                 media_seconds = NULL, media_width = NULL, media_height = NULL,
+                 media_thumb = NULL, media_handle = NULL
              WHERE chat = ?1 AND remote_id = ?2 AND deleted = 0",
             params![chat, remote_id],
         )?;
@@ -1171,11 +1273,20 @@ impl Archive {
 
     /// Change the text of a queued message that was never handed to the network.
     pub fn edit_pending(&self, id: i64, text: &str) -> Result<Option<StoredMessage>> {
-        let changed = self.write().execute(
+        let conn = self.write();
+        let name: Option<String> = conn
+            .query_row(
+                "SELECT coalesce(media_name, '') FROM messages WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let changed = conn.execute(
             "UPDATE messages SET text = ?2, search = ?3
              WHERE id = ?1 AND from_me = 1 AND delivery IN (1, 5) AND attempts = 0",
-            params![id, text, index_text(text)],
+            params![id, text, name_search(text, name.as_deref())],
         )?;
+        drop(conn);
         if changed == 0 {
             return Ok(None);
         }
@@ -1326,6 +1437,19 @@ impl Archive {
         self.name_rows(&mut tail)?;
         rows.extend(tail);
         Ok(rows)
+    }
+
+    /// Remote IDs of a chat's media messages up to `until`, so their files
+    /// can leave the cache before the rows go.
+    pub fn media_ids(&self, jid: &str, until: Option<i64>) -> Result<Vec<String>> {
+        self.read(|c| {
+            c.prepare_cached(
+                "SELECT remote_id FROM messages
+                 WHERE chat = ?1 AND media_kind IS NOT NULL AND (?2 IS NULL OR ts <= ?2)",
+            )?
+            .query_map(params![jid, until], |r| r.get(0))?
+            .collect()
+        })
     }
 
     /// Delete a chat's messages, up to `until` (Unix milliseconds) when

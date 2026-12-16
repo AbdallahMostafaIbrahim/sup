@@ -6,6 +6,8 @@ pub mod mock;
 
 use tokio::sync::mpsc;
 
+pub use sup_core::{MediaInfo, MediaKind};
+
 /// A WhatsApp address, such as `name@s.whatsapp.net` or `id@g.us`.
 pub type Jid = String;
 
@@ -30,6 +32,9 @@ pub struct Incoming {
     pub expires_at: Option<i64>,
     /// View-once content. Sup keeps only a notice.
     pub view_once: bool,
+    /// Photo, video, audio, document or sticker details. `text` holds the
+    /// caption.
+    pub media: Option<MediaInfo>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +110,25 @@ pub enum Command {
         chat: Jid,
         id: String,
     },
+    /// Fetch the file of message `id`. `handle` comes from the message's
+    /// [`MediaInfo`]. The answer is [`Event::Downloaded`] or
+    /// [`Event::DownloadFailed`].
+    Download {
+        chat: Jid,
+        id: String,
+        handle: String,
+    },
+    /// Upload a file and send it. `media` describes it; its handle is
+    /// ignored. The caption goes in `caption`. Acks and failures arrive as
+    /// for text.
+    SendMedia {
+        id: String,
+        to: Jid,
+        media: MediaInfo,
+        bytes: Vec<u8>,
+        caption: String,
+        quote: Option<String>,
+    },
     Logout,
 }
 
@@ -167,6 +191,20 @@ pub enum Event {
         chat: Jid,
         id: String,
         text: String,
+    },
+    /// The file of message `id`.
+    Downloaded {
+        chat: Jid,
+        id: String,
+        bytes: Vec<u8>,
+    },
+    /// The file could not be fetched. `gone` means the server no longer has
+    /// it, so trying again will not help.
+    DownloadFailed {
+        chat: Jid,
+        id: String,
+        reason: String,
+        gone: bool,
     },
     /// The server will not serve this session now: a temporary ban, an
     /// outdated client, or another session replaced this one. Reconnecting

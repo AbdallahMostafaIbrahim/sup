@@ -5,6 +5,8 @@ use sup_core::MessageId;
 slint::include_modules!();
 
 mod assets;
+mod attach;
+mod audio;
 mod backend;
 mod background;
 mod commands;
@@ -13,6 +15,7 @@ mod history;
 mod inbox;
 mod lock;
 pub mod measure;
+mod media;
 mod notify;
 mod privacy;
 mod settings;
@@ -20,6 +23,8 @@ mod text;
 
 use inbox::Inbox;
 
+#[cfg(test)]
+mod media_tests;
 #[cfg(test)]
 mod tests;
 
@@ -136,10 +141,45 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_chat_key, |s, app, key| s.chat_key(&app, &key));
     on!(on_open_starred, |s, app, row| s
         .open_starred(&app, row as usize));
+    media_hooks(app, &state);
     app.on_emoji_backspace(|text, cursor| {
         text::emoji_cluster_start(&text, cursor.max(0) as usize).map_or(-1, |s| s as i32)
     });
     state
+}
+
+/// Attachments and media: the tray, paste, dropped files and files
+/// prepared off the UI thread.
+fn media_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
+    let weak = app.as_weak();
+    let data = state.clone();
+    app.on_remove_attachment(move |index| {
+        if let (Some(app), Ok(index)) = (weak.upgrade(), usize::try_from(index)) {
+            data.borrow_mut().remove_attachment(&app, index);
+        }
+    });
+    let weak = app.as_weak();
+    let data = state.clone();
+    app.on_paste_image(move || {
+        weak.upgrade()
+            .is_some_and(|app| data.borrow_mut().paste_image(&app))
+    });
+    let weak = app.as_weak();
+    let data = state.clone();
+    media::on_drop(move |path| {
+        if let (Some(app), Ok(mut s)) = (weak.upgrade(), data.try_borrow_mut()) {
+            s.attach_path(&app, &path);
+        }
+    });
+    let weak = app.as_weak();
+    let data = state.clone();
+    inbox::STAGED.with(|f| {
+        *f.borrow_mut() = Some(Box::new(move |chat, result| {
+            if let (Some(app), Ok(mut s)) = (weak.upgrade(), data.try_borrow_mut()) {
+                s.staged_done(&app, chat, result);
+            }
+        }));
+    });
 }
 
 /// Render with Skia. It draws through the GPU when a surface is available
@@ -165,6 +205,7 @@ fn choose_renderer() {
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let start = std::time::Instant::now();
     choose_renderer();
+    media::clean_open_dir();
     let stress = std::env::args().any(|s| s == "--stress");
     let mock = std::env::args().any(|s| s == "--mock");
     let live = std::env::args().any(|s| s == "--live");
@@ -237,18 +278,28 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(name) = std::env::var("SUP_STAGE") {
         let weak = app.as_weak();
         let data = state.clone();
-        Timer::single_shot(Duration::from_millis(100), move || {
-            let app = weak.unwrap();
-            if name == "autoscroll" {
-                // Middle click in the history, then point 90 px above it.
-                let size = app.window().size().to_logical(app.window().scale_factor());
-                let (x, y) = (size.width * 0.6, size.height * 0.5);
-                gestures.press(gesture::Button::Middle, x, y);
-                gestures.release(gesture::Button::Middle);
-                gestures.moved(x, y - 90.0);
-            }
-            measure::stage(&app, &data, &name);
-        });
+        let delay = std::env::var("SUP_STAGE_DELAY")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(100);
+        // `a+b` runs stage a, then stage b two seconds later.
+        let parts: Vec<String> = name.split('+').map(str::to_string).collect();
+        for (i, name) in parts.into_iter().enumerate() {
+            let (weak, data, gestures) = (weak.clone(), data.clone(), gestures.clone());
+            let at = Duration::from_millis(delay + i as u64 * 2000);
+            Timer::single_shot(at, move || {
+                let app = weak.unwrap();
+                if name == "autoscroll" {
+                    // Middle click in the history, then point 90 px above it.
+                    let size = app.window().size().to_logical(app.window().scale_factor());
+                    let (x, y) = (size.width * 0.6, size.height * 0.5);
+                    gestures.press(gesture::Button::Middle, x, y);
+                    gestures.release(gesture::Button::Middle);
+                    gestures.moved(x, y - 90.0);
+                }
+                measure::stage(&app, &data, &name);
+            });
+        }
     }
     if let Some(file) = std::env::var_os("SUP_SNAPSHOT") {
         let weak = app.as_weak();

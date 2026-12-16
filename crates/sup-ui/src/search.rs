@@ -209,7 +209,7 @@ impl Inbox {
                     store_id: Some(m.id),
                     id: None,
                     sender,
-                    text: m.text.clone(),
+                    text: stored_text(m),
                     time: when(m.ts, ""),
                 }
             })
@@ -471,5 +471,23 @@ impl Inbox {
                 super::Jump::Starred => self.jump(app, id),
             }
         }
+    }
+}
+
+/// A result's text: media shows its label, then the caption or file name,
+/// which the search matched too.
+fn stored_text(m: &StoredMessage) -> String {
+    let Some(info) = &m.media else {
+        return m.text.clone();
+    };
+    let detail = if m.text.trim().is_empty() {
+        info.file_name.trim()
+    } else {
+        m.text.trim()
+    };
+    if detail.is_empty() {
+        info.kind.label().to_string()
+    } else {
+        format!("{}: {detail}", info.kind.label())
     }
 }

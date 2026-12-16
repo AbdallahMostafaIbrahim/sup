@@ -73,6 +73,13 @@ pub struct Ctx {
     pub has_text: bool,
     pub file: bool,
     pub photo: bool,
+    /// A voice note or audio file that plays in Sup, and whether it plays now.
+    pub voice: bool,
+    pub playing: bool,
+    /// A synced file that is not on this PC yet and can still download.
+    pub downloadable: bool,
+    /// A synced document, video or audio file that opens in another app.
+    pub openable: bool,
     pub forwardable: bool,
     pub editable: bool,
     /// Queued and never sent.
@@ -146,6 +153,7 @@ impl Action {
             ),
             "forward-selection" => format!("Forward {}", ctx.selection_forward),
             "delete" if ctx.synced => "Delete for me".into(),
+            "play" if ctx.playing => "Pause".into(),
             "select" if ctx.selected => "Deselect".into(),
             id if id.starts_with("chat-") && ctx.chat_targets > 1 => {
                 let n = ctx.chat_targets;
@@ -439,6 +447,46 @@ pub static ACTIONS: &[Action] = &[
         "download",
     ),
     menu(
+        alias(
+            act(
+                "download",
+                "Download",
+                Group::Messages,
+                "",
+                Scope::History,
+                |c| c.message && c.downloadable,
+            ),
+            "fetch file media",
+        ),
+        Menu::Message,
+        "download",
+    ),
+    menu(
+        alias(
+            act(
+                "open-file",
+                "Open file",
+                Group::Messages,
+                "O",
+                Scope::History,
+                |c| c.message && c.openable,
+            ),
+            "document video launch",
+        ),
+        Menu::Message,
+        "external-link",
+    ),
+    menu(
+        alias(
+            act("play", "Play", Group::Messages, "P", Scope::History, |c| {
+                c.message && c.voice
+            }),
+            "pause voice audio listen",
+        ),
+        Menu::Message,
+        "play",
+    ),
+    menu(
         act(
             "forward-message",
             "Forward",
@@ -709,14 +757,30 @@ pub static ACTIONS: &[Action] = &[
     alias(
         act(
             "attach",
-            "Choose photo",
+            "Attach photos or files",
             Group::Composer,
             "",
             Scope::Global,
             |c| c.chats > 0,
         ),
-        "attach image picture",
+        "attach image picture file document paperclip",
     ),
+    shown(act(
+        "paste-image",
+        "Attach a copied image",
+        Group::Composer,
+        "Ctrl+V",
+        Scope::Fixed,
+        always,
+    )),
+    shown(act(
+        "drop-files",
+        "Attach files",
+        Group::Mouse,
+        "Drop on Sup",
+        Scope::Fixed,
+        never,
+    )),
 ];
 
 pub fn action(id: &str) -> Option<&'static Action> {

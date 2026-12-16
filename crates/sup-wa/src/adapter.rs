@@ -12,7 +12,9 @@ use wacore::types::events::{
     Event as WaEvent, EventHandler, EventInterest, EventKind, InboundMessage,
 };
 use wacore::types::presence::ReceiptType;
+use whatsapp_rust::UploadOptions;
 use whatsapp_rust::bot::Bot;
+use whatsapp_rust::download::{ClientDownloadError, DownloadLimits};
 use whatsapp_rust::waproto::whatsapp as wa;
 use whatsapp_rust::{
     Client, ConnectAdmission, EditRequest, GroupMetadata, Jid, MessageId, MessageRef, SendOptions,
@@ -208,9 +210,16 @@ impl EventHandler for Forwarder {
 enum Internal {
     Emit(Vec<Event>),
     Refresh(String),
+    /// A media send failed before the server saw it.
+    SendFailed {
+        id: String,
+        reason: String,
+    },
 }
 
 /// Why the adapter loop stops.
+// Built once per connection; boxing the event would only add an allocation.
+#[allow(clippy::large_enum_variant)]
 enum Stop {
     /// Send this event, then end the link.
     With(Event),
@@ -339,6 +348,11 @@ impl Adapter {
                         }
                     }
                     Internal::Refresh(jid) => self.refresh_group(jid),
+                    Internal::SendFailed { id, reason } => {
+                        if self.pending_acks.remove(&id) {
+                            self.emit(Event::SendFailed { id, reason }).await;
+                        }
+                    }
                 },
                 _ = sleep_until(due), if due.is_some() => self.flush_contacts().await,
             }
@@ -812,6 +826,22 @@ impl Adapter {
                     self.emit(Event::SendFailed { id, reason }).await;
                 }
             }
+            Command::SendMedia {
+                id,
+                to,
+                media,
+                bytes,
+                caption,
+                quote,
+            } => {
+                self.pending_acks.insert(id.clone());
+                if let Err(reason) = self.send_media(id.clone(), &to, media, bytes, caption, quote)
+                {
+                    self.pending_acks.remove(&id);
+                    self.emit(Event::SendFailed { id, reason }).await;
+                }
+            }
+            Command::Download { chat, id, handle } => self.download(chat, id, handle),
             Command::Read { chat, ids } => self.read(&chat, ids).await,
             Command::React {
                 chat,
@@ -871,6 +901,105 @@ impl Adapter {
             );
         }
         Ok(())
+    }
+
+    /// Uploads and sends a file on its own task, so the adapter keeps
+    /// serving events meanwhile. The server's ack arrives as for text.
+    fn send_media(
+        &self,
+        id: String,
+        to: &str,
+        media: sup_protocol::MediaInfo,
+        bytes: Vec<u8>,
+        caption: String,
+        quote: Option<String>,
+    ) -> Result<(), String> {
+        let jid: Jid = to.parse().map_err(|e| format!("{e}"))?;
+        let message_id = MessageId::new(&id).map_err(|e| format!("{e}"))?;
+        let context = quote.map(|q| self.quote_context(&jid, q));
+        let client = self.client.clone();
+        let shared = self.shared.clone();
+        let tx = self.internal.0.clone();
+        tokio::spawn(async move {
+            let kind = map::upload_type(media.kind);
+            let sent = async {
+                let up = client
+                    .upload(bytes, kind, UploadOptions::default())
+                    .await
+                    .map_err(|e| format!("The upload failed: {e}"))?;
+                let uploaded = map::Uploaded {
+                    url: up.url,
+                    direct_path: up.direct_path,
+                    media_key: up.media_key.to_vec(),
+                    file_sha256: up.file_sha256.to_vec(),
+                    file_enc_sha256: up.file_enc_sha256.to_vec(),
+                    file_length: up.file_length,
+                    media_key_timestamp: up.media_key_timestamp,
+                    streaming_sidecar: up.streaming_sidecar,
+                };
+                let message = map::outgoing(&media, uploaded, &caption, context);
+                let request = SendRequest::new(&jid, message)
+                    .with_options(SendOptions::default().with_message_id(message_id));
+                client.send(request).await.map_err(|e| format!("{e}"))?;
+                Ok::<_, String>(())
+            }
+            .await;
+            match sent {
+                Ok(()) => {
+                    if let (Some(own), Ok(mut quotes)) = (
+                        client.pn().map(|j| j.to_non_ad_string()),
+                        shared.quotes.lock(),
+                    ) {
+                        quotes.insert(
+                            id,
+                            Quoted {
+                                chat: jid.to_non_ad_string(),
+                                sender: own,
+                                text: caption,
+                            },
+                        );
+                    }
+                }
+                Err(reason) => {
+                    let _ = tx.send(Internal::SendFailed { id, reason });
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Fetches and decrypts a file on its own task. The engine limits how
+    /// many run at once.
+    fn download(&self, chat: String, id: String, handle: String) {
+        let client = self.client.clone();
+        let tx = self.internal.0.clone();
+        tokio::spawn(async move {
+            let event = match map::params(&handle) {
+                Err(reason) => Event::DownloadFailed {
+                    chat,
+                    id,
+                    reason,
+                    gone: true,
+                },
+                Ok(params) => match client.download(&params, DownloadLimits::default()).await {
+                    Ok(bytes) => Event::Downloaded { chat, id, bytes },
+                    Err(e) => {
+                        let gone = matches!(e, ClientDownloadError::ReferenceRejected(_));
+                        Event::DownloadFailed {
+                            chat,
+                            id,
+                            reason: if gone {
+                                "WhatsApp no longer has this file".into()
+                            } else {
+                                "The download failed. Try again".into()
+                            },
+                            gone,
+                        }
+                    }
+                },
+            };
+            let _ = tx.send(Internal::Emit(vec![event]));
+        });
     }
 
     /// The context WhatsApp Web attaches to a reply. With the quoted message

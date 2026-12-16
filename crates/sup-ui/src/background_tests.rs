@@ -322,6 +322,30 @@ fn privacy_mode_hides_previews_and_notification_text() {
 }
 
 #[test]
+fn media_notifications_show_a_short_label() {
+    let r = rig();
+    let voice = sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Voice,
+        duration: 4,
+        ..Default::default()
+    };
+    deliver(
+        &r,
+        Update::Message(StoredMessage {
+            media: Some(voice),
+            ..message(1, GROUP, "Sam", "", NOW)
+        }),
+    );
+    assert_eq!(
+        toasts(&r),
+        vec![format!(
+            "show {} | Mock group | Sam: Voice message | reply",
+            notify::tag(GROUP)
+        )]
+    );
+}
+
+#[test]
 fn the_lock_hides_everything_and_opens_with_the_passcode() {
     let r = rig();
     let prefs = r.app.global::<Prefs>();

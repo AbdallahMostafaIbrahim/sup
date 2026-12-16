@@ -1,9 +1,11 @@
-//! Encrypted, account-scoped storage. Each account has a session database
-//! and a history archive under its own folder, each with its own key.
-//! SQLCipher encrypts the pages, the write-ahead log and the FTS5 index.
+//! Encrypted, account-scoped storage. Each account has a session database,
+//! a history archive and a media cache under its own folder, each with its
+//! own key. SQLCipher encrypts the pages, the write-ahead log and the FTS5
+//! index.
 
 mod archive;
 mod keys;
+pub mod media;
 pub mod names;
 
 pub use archive::{
@@ -11,6 +13,7 @@ pub use archive::{
     StoredReaction, VIEW_ONCE_TEXT,
 };
 pub use keys::{Key, KeyFiles, Protector, Unprotected, WindowsUser};
+pub use media::MediaCache;
 
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};
@@ -115,6 +118,8 @@ pub struct AccountStore {
     pub dir: PathBuf,
     pub archive: Archive,
     pub session: Session,
+    /// Downloaded and sent files, encrypted, within a disk budget.
+    pub media: MediaCache,
     session_key: Key,
 }
 
@@ -132,9 +137,11 @@ impl AccountStore {
         let keys = KeyFiles::new(&dir, protector);
         let session_key = keys.load_or_create("session")?;
         let history_key = keys.load_or_create("history")?;
+        let media_key = keys.load_or_create("media")?;
         Ok(Self {
             archive: Archive::open(&dir.join("history.db"), &history_key, 2)?,
             session: Session::open(&dir.join("session.db"), &session_key)?,
+            media: MediaCache::open(&dir.join("media.db"), &media_key, media::DEFAULT_BUDGET)?,
             session_key,
             dir,
         })

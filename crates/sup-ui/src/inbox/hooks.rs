@@ -96,9 +96,12 @@ impl Inbox {
         self.render(app);
     }
 
-    /// Stop the engine after queued saves finish. Dropping it sends
-    /// Shutdown and waits for the engine thread.
+    /// Stop the engine after queued saves finish. Dropping its last handle
+    /// sends Shutdown and waits for the engine thread, so playback stops and
+    /// the media store lets go of its handle first.
     pub fn shutdown(&mut self) {
+        self.media.stop();
+        *self.media.ask.borrow_mut() = None;
         self.backend = None;
     }
 }

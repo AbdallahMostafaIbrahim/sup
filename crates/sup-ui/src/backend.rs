@@ -65,7 +65,7 @@ pub fn live_chats() -> Vec<Chat> {
         "Sup sends read receipts only for new messages in the open chat while this window is in front, and spaces sends a second apart.",
         "Sup never shows you as online, so your phone keeps its notifications.",
         "If WhatsApp blocks or replaces the session, Sup stops and does not retry on its own.",
-        "Photos, voice notes and other media show as placeholders for now.",
+        "Photos and stickers load as they scroll into view. Voice notes, videos and documents download when you open them.",
     ] {
         about.push(|id| sup_core::Message::new(id, "Sup", line, false, ""));
     }
@@ -198,6 +198,105 @@ pub fn start_live(app: &App, state: &Rc<RefCell<Inbox>>) {
     );
 }
 
+/// Synthetic media in Mira's chat: a photo, a document, a voice note, a
+/// sticker and a photo the server no longer has. The files are generated,
+/// so mock mode needs no assets and no network. Fixed IDs keep restarts
+/// from adding copies.
+pub fn seed_media(server: &MockServer) {
+    use sup_core::{MediaInfo, MediaKind};
+    let photo = crate::attach::sample_png(960, 640, 0);
+    let sticker = crate::attach::sample_webp(256);
+    let voice = crate::audio::tone_wav(3.0, 16_000);
+    let notes = "Synthetic notes for Sup's mock mode.
+ملاحظات تجريبية.
+"
+    .as_bytes()
+    .to_vec();
+    let base = sup_protocol::now_ms() - 3_600_000;
+    let item = |n: i64, text: &str, info: MediaInfo| sup_protocol::Incoming {
+        id: format!("mock-seed-{n}"),
+        chat: MIRA.into(),
+        chat_name: "Mira (mock)".into(),
+        sender: MIRA.into(),
+        sender_name: "Mira (mock)".into(),
+        text: text.into(),
+        ts: base + n * 60_000,
+        media: Some(info),
+        ..Default::default()
+    };
+    let messages = vec![
+        item(
+            1,
+            "The view from the office 🌇 المنظر",
+            MediaInfo {
+                kind: MediaKind::Photo,
+                mime: "image/png".into(),
+                size: photo.len() as u64,
+                width: 960,
+                height: 640,
+                thumbnail: crate::attach::thumbnail_of(&photo),
+                handle: "mock-seed-photo".into(),
+                ..Default::default()
+            },
+        ),
+        item(
+            2,
+            "",
+            MediaInfo {
+                kind: MediaKind::Document,
+                mime: "text/plain".into(),
+                size: notes.len() as u64,
+                file_name: "Synthetic notes.txt".into(),
+                handle: "mock-seed-doc".into(),
+                ..Default::default()
+            },
+        ),
+        item(
+            3,
+            "",
+            MediaInfo {
+                kind: MediaKind::Voice,
+                mime: "audio/wav".into(),
+                size: voice.len() as u64,
+                duration: 3,
+                handle: "mock-seed-voice".into(),
+                ..Default::default()
+            },
+        ),
+        item(
+            4,
+            "",
+            MediaInfo {
+                kind: MediaKind::Sticker,
+                mime: "image/webp".into(),
+                size: sticker.len() as u64,
+                width: 256,
+                height: 256,
+                handle: "mock-seed-sticker".into(),
+                ..Default::default()
+            },
+        ),
+        item(
+            5,
+            "An old photo",
+            MediaInfo {
+                kind: MediaKind::Photo,
+                mime: "image/png".into(),
+                size: 48_000,
+                thumbnail: crate::attach::thumbnail_of(&crate::attach::sample_png(96, 64, 90)),
+                handle: "mock-seed-expired".into(),
+                ..Default::default()
+            },
+        ),
+    ];
+    server.seed_media("mock-seed-photo", photo);
+    server.seed_media("mock-seed-doc", notes);
+    server.seed_media("mock-seed-voice", voice);
+    server.seed_media("mock-seed-sticker", sticker);
+    server.expire_media("mock-seed-expired");
+    server.seed_history(ME, messages, 10);
+}
+
 /// Start the mock server, its contacts and the engine.
 pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
     UI.with(|ui| *ui.borrow_mut() = Some((app.as_weak(), state.clone())));
@@ -207,6 +306,7 @@ pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
     server.register(SAM, "Sam (mock)");
     server.group(GROUP, "Mock group", &[ME, MIRA, SAM]);
     server.set_auto_pair(Some(ME));
+    seed_media(&server);
     let bots = server.clone();
     std::thread::Builder::new()
         .name("sup-mock-contacts".into())

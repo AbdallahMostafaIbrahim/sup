@@ -3,9 +3,10 @@
 //! with hand-built protobuf messages.
 
 use std::time::Duration;
-use sup_protocol::{ChatChange, Contact, Event, Incoming};
+use sup_protocol::{ChatChange, Contact, Event, Incoming, MediaInfo, MediaKind};
 use wacore::proto_helpers::MessageExt;
 use wacore::types::events::{ConnectFailureReason, Event as WaEvent};
+use whatsapp_rust::download::{DownloadParams, Downloadable, MediaType};
 use whatsapp_rust::waproto::whatsapp as wa;
 
 /// Messages per `Event::History` page.
@@ -122,6 +123,288 @@ pub(crate) fn placeholder(message: &wa::Message) -> Option<String> {
     })
 }
 
+/// The version tag of Sup's download handles.
+const HANDLE_V1: &str = "wa1";
+
+/// A download handle: everything needed to fetch and decrypt the file
+/// later, without the original message. Empty when the message lacks a
+/// field, so the file cannot be fetched.
+pub(crate) fn handle(tag: &str, file: &dyn Downloadable) -> String {
+    let (Some(path), Some(key), Some(sha), Some(enc)) = (
+        file.direct_path()
+            .filter(|p| !p.is_empty() && !p.contains('|')),
+        file.media_key(),
+        file.file_sha256(),
+        file.file_enc_sha256(),
+    ) else {
+        return String::new();
+    };
+    format!(
+        "{HANDLE_V1}|{tag}|{path}|{}|{}|{}|{}",
+        hex(key),
+        hex(sha),
+        hex(enc),
+        file.file_length().unwrap_or_default()
+    )
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+fn media_type(tag: &str) -> Option<MediaType> {
+    Some(match tag {
+        "image" => MediaType::Image,
+        "video" => MediaType::Video,
+        "audio" => MediaType::Audio,
+        "document" => MediaType::Document,
+        "sticker" => MediaType::Sticker,
+        _ => return None,
+    })
+}
+
+/// Reads a handle made by [`handle`].
+pub(crate) fn params(handle: &str) -> Result<DownloadParams, String> {
+    let bad = || "This file reference is damaged".to_string();
+    let parts: Vec<&str> = handle.split('|').collect();
+    let [HANDLE_V1, tag, path, key, sha, enc, len] = parts[..] else {
+        return Err(bad());
+    };
+    let kind = media_type(tag).ok_or_else(bad)?;
+    let (key, sha, enc) = (
+        unhex(key).ok_or_else(bad)?,
+        unhex(sha).ok_or_else(bad)?,
+        unhex(enc).ok_or_else(bad)?,
+    );
+    let len = len.parse().map_err(|_| bad())?;
+    DownloadParams::encrypted(path, &key, &sha, &enc, len, kind).map_err(|_| bad())
+}
+
+/// The library's upload type for a Sup media kind.
+pub(crate) fn upload_type(kind: MediaKind) -> MediaType {
+    match kind {
+        MediaKind::Photo => MediaType::Image,
+        MediaKind::Video => MediaType::Video,
+        MediaKind::Audio => MediaType::Audio,
+        MediaKind::Voice => MediaType::Ptt,
+        MediaKind::Document => MediaType::Document,
+        MediaKind::Sticker => MediaType::Sticker,
+    }
+}
+
+/// Media details of a photo, video, audio, voice note, document or sticker.
+/// Other content returns `None`. The caption is not included: it travels
+/// as the message text.
+pub(crate) fn media(message: &wa::Message) -> Option<MediaInfo> {
+    let base = message.get_base_message();
+    let text = |s: &Option<String>| s.clone().unwrap_or_default();
+    let thumb = |t: &Option<Vec<u8>>| t.clone().unwrap_or_default();
+    if let Some(m) = base.image_message.as_option() {
+        return Some(MediaInfo {
+            kind: MediaKind::Photo,
+            mime: text(&m.mimetype),
+            size: m.file_length.unwrap_or_default(),
+            width: m.width.unwrap_or_default(),
+            height: m.height.unwrap_or_default(),
+            thumbnail: thumb(&m.jpeg_thumbnail),
+            handle: handle("image", m),
+            ..Default::default()
+        });
+    }
+    if let Some(m) = base
+        .video_message
+        .as_option()
+        .or(base.ptv_message.as_option())
+    {
+        return Some(MediaInfo {
+            kind: MediaKind::Video,
+            mime: text(&m.mimetype),
+            size: m.file_length.unwrap_or_default(),
+            duration: m.seconds.unwrap_or_default(),
+            width: m.width.unwrap_or_default(),
+            height: m.height.unwrap_or_default(),
+            thumbnail: thumb(&m.jpeg_thumbnail),
+            handle: handle("video", m),
+            ..Default::default()
+        });
+    }
+    if let Some(m) = base.audio_message.as_option() {
+        return Some(MediaInfo {
+            kind: if m.ptt == Some(true) {
+                MediaKind::Voice
+            } else {
+                MediaKind::Audio
+            },
+            mime: text(&m.mimetype),
+            size: m.file_length.unwrap_or_default(),
+            duration: m.seconds.unwrap_or_default(),
+            handle: handle("audio", m),
+            ..Default::default()
+        });
+    }
+    if let Some(m) = base.document_message.as_option() {
+        return Some(MediaInfo {
+            kind: MediaKind::Document,
+            mime: text(&m.mimetype),
+            size: m.file_length.unwrap_or_default(),
+            file_name: m
+                .file_name
+                .clone()
+                .or_else(|| m.title.clone())
+                .unwrap_or_default(),
+            thumbnail: thumb(&m.jpeg_thumbnail),
+            handle: handle("document", m),
+            ..Default::default()
+        });
+    }
+    if let Some(m) = base.sticker_message.as_option() {
+        return Some(MediaInfo {
+            kind: MediaKind::Sticker,
+            mime: text(&m.mimetype),
+            size: m.file_length.unwrap_or_default(),
+            width: m.width.unwrap_or_default(),
+            height: m.height.unwrap_or_default(),
+            thumbnail: thumb(&m.png_thumbnail),
+            handle: handle("sticker", m),
+            ..Default::default()
+        });
+    }
+    None
+}
+
+/// What an upload returned, reduced to the fields a message carries.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Uploaded {
+    pub url: String,
+    pub direct_path: String,
+    pub media_key: Vec<u8>,
+    pub file_sha256: Vec<u8>,
+    pub file_enc_sha256: Vec<u8>,
+    pub file_length: u64,
+    pub media_key_timestamp: i64,
+    pub streaming_sidecar: Option<Vec<u8>>,
+}
+
+/// The message for an uploaded file, as WhatsApp Web builds it.
+pub(crate) fn outgoing(
+    media: &MediaInfo,
+    up: Uploaded,
+    caption: &str,
+    context: Option<wa::ContextInfo>,
+) -> wa::Message {
+    use whatsapp_rust::protobuf::MessageField;
+    let caption = (!caption.trim().is_empty()).then(|| caption.to_owned());
+    let mime = |default: &str| {
+        Some(if media.mime.is_empty() {
+            default.to_owned()
+        } else {
+            media.mime.clone()
+        })
+    };
+    let thumb = (!media.thumbnail.is_empty()).then(|| media.thumbnail.clone());
+    let dims = |n: u32| (n > 0).then_some(n);
+    let context = context.map(MessageField::some).unwrap_or_default();
+    let mut msg = wa::Message::default();
+    match media.kind {
+        MediaKind::Photo => {
+            let mut m = wa::message::ImageMessage::default();
+            m.url = Some(up.url);
+            m.direct_path = Some(up.direct_path);
+            m.media_key = Some(up.media_key);
+            m.file_sha256 = Some(up.file_sha256);
+            m.file_enc_sha256 = Some(up.file_enc_sha256);
+            m.file_length = Some(up.file_length);
+            m.media_key_timestamp = Some(up.media_key_timestamp);
+            m.mimetype = mime("image/jpeg");
+            m.caption = caption;
+            m.jpeg_thumbnail = thumb;
+            m.width = dims(media.width);
+            m.height = dims(media.height);
+            m.context_info = context;
+            msg.image_message = MessageField::some(m);
+        }
+        MediaKind::Video => {
+            let mut m = wa::message::VideoMessage::default();
+            m.url = Some(up.url);
+            m.direct_path = Some(up.direct_path);
+            m.media_key = Some(up.media_key);
+            m.file_sha256 = Some(up.file_sha256);
+            m.file_enc_sha256 = Some(up.file_enc_sha256);
+            m.file_length = Some(up.file_length);
+            m.media_key_timestamp = Some(up.media_key_timestamp);
+            m.streaming_sidecar = up.streaming_sidecar;
+            m.mimetype = mime("video/mp4");
+            m.caption = caption;
+            m.jpeg_thumbnail = thumb;
+            m.seconds = dims(media.duration);
+            m.width = dims(media.width);
+            m.height = dims(media.height);
+            m.context_info = context;
+            msg.video_message = MessageField::some(m);
+        }
+        MediaKind::Audio | MediaKind::Voice => {
+            let mut m = wa::message::AudioMessage::default();
+            m.url = Some(up.url);
+            m.direct_path = Some(up.direct_path);
+            m.media_key = Some(up.media_key);
+            m.file_sha256 = Some(up.file_sha256);
+            m.file_enc_sha256 = Some(up.file_enc_sha256);
+            m.file_length = Some(up.file_length);
+            m.media_key_timestamp = Some(up.media_key_timestamp);
+            m.streaming_sidecar = up.streaming_sidecar;
+            m.mimetype = mime("audio/ogg; codecs=opus");
+            m.seconds = dims(media.duration);
+            m.ptt = Some(media.kind == MediaKind::Voice);
+            m.context_info = context;
+            msg.audio_message = MessageField::some(m);
+        }
+        MediaKind::Document => {
+            let mut m = wa::message::DocumentMessage::default();
+            m.url = Some(up.url);
+            m.direct_path = Some(up.direct_path);
+            m.media_key = Some(up.media_key);
+            m.file_sha256 = Some(up.file_sha256);
+            m.file_enc_sha256 = Some(up.file_enc_sha256);
+            m.file_length = Some(up.file_length);
+            m.media_key_timestamp = Some(up.media_key_timestamp);
+            m.mimetype = mime("application/octet-stream");
+            let name = (!media.file_name.is_empty()).then(|| media.file_name.clone());
+            m.title = name.clone();
+            m.file_name = name;
+            m.caption = caption;
+            m.jpeg_thumbnail = thumb;
+            m.context_info = context;
+            msg.document_message = MessageField::some(m);
+        }
+        MediaKind::Sticker => {
+            let mut m = wa::message::StickerMessage::default();
+            m.url = Some(up.url);
+            m.direct_path = Some(up.direct_path);
+            m.media_key = Some(up.media_key);
+            m.file_sha256 = Some(up.file_sha256);
+            m.file_enc_sha256 = Some(up.file_enc_sha256);
+            m.file_length = Some(up.file_length);
+            m.media_key_timestamp = Some(up.media_key_timestamp);
+            m.mimetype = mime("image/webp");
+            m.width = dims(media.width);
+            m.height = dims(media.height);
+            m.context_info = context;
+            msg.sticker_message = MessageField::some(m);
+        }
+    }
+    msg
+}
+
 /// The readable text of a message: its text, or a placeholder for media.
 fn readable(message: &wa::Message) -> Option<String> {
     match message.text_content() {
@@ -192,8 +475,16 @@ pub(crate) fn classify(origin: Origin, message: &wa::Message) -> Option<Event> {
         .filter(|e| *e > 0)
         .map(|e| origin.ts + i64::from(e) * 1000);
     let view_once = message.is_view_once();
+    // View-once files never leave this function: no handle, no thumbnail.
+    let media = (!view_once).then(|| media(message)).flatten();
     let text = if view_once {
         String::new()
+    } else if media.is_some() {
+        message
+            .get_caption()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_owned()
     } else {
         readable(message)?
     };
@@ -209,6 +500,7 @@ pub(crate) fn classify(origin: Origin, message: &wa::Message) -> Option<Event> {
         quote,
         expires_at,
         view_once,
+        media,
     }))
 }
 
@@ -768,41 +1060,205 @@ mod tests {
         assert_eq!(classify(origin(ALICE, ALICE), &msg), None);
     }
 
+    fn cdn<T: Default>(build: impl FnOnce(&mut T)) -> T {
+        let mut m = T::default();
+        build(&mut m);
+        m
+    }
+
     #[test]
-    fn media_becomes_a_placeholder() {
-        let mut image = wa::message::ImageMessage::default();
-        image.caption = Some("sunset".into());
+    fn photos_carry_details_thumbnail_and_a_working_handle() {
+        let image = cdn(|m: &mut wa::message::ImageMessage| {
+            m.caption = Some("  غروب sunset ".into());
+            m.mimetype = Some("image/jpeg".into());
+            m.file_length = Some(123_456);
+            m.width = Some(1280);
+            m.height = Some(960);
+            m.jpeg_thumbnail = Some(vec![0xFF, 0xD8, 9]);
+            m.direct_path = Some("/v/t62.7118-24/abc?ccb=11-4".into());
+            m.media_key = Some(vec![1; 32]);
+            m.file_sha256 = Some(vec![2; 32]);
+            m.file_enc_sha256 = Some(vec![3; 32]);
+        });
         let mut msg = wa::Message::default();
         msg.image_message = MessageField::some(image);
+        let m = message(classify(origin(ALICE, ALICE), &msg));
+        assert_eq!(m.text, "غروب sunset", "the caption is the text");
+        let media = m.media.expect("media");
+        assert_eq!(media.kind, MediaKind::Photo);
         assert_eq!(
-            message(classify(origin(ALICE, ALICE), &msg)).text,
-            "Photo: sunset"
+            (media.width, media.height, media.size),
+            (1280, 960, 123_456)
+        );
+        assert_eq!(media.thumbnail, [0xFF, 0xD8, 9]);
+        assert!(media.handle.starts_with("wa1|image|/v/t62"));
+        let params = params(&media.handle).expect("the handle reads back");
+        assert_eq!(params.direct_path(), Some("/v/t62.7118-24/abc?ccb=11-4"));
+        assert_eq!(params.media_key(), Some(&[1u8; 32][..]));
+        assert_eq!(params.file_length(), Some(123_456));
+        assert_eq!(params.app_info(), MediaType::Image);
+        assert!(
+            !format!("{media:?}").contains("0101"),
+            "the key stays out of logs"
+        );
+    }
+
+    #[test]
+    fn voice_audio_video_documents_and_stickers_map() {
+        let audio = |ptt| {
+            let mut msg = wa::Message::default();
+            msg.audio_message = MessageField::some(cdn(|m: &mut wa::message::AudioMessage| {
+                m.ptt = Some(ptt);
+                m.seconds = Some(42);
+                m.mimetype = Some("audio/ogg; codecs=opus".into());
+            }));
+            message(classify(origin(ALICE, ALICE), &msg)).media.unwrap()
+        };
+        let voice = audio(true);
+        assert_eq!((voice.kind, voice.duration), (MediaKind::Voice, 42));
+        assert!(voice.handle.is_empty(), "no CDN fields, no handle");
+        assert_eq!(audio(false).kind, MediaKind::Audio);
+
+        let mut msg = wa::Message::default();
+        msg.video_message = MessageField::some(cdn(|m: &mut wa::message::VideoMessage| {
+            m.seconds = Some(9);
+            m.gif_playback = Some(true);
+            m.jpeg_thumbnail = Some(vec![7]);
+        }));
+        let video = message(classify(origin(ALICE, ALICE), &msg)).media.unwrap();
+        assert_eq!((video.kind, video.duration), (MediaKind::Video, 9));
+        let mut msg = wa::Message::default();
+        msg.ptv_message = MessageField::some(wa::message::VideoMessage::default());
+        assert_eq!(
+            message(classify(origin(ALICE, ALICE), &msg))
+                .media
+                .unwrap()
+                .kind,
+            MediaKind::Video
         );
 
-        let mut audio = wa::message::AudioMessage::default();
-        audio.ptt = Some(true);
         let mut msg = wa::Message::default();
-        msg.audio_message = MessageField::some(audio);
+        msg.document_message = MessageField::some(cdn(|m: &mut wa::message::DocumentMessage| {
+            m.file_name = Some("plan.pdf".into());
+            m.file_length = Some(2048);
+            m.mimetype = Some("application/pdf".into());
+        }));
+        let doc = message(classify(origin(ALICE, ALICE), &msg));
+        assert_eq!(doc.text, "", "a document without a caption has no text");
+        let media = doc.media.unwrap();
         assert_eq!(
-            message(classify(origin(ALICE, ALICE), &msg)).text,
-            "Voice message"
-        );
-
-        let mut doc = wa::message::DocumentMessage::default();
-        doc.file_name = Some("plan.pdf".into());
-        let mut msg = wa::Message::default();
-        msg.document_message = MessageField::some(doc);
-        assert_eq!(
-            message(classify(origin(ALICE, ALICE), &msg)).text,
-            "Document: plan.pdf"
+            (media.kind, media.file_name.as_str()),
+            (MediaKind::Document, "plan.pdf")
         );
 
         let mut msg = wa::Message::default();
-        msg.sticker_message = MessageField::some(wa::message::StickerMessage::default());
+        msg.sticker_message = MessageField::some(cdn(|m: &mut wa::message::StickerMessage| {
+            m.mimetype = Some("image/webp".into());
+            m.png_thumbnail = Some(vec![0x89]);
+        }));
+        let sticker = message(classify(origin(ALICE, ALICE), &msg)).media.unwrap();
         assert_eq!(
-            message(classify(origin(ALICE, ALICE), &msg)).text,
-            "Sticker"
+            (sticker.kind, sticker.thumbnail.as_slice()),
+            (MediaKind::Sticker, &[0x89][..])
         );
+
+        // Content Sup cannot open keeps a placeholder.
+        let mut msg = wa::Message::default();
+        msg.location_message = MessageField::some(wa::message::LocationMessage::default());
+        let location = message(classify(origin(ALICE, ALICE), &msg));
+        assert_eq!((location.text.as_str(), location.media), ("Location", None));
+    }
+
+    #[test]
+    fn damaged_handles_fail_cleanly() {
+        for bad in [
+            "",
+            "wa1|image|/p|zz|00|00|1",
+            "wa2|image|/p|00|00|00|1",
+            "wa1|movie|/p|00|00|00|1",
+        ] {
+            assert!(params(bad).is_err(), "{bad}");
+        }
+        // A key of the wrong length is refused before any request.
+        let short = format!(
+            "wa1|image|/p|{}|{}|{}|5",
+            "01".repeat(16),
+            "02".repeat(32),
+            "03".repeat(32)
+        );
+        assert!(params(&short).is_err());
+    }
+
+    #[test]
+    fn outgoing_media_carries_upload_fields_caption_and_quote() {
+        let up = Uploaded {
+            url: "https://mmg.whatsapp.net/x".into(),
+            direct_path: "/v/x".into(),
+            media_key: vec![4; 32],
+            file_sha256: vec![5; 32],
+            file_enc_sha256: vec![6; 32],
+            file_length: 77,
+            media_key_timestamp: 1_700_000_000,
+            streaming_sidecar: Some(vec![8]),
+        };
+        let mut quote = wa::ContextInfo::default();
+        quote.stanza_id = Some("3EB0Q".into());
+        let photo = MediaInfo {
+            kind: MediaKind::Photo,
+            mime: "image/png".into(),
+            width: 10,
+            height: 20,
+            thumbnail: vec![1, 2],
+            ..Default::default()
+        };
+        let msg = outgoing(&photo, up.clone(), "hi مرحبا", Some(quote));
+        let image = msg.image_message.as_option().unwrap();
+        assert_eq!(image.caption.as_deref(), Some("hi مرحبا"));
+        assert_eq!(image.mimetype.as_deref(), Some("image/png"));
+        assert_eq!((image.width, image.height), (Some(10), Some(20)));
+        assert_eq!(image.jpeg_thumbnail.as_deref(), Some(&[1u8, 2][..]));
+        assert_eq!(image.direct_path.as_deref(), Some("/v/x"));
+        assert_eq!(image.file_length, Some(77));
+        assert_eq!(
+            image
+                .context_info
+                .as_option()
+                .and_then(|c| c.stanza_id.as_deref()),
+            Some("3EB0Q")
+        );
+        // What we send maps back to the same details.
+        let back = media(&msg).unwrap();
+        assert_eq!(
+            (back.kind, back.width, back.size),
+            (MediaKind::Photo, 10, 77)
+        );
+        assert!(params(&back.handle).is_ok());
+
+        let voice = MediaInfo {
+            kind: MediaKind::Voice,
+            duration: 5,
+            ..Default::default()
+        };
+        let msg = outgoing(&voice, up.clone(), "", None);
+        let audio = msg.audio_message.as_option().unwrap();
+        assert_eq!((audio.ptt, audio.seconds), (Some(true), Some(5)));
+        assert_eq!(audio.mimetype.as_deref(), Some("audio/ogg; codecs=opus"));
+        assert_eq!(audio.streaming_sidecar.as_deref(), Some(&[8u8][..]));
+
+        let doc = MediaInfo {
+            kind: MediaKind::Document,
+            file_name: "تقرير.pdf".into(),
+            ..Default::default()
+        };
+        let msg = outgoing(&doc, up, " ", None);
+        let d = msg.document_message.as_option().unwrap();
+        assert_eq!(d.file_name.as_deref(), Some("تقرير.pdf"));
+        assert_eq!(d.caption, None, "a blank caption is left out");
+        assert_eq!(d.mimetype.as_deref(), Some("application/octet-stream"));
+
+        assert_eq!(upload_type(MediaKind::Voice), MediaType::Ptt);
+        assert_eq!(upload_type(MediaKind::Photo), MediaType::Image);
+        assert_eq!(upload_type(MediaKind::Document), MediaType::Document);
     }
 
     #[test]
@@ -826,6 +1282,7 @@ mod tests {
         let m = message(classify(origin(ALICE, ALICE), &msg));
         assert!(m.view_once);
         assert_eq!(m.text, "");
+        assert_eq!(m.media, None, "no handle or thumbnail for view-once");
 
         let mut image = wa::message::ImageMessage::default();
         image.view_once = Some(true);
@@ -938,7 +1395,11 @@ mod tests {
         assert!(mine.from_me);
         assert_eq!(mine.sender, ME);
         assert_eq!(mine.sender_name, "");
-        assert_eq!(out.messages[2].text, "Sticker");
+        assert_eq!(out.messages[2].text, "");
+        assert_eq!(
+            out.messages[2].media.as_ref().map(|m| m.kind),
+            Some(MediaKind::Sticker)
+        );
         assert_eq!(out.messages[3].sender, BOB);
         assert_eq!(out.messages[3].chat, GROUP);
         assert_eq!(
