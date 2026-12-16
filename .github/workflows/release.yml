@@ -1,0 +1,61 @@
+name: Release
+# Builds both installers on a version tag or by hand. The push workflow in
+# windows.yml stays fast and never builds the live flavor.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Package ${{ matrix.flavor }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [offline, live]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The offline job shares the push workflow's cache. The live flavor
+      # links whatsapp-rust, so it keeps its own. The runner's Strawberry
+      # Perl builds OpenSSL for SQLCipher.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.flavor == 'live' && 'windows-release-live' || 'windows-release' }}
+          cache-on-failure: true
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.154,cargo-about
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          $known = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe")
+          if (-not ($known | Where-Object { Test-Path $_ })) {
+            choco install innosetup --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Package
+        shell: pwsh
+        run: ./scripts/package.ps1 -Flavor ${{ matrix.flavor }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sup-${{ matrix.flavor }}-installer
+          path: |
+            dist/Sup-*-${{ matrix.flavor }}-setup.exe
+            dist/Sup-*-SHA256SUMS.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: matrix.flavor == 'offline'
+        with:
+          name: third-party-notices
+          path: THIRD_PARTY_NOTICES.html
+          if-no-files-found: error

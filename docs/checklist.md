@@ -21,7 +21,7 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Personalization | In progress | Drafts and the selected chat persist in the encrypted archive. Add cursor, quote, attachments, reading position, window state, density, theme and motion preferences |
 | Tray and notifications | Pending | Check quiet hours, read state, privacy mode, lock and quit |
 | Resource use | In progress | [Day 1](prototype.md#day-1-measurements) and [Day 3](prototype.md#renderers) figures meet startup, input, idle CPU and memory targets. Skia frames take 6 to 7 ms. Live frames need a visible desktop |
-| Alpha | Ready for the owner's live test | A gated `--live` build links a real account with safe defaults. See [the live test guide](live-test.md). Package and review before wider use |
+| Alpha | Ready for the owner's live test. Installers build with Inno Setup, see [release](release.md) | A gated `--live` build links a real account with safe defaults. See [the live test guide](live-test.md). Package and review before wider use |
 | Later work | Deferred | Review [the backlog](roadmap.md#after-v1), including Sup Wrapped, local AI and MCP |
 
 ## Queued UI requests
@@ -57,6 +57,7 @@ Queued for the polish agent, after the media, search and tray work merges:
 - Shortcut guide with key icons for Ctrl, Alt and arrows.
 - Onboarding as a full screen with the QR code and a short explanation, no chat list behind it.
 - Turn sending on by default. Remove the send lock banner. Keep pacing and stop-on-block.
+- Add an About screen with Slint's `AboutSlint` widget, reachable from the main menu. Slint's royalty-free license requires it before Sup is shared with anyone.
 - Selection: clicking anywhere on a message's row toggles it, dragging over selected rows unselects them, and a better selection color.
 
 ## Session log

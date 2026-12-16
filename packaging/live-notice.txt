@@ -1,0 +1,11 @@
+Before you install the live build
+
+This build can link your own WhatsApp account. Sup is an unofficial client. WhatsApp warns that linking one can lead to a temporary or permanent ban, even with light use.
+
+- Nothing connects until you accept the warning screen inside Sup.
+- Sending stays off until you turn it on.
+- The "Sup" shortcut opens the live mode. "Sup (mock)" opens the built-in mock server and never connects to WhatsApp.
+- Your data stays in %LOCALAPPDATA%\Sup. Uninstalling keeps it unless you choose to delete it.
+- To unlink, open Linked devices on your phone and remove Sup.
+
+This build is unsigned, so Windows SmartScreen may warn you before it runs.
