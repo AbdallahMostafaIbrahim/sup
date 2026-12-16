@@ -19,6 +19,11 @@ accepted = [
     "CC0-1.0",
     "CDLA-Permissive-2.0",
     "LicenseRef-Slint-Royalty-free-2.0",
+    # Symphonia's audio decoders, through rodio. MPL-2.0 is file-level
+    # copyleft: Sup ships them unmodified, and the notices name each crate
+    # and its source repository. Changing those files would oblige Sup to
+    # publish the changed files.
+    "MPL-2.0",
 ]
 targets = ["x86_64-pc-windows-msvc"]
 # Build tools and test helpers do not ship in sup.exe.
