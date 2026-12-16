@@ -1,0 +1,278 @@
+// Sup's own title bar: back and forward, the command field, tabs and the
+// window buttons. Empty space moves the window; a double-click maximizes.
+// See src/frame.rs for the native side and src/tabs.rs for tab order.
+import {Label, Avatar, Theme, Motion, Ease} from "controls.slint";
+import {KeyCombo, Cap} from "keys.slint";
+
+// One tab. `other-*` is the second chat of a split tab.
+export struct TabItem {
+    id:int, title:string, photo:image, initials:string, tint:color, unread:int,
+    split:bool, other-title:string, other-photo:image, other-initials:string, other-tint:color,
+}
+
+component NavBtn inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> enabled: true;
+    callback fired();
+    width: 32px; height: 28px; border-radius: 7px;
+    background: area.pressed && root.enabled ? #ffffff10 : area.has-hover && root.enabled ? #ffffff14 : transparent;
+    animate background { duration: Motion.hover; }
+    accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.fired(); } }
+    Image {
+        width: 16px; height: 16px; source: root.icon;
+        colorize: !root.enabled ? #5f6b72 : area.has-hover ? Theme.text : #b8c5cd;
+    }
+    area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.fired(); } } }
+    if area.has-hover && root.label != "": Rectangle {
+        y: parent.height + 6px; x: 0;
+        width: tip.preferred-width + 16px; height: 26px; border-radius: 6px; background: #0b0e10;
+        tip := Label { text: root.label; font-size: 12px; }
+    }
+}
+
+// Windows-style caption button. Glyphs are drawn at 10 px like the system's.
+component CaptionBtn inherits Rectangle {
+    in property <string> kind; // "min", "max", "restore" or "close"
+    in property <bool> dim;
+    // Hover and press for the maximize button come from Windows, which owns
+    // it so snap layouts can open over it.
+    in property <bool> native-hover;
+    in property <bool> native-pressed;
+    callback fired();
+    private property <bool> hot: area.has-hover || root.native-hover;
+    private property <bool> down: area.pressed || root.native-pressed;
+    width: 46px; height: 38px;
+    background: root.kind == "close"
+        ? (root.down ? #b22a1b : root.hot ? #c42b1c : transparent)
+        : (root.down ? #ffffff0c : root.hot ? #ffffff17 : transparent);
+    accessible-role: button;
+    accessible-label: root.kind == "min" ? "Minimize" : root.kind == "close" ? "Close" : root.kind == "max" ? "Maximize" : "Restore";
+    accessible-action-default => { root.fired(); }
+    private property <brush> ink: root.kind == "close" && root.hot ? white : root.dim ? #7d8a92 : #d3dbe0;
+    if root.kind == "min": Rectangle { width: 10px; height: 1px; background: root.ink; }
+    if root.kind == "max": Rectangle { width: 10px; height: 10px; border-width: 1px; border-color: root.ink; border-radius: 1px; }
+    if root.kind == "restore": Rectangle {
+        width: 10px; height: 10px;
+        Rectangle { x: 2px; y: 0; width: 8px; height: 8px; border-width: 1px; border-color: root.ink; border-radius: 1px; }
+        Rectangle { x: 0; y: 2px; width: 8px; height: 8px; border-width: 1px; border-color: root.ink; border-radius: 1px; background: root.kind == "close" && root.hot ? #c42b1c : root.hot ? #23292d : Theme.base; }
+    }
+    if root.kind == "close": Path {
+        width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10;
+        commands: "M 0 0 L 10 10 M 10 0 L 0 10";
+        stroke: root.ink; stroke-width: 1px;
+    }
+    area := TouchArea { clicked => { root.fired(); } }
+}
+
+component TabChip inherits Rectangle {
+    in property <TabItem> tab;
+    in property <bool> active;
+    in property <bool> closable;
+    in property <bool> lifted;
+    in property <bool> hovered;
+    callback close();
+    height: 28px; border-radius: 8px;
+    background: root.active ? Theme.surface : root.hovered ? #ffffff0d : transparent;
+    border-width: root.lifted ? 1px : 0px; border-color: #4a565e;
+    drop-shadow-blur: root.lifted ? 12px : 0px; drop-shadow-offset-y: 3px; drop-shadow-color: #00000070;
+    animate background { duration: Motion.hover; }
+    // The tab's icon: its chat, or both chats of a split tab.
+    private property <bool> narrow: self.width < 76px;
+    private property <length> icon-w: tab.split ? 28px : 18px;
+    Avatar { x: narrow ? (parent.width - icon-w) / 2 : 8px; width: 18px; height: 18px; photo: tab.photo; initials: tab.initials; tint: tab.tint; }
+    if tab.split: Rectangle {
+        x: (narrow ? (parent.width - icon-w) / 2 : 8px) + 10px; width: 20px; height: 20px; border-radius: 10px; background: root.active ? Theme.surface : Theme.base;
+        Avatar { width: 18px; height: 18px; photo: tab.other-photo; initials: tab.other-initials; tint: tab.other-tint; }
+    }
+    if !narrow: Label {
+        x: 8px + icon-w + 8px; width: parent.width - self.x - (root.closable && (root.active || root.hovered) ? 30px : 10px);
+        text: tab.split ? tab.title + "  ·  " + tab.other-title : tab.title;
+        font-size: 13px; font-weight: root.active ? 600 : 400;
+        color: root.active ? Theme.text : tab.unread > 0 ? #dfe6ea : Theme.muted;
+    }
+    // Unread messages in a tab you are not looking at.
+    if tab.unread > 0 && !root.active: Rectangle {
+        x: narrow ? parent.width - 10px : parent.width - (root.closable && (root.hovered) ? 34px : 14px);
+        y: narrow ? 4px : (parent.height - self.height) / 2;
+        width: 7px; height: 7px; border-radius: 3.5px; background: Theme.mint;
+    }
+    if root.closable && (root.active || root.hovered) && !narrow: Rectangle {
+        x: parent.width - 26px; y: 5px; width: 18px; height: 18px; border-radius: 5px;
+        background: x-area.has-hover ? #ffffff1f : transparent;
+        accessible-role: button; accessible-label: "Close tab (Ctrl+W)";
+        Path {
+            width: 8px; height: 8px; viewbox-width: 8; viewbox-height: 8;
+            commands: "M 0 0 L 8 8 M 8 0 L 0 8"; stroke: x-area.has-hover ? Theme.text : Theme.muted; stroke-width: 1.4px;
+        }
+        x-area := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
+    }
+}
+
+export component TitleBar inherits Rectangle {
+    in property <[TabItem]> tabs;
+    in property <int> active;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+    // Window buttons. False keeps the native frame.
+    in property <bool> controls: true;
+    in property <bool> maximized;
+    in property <bool> max-hover;
+    in property <bool> max-pressed;
+    in property <bool> window-active: true;
+    // Only the window buttons show: onboarding and the lock screen.
+    in property <bool> bare;
+    in property <string> palette-keys: "Ctrl+K";
+    in property <[Cap]> palette-caps;
+    // Where a dragged tab is in window coordinates, for split view.
+    out property <bool> split-hint;
+    out property <bool> tab-dragging: drag-from >= 0 && dragged;
+    callback back();
+    callback forward();
+    callback search();
+    callback new-tab();
+    callback select-tab(int);
+    callback close-tab(int);
+    callback move-tab(int, int);
+    callback split-tab(int);
+    callback press(length, length);
+    callback menu(length, length);
+    callback minimize();
+    callback toggle-max();
+    callback close();
+    height: 38px;
+    background: Theme.base;
+    accessible-role: groupbox;
+    accessible-label: "Title bar";
+
+    private property <length> buttons-w: root.controls ? 3 * 46px : 0px;
+    private property <bool> wide-search: root.width >= 980px;
+    private property <length> search-w: root.bare ? 0px : root.wide-search ? clamp(root.width * 0.22, 244px, 300px) : 32px;
+    private property <length> strip-x: root.bare ? 0px : 46px + 2 * 34px + 6px + root.search-w + 12px;
+    // Leave at least 48 px of empty bar to grab the window.
+    private property <length> strip-room: root.width - root.strip-x - root.buttons-w - 48px - 34px;
+    private property <length> tab-w: root.tabs.length == 0 ? 0px : clamp((root.strip-room - (root.tabs.length - 1) * 2px) / root.tabs.length, 40px, 200px);
+    private property <int> drag-from: -1;
+    private property <bool> dragged;
+    private property <length> drag-dx;
+    private property <int> drag-to: clamp(round((root.drag-from * (root.tab-w + 2px) + root.drag-dx) / (root.tab-w + 2px)), 0, max(0, root.tabs.length - 1));
+
+    // Empty space: drag to move, double-click to maximize, right-click
+    // for the window menu.
+    TouchArea {
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left { root.press(self.mouse-x, self.mouse-y); }
+            if e.kind == PointerEventKind.up && e.button == PointerEventButton.right { root.menu(self.mouse-x, self.mouse-y); }
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; opacity: 0.6; }
+
+    Image {
+        x: 15px; width: 18px; height: 18px; source: @image-url("../../../assets/icon.svg");
+        opacity: root.window-active ? 1 : 0.6;
+        accessible-role: none;
+    }
+    if !root.bare: NavBtn {
+        x: 46px; icon: @image-url("../../../assets/icons/chevron-left.svg"); label: "Back (Alt+Left)";
+        enabled: root.can-back; fired => { root.back(); }
+    }
+    if !root.bare: NavBtn {
+        x: 46px + 34px; icon: @image-url("../../../assets/icons/chevron-right.svg"); label: "Forward (Alt+Right)";
+        enabled: root.can-forward; fired => { root.forward(); }
+    }
+    if root.bare: Label { x: 42px; text: "Sup"; font-size: 13px; font-weight: 600; color: root.window-active ? Theme.text : Theme.muted; }
+
+    // The command field opens the command menu.
+    if !root.bare: Rectangle {
+        x: 46px + 2 * 34px + 6px; width: root.search-w; height: 28px; border-radius: 8px;
+        background: field.has-hover ? #262e34 : #1d2328;
+        border-width: 1px; border-color: field.has-hover ? #3b464d : #2b3339;
+        animate background, border-color { duration: Motion.hover; }
+        accessible-role: button; accessible-label: "Find a chat or run a command (" + root.palette-keys + ")";
+        accessible-action-default => { root.search(); }
+        Image { x: root.wide-search ? 10px : (parent.width - self.width) / 2; width: 14px; height: 14px; source: @image-url("../../../assets/icons/search.svg"); colorize: Theme.muted; }
+        if root.wide-search: Label {
+            x: 32px; width: parent.width - self.x - keys.width - 14px;
+            text: "Find a chat or command"; font-size: 13px; color: Theme.muted;
+        }
+        keys := KeyCombo {
+            x: parent.width - self.width - 6px; visible: root.wide-search;
+            caps: root.palette-caps; size: 18px; dim: true;
+        }
+        field := TouchArea { mouse-cursor: pointer; clicked => { root.search(); } }
+    }
+
+    // Tabs. Drag to reorder; drag into the right half of the window for
+    // split view. Middle-click closes.
+    if !root.bare: Rectangle {
+        x: root.strip-x; y: 5px; height: 28px;
+        width: root.tabs.length * (root.tab-w + 2px);
+        for tab[i] in root.tabs: TabChip {
+            property <bool> me: root.drag-from == i && root.dragged;
+            x: me ? clamp(i * (root.tab-w + 2px) + root.drag-dx, -8px, parent.width - root.tab-w + 8px)
+                : root.dragged && root.drag-from >= 0 && i > root.drag-from && i <= root.drag-to ? (i - 1) * (root.tab-w + 2px)
+                : root.dragged && root.drag-from >= 0 && i < root.drag-from && i >= root.drag-to ? (i + 1) * (root.tab-w + 2px)
+                : i * (root.tab-w + 2px);
+            animate x { duration: me ? 0ms : Motion.hover * 2; easing: Ease.settle; }
+            z: me ? 2 : 0;
+            width: root.tab-w;
+            tab: tab; active: i == root.active; closable: root.tabs.length > 1;
+            lifted: me;
+            hovered: grab.has-hover;
+            accessible-role: AccessibleRole.tab;
+            accessible-label: (tab.split ? tab.title + " and " + tab.other-title : tab.title) + (tab.unread > 0 ? ", unread" : "");
+            accessible-item-selected: i == root.active;
+            accessible-action-default => { root.select-tab(i); }
+            close => { root.close-tab(i); }
+            grab := TouchArea {
+                // Under the close button, which sits later in the chip.
+                mouse-cursor: pointer;
+                z: -1;
+                pointer-event(e) => {
+                    if e.button == PointerEventButton.middle && e.kind == PointerEventKind.up { root.close-tab(i); }
+                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                        root.drag-from = i; root.dragged = false; root.drag-dx = 0;
+                        root.select-tab(i);
+                    }
+                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && root.drag-from == i {
+                        if root.dragged {
+                            if root.split-hint { root.split-tab(i); }
+                            else if root.drag-to != i { root.move-tab(i, root.drag-to); }
+                        }
+                        root.drag-from = -1; root.dragged = false; root.drag-dx = 0; root.split-hint = false;
+                    }
+                }
+                moved => {
+                    if root.drag-from == i {
+                        root.drag-dx = self.mouse-x - self.pressed-x;
+                        if abs(root.drag-dx) > 5px || abs(self.mouse-y - self.pressed-y) > 5px { root.dragged = true; }
+                        // Below the bar and in the right half: split view.
+                        root.split-hint = root.dragged && root.tabs.length > 1
+                            && self.absolute-position.y + self.mouse-y > root.height + 40px
+                            && self.absolute-position.x + self.mouse-x > root.width * 0.6;
+                    }
+                }
+            }
+        }
+    }
+    if !root.bare: NavBtn {
+        x: root.strip-x + root.tabs.length * (root.tab-w + 2px) + 2px;
+        icon: @image-url("../../../assets/icons/plus.svg"); label: "New tab (Ctrl+T)";
+        fired => { root.new-tab(); }
+    }
+
+    if root.controls: CaptionBtn {
+        x: parent.width - 3 * 46px; kind: "min"; dim: !root.window-active;
+        fired => { root.minimize(); }
+    }
+    if root.controls: CaptionBtn {
+        x: parent.width - 2 * 46px; kind: root.maximized ? "restore" : "max"; dim: !root.window-active;
+        native-hover: root.max-hover; native-pressed: root.max-pressed;
+        fired => { root.toggle-max(); }
+    }
+    if root.controls: CaptionBtn {
+        x: parent.width - 46px; kind: "close"; dim: !root.window-active;
+        fired => { root.close(); }
+    }
+}

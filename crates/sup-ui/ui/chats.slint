@@ -13,10 +13,13 @@ export component ChatRow inherits Rectangle {
     in property <Entry> c;
     in property <bool> current;
     in property <bool> focus-ring;
-    // Ctrl and Shift held at the click.
+    // A click: Alt toggles the chat in the selection, Shift extends it.
     callback click(bool, bool);
+    // Ctrl+click or a middle click opens the chat in a new tab.
+    callback open-tab();
     callback menu(length, length);
     private property <bool> ctrl;
+    private property <bool> alt;
     private property <bool> shift;
     height: 68px;
     Rectangle {
@@ -31,13 +34,14 @@ export component ChatRow inherits Rectangle {
             mouse-cursor: pointer;
             pointer-event(e) => {
                 if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                    root.ctrl = e.modifiers.control; root.shift = e.modifiers.shift;
+                    root.ctrl = e.modifiers.control; root.alt = e.modifiers.alt; root.shift = e.modifiers.shift;
                 }
+                if e.button == PointerEventButton.middle && e.kind == PointerEventKind.up { root.open-tab(); }
                 if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                     root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
             }
-            clicked => { root.click(root.ctrl, root.shift); }
+            clicked => { if root.ctrl && !root.shift { root.open-tab(); } else { root.click(root.alt, root.shift); } }
         }
         Avatar { x: 10px; width: 44px; height: 44px; photo: c.photo; initials: c.initials; tint: c.tint; }
         if c.selected: Rectangle {

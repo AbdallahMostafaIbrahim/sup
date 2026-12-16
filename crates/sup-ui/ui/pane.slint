@@ -1,0 +1,182 @@
+// The second chat in split view, and chat windows. Both show a chat's
+// history with Sup's message rows. The split pane is a view: a click makes
+// it the working pane, where menus, selection and the composer live.
+import {ListView} from "std-widgets.slint";
+import {Label, Avatar, Theme, Motion, IconBtn} from "controls.slint";
+import {Bubble, Row} from "bubble.slint";
+import {Entry} from "chats.slint";
+
+// Header, wallpaper and history shared by the split pane and chat windows.
+component ChatView inherits Rectangle {
+    in property <Entry> person;
+    in property <string> detail;
+    in property <[Row]> messages;
+    in property <length> gap: clamp(self.width * 0.046, 20px, 55px);
+    in property <length> bottom-room: 90px;
+    out property <int> top-id: -1;
+    out property <length> top-y;
+    out property <bool> following: at-bottom;
+    out property <length> content-y: list.content-y;
+    private property <bool> at-bottom: list.content-y <= list.visible-height - list.content-height + 4px;
+    private property <int> align-id: -1;
+    private property <int> align-request;
+    private property <length> align-offset;
+
+    public function bottom() {
+        if messages.length > 0 { list.ensure-row-visible(messages.length - 1, ScrollBehavior.instant); }
+    }
+    public function reveal(row: int) {
+        if row >= 0 && row < messages.length { list.ensure-row-visible(row, ScrollBehavior.instant); }
+    }
+    public function align(id: int, offset: length) {
+        align-id = id; align-offset = offset; align-request += 1;
+    }
+    public function anchor-offset() -> length { return top-y + list.content-y; }
+
+    Image {
+        y: 68px; width: parent.width; height: parent.height - self.y;
+        source: @image-url("../../../assets/pattern.svg");
+        horizontal-tiling: repeat; vertical-tiling: repeat;
+        opacity: 0.045;
+        accessible-role: none;
+    }
+    @children
+    list := ListView {
+        property <length> top: 80px;
+        property <length> room: root.height - root.bottom-room - top;
+        property <length> spare;
+        changed content-height => { self.spare = max(0px, self.room - self.content-height); }
+        changed room => { self.spare = max(0px, self.room - self.content-height); }
+        x: 0; width: parent.width; y: top + room - self.height; height: max(64px, room - spare);
+        horizontal-scrollbar-policy: always-off;
+        for row in root.messages: Bubble {
+            msg: row; width: list.visible-width; margin: root.gap;
+            viewport-y: list.content-y;
+            align-id: root.align-id; align-request: root.align-request; align-offset: root.align-offset;
+            top(y) => { root.top-id = row.id; root.top-y = y; }
+            align-to(v) => { list.content-y = clamp(v, min(0px, list.visible-height - list.content-height), 0px); }
+        }
+    }
+    Rectangle {
+        y: 0; width: parent.width; height: 68px; background: Theme.panel;
+        Avatar { x: 21px; width: 40px; height: 40px; photo: root.person.photo; initials: root.person.initials; tint: root.person.tint; }
+        Label { x: 74px; y: 12px; width: parent.width - self.x - 110px; text: root.person.name; font-weight: 600; font-size: 16px; }
+        Label { x: 74px; y: 36px; width: parent.width - self.x - 110px; text: root.detail; color: Theme.muted; font-size: 12px; }
+    }
+}
+
+// The second pane of split view.
+export component SplitPane inherits Rectangle {
+    in property <Entry> person;
+    in property <string> detail;
+    in property <[Row]> messages;
+    in property <string> draft;
+    out property <int> top-id <=> view.top-id;
+    out property <length> top-y <=> view.top-y;
+    out property <bool> following <=> view.following;
+    callback activate();
+    callback close();
+    public function bottom() { view.bottom(); }
+    public function reveal(row: int) { view.reveal(row); }
+    public function align(id: int, offset: length) { view.align(id, offset); }
+    public function anchor-offset() -> length { return view.anchor-offset(); }
+    background: Theme.base;
+    accessible-role: groupbox;
+    accessible-label: "Second chat: " + root.person.name + ". Click to work here.";
+
+    view := ChatView {
+        person: root.person; detail: root.detail; messages: root.messages;
+        bottom-room: 90px;
+        // A click anywhere makes this the working pane. The wheel still
+        // scrolls the history underneath.
+        TouchArea {
+            z: 10;
+            mouse-cursor: pointer;
+            clicked => { root.activate(); }
+        }
+    }
+    // The composer as it stands; typing starts after the click.
+    Rectangle {
+        x: view.gap - 6px; width: parent.width - self.x * 2; height: 54px;
+        y: parent.height - self.height - 18px;
+        background: Theme.surface; border-radius: 15px; opacity: 0.82;
+        Label {
+            x: 18px; width: parent.width - 36px;
+            text: root.draft != "" ? root.draft : "Click to write to " + root.person.name;
+            color: root.draft != "" ? Theme.text : Theme.muted; font-size: 15px;
+        }
+    }
+    IconBtn {
+        x: parent.width - 52px; y: 16px;
+        icon: @image-url("../../../assets/icons/x.svg"); label: "Close split view";
+        fired => { root.close(); }
+    }
+}
+
+// One chat in its own window, with a composer for quick replies.
+export component ChatWindow inherits Window {
+    in property <Entry> person;
+    in property <string> detail;
+    in property <[Row]> messages;
+    in property <string> title-text: "Sup";
+    in property <bool> send-locked;
+    in property <bool> locked;
+    in-out property <string> draft <=> input.text;
+    callback send();
+    callback show-in-main();
+    title: root.title-text;
+    icon: @image-url("../../../assets/icon.svg");
+    min-width: 400px; min-height: 420px;
+    preferred-width: 520px; preferred-height: 720px;
+    default-font-size: 14px;
+    background: Theme.base;
+    forward-focus: input;
+    public function bottom() { view.bottom(); }
+    public function type-here() { input.focus(); }
+
+    view := ChatView {
+        visible: !root.locked;
+        person: root.person; detail: root.detail; messages: root.messages;
+        bottom-room: compose.height + 28px;
+    }
+    if !root.locked: IconBtn {
+        x: parent.width - 52px; y: 16px;
+        icon: @image-url("../../../assets/icons/panel-right.svg"); label: "Show in the main window";
+        fired => { root.show-in-main(); }
+    }
+    compose := Rectangle {
+        visible: !root.locked;
+        x: view.gap - 6px; width: parent.width - self.x * 2;
+        height: clamp(input.preferred-height + 24px, 54px, 140px);
+        y: parent.height - self.height - 18px;
+        background: Theme.surface; border-radius: 15px;
+        if root.draft == "": Label {
+            x: 18px; width: parent.width - 80px;
+            text: root.send-locked ? "Sending is off for this test" : "Write a message"; color: Theme.muted; font-size: 15px;
+        }
+        input := TextInput {
+            x: 18px; width: parent.width - 80px; height: parent.height - 14px;
+            font-size: 15px; color: Theme.text; vertical-alignment: center;
+            single-line: false; wrap: word-wrap;
+            selection-background-color: #3a7d6b;
+            key-pressed(e) => {
+                if e.text == Key.Return && !e.modifiers.shift { root.send(); return accept; }
+                return reject;
+            }
+        }
+        IconBtn {
+            x: parent.width - 45px; primary: true;
+            icon: @image-url("../../../assets/icons/send-horizontal.svg"); label: "Send";
+            fired => { root.send(); }
+        }
+    }
+    if root.locked: Rectangle {
+        background: Theme.base;
+        VerticalLayout {
+            alignment: center; spacing: 10px;
+            HorizontalLayout { alignment: center; Image { width: 44px; height: 44px; source: @image-url("../../../assets/icon.svg"); } }
+            Label { text: "Sup is locked"; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
+            Label { text: "Unlock Sup in the main window"; color: Theme.muted; horizontal-alignment: center; }
+        }
+    }
+}

@@ -573,6 +573,97 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             s.guide_capture(app, "search-all");
             s.guide_key(app, "k", true, false, false);
         }
+        // The shell: tabs, hover states, split view and chat windows.
+        "tabs" | "tabs-hover" | "tabs-narrow" | "split" | "split-left" | "split-narrow" => {
+            if name == "tabs-narrow" || name == "split-narrow" {
+                app.window().set_size(slint::LogicalSize::new(740.0, 540.0));
+            }
+            for chat in [2, 4, 5] {
+                s.open_in_tab(app, chat);
+            }
+            s.activate_tab(app, 1);
+            if name.starts_with("split") {
+                s.split_with(app, 4, crate::tabs::Side::Right);
+                app.set_draft("Draft in the working pane — مسودة".into());
+            }
+            if name == "split-left" {
+                s.focus_split(app);
+            }
+            if name == "tabs-hover" {
+                drop(s);
+                hover(app, 700.0, 19.0);
+            }
+        }
+        "close-hover" => {
+            drop(s);
+            let width = app
+                .window()
+                .size()
+                .to_logical(app.window().scale_factor())
+                .width;
+            hover(app, width - 20.0, 19.0);
+        }
+        "max-hover" => app.set_max_hover(true),
+        "tab-new" => s.act(app, "tab-new", -1),
+        "tab-drag" => {
+            s.open_in_tab(app, 3);
+            app.set_modal("".into());
+        }
+        // Live onboarding without a connection.
+        "onboarding" => app.set_onboarding("welcome".into()),
+        "onboarding-pairing" => {
+            app.set_pairing_qr(crate::backend::qr_image(
+                "2@synthetic-pairing-code-for-screenshots,not-a-real-session",
+            ));
+            app.set_pairing_note(
+                "The code refreshes on its own. You can unlink this PC from your phone at any time."
+                    .into(),
+            );
+            app.set_onboarding("pairing".into());
+        }
+        "onboarding-linked" => app.set_onboarding("linked".into()),
+        "details" | "details-media" | "details-files" | "details-chat" => {
+            let chat = if name == "details" { 4 } else { 3 };
+            s.open(app, chat);
+            drop(s);
+            app.invoke_toggle_info();
+            let tab = match name {
+                "details-media" | "details-chat" => "media",
+                "details-files" => "files",
+                _ => "members",
+            };
+            app.set_details_tab(tab.into());
+        }
+        "guide-tabs" => {
+            s.open_guide(app);
+            app.set_guide_query("tab".into());
+            s.guide_changed(app);
+        }
+        "window" => {
+            s.open_window(app, 1);
+            if let Some(file) = std::env::var_os("SUP_WINDOW_SNAPSHOT") {
+                let window = s.windows_for_test().last().map(|w| w.as_weak());
+                Timer::single_shot(Duration::from_millis(600), move || {
+                    if let Some(w) = window.and_then(|w| w.upgrade())
+                        && let Ok(img) = w.window().take_snapshot()
+                        && let Ok(f) = std::fs::File::create(&file)
+                    {
+                        let mut out = png::Encoder::new(f, img.width(), img.height());
+                        out.set_color(png::ColorType::Rgba);
+                        if let Ok(mut w) = out.write_header() {
+                            let _ = w.write_image_data(img.as_bytes());
+                        }
+                    }
+                });
+            }
+        }
         _ => {}
     }
+}
+
+/// Move the pointer to a window point, for hover screenshots.
+fn hover(app: &App, x: f32, y: f32) {
+    app.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(x, y),
+    });
 }

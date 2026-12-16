@@ -12,6 +12,16 @@ A right-click always opens a menu for what is under the pointer. If a menu is al
 
 A faint doodle pattern sits behind the conversation. It never competes with message text.
 
+## Window, tabs and split view
+
+Sup draws its own title bar, 38 px tall. From the left: the logo, back and forward, the command field (it opens Ctrl+K), the tabs with a "+" button, and the window buttons. Empty space in the bar moves the window. A double-click maximizes or restores it, and a right-click opens the window menu. Windows keeps the resize borders, Aero Snap and the snap layouts flyout on the maximize button. `SUP_NATIVE_FRAME=1` keeps the native frame; the bar then shows no window buttons.
+
+Each tab works in one chat. Ctrl+click or middle-click a chat in the list to open it in a new tab. "+" and Ctrl+T open the command menu as a chat picker. Opening a chat that already has a tab goes to that tab. A plain click opens the chat in the current tab. Close a tab with its x, a middle-click or Ctrl+W; one tab always stays. Drag tabs to reorder them. Ctrl+Tab and Ctrl+Shift+Tab move through tabs, and Ctrl+1 to Ctrl+8 pick one by its place; Ctrl+9 picks the last. Each tab keeps its draft, reading position, filter, search panel, message selection, side view and its own back and forward history. Synced sessions save open tabs and restore them on start.
+
+Split view shows two chats side by side in one tab. Drag a tab into the right half of the window, or use "Open in split view" from the chat menu or the command menu. The second pane shows its chat as it is. A click in it makes it the working pane, where the composer, menus and shortcuts act; both chats keep their sides and places. Ctrl+\ switches panes. The chat list hides in split view when the window is narrower than 980 px.
+
+"Open in new window" opens a chat in its own window. It shares the inbox, caches and engine with the main window, so new messages reach every window. It has its own composer for plain replies. Closing it keeps its draft and leaves Sup running. Locking Sup hides it.
+
 ## Navigation and selection
 
 Support pinning, archiving, muting, marking chats read or unread and applying actions to several chats. Sync favorites and other changes that WhatsApp supports. Store custom folders and their order locally.
@@ -40,6 +50,12 @@ The command menu, shortcut guide and context menus share the same actions. Show 
 | Ctrl+I | Show or hide chat details |
 | Alt+Up or Alt+Down | Open the previous or next chat |
 | Alt+Left or Alt+Right | Go back or forward through chats, profiles and searches |
+| Ctrl+T or Ctrl+W | Open a new tab or close this one |
+| Ctrl+Tab or Ctrl+Shift+Tab | Next or previous tab |
+| Ctrl+1 to Ctrl+9 | Go to a tab by its place; Ctrl+9 is the last |
+| Ctrl+\ | Switch between split view panes |
+| Ctrl+click or middle-click a chat | Open it in a new tab |
+| Alt+click or Shift+click a chat | Toggle one chat or extend a range in the selection |
 | Ctrl+click or Shift+click | Toggle one message or extend a range |
 | Shift+F10 | Open the focused item's menu |
 | Up in an empty composer | Edit the last eligible outgoing message |
@@ -64,7 +80,7 @@ Record voice notes by holding or clicking. Support pause, preview, microphone ch
 
 Search messages, contacts, chats, filenames, links and captions. Offer visible filters and equivalent queries such as `from:ahmed has:image` and `in:"Work Group" after:2026-01-01 has:document`.
 
-Open profile pictures from avatars. The group sidebar includes a searchable member list, roles, shared media, links, documents, voice notes and polls. Let users filter by sender or date and select several items.
+Open profile pictures from avatars. The avatar and name in the chat header open chat details, as do the details button and Ctrl+I. Details show the profile picture, name, phone number or member count, mute, pin and archive toggles, a searchable member list with roles, and the photos, files and links in the loaded messages. The group sidebar includes a searchable member list, roles, shared media, links, documents, voice notes and polls. Let users filter by sender or date and select several items.
 
 Use one media viewer throughout Sup. If opened from filtered results, arrow keys stay within those results. If opened from a chat, they browse that chat. Esc restores the previous view. "Show in chat" jumps to the original message and keeps a way back.
 

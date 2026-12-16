@@ -22,6 +22,7 @@ pub enum Scope {
 pub enum Group {
     General,
     Navigation,
+    Tabs,
     Chats,
     Messages,
     Selection,
@@ -30,9 +31,10 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ORDER: [Group; 7] = [
+    pub const ORDER: [Group; 8] = [
         Group::General,
         Group::Navigation,
+        Group::Tabs,
         Group::Chats,
         Group::Messages,
         Group::Selection,
@@ -43,6 +45,7 @@ impl Group {
         match self {
             Group::General => "General",
             Group::Navigation => "Navigation",
+            Group::Tabs => "Tabs and split view",
             Group::Chats => "Chats",
             Group::Messages => "Messages",
             Group::Selection => "Selection",
@@ -115,6 +118,9 @@ pub struct Ctx {
     pub chats_unread: bool,
     /// The side panel shows archived chats or starred messages.
     pub side_view: bool,
+    /// Open tabs, and whether the active tab shows two chats.
+    pub tabs: usize,
+    pub split: bool,
 }
 
 pub struct Action {
@@ -169,6 +175,7 @@ impl Action {
                     "chat-read" => format!("Mark {n} chats as read"),
                     "chat-unread" => format!("Mark {n} chats as unread"),
                     "chat-delete" => format!("Delete {n} chats"),
+                    "chat-open-tab" => format!("Open {n} chats in new tabs"),
                     _ => self.label.into(),
                 }
             }
@@ -395,8 +402,99 @@ pub static ACTIONS: &[Action] = &[
         Scope::Fixed,
         always,
     )),
+    // Tabs and split view. See src/tabs.rs.
+    alias(
+        act(
+            "tab-new",
+            "New tab",
+            Group::Tabs,
+            "Ctrl+T",
+            Scope::Global,
+            always,
+        ),
+        "open chat picker",
+    ),
+    act(
+        "tab-close",
+        "Close tab",
+        Group::Tabs,
+        "Ctrl+W",
+        Scope::Global,
+        |c| c.tabs > 1,
+    ),
+    act(
+        "tab-next",
+        "Next tab",
+        Group::Tabs,
+        "Ctrl+Tab",
+        Scope::Global,
+        |c| c.tabs > 1,
+    ),
+    act(
+        "tab-previous",
+        "Previous tab",
+        Group::Tabs,
+        "Ctrl+Shift+Tab",
+        Scope::Global,
+        |c| c.tabs > 1,
+    ),
+    shown(act(
+        "tab-number",
+        "Go to a tab by its place",
+        Group::Tabs,
+        "Ctrl+1-9",
+        Scope::Fixed,
+        always,
+    )),
+    alias(
+        act(
+            "split-pick",
+            "Open a chat beside this one",
+            Group::Tabs,
+            "",
+            Scope::Global,
+            |c| !c.split && c.chats > 1,
+        ),
+        "split view side by side two panes",
+    ),
+    alias(
+        act(
+            "window-pick",
+            "Open a chat in a new window",
+            Group::Tabs,
+            "",
+            Scope::Global,
+            always,
+        ),
+        "separate window pop out",
+    ),
+    act(
+        "split-focus",
+        "Switch to the other pane",
+        Group::Tabs,
+        "Ctrl+\\",
+        Scope::Global,
+        |c| c.split,
+    ),
+    act(
+        "split-close",
+        "Close split view",
+        Group::Tabs,
+        "",
+        Scope::Global,
+        |c| c.split,
+    ),
     // Chats, in chat menu order. They act on the chat under the menu, the
     // selected chats or the open chat.
+    chat("chat-open-tab", "Open in new tab", "plus", |c| {
+        c.chat_targets > 0
+    }),
+    chat("chat-split", "Open in split view", "panel-right", |c| {
+        c.chat_targets == 1 && c.chats > 1
+    }),
+    chat("chat-window", "Open in new window", "external-link", |c| {
+        c.chat_targets == 1
+    }),
     chat("chat-pin", "Pin chat", "pin", |c| {
         c.chat_targets > 0 && !c.chats_pinned
     }),
@@ -725,7 +823,15 @@ pub static ACTIONS: &[Action] = &[
         "chat-toggle",
         "Select several chats",
         Group::Mouse,
-        "Ctrl+click chat",
+        "Alt+click chat",
+        Scope::Fixed,
+        never,
+    )),
+    shown(act(
+        "chat-tab-click",
+        "Open a chat in a new tab",
+        Group::Mouse,
+        "Ctrl+click chat  Middle-click chat",
         Scope::Fixed,
         never,
     )),
@@ -897,6 +1003,85 @@ pub fn combo(text: &str, ctrl: bool, alt: bool, shift: bool) -> Option<String> {
 /// How a shortcut reads in menus: `Delete` shows as `Del`.
 pub fn display(keys: &str) -> String {
     keys.replace("Delete", "Del")
+}
+
+/// One piece of a shortcut drawn as keycaps.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Part {
+    /// A key with a label, such as Ctrl or K.
+    Key(String),
+    /// An arrow key, turned from pointing left by this many degrees.
+    Arrow(f32),
+    /// Plain words, such as "click chat" or "Press and hold".
+    Word(String),
+    /// Space between two alternatives, as in "Up  Down".
+    Gap,
+}
+
+fn is_key(token: &str) -> bool {
+    const NAMED: [&str; 16] = [
+        "Ctrl",
+        "Alt",
+        "Shift",
+        "Esc",
+        "Enter",
+        "Tab",
+        "Space",
+        "Delete",
+        "Del",
+        "Backspace",
+        "Home",
+        "End",
+        "PageUp",
+        "PageDown",
+        "Insert",
+        "Menu",
+    ];
+    let mut chars = token.chars();
+    let single = chars.next().is_some() && chars.next().is_none();
+    let function = token.len() >= 2
+        && token.starts_with('F')
+        && token[1..].chars().all(|c| c.is_ascii_digit());
+    // A range such as "1-9" in "Ctrl+1-9".
+    let range = token.len() == 3
+        && token.as_bytes()[1] == b'-'
+        && token.as_bytes()[0].is_ascii_digit()
+        && token.as_bytes()[2].is_ascii_digit();
+    single || function || range || NAMED.contains(&token)
+}
+
+/// Split a shortcut such as `Ctrl+Shift+F`, `Shift+Up  Shift+Down` or
+/// `Ctrl+click chat` into keycaps and words. Two spaces separate
+/// alternatives.
+pub fn parts(keys: &str) -> Vec<Part> {
+    let mut out = vec![];
+    for (n, alternative) in keys.split("  ").filter(|a| !a.is_empty()).enumerate() {
+        if n > 0 {
+            out.push(Part::Gap);
+        }
+        let tokens: Vec<&str> = alternative.split('+').collect();
+        for (i, token) in tokens.iter().enumerate() {
+            let last = i + 1 == tokens.len();
+            // "+" itself as the last key: "Ctrl++".
+            if token.is_empty() {
+                if last && i > 0 {
+                    out.push(Part::Key("+".into()));
+                }
+                continue;
+            }
+            let part = match *token {
+                "Left" => Part::Arrow(0.0),
+                "Up" => Part::Arrow(90.0),
+                "Right" => Part::Arrow(180.0),
+                "Down" => Part::Arrow(270.0),
+                "Delete" => Part::Key("Del".into()),
+                t if is_key(t) => Part::Key(t.into()),
+                t => Part::Word(t.into()),
+            };
+            out.push(part);
+        }
+    }
+    out
 }
 
 fn has_modifier(combo: &str) -> bool {
@@ -1137,6 +1322,8 @@ mod tests {
         assert_eq!(
             menu,
             [
+                "Open in new tab",
+                "Open in new window",
                 "Pin chat",
                 "Mute for 8 hours",
                 "Mute for 1 week",
@@ -1195,6 +1382,29 @@ mod tests {
         assert_eq!(combo("ر", false, false, false).as_deref(), Some("ر"));
         assert_eq!(combo(&s(Key::Control), true, false, false), None);
         assert_eq!(combo("", false, false, false), None);
+    }
+
+    #[test]
+    fn shortcuts_split_into_caps() {
+        use Part::*;
+        let k = |s: &str| Key(s.into());
+        assert_eq!(parts("Ctrl+Shift+F"), [k("Ctrl"), k("Shift"), k("F")]);
+        assert_eq!(parts("Alt+Left"), [k("Alt"), Arrow(0.0)]);
+        assert_eq!(
+            parts("Shift+Up  Shift+Down"),
+            [k("Shift"), Arrow(90.0), Gap, k("Shift"), Arrow(270.0)]
+        );
+        assert_eq!(
+            parts("Ctrl+click chat"),
+            [k("Ctrl"), Word("click chat".into())]
+        );
+        assert_eq!(parts("Middle-click"), [Word("Middle-click".into())]);
+        assert_eq!(parts("Delete"), [k("Del")]);
+        assert_eq!(parts("Ctrl+1-9"), [k("Ctrl"), k("1-9")]);
+        assert_eq!(parts("Ctrl++"), [k("Ctrl"), k("+")]);
+        assert_eq!(parts("F2"), [k("F2")]);
+        assert_eq!(parts("ر"), [k("ر")]);
+        assert!(parts("").is_empty());
     }
 
     #[test]

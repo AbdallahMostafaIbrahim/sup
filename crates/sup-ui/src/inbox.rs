@@ -113,9 +113,23 @@ pub struct Inbox {
     confirm: Vec<usize>,
     /// Starred messages, newest first.
     starred: Vec<chats::Starred>,
+    /// Tabs in the title bar, each with its place. See src/tabs.rs.
+    tabs: tabbar::TabList,
+    /// The second pane of split view.
+    split: Rc<History>,
+    /// Chats open in their own windows.
+    windows: Vec<windows::ChatWin>,
+    /// Every history view, so media changes repaint each of them.
+    views: Rc<RefCell<Vec<std::rc::Weak<History>>>>,
+    /// The shared inbox itself, for callbacks from chat windows.
+    pub me: windows::Shared,
 }
 
+mod details;
 mod hooks;
+mod tabbar;
+mod windows;
+pub use tabbar::TABS_KEY;
 
 const DELETED: &str = "This message was deleted";
 
@@ -194,20 +208,26 @@ impl Inbox {
         let photos = Photos::default();
         let media = MediaStore::new(photos.clone());
         let history = History::new(chats[0].clone(), photos.clone(), media.clone());
+        let split = History::new(chats[0].clone(), photos.clone(), media.clone());
+        let views = Rc::new(RefCell::new(vec![
+            Rc::downgrade(&history),
+            Rc::downgrade(&split),
+        ]));
         {
-            // Repaint the row of a media message when its state changes.
-            let weak = Rc::downgrade(&history);
+            // Repaint the row of a media message in every view when its
+            // state changes.
+            let views = views.clone();
             *media.changed.borrow_mut() = Some(Box::new(move |store_id| {
-                let Some(history) = weak.upgrade() else {
-                    return;
-                };
-                let id = history
-                    .chat()
-                    .try_borrow()
-                    .ok()
-                    .and_then(|c| c.by_store_id(store_id));
-                if let Some(id) = id {
-                    history.changed(id);
+                views.borrow_mut().retain(|w| w.strong_count() > 0);
+                for history in views.borrow().iter().filter_map(|w| w.upgrade()) {
+                    let id = history
+                        .chat()
+                        .try_borrow()
+                        .ok()
+                        .and_then(|c| c.by_store_id(store_id));
+                    if let Some(id) = id {
+                        history.changed(id);
+                    }
                 }
             }));
         }
@@ -249,6 +269,11 @@ impl Inbox {
             chat_menu: vec![],
             confirm: vec![],
             starred: vec![],
+            tabs: tabbar::TabList::new(0),
+            split,
+            windows: vec![],
+            views,
+            me: std::rc::Weak::new(),
         }
     }
 
@@ -479,6 +504,7 @@ impl Inbox {
                     if i == self.current {
                         self.history.prepended(count);
                     }
+                    self.mirror(i, |h| h.prepended(count));
                 } else {
                     // History may arrive out of order, so each message
                     // goes to its place in time.
@@ -492,6 +518,18 @@ impl Inbox {
                         );
                     }
                     drop(c);
+                    self.mirror(i, |h| {
+                        if first_load {
+                            h.show(thread.clone());
+                        } else {
+                            for &p in &positions {
+                                h.inserted(p);
+                            }
+                        }
+                    });
+                    if first_load && self.split_chat() == Some(i) {
+                        self.split_bottom(app);
+                    }
                     if i == self.current {
                         if first_load {
                             self.history.show(thread.clone());
@@ -525,6 +563,10 @@ impl Inbox {
                 self.order.retain(|&c| c != i);
                 self.order.insert(0, i);
                 self.keep_pins_on_top();
+                self.mirror(i, |h| h.inserted(inserted_at));
+                if self.split_chat() == Some(i) && app.get_split_following() {
+                    self.split_bottom(app);
+                }
                 if i == self.current {
                     let follow = app.get_following() || m.from_me;
                     self.history.inserted(inserted_at);
@@ -587,6 +629,7 @@ impl Inbox {
                     }
                     self.history.changed(id);
                 }
+                self.mirror(i, |h| h.changed(id));
             }
             Update::Removed { chat, id } => {
                 let Some(i) = self.chats.iter().position(|c| c.borrow().jid == chat) else {
@@ -601,6 +644,9 @@ impl Inbox {
                 self.media.forget(id);
                 if let (true, Some(p)) = (i == self.current, position) {
                     self.history.removed(p);
+                }
+                if let Some(p) = position {
+                    self.mirror(i, |h| h.removed(p));
                 }
             }
             Update::Members { chat, members } => {
@@ -620,6 +666,7 @@ impl Inbox {
             }
             Update::State(values) => {
                 self.load_keys(&values);
+                self.render_palette_keys(app);
                 if let Some((_, recent)) = values.iter().find(|(k, _)| k == "emoji.recent") {
                     self.emoji.load(recent);
                 }
@@ -628,6 +675,9 @@ impl Inbox {
                     && i != self.current
                 {
                     self.open(app, i);
+                }
+                if let Some((_, saved)) = values.iter().find(|(k, _)| k == TABS_KEY) {
+                    self.restore_tabs(app, saved);
                 }
                 for (key, value) in values {
                     let Some(jid) = key.strip_prefix("draft:") else {
@@ -666,12 +716,19 @@ impl Inbox {
                 match status {
                     Status::Pairing(code) if self.live => {
                         app.set_pairing_qr(crate::backend::qr_image(&code));
-                        app.set_pairing_note("The code refreshes on its own. Linking keeps your messages on this PC.".into());
-                        app.set_modal("pairing".into());
+                        app.set_pairing_note("The code refreshes on its own. You can unlink this PC from your phone at any time.".into());
+                        app.set_onboarding("pairing".into());
                     }
-                    Status::Online { .. } if app.get_modal() == "pairing" => {
-                        app.set_modal("".into());
-                        self.notify(app, "Linked. Messages will appear as WhatsApp sends them");
+                    Status::Online { .. } if app.get_onboarding() == "pairing" => {
+                        // Show the check for a moment, then fade into the app.
+                        app.set_onboarding("linked".into());
+                        let weak = app.as_weak();
+                        Timer::single_shot(Duration::from_millis(1100), move || {
+                            if let Some(app) = weak.upgrade() {
+                                app.set_onboarding("".into());
+                                app.invoke_type_here();
+                            }
+                        });
                     }
                     Status::LoggedOut if self.live => {
                         self.notify(
@@ -719,6 +776,8 @@ impl Inbox {
 
     pub fn attach(&self, app: &App) {
         app.set_messages(ModelRc::from(self.history.clone()));
+        app.set_split_messages(ModelRc::from(self.split.clone()));
+        self.render_palette_keys(app);
         self.attach_search(app);
         self.media.set_app(app);
         let weak = app.as_weak();
@@ -810,6 +869,13 @@ impl Inbox {
         app.set_chats(list(entries));
         self.render_side(app);
         app.set_person(self.entry(self.current));
+        self.render_tabs(app);
+        self.render_split(app);
+        self.render_windows();
+        if app.get_details_open() {
+            self.render_details(app);
+        }
+        app.set_detail(self.detail_of(self.current).into());
         let chat = self.chats[self.current].borrow();
         app.set_members(list(
             chat.members
@@ -817,11 +883,6 @@ impl Inbox {
                 .map(|n| SharedString::from(n.as_str()))
                 .collect(),
         ));
-        app.set_detail(if chat.is_group() {
-            format!("{} members", chat.members.len()).into()
-        } else {
-            plural(chat.len(), "message", "messages").into()
-        });
         let c = chat.counts();
         app.set_counts(Counts {
             total: c.total as i32,
@@ -862,6 +923,16 @@ impl Inbox {
                 })
                 .unwrap_or_default(),
         ));
+    }
+
+    /// The line under a chat's name: its member count or message count.
+    fn detail_of(&self, chat: usize) -> String {
+        let chat = self.chats[chat].borrow();
+        if chat.is_group() {
+            plural(chat.members.len(), "member", "members")
+        } else {
+            plural(chat.len(), "message", "messages")
+        }
     }
 
     fn context(&self, chat: &Chat) -> Context {
@@ -1078,6 +1149,10 @@ impl Inbox {
             app.invoke_type_here();
             return;
         }
+        // The chat in the other pane: work there.
+        if self.split_chat() == Some(id) {
+            return self.focus_split(app);
+        }
         self.remember(app, false);
         self.switch(app, id);
     }
@@ -1096,6 +1171,7 @@ impl Inbox {
         }
         self.save_draft(self.current);
         self.current = id;
+        self.tab_shows(id);
         self.before_search = None;
         let first_unread = {
             let c = self.chat();
@@ -1163,7 +1239,9 @@ impl Inbox {
         app.set_draft(draft.as_str().into());
         if editing.is_some() {
             self.history.changed(id);
+            self.mirror(self.current, |h| h.changed(id));
         } else {
+            self.mirror(self.current, |h| h.appended());
             if self.history.is_filtered() {
                 app.set_query("".into());
                 app.set_is_search(false);
@@ -1585,7 +1663,10 @@ impl Inbox {
         if in_modal == "menu" || in_modal == "emoji" {
             app.set_modal("".into());
         }
-        if self.chat_action(app, action) {
+        if self.chat_action(app, action)
+            || self.tab_action(app, action, raw)
+            || self.details_action(app, action, raw)
+        {
             return;
         }
         let id = target.filter(|&id| self.chat().get(id).is_some());

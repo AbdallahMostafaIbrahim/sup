@@ -102,13 +102,14 @@ impl Inbox {
             .sort_by_key(|&i| std::cmp::Reverse(chats[i].borrow().pinned_at));
     }
 
-    /// A click in the chat list. Ctrl toggles a chat in the selection,
-    /// Shift extends it, a plain click opens the chat.
-    pub fn chat_click(&mut self, app: &App, id: usize, ctrl: bool, shift: bool) {
+    /// A click in the chat list. `toggle` (Alt+click) toggles a chat in
+    /// the selection, Shift extends it, a plain click opens the chat.
+    /// Ctrl+click opens a tab instead; see [`Inbox::chat_open_tab`].
+    pub fn chat_click(&mut self, app: &App, id: usize, toggle: bool, shift: bool) {
         if id >= self.chats.len() {
             return;
         }
-        if ctrl {
+        if toggle {
             if !self.chat_selection.remove(&id) {
                 self.chat_selection.insert(id);
             }
@@ -479,6 +480,9 @@ impl Inbox {
                 Some(next) => self.open(app, next),
                 None => self.history.show(self.chats[i].clone()),
             }
+        }
+        if remove {
+            self.tabs_drop_chat(app, i);
         }
     }
 

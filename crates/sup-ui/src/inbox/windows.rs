@@ -1,0 +1,177 @@
+//! Chat windows: one chat in its own top-level window. They share the
+//! inbox, its caches and the engine with the main window, so messages that
+//! arrive reach every window. Closing one leaves Sup running.
+
+use super::{Inbox, scroll_bottom};
+use crate::{App, ChatWindow, Motion, history::History};
+use slint::{ComponentHandle, ModelRc};
+use std::{cell::RefCell, rc::Rc};
+use sup_core::{Message, YOU};
+use sup_engine::Request;
+
+pub(crate) struct ChatWin {
+    pub chat: usize,
+    pub view: Rc<History>,
+    pub window: ChatWindow,
+}
+
+impl Inbox {
+    /// Open `chat` in its own window, or bring its window forward.
+    pub fn open_window(&mut self, app: &App, chat: usize) {
+        if chat >= self.chats.len() {
+            return;
+        }
+        if let Some(w) = self.windows.iter().find(|w| w.chat == chat) {
+            let _ = w.window.show();
+            w.window.invoke_type_here();
+            return;
+        }
+        // Creating a window runs pending change handlers, which may call
+        // back into the inbox. Build it after this borrow ends.
+        let (me, main) = (self.me.clone(), app.as_weak());
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            let (Some(state), Some(app)) = (me.upgrade(), main.upgrade()) else {
+                return;
+            };
+            let window = ChatWindow::new();
+            let Ok(mut s) = state.try_borrow_mut() else {
+                return;
+            };
+            match window {
+                Ok(window) => s.attach_window(&app, chat, window),
+                Err(_) => s.notify(&app, "Could not open a new window"),
+            }
+        });
+    }
+
+    fn attach_window(&mut self, app: &App, chat: usize, window: ChatWindow) {
+        if self.windows.iter().any(|w| w.chat == chat) {
+            return;
+        }
+        window
+            .global::<Motion>()
+            .set_reduce(app.global::<Motion>().get_reduce());
+        let view = History::new(
+            self.chats[chat].clone(),
+            self.photos.clone(),
+            self.media.clone(),
+        );
+        window.set_messages(ModelRc::from(view.clone()));
+        self.views.borrow_mut().push(Rc::downgrade(&view));
+        window.set_draft(self.chats[chat].borrow().draft.as_str().into());
+        let me = self.me.clone();
+        let main = app.as_weak();
+        let weak = window.as_weak();
+        window.on_send(move || {
+            let (Some(state), Some(app), Some(win)) =
+                (me.upgrade(), main.upgrade(), weak.upgrade())
+            else {
+                return;
+            };
+            let Ok(mut s) = state.try_borrow_mut() else {
+                return;
+            };
+            if s.send_from_window(&app, chat, &win.get_draft()) {
+                win.set_draft("".into());
+                win.invoke_bottom();
+            }
+        });
+        let (me, main) = (self.me.clone(), app.as_weak());
+        window.on_show_in_main(move || {
+            let (Some(state), Some(app)) = (me.upgrade(), main.upgrade()) else {
+                return;
+            };
+            let _ = app.show();
+            if let Ok(mut s) = state.try_borrow_mut() {
+                s.open_in_tab(&app, chat);
+            }
+        });
+        let me = self.me.clone();
+        let weak = window.as_weak();
+        window.window().on_close_requested(move || {
+            // Keep the draft, then forget the window after this event.
+            let (me, weak) = (me.clone(), weak.clone());
+            slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                let (Some(state), Some(win)) = (me.upgrade(), weak.upgrade()) else {
+                    return;
+                };
+                if let Ok(mut s) = state.try_borrow_mut() {
+                    s.chats[chat].borrow_mut().draft = win.get_draft().to_string();
+                    s.save_draft(chat);
+                    s.windows.retain(|w| w.chat != chat);
+                }
+            });
+            slint::CloseRequestResponse::HideWindow
+        });
+        self.render_window(&window, chat);
+        if window.show().is_err() {
+            self.notify(app, "Could not open a new window");
+            return;
+        }
+        window.invoke_bottom();
+        self.windows.push(ChatWin { chat, view, window });
+    }
+
+    fn render_window(&self, window: &ChatWindow, chat: usize) {
+        let e = self.entry(chat);
+        window.set_title_text(format!("{} · Sup", e.name).into());
+        window.set_person(e);
+        window.set_detail(self.detail_of(chat).into());
+        window.set_send_locked(false);
+    }
+
+    pub(super) fn render_windows(&self) {
+        for w in &self.windows {
+            self.render_window(&w.window, w.chat);
+        }
+    }
+
+    /// Open chat windows, for screenshots and tests.
+    pub fn windows_for_test(&self) -> Vec<&ChatWindow> {
+        self.windows.iter().map(|w| &w.window).collect()
+    }
+
+    /// Hide every chat window's content while Sup is locked.
+    pub fn lock_windows(&self, locked: bool) {
+        for w in &self.windows {
+            w.window.set_locked(locked);
+        }
+    }
+
+    /// Send plain text from a chat window. Returns true when it went out.
+    pub(super) fn send_from_window(&mut self, app: &App, chat: usize, text: &str) -> bool {
+        let text = text.trim();
+        if text.is_empty() {
+            return false;
+        }
+        if self.synced(chat) {
+            let jid = self.chats[chat].borrow().jid.clone();
+            self.ask(
+                app,
+                Request::Send {
+                    chat: jid,
+                    text: text.into(),
+                    quote: None,
+                },
+            );
+            return true;
+        }
+        let time = chrono::Local::now().format("%H:%M").to_string();
+        self.chats[chat]
+            .borrow_mut()
+            .push(|id| Message::new(id, YOU, text, true, &time));
+        if chat == self.current && !self.history.is_filtered() {
+            self.history.appended();
+            scroll_bottom(app);
+        }
+        self.mirror(chat, |h| h.appended());
+        self.order.retain(|&c| c != chat);
+        self.order.insert(0, chat);
+        self.keep_pins_on_top();
+        self.render(app);
+        true
+    }
+}
+
+/// A weak handle to the shared inbox, for callbacks in other windows.
+pub type Shared = std::rc::Weak<RefCell<Inbox>>;

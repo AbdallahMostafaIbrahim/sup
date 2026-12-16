@@ -1,0 +1,201 @@
+// Chat details on the right: the profile, chat state, members and what
+// was shared. Opens from the chat header or Ctrl+I.
+import {ListView} from "std-widgets.slint";
+import {Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox} from "controls.slint";
+import {Entry} from "chats.slint";
+
+export struct Member { name:string, role:string, initials:string, tint:color, photo:image, you:bool }
+// A shared photo, video, file or link. `id` is the message it came in.
+export struct Shared { id:int, kind:string, picture:image, title:string, meta:string }
+
+component Toggle inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> on;
+    callback fired();
+    height: 60px; border-radius: 12px;
+    background: area.pressed ? #2b343a : root.on ? #1f3a34 : area.has-hover ? #262f35 : Theme.surface;
+    border-width: 1px; border-color: root.on ? #2f5a4f : transparent;
+    animate background, border-color { duration: Motion.hover; }
+    accessible-role: switch; accessible-label: root.label; accessible-checked: root.on;
+    accessible-action-default => { root.fired(); }
+    Image {
+        y: 11px; width: 18px; height: 18px; source: root.icon;
+        colorize: root.on ? Theme.mint : #c3cdd3;
+        transform-scale: area.pressed ? 0.86 : 1;
+        animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+    }
+    Label { y: 35px; height: 16px; width: parent.width - 8px; horizontal-alignment: center; text: root.label; font-size: 12px; color: root.on ? Theme.mint : #c3cdd3; }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
+}
+
+export component Details inherits Rectangle {
+    in property <Entry> person;
+    // A phone number or "Group · 12 members".
+    in property <string> line;
+    in property <bool> group;
+    in property <[Member]> members;
+    in property <int> member-count;
+    in property <[Shared]> media;
+    in property <[Shared]> files;
+    in property <[Shared]> links;
+    in property <bool> muted;
+    in property <bool> pinned;
+    in property <bool> archived;
+    in-out property <string> query;
+    in-out property <string> tab: "members";
+    callback close();
+    callback photo();
+    callback search-messages();
+    callback search-members();
+    // A details action: "pin", "mute", "archive" or "open" with a message.
+    callback act(string, int);
+    background: Theme.panel;
+    accessible-role: groupbox;
+    accessible-label: "Chat details";
+    // Groups open on members; chats on media.
+    private property <string> shown: !root.group && root.tab == "members" ? "media" : root.tab;
+    TouchArea {}
+    Rectangle { x: 0; width: 1px; height: parent.height; background: Theme.line; }
+
+    Label { x: 20px; y: 14px; height: 36px; text: "Chat details"; font-size: 15px; font-weight: 600; }
+    IconBtn { x: parent.width - 50px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close details (Ctrl+I)"; fired => { root.close(); } }
+
+    // The profile. The picture opens large.
+    Avatar {
+        x: (parent.width - self.width) / 2; y: 64px; width: 104px; height: 104px;
+        photo: root.person.photo; initials: root.person.initials; tint: root.person.tint;
+        accessible-role: button; accessible-label: "Show profile photo";
+        TouchArea { mouse-cursor: root.person.photo.width > 0 ? pointer : default; clicked => { root.photo(); } }
+    }
+    Text {
+        x: 20px; y: 180px; width: parent.width - 40px; height: 26px;
+        text: root.person.name; font-size: 19px; font-weight: 700; color: Theme.text;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+    Text {
+        x: 20px; y: 206px; width: parent.width - 40px; height: 20px;
+        text: root.line; font-size: 13px; color: Theme.muted;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+
+    HorizontalLayout {
+        x: 16px; y: 240px; width: parent.width - 32px; height: 60px; spacing: 8px;
+        Toggle { label: root.muted ? "Muted" : "Mute"; on: root.muted; icon: root.muted ? @image-url("../../../assets/icons/bell-off.svg") : @image-url("../../../assets/icons/bell.svg"); fired => { root.act("mute", -1); } }
+        Toggle { label: root.pinned ? "Pinned" : "Pin"; on: root.pinned; icon: @image-url("../../../assets/icons/pin.svg"); fired => { root.act("pin", -1); } }
+        Toggle { label: root.archived ? "Archived" : "Archive"; on: root.archived; icon: @image-url("../../../assets/icons/archive.svg"); fired => { root.act("archive", -1); } }
+        Toggle { label: "Search"; icon: @image-url("../../../assets/icons/search.svg"); fired => { root.search-messages(); } }
+    }
+
+    // Members and shared items.
+    property <[string]> tabs: root.group ? ["members", "media", "files", "links"] : ["media", "files", "links"];
+    Rectangle {
+        x: 16px; y: 318px; width: parent.width - 32px; height: 32px; border-radius: 9px; background: #12171a;
+        for t[i] in root.tabs: Rectangle {
+            x: 3px + i * (parent.width - 6px) / root.tabs.length; y: 3px;
+            width: (parent.width - 6px) / root.tabs.length; height: 26px; border-radius: 7px;
+            background: root.shown == t ? Theme.surface : seg.has-hover ? #1c2328 : transparent;
+            animate background { duration: Motion.hover; }
+            accessible-role: AccessibleRole.tab; accessible-item-selected: root.shown == t;
+            accessible-label: name.text;
+            name := Label {
+                horizontal-alignment: center; width: parent.width - 4px;
+                text: t == "members" ? "Members" : t == "media" ? "Media" : t == "files" ? "Files" : "Links";
+                font-size: 12px; font-weight: 600; color: root.shown == t ? Theme.text : Theme.muted;
+            }
+            seg := TouchArea { mouse-cursor: pointer; clicked => { root.tab = t; } }
+        }
+    }
+
+    property <length> body-y: 362px;
+    if root.shown == "members": Rectangle {
+        y: root.body-y; height: parent.height - self.y;
+        SearchBox {
+            x: 16px; y: 0; width: parent.width - 32px; height: 34px;
+            hint: "Search " + root.member-count + (root.member-count == 1 ? " member" : " members");
+            query <=> root.query;
+            changed-query => { root.search-members(); }
+            close => { self.query = ""; root.search-members(); }
+        }
+        member-list := ListView {
+            x: 8px; y: 44px; width: parent.width - 9px; height: parent.height - self.y;
+            horizontal-scrollbar-policy: always-off;
+            for m in root.members: Rectangle {
+                height: 48px; width: member-list.visible-width - 12px;
+                accessible-role: list-item; accessible-label: m.name + (m.role != "" ? ", " + m.role : "");
+                Rectangle { border-radius: 9px; background: row.has-hover ? #22292f : transparent; }
+                Avatar { x: 10px; width: 34px; height: 34px; photo: m.photo; initials: m.initials; tint: m.tint; }
+                Label { x: 56px; width: parent.width - self.x - role.width - 16px; text: m.name; font-size: 14px; }
+                role := Rectangle {
+                    visible: m.role != "";
+                    x: parent.width - self.width - 10px; height: 20px; width: m.role == "" ? 0px : role-text.preferred-width + 14px;
+                    border-radius: 6px; background: Theme.mint-deep;
+                    role-text := Text { text: m.role; font-size: 11px; font-weight: 600; color: Theme.mint; vertical-alignment: center; }
+                }
+                row := TouchArea {}
+            }
+        }
+        if root.members.length == 0: Label { x: 24px; y: 60px; text: root.query != "" ? "No matching members" : "Members appear once WhatsApp sends them"; color: Theme.muted; font-size: 13px; }
+    }
+
+    // Photos and videos in a grid, newest first.
+    if root.shown == "media": media-box := Rectangle {
+        y: root.body-y; height: parent.height - self.y;
+        property <int> cols: 3;
+        property <length> cell: (self.width - 32px - 2 * 4px) / cols;
+        grid := ListView {
+            x: 16px; width: parent.width - 20px; height: parent.height;
+            horizontal-scrollbar-policy: always-off;
+            for r in ceil(root.media.length / 3): Rectangle {
+                height: media-box.cell + 4px;
+                for c in 3: Rectangle {
+                    property <int> k: r * 3 + c;
+                    visible: k < root.media.length;
+                    x: c * (media-box.cell + 4px); width: media-box.cell; height: self.width;
+                    border-radius: 8px; clip: true; background: Theme.surface;
+                    accessible-role: button; accessible-label: k < root.media.length ? root.media[k].title : "";
+                    if k < root.media.length: Image {
+                        width: parent.width; height: parent.height; image-fit: cover;
+                        source: root.media[k].picture;
+                        transform-scale: cell-area.has-hover ? 1.04 : 1;
+                        animate transform-scale { duration: Motion.side; easing: Ease.settle; }
+                    }
+                    if k < root.media.length && root.media[k].kind == "video": Rectangle {
+                        x: 6px; y: parent.height - 24px; height: 18px; width: dur.preferred-width + 12px; border-radius: 5px; background: #000000a0;
+                        dur := Text { text: root.media[k].meta; font-size: 11px; color: white; vertical-alignment: center; horizontal-alignment: center; }
+                    }
+                    cell-area := TouchArea { mouse-cursor: pointer; clicked => { if k < root.media.length { root.act("open", root.media[k].id); } } }
+                }
+            }
+        }
+        if root.media.length == 0: Label { x: 24px; y: 16px; text: "No photos or videos in the loaded messages"; color: Theme.muted; font-size: 13px; }
+    }
+
+    if root.shown == "files" || root.shown == "links": lists := Rectangle {
+        y: root.body-y; height: parent.height - self.y;
+        property <[Shared]> items: root.shown == "files" ? root.files : root.links;
+        item-list := ListView {
+            x: 8px; width: parent.width - 9px; height: parent.height;
+            horizontal-scrollbar-policy: always-off;
+            for f in lists.items: Rectangle {
+                height: 56px; width: item-list.visible-width - 12px;
+                accessible-role: button; accessible-label: f.title;
+                Rectangle { border-radius: 9px; background: hit.has-hover ? #22292f : transparent; }
+                Rectangle {
+                    x: 10px; width: 36px; height: 36px; border-radius: 9px; background: #1f2a2e;
+                    Image {
+                        width: 17px; height: 17px; colorize: Theme.mint;
+                        source: f.kind == "link" ? @image-url("../../../assets/icons/external-link.svg") : @image-url("../../../assets/icons/file-text.svg");
+                    }
+                }
+                Label { x: 58px; y: 9px; height: 20px; width: parent.width - self.x - 12px; text: f.title; font-size: 14px; }
+                Label { x: 58px; y: 29px; height: 18px; width: parent.width - self.x - 12px; text: f.meta; font-size: 12px; color: Theme.muted; }
+                hit := TouchArea { mouse-cursor: pointer; clicked => { root.act("open", f.id); } }
+            }
+        }
+        if lists.items.length == 0: Label {
+            x: 24px; y: 16px; color: Theme.muted; font-size: 13px;
+            text: root.shown == "files" ? "No files in the loaded messages" : "No links in the loaded messages";
+        }
+    }
+}

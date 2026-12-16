@@ -10,7 +10,13 @@ import {Palette, PaletteItem, Guide, GuideRow} from "palette.slint";
 import {SettingsPanel, Prefs} from "settings.slint";
 import {LockScreen, Locker} from "lock.slint";
 import {AttachTray, Attachment} from "media.slint";
+import {TitleBar, TabItem} from "titlebar.slint";
+import {Cap} from "keys.slint";
+import {SplitPane, ChatWindow} from "pane.slint";
+import {Onboarding} from "onboarding.slint";
+import {Details, Member, Shared} from "details.slint";
 export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker, EmojiPane, AboutInfo }
+export { TabItem, Cap, Member, Shared, ChatWindow }
 
 export struct Context { kind:string, title:string, text:string, thumb:image, has-thumb:bool }
 export struct Counts { total:int, files:int, text:int, forward:int }
@@ -21,6 +27,43 @@ export component App inherits Window {
     // Live test: the pairing QR code.
     in property <image> pairing-qr;
     in property <string> pairing-note;
+    // Live onboarding: "", "welcome", "pairing" or "linked". While it shows,
+    // no chats render. See onboarding.slint.
+    in-out property <string> onboarding;
+    // Sup's own title bar. See titlebar.slint and src/frame.rs.
+    in property <bool> custom-frame: true;
+    no-frame: root.custom-frame;
+    in-out property <bool> win-maximized;
+    in-out property <bool> max-hover;
+    in-out property <bool> max-pressed;
+    in property <[TabItem]> tabs;
+    in property <int> tab-active;
+    in property <string> palette-keys: "Ctrl+K";
+    in property <[Cap]> palette-caps;
+    in property <string> palette-hint: "Find a chat or run a command";
+    // Split view: the second chat, on the left or the right.
+    in property <bool> split-open;
+    in property <bool> split-left;
+    in property <Entry> split-person;
+    in property <string> split-detail;
+    in property <string> split-draft;
+    in property <[Row]> split-messages;
+    out property <int> split-top-id: split-pane.top-id;
+    out property <bool> split-following: split-pane.following;
+    // Chat details. See details.slint.
+    out property <bool> details-open: info;
+    in property <string> details-line;
+    in property <bool> details-group;
+    in property <[Member]> details-members;
+    in property <int> details-member-count;
+    in property <[Shared]> details-media;
+    in property <[Shared]> details-files;
+    in property <[Shared]> details-links;
+    in property <bool> details-muted;
+    in property <bool> details-pinned;
+    in property <bool> details-archived;
+    in-out property <string> details-query;
+    in-out property <string> details-tab: "members";
     // The day of the top visible message, shown while scrolling history.
     in property <string> top-day;
     // Messages that arrived below while the reader was scrolled up.
@@ -67,6 +110,17 @@ export component App inherits Window {
     animate search-t { duration: Motion.side; easing: cubic-bezier(0.16, 1, 0.3, 1); }
     private property <length> search-w: clamp(root.width * 0.3, 300px, 380px);
     changed search-open => { if self.search-open { info = false; } }
+    private property <length> bar-h: 38px;
+    private property <length> details-w: 320px;
+    // The conversation area, split in two halves in split view.
+    private property <length> content-w: root.width - root.side - (root.width >= 1000px ? root.details-w * root.info-t : 0px) - (root.search-overlays ? 0px : root.search-w * root.search-t);
+    private property <length> half: (root.content-w - 1px) / 2;
+    private property <bool> onboarding-up: root.onboarding != "";
+    private property <float> onboarding-t: root.onboarding-up ? 1 : 0;
+    animate onboarding-t { duration: Motion.pop; easing: ease-out; }
+    changed width => { root.window-frame("sync", 0, 0); }
+    changed height => { root.window-frame("sync", 0, 0); }
+    changed info => { root.details-changed(); }
     // Command menu and shortcut guide. See src/overlay.rs.
     in property <[PaletteItem]> palette-items;
     in-out property <string> palette-query;
@@ -133,7 +187,7 @@ export component App inherits Window {
     private property <float> info-t: info ? 1 : 0;
     animate info-t { duration: Motion.side; easing: cubic-bezier(0.16, 1, 0.3, 1); }
     private property <bool> viewer-open;
-    private property <length> side: clamp(root.width * 0.30, 267px, 350px);
+    private property <length> side: root.split-open ? (root.width < 980px ? 0px : clamp(root.width * 0.22, 232px, 300px)) : clamp(root.width * 0.30, 267px, 350px);
     private property <length> gap: clamp(main.width * 0.046, 28px, 55px);
     private property <int> align-id: -1;
     private property <int> align-request;
@@ -189,6 +243,13 @@ export component App inherits Window {
     callback chat-menu(int, length, length);
     callback chat-key(string) -> bool;
     callback open-starred(int);
+    // Ctrl+click or middle-click on a chat.
+    callback chat-open-tab(int);
+    // Window buttons and the title bar: "press", "menu", "minimize",
+    // "toggle-max", "close" or "sync", with the pointer position.
+    callback window-frame(string, length, length);
+    callback details-changed();
+    callback details-search();
     callback remove-attachment(int);
     // Ctrl+V: attach a clipboard image. False lets the composer paste text.
     callback paste-image() -> bool;
@@ -250,11 +311,20 @@ export component App inherits Window {
         }
     }
     public function show-viewer() { viewer-open = true; }
+    public function split-bottom() { split-pane.bottom(); }
+    public function split-reveal(row: int) { split-pane.reveal(row); }
+    public function split-align(id: int, offset: length) { split-pane.align(id, offset); }
+    public function split-anchor-offset() -> length { return split-pane.anchor-offset(); }
+    // Title bar controls close an open menu or dialog first.
+    function bar(a: string, i: int) {
+        if root.modal != "" && root.modal != "viewer" { root.modal = ""; }
+        root.action(a, i);
+    }
     public function show-search() { root.is-search = true; local.focus(); }
     public function dismiss() {
         if root.dragging { root.dragging = false; root.drag-blocked = true; root.drag-cancel(); return; }
-        // The live warning and pairing screens need an explicit choice.
-        if modal == "live-warning" || modal == "pairing" { return; }
+        // Onboarding needs an explicit choice.
+        if root.onboarding-up { return; }
         if modal != "" { modal = ""; restore-focus(); return; }
         else if root.side-view != "" { root.action("side-main", 0); }
         else if root.counts.total > 0 { root.action("clear", 0); }
@@ -282,8 +352,8 @@ export component App inherits Window {
     function close-search() { root.search-open = false; restore-focus(); }
 
     side-panel := Rectangle {
-        x: 0; width: root.side; height: parent.height; background: Theme.panel;
-        visible: !Locker.locked;
+        x: 0; y: root.bar-h; width: root.side; height: parent.height - root.bar-h; background: Theme.panel;
+        visible: !Locker.locked && !root.onboarding-up && root.side > 0;
         Rectangle { x: parent.width - 1px; height: parent.height; width: 1px; background: Theme.line; }
         // Header buttons sit right to left. The logo, then the title, give
         // way on a narrow panel so nothing overlaps.
@@ -337,9 +407,10 @@ export component App inherits Window {
             horizontal-scrollbar-policy: always-off;
             for c in root.chats: ChatRow {
                 width: chat-list.visible-width - 14px;
-                c: c; current: c.id == root.person.id;
+                c: c; current: c.id == root.person.id || (root.split-open && c.id == root.split-person.id);
                 focus-ring: c.focused && chat-keys.has-focus;
-                click(ctrl, shift) => { root.chat-click(c.id, ctrl, shift); }
+                click(toggle, shift) => { root.chat-click(c.id, toggle, shift); }
+                open-tab => { root.chat-open-tab(c.id); }
                 menu(x, y) => { root.chat-menu(c.id, x, y); }
                 property <int> menu-request: root.chat-menu-request;
                 changed menu-request => { if c.focused { root.chat-menu(c.id, self.absolute-position.x + 60px, self.absolute-position.y + 40px); } }
@@ -386,8 +457,10 @@ export component App inherits Window {
     }
 
     main := Rectangle {
-        x: root.side; width: root.width - self.x - (root.width >= 1000px ? 260px * root.info-t : 0px) - (root.search-overlays ? 0px : root.search-w * root.search-t); height: root.height;
-        visible: !Locker.locked;
+        x: root.split-open && root.split-left ? root.side + root.half + 1px : root.side;
+        width: root.split-open ? root.half : root.content-w;
+        y: root.bar-h; height: root.height - root.bar-h;
+        visible: !Locker.locked && !root.onboarding-up;
         // Doodle wallpaper behind the conversation. Faint, so text stays readable.
         Image {
             y: 68px; width: parent.width; height: parent.height - self.y;
@@ -398,13 +471,20 @@ export component App inherits Window {
         }
         Rectangle {
             y: 0; width: parent.width; height: 68px; background: Theme.panel;
+            // The avatar and name open the profile: chat details.
+            Rectangle {
+                x: 13px; y: 8px; height: 52px; width: min(parent.width - 128px, 70px + max(name-label.preferred-width, detail-label.preferred-width));
+                border-radius: 12px; background: profile.has-hover ? #ffffff0a : transparent;
+                animate background { duration: Motion.hover; }
+                accessible-role: button; accessible-label: "Open details for " + root.person.name + " (Ctrl+I)";
+                accessible-action-default => { root.toggle-info(); }
+            }
             Avatar { x: 21px; width: 40px; height: 40px; photo: root.person.photo; initials: root.person.initials; tint: root.person.tint; }
-            TouchArea { x: 21px; width: 40px; height: 40px; mouse-cursor: pointer; clicked => { root.action("chat-photo", -1); } }
-            Label { x: 74px; y: 12px; text: root.person.name; font-weight: 600; font-size: 16px; }
-            Label { x: 74px; y: 36px; text: root.detail; color: Theme.muted; font-size: 12px; }
-            TouchArea { x: 0; width: parent.width - 120px; mouse-cursor: pointer; clicked => { root.info = !root.info; } }
+            name-label := Label { x: 74px; y: 12px; width: parent.width - self.x - 128px; text: root.person.name; font-weight: 600; font-size: 16px; }
+            detail-label := Label { x: 74px; y: 36px; width: parent.width - self.x - 128px; text: root.detail; color: Theme.muted; font-size: 12px; }
+            profile := TouchArea { x: 0; width: parent.width - 120px; mouse-cursor: pointer; clicked => { root.toggle-info(); } }
             IconBtn { x: parent.width - 100px; icon: @image-url("../../../assets/icons/search.svg"); label: "Search this chat (Ctrl+F)"; active: root.is-search; fired => { if root.is-search { root.dismiss(); } else { root.show-search(); } } }
-            IconBtn { x: parent.width - 56px; icon: @image-url("../../../assets/icons/panel-right.svg"); label: "Chat details"; active: root.info; fired => { root.info = !root.info; } }
+            IconBtn { x: parent.width - 56px; icon: @image-url("../../../assets/icons/panel-right.svg"); label: "Chat details (Ctrl+I)"; active: root.info; fired => { root.toggle-info(); } }
         }
         local := SearchBox {
             y: 76px; x: root.gap; width: parent.width - root.gap * 2; visible: root.is-search;
@@ -602,29 +682,48 @@ export component App inherits Window {
         root.picker-up = true;
     }
 
-    if root.info-t > 0 && !Locker.locked: Rectangle {
-        width: 260px; x: root.width - self.width * root.info-t; background: Theme.panel; height: root.height;
+    // The second chat in split view, and the line between the panes.
+    split-pane := SplitPane {
+        visible: root.split-open && !Locker.locked && !root.onboarding-up;
+        x: root.split-left ? root.side : root.side + root.half + 1px;
+        y: root.bar-h; width: root.half; height: root.height - root.bar-h;
+        person: root.split-person; detail: root.split-detail; draft: root.split-draft;
+        messages: root.split-open ? root.split-messages : [];
+        activate => { root.bar("split-focus", 0); }
+        close => { root.bar("split-close", 0); }
+    }
+    if root.split-open && !Locker.locked && !root.onboarding-up: Rectangle {
+        x: root.side + root.half; y: root.bar-h; width: 1px; height: root.height - root.bar-h; background: Theme.line;
+    }
+    // A tab dragged into the right half opens beside the current chat.
+    if titlebar.split-hint: Rectangle {
+        x: root.side + root.content-w / 2 + 8px; y: root.bar-h + 8px;
+        width: root.content-w / 2 - 16px; height: root.height - root.bar-h - 16px;
+        border-radius: 14px; background: #62dfb914; border-width: 2px; border-color: Theme.mint;
+        Label { text: "Drop to open side by side"; color: Theme.mint; font-weight: 600; horizontal-alignment: center; }
+    }
+
+    if root.info-t > 0 && !Locker.locked && !root.onboarding-up: Details {
+        width: root.details-w; x: root.width - self.width * root.info-t;
+        y: root.bar-h; height: root.height - root.bar-h;
         drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: #00000066;
-        accessible-role: groupbox; accessible-label: "Chat details";
-        TouchArea {}
-        Rectangle { x: 0; width: 1px; height: parent.height; background: Theme.line; }
-        Label { x: 18px; y: 22px; text: "Chat details"; font-size: 16px; font-weight: 600; }
-        IconBtn { x: parent.width - 48px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close details"; fired => { root.info = false; } }
-        Avatar { y: 80px; width: 110px; height: 110px; photo: root.person.photo; initials: root.person.initials; tint: root.person.tint;
-            TouchArea { mouse-cursor: pointer; clicked => { root.action("chat-photo", -1); } }
-        }
-        Label { y: 210px; text: root.person.name; font-size: 19px; font-weight: 600; }
-        Label { y: 239px; text: root.detail; color: Theme.muted; }
-        MenuItem { x: 12px; y: 280px; width: 236px; label: "Search messages"; icon: @image-url("../../../assets/icons/search.svg"); fired => { root.info = false; root.show-search(); } }
-        MenuItem { x: 12px; y: 316px; width: 236px; label: Prefs.muted ? "Unmute notifications" : "Mute notifications"; icon: Prefs.muted ? @image-url("../../../assets/icons/bell.svg") : @image-url("../../../assets/icons/bell-off.svg"); fired => { Prefs.set("mute", Prefs.muted ? "off" : "on"); } }
-        if root.members.length > 0: Label { x: 21px; y: 350px; text: "Members"; color: Theme.muted; }
-        for m[i] in root.members: Label { x: 21px; y: 380px + i * 28px; text: m; width: parent.width - 40px; }
+        person: root.person; line: root.details-line; group: root.details-group;
+        members: root.details-members; member-count: root.details-member-count;
+        media: root.details-media; files: root.details-files; links: root.details-links;
+        muted: root.details-muted; pinned: root.details-pinned; archived: root.details-archived;
+        query <=> root.details-query;
+        tab <=> root.details-tab;
+        close => { root.info = false; root.restore-focus(); }
+        photo => { root.action("chat-photo", -1); }
+        search-messages => { root.info = false; root.show-search(); }
+        search-members => { root.details-search(); }
+        act(a, id) => { root.action("details-" + a, id); }
     }
 
     // Always built, so it keeps its scroll position and takes focus at once.
     search-panel := SearchPanel {
-        visible: (root.search-open || root.search-t > 0) && !Locker.locked;
-        width: root.search-w; height: root.height;
+        visible: (root.search-open || root.search-t > 0) && !Locker.locked && !root.onboarding-up;
+        width: root.search-w; y: root.bar-h; height: root.height - root.bar-h;
         x: root.width - self.width * root.search-t;
         drop-shadow-blur: root.search-overlays ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: #00000066;
         query <=> root.search-query;
@@ -649,7 +748,7 @@ export component App inherits Window {
         TouchArea { clicked => { root.dismiss(); } }
         if root.modal == "menu": ContextMenu {
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
-            y: clamp(root.menu-y, 8px, root.height - self.height - 8px);
+            y: clamp(root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
             origin-x: root.menu-x - self.x; origin-y: root.menu-y - self.y;
             open: root.menu-open;
             entries: root.menu-entries; strip: root.menu-strip; current-reaction: root.menu-reaction;
@@ -663,55 +762,13 @@ export component App inherits Window {
             // menu it takes the menu's corner and grows from its + button.
             property <length> menu-left: clamp(root.menu-x, 8px, root.width - 236px - 8px);
             x: clamp(root.picker-up ? root.menu-x : menu-left, 8px, root.width - self.width - 8px);
-            y: clamp(root.menu-y, 8px, root.height - self.height - 8px);
+            y: clamp(root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
             open: root.menu-open;
             origin-x: root.picker-up ? self.width - 30px : menu-left + 214px - self.x;
             origin-y: root.picker-up ? self.height : root.menu-y + 26px - self.y;
             label: root.picker-title; current: root.menu-reaction;
             pick(e) => { root.pick-emoji(e); }
             close => { root.dismiss(); }
-        }
-        if root.modal == "live-warning": Rectangle {
-            width: min(parent.width - 48px, 520px); height: 330px; border-radius: 16px; background: Theme.surface;
-            drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
-            accessible-role: groupbox; accessible-label: "Link your WhatsApp account";
-            TouchArea {}
-            VerticalLayout {
-                padding: 26px; spacing: 14px;
-                Text { text: "Link your WhatsApp account"; font-size: 20px; font-weight: 700; color: Theme.text; }
-                Text {
-                    wrap: word-wrap; color: Theme.muted; font-size: 14px;
-                    text: "Sup is an unofficial client. WhatsApp says linking one can lead to a temporary or permanent ban of your number, even with light use. This test build behaves like WhatsApp Web: it reads messages, sends read receipts only for chats you open, and spaces sends a second apart.";
-                }
-                Text {
-                    wrap: word-wrap; color: Theme.muted; font-size: 14px;
-                    text: "Your messages stay on this PC in an encrypted archive. You can unlink at any time from your phone: Linked devices.";
-                }
-                Rectangle { vertical-stretch: 1; }
-                HorizontalLayout {
-                    alignment: end; spacing: 10px;
-                    MenuItem { width: 96px; label: "Quit"; icon: @image-url("../../../assets/icons/x.svg"); fired => { root.action("live-quit", 0); } }
-                    MenuItem { width: 190px; label: "I understand, link it"; icon: @image-url("../../../assets/icons/check.svg"); fired => { root.action("live-accept", 0); } }
-                }
-            }
-        }
-        if root.modal == "pairing": Rectangle {
-            width: 420px; height: 520px; border-radius: 16px; background: Theme.surface;
-            drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
-            accessible-role: groupbox; accessible-label: "Scan this code with WhatsApp on your phone";
-            TouchArea {}
-            Text { x: 26px; y: 24px; text: "Scan with your phone"; font-size: 20px; font-weight: 700; color: Theme.text; }
-            Text {
-                x: 26px; y: 58px; width: parent.width - 52px; wrap: word-wrap; color: Theme.muted; font-size: 13px;
-                text: "On your phone open WhatsApp, then Settings, Linked devices, Link a device, and point it at this code.";
-            }
-            Rectangle {
-                y: 110px; width: 300px; height: 300px; border-radius: 12px; background: white; clip: true;
-                Image { width: 280px; height: 280px; source: root.pairing-qr; image-rendering: pixelated; }
-                if root.pairing-qr.width == 0: Text { text: "Waiting for a code…"; color: #555; }
-            }
-            Text { x: 26px; y: 428px; width: parent.width - 52px; text: root.pairing-note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
-            MenuItem { x: parent.width - 122px; y: parent.height - 56px; width: 96px; label: "Quit"; icon: @image-url("../../../assets/icons/x.svg"); fired => { root.action("live-quit", 0); } }
         }
         if root.modal == "settings": SettingsPanel {
             width: min(root.width - 32px, 480px); height: min(root.height - 32px, 660px);
@@ -736,8 +793,9 @@ export component App inherits Window {
             close => { root.dismiss(); }
         }
         if root.modal == "palette": Palette {
-            y: clamp(root.height * 0.14, 24px, 120px);
+            y: clamp(root.height * 0.14, root.bar-h + 16px, 120px);
             open: root.menu-open;
+            hint: root.palette-hint;
             items: root.palette-items;
             query <=> root.palette-query;
             index <=> root.palette-index;
@@ -754,8 +812,9 @@ export component App inherits Window {
     }
 
     if root.modal == "viewer" && !Locker.locked: Viewer {
+        y: root.bar-h; height: root.height - root.bar-h;
         shown: root.shown;
-        from-x: root.from-x; from-y: root.from-y; from-w: root.from-w; from-h: root.from-h;
+        from-x: root.from-x; from-y: root.from-y - root.bar-h; from-w: root.from-w; from-h: root.from-h;
         open <=> root.viewer-open;
         step(d) => { self.reset(); root.viewer-step(d); }
         closed => { root.modal = ""; root.viewer-closed(); }
@@ -788,9 +847,43 @@ export component App inherits Window {
     }
 
     if root.notice != "": Rectangle {
-        width: min(root.width - 48px, toast.preferred-width + 36px); height: 38px; y: 78px; background: #36434c; border-radius: 12px;
+        width: min(root.width - 48px, toast.preferred-width + 36px); height: 38px; y: root.bar-h + 78px; background: #36434c; border-radius: 12px;
         toast := Label { text: root.notice; width: parent.width - 28px; horizontal-alignment: center; }
     }
 
-    if Locker.locked: LockScreen {}
+    if root.onboarding-t > 0 && !Locker.locked: Onboarding {
+        y: root.bar-h; height: root.height - root.bar-h;
+        opacity: root.onboarding-t;
+        stage: root.onboarding-up ? root.onboarding : "linked";
+        qr: root.pairing-qr; note: root.pairing-note;
+        send-starts-off: false;
+        link => { root.action("live-accept", 0); }
+        quit => { root.action("live-quit", 0); }
+    }
+
+    if Locker.locked: LockScreen { y: root.bar-h; height: root.height - root.bar-h; }
+
+    titlebar := TitleBar {
+        x: 0; y: 0; width: root.width;
+        tabs: root.tabs; active: root.tab-active;
+        can-back: root.can-back; can-forward: root.can-forward;
+        controls: root.custom-frame;
+        maximized: root.win-maximized; max-hover: root.max-hover; max-pressed: root.max-pressed;
+        window-active: root.window-active;
+        bare: root.onboarding-up || Locker.locked;
+        palette-keys: root.palette-keys; palette-caps: root.palette-caps;
+        back => { root.bar("nav-back", 0); }
+        forward => { root.bar("nav-forward", 0); }
+        search => { root.bar("palette", -1); }
+        new-tab => { root.bar("tab-new", -1); }
+        select-tab(i) => { root.bar("tab-select", i); }
+        close-tab(i) => { root.bar("tab-close", i); }
+        move-tab(from, to) => { root.bar("tab-move:" + to, from); }
+        split-tab(i) => { root.bar("tab-split", i); }
+        press(x, y) => { root.window-frame("press", x, y); }
+        menu(x, y) => { root.window-frame("menu", x, y); }
+        minimize => { root.window-frame("minimize", 0, 0); }
+        toggle-max => { root.window-frame("toggle-max", 0, 0); }
+        close => { root.window-frame("close", 0, 0); }
+    }
 }

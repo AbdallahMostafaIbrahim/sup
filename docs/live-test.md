@@ -8,7 +8,7 @@ Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804
 
 ## What the test build does
 
-- Shows a warning screen. Nothing connects until you accept it.
+- Opens on a full-screen welcome: what Sup is, how it behaves and the risk. No chats show and nothing connects until you choose **Link my phone**.
 - Links through a QR code, like WhatsApp Web.
 - Receives messages, history, contact names and groups.
 - Sends right away. There is no unlock step. Sends, reactions, edits and deletes for everyone go out as you make them.
@@ -38,8 +38,8 @@ Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804
 
    The first build takes several minutes. It needs Strawberry Perl, as described in the README.
 
-2. Read the warning, then choose **I understand, link it**.
-3. On your phone, open WhatsApp, then **Settings**, **Linked devices**, **Link a device**, and scan the code.
+2. Read the welcome screen, then choose **Link my phone**. **Quit** stays available on both screens.
+3. On your phone, open WhatsApp, then **Settings**, **Linked devices**, **Link a device**, and scan the large code. Once linked, the screen shows a check and fades into your chats.
 4. Wait for chats to appear. The first sync can take a few minutes.
 5. Open a few chats and read. Check names, groups, quotes and dates.
 6. Send your first message to yourself or a trusted contact.

@@ -125,3 +125,11 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 - Built: no caret in message text, right-clicks that replace the open menu, a 6 px inset around every menu, no divider under a lone reaction strip, a searchable emoji picker with ten tabs that never changes size, row-band toggling and drag-unselect while selecting, a mint selection tint, faster autoscroll, sending on by default in the live test and an About screen with `AboutSlint`.
 - Found: Windows' emoji font draws country flags as letter pairs. The picker leaves them out. Flags in messages still show as letters.
 - Open: animation smoothness, hover and right-click spam need a real mouse on a visible desktop.
+
+### December 17, 2026. App shell
+
+- Evidence: synthetic data only; nothing connected to WhatsApp. New tests cover tab order, closing, numbering, reordering, split merges, saved tabs, per-tab drafts, filters and selection, the tab shortcuts, split view routing of engine updates, chat windows, the details panel, onboarding and keycaps. Screenshots of each stage below were checked at 100%, 125% and 150% scale and at 740×540.
+- Built: Sup's own title bar on a frameless window (drag, double-click, window menu, resize borders and snap layouts through a window procedure hook in `src/frame.rs`), tabs with per-tab places saved under `tabs.list`, split view with a second pane, chat windows that share the inbox, a full-screen live onboarding, a redesigned details panel and keycaps in the guide, the command menu and the title bar.
+- Changed: Ctrl+click on a chat opens a tab, as the owner asked. Toggling one chat in the selection moved to Alt+click.
+- Stages: `tabs`, `tabs-hover`, `tabs-narrow`, `close-hover`, `max-hover`, `tab-new`, `split`, `split-left`, `split-narrow`, `details`, `details-media`, `details-files`, `guide`, `guide-tabs`, `palette`, `onboarding`, `onboarding-pairing`, `onboarding-linked` and `window` (with `SUP_WINDOW_SNAPSHOT`).
+- Open: dragging, snap layouts, resize borders, the drop shadow, rounded corners and several windows need a real desktop check; snapshots render only Slint's scene. Context menus still show shortcuts as text, because their rows live in `menu.slint`. Chat windows send plain text only. Group descriptions and contact "about" lines are not in the archive yet.
