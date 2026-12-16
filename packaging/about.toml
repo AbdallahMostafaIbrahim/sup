@@ -1,0 +1,31 @@
+# Licenses cargo-about accepts for THIRD_PARTY_NOTICES.html. Anything else
+# fails `scripts/package.ps1` until it is reviewed. See docs/release.md.
+#
+# Slint offers GPL-3.0-only OR its royalty-free license OR a paid license.
+# Sup uses the royalty-free license, which needs attribution. GPL-3.0 is
+# not accepted, so cargo-about picks the royalty-free option. cargo-about
+# cannot read that license's text, so packaging/about.hbs carries a copy.
+# Update it when Slint changes the license.
+accepted = [
+    "Apache-2.0",
+    "MIT",
+    "MIT-0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "LicenseRef-Slint-Royalty-free-2.0",
+]
+targets = ["x86_64-pc-windows-msvc"]
+# Build tools and test helpers do not ship in sup.exe.
+ignore-build-dependencies = true
+ignore-dev-dependencies = true
+
+# Sup's own crates are unpublished and carry no license field.
+[private]
+ignore = true
+
