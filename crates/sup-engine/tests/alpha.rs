@@ -617,19 +617,64 @@ fn search_runs_in_the_engine() {
         text: "اشتريت الكتاب".into(),
         quote: None,
     });
-    a.message("اشتريت الكتاب");
+    let first = a.message("اشتريت الكتاب");
+    let filter = sup_core::query::Query::parse("كتاب").filter(0);
     a.request(Request::Search {
-        query: "كتاب".into(),
-        chat: None,
+        filter: filter.clone(),
+        before: None,
         limit: 20,
     });
     let found = a.wait("results", |u| match u {
         Update::Results {
-            query, messages, ..
-        } if query == "كتاب" => Some(messages.clone()),
+            filter: f,
+            messages,
+            ..
+        } if *f == filter => Some(messages.clone()),
         _ => None,
     });
     assert_eq!(found.len(), 1);
+    // Filters travel with the request.
+    let mine = sup_core::query::Query::parse("from:me كتاب").filter(0);
+    a.request(Request::Search {
+        filter: mine.clone(),
+        before: None,
+        limit: 20,
+    });
+    let found = a.wait("filtered results", |u| match u {
+        Update::Results {
+            filter: f,
+            messages,
+            ..
+        } if *f == mine => Some(messages.clone()),
+        _ => None,
+    });
+    assert!(found.is_empty(), "the message came from B");
+
+    // Loading back to a hit brings everything from it up to `before`.
+    for text in ["second", "third"] {
+        b.request(Request::Send {
+            chat: A.into(),
+            text: text.into(),
+            quote: None,
+        });
+    }
+    a.message("second");
+    let third = a.message("third");
+    a.request(Request::LoadThrough {
+        chat: B.into(),
+        before: Some(third.id),
+        target: first.id,
+    });
+    let page = a.wait("history through the hit", |u| match u {
+        Update::History {
+            messages,
+            older: true,
+            ..
+        } => Some(messages.clone()),
+        _ => None,
+    });
+    let texts: Vec<_> = page.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(texts, ["اشتريت الكتاب", "second"]);
 }
 
 #[test]

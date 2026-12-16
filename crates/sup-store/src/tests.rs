@@ -513,3 +513,156 @@ fn history_never_triggers_read_receipts() {
         .unwrap();
     assert_eq!(a.mark_read("c1").unwrap().len(), 1);
 }
+
+#[test]
+fn structured_search_filters_sender_chat_kind_and_dates() {
+    use sup_core::query::{Kind, Query, SearchFilter};
+    let root = tempfile::tempdir().unwrap();
+    let a = Archive::open(&root.path().join("f.db"), &Key::random().unwrap(), 2).unwrap();
+    a.upsert_chat("work@g.us", "Work Group", true).unwrap();
+    a.upsert_chat("trip@g.us", "رحلات الصيف", true).unwrap();
+    a.upsert_chat("mira@s", "Mira", false).unwrap();
+    a.upsert_contact("ahmed@s", "أحمد سامي").unwrap();
+    let day = 86_400_000;
+    let rows = [
+        // chat, id, sender, sender name, from me, text, day
+        (
+            "work@g.us",
+            "1",
+            "ahmed@s",
+            "",
+            false,
+            "Document: plan.pdf",
+            1,
+        ),
+        (
+            "work@g.us",
+            "2",
+            "nadia@s",
+            "Nadia Karim",
+            false,
+            "The plan is ready",
+            2,
+        ),
+        (
+            "work@g.us",
+            "3",
+            "me",
+            "You",
+            true,
+            "Photo: the plan on paper",
+            3,
+        ),
+        (
+            "trip@g.us",
+            "4",
+            "ahmed@s",
+            "أحمد سامي",
+            false,
+            "اشتريت الكتاب للرحلة",
+            4,
+        ),
+        (
+            "trip@g.us",
+            "5",
+            "nadia@s",
+            "Nadia Karim",
+            false,
+            "Photo",
+            5,
+        ),
+        (
+            "trip@g.us",
+            "6",
+            "nadia@s",
+            "Nadia Karim",
+            false,
+            "Voice message",
+            6,
+        ),
+        (
+            "mira@s",
+            "7",
+            "mira@s",
+            "Mira",
+            false,
+            "see https://example.com/plan",
+            7,
+        ),
+        (
+            "mira@s",
+            "8",
+            "mira@s",
+            "Mira",
+            false,
+            "Photographs of the plan",
+            8,
+        ),
+    ];
+    for (chat, id, sender, sender_name, from_me, text, d) in rows {
+        a.insert(&NewMessage {
+            chat,
+            remote_id: id,
+            sender,
+            sender_name,
+            from_me,
+            text,
+            ts: d * day,
+            ..Default::default()
+        })
+        .unwrap();
+    }
+    let ids = |f: &SearchFilter| -> Vec<String> {
+        a.search_filtered(f, None, 50)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.remote_id)
+            .collect()
+    };
+    let q = |text: &str| ids(&Query::parse(text).filter(0));
+
+    assert_eq!(q("plan"), ["8", "7", "3", "2", "1"], "newest first");
+    assert_eq!(q("from:nadia"), ["6", "5", "2"]);
+    assert_eq!(q("from:me plan"), ["3"]);
+    assert_eq!(q("from:احمد"), ["4", "1"], "contact names fold Arabic");
+    assert_eq!(q("from:أحمد كتاب"), ["4"]);
+    assert_eq!(q(r#"in:"work group" plan"#), ["3", "2", "1"]);
+    assert_eq!(q("in:«رحلات الصيف»"), ["6", "5", "4"]);
+    assert_eq!(q("in:رحلات has:image"), ["5"]);
+    assert_eq!(q("has:image"), ["5", "3"], "Photographs is not a photo");
+    assert_eq!(q("has:document plan"), ["1"]);
+    assert_eq!(q("has:voice"), ["6"]);
+    assert_eq!(q("has:link"), ["7"]);
+    // Day d starts at d * 86,400,000 ms. After is inclusive, before is not.
+    assert_eq!(q("after:1970-01-04 before:1970-01-07"), ["5", "4", "3"]);
+    assert_eq!(q("before:1970-01-03 plan"), ["1"]);
+    assert!(q("is:starred").is_empty(), "stars are not stored yet");
+    assert!(
+        ids(&SearchFilter {
+            chat: Some("mira@s".into()),
+            ..Default::default()
+        })
+        .is_empty()
+    );
+    assert_eq!(
+        ids(&SearchFilter {
+            text: "plan".into(),
+            chat: Some("mira@s".into()),
+            kind: Some(Kind::Link),
+            ..Default::default()
+        }),
+        ["7"]
+    );
+
+    // Pages continue from the last result.
+    let f = Query::parse("plan").filter(0);
+    let first = a.search_filtered(&f, None, 2).unwrap();
+    assert_eq!(first.len(), 2);
+    let next = a.search_filtered(&f, Some(first[1].id), 2).unwrap();
+    let ids: Vec<_> = next.iter().map(|m| m.remote_id.as_str()).collect();
+    assert_eq!(ids, ["3", "2"]);
+
+    // Deleted messages never match a filter.
+    a.revoke("trip@g.us", "5").unwrap();
+    assert_eq!(q("from:nadia in:رحلات"), ["6"]);
+}
