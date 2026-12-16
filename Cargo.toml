@@ -15,7 +15,7 @@ sup-platform = { path = "crates/sup-platform" }
 sup-store = { path = "crates/sup-store" }
 sup-protocol = { path = "crates/sup-protocol" }
 sup-engine = { path = "crates/sup-engine" }
-slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "renderer-skia"] }
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "renderer-skia", "unstable-winit-030"] }
 
 [profile.dev]
 debug = 0

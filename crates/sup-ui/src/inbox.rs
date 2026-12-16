@@ -2,10 +2,10 @@
 //! stable identities, so they stay attached when the list changes.
 
 use crate::{
-    App, Context, Counts, Entry, MenuEntry, Shown,
+    App, Chip, Context, Counts, Entry, MenuEntry, Motion, Shown,
     assets::{Photos, icon},
     backend::Backend,
-    history::{History, Thread, sender_color},
+    history::{History, Thread, chip_list, sender_color},
 };
 use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::{
@@ -60,6 +60,9 @@ pub struct Inbox {
     viewer: Vec<MessageId>,
     viewer_at: usize,
     backend: Option<Box<dyn Backend>>,
+    chip_timer: Timer,
+    chip_grow: Timer,
+    menu_timer: Timer,
 }
 
 fn list<T: 'static + Clone>(v: Vec<T>) -> ModelRc<T> {
@@ -113,6 +116,9 @@ impl Inbox {
             viewer: vec![],
             viewer_at: 0,
             backend: None,
+            chip_timer: Timer::default(),
+            chip_grow: Timer::default(),
+            menu_timer: Timer::default(),
         }
     }
 
@@ -692,7 +698,24 @@ impl Inbox {
         app.set_menu_y(y);
         drop(chat);
         self.picker = Picker::Message(id);
-        app.set_modal("menu".into());
+        self.open_modal(app, "menu");
+    }
+
+    /// Open a menu or picker. It is drawn closed for one frame and then
+    /// opens, so it grows from the pointer.
+    fn open_modal(&self, app: &App, name: &str) {
+        app.set_menu_open(false);
+        app.set_modal(name.into());
+        let app = app.as_weak();
+        self.menu_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(32),
+            move || {
+                if let Some(app) = app.upgrade() {
+                    app.set_menu_open(true);
+                }
+            },
+        );
     }
 
     pub fn pick_emoji(&mut self, app: &App, emoji: &str) {
@@ -708,11 +731,57 @@ impl Inbox {
 
     pub fn react(&mut self, app: &App, id: MessageId, emoji: &str) {
         app.set_modal("".into());
-        if let Some(m) = self.chat().get_mut(id) {
+        let Some((before, after)) = self.chat().get_mut(id).map(|m| {
+            let before = chip_list(m);
             m.react(YOU, emoji);
-        }
+            (before, chip_list(m))
+        }) else {
+            return;
+        };
+        self.animate_chips(app, id, &before, &after);
         self.history.changed(id);
         self.refocus(app);
+    }
+
+    /// Grow in the chip that appeared and shrink away the one that went.
+    /// Reduced motion skips both.
+    fn animate_chips(&mut self, app: &App, id: MessageId, before: &[Chip], after: &[Chip]) {
+        let pop = app.global::<Motion>().get_pop();
+        if pop <= 0 {
+            return;
+        }
+        let has = |list: &[Chip], emoji: &SharedString| list.iter().any(|c| c.emoji == *emoji);
+        let added = after.iter().find(|c| !has(before, &c.emoji));
+        let gone = before
+            .iter()
+            .enumerate()
+            .find(|(_, c)| !has(after, &c.emoji));
+        self.history
+            .set_fresh(added.map(|c| (id, c.emoji.to_string())));
+        self.history
+            .set_leaving(gone.map(|(i, c)| (id, i, c.clone())));
+        // The fresh chip is drawn hidden for one frame, then shown, so it
+        // grows. The leaving chip is dropped once it has shrunk.
+        let history = self.history.clone();
+        self.chip_grow.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(32),
+            move || {
+                if history.set_fresh(None) {
+                    history.changed(id);
+                }
+            },
+        );
+        let history = self.history.clone();
+        self.chip_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(pop as u64 + 60),
+            move || {
+                if history.set_leaving_none() {
+                    history.changed(id);
+                }
+            },
+        );
     }
 
     fn refocus(&self, app: &App) {
@@ -1019,6 +1088,15 @@ impl Inbox {
                 let visible = self.visible();
                 self.set_selection(|c| c.select(id, action == "range", visible.as_deref()));
             }
+            // Press and hold adds the message. It never removes one.
+            "hold" => {
+                let Some(id) = id else { return };
+                if self.chat().selected.contains(&id) {
+                    return;
+                }
+                let visible = self.visible();
+                self.set_selection(|c| c.select(id, false, visible.as_deref()));
+            }
             "clear" => self.set_selection(Chat::clear_selection),
             "more-reactions" => {
                 let Some(id) = id else { return };
@@ -1029,14 +1107,14 @@ impl Inbox {
                     .and_then(|m| m.reaction_of(YOU).map(String::from));
                 app.set_menu_reaction(current.unwrap_or_default().into());
                 app.set_picker_title("React".into());
-                app.set_modal("emoji".into());
+                self.open_modal(app, "emoji");
                 return;
             }
             "emoji" => {
                 self.picker = Picker::Composer;
                 app.set_menu_reaction("".into());
                 app.set_picker_title("Insert emoji".into());
-                app.set_modal("emoji".into());
+                self.open_modal(app, "emoji");
                 return;
             }
             "save" | "save-selection" => {

@@ -6,6 +6,7 @@ slint::include_modules!();
 
 mod assets;
 mod backend;
+mod gesture;
 mod history;
 mod inbox;
 pub mod measure;
@@ -112,6 +113,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         bind(&app, Inbox::new(stress))
     };
+    let gestures = gesture::Gestures::new(&app);
+    gesture::install(&app, gestures.clone());
     app.show()?;
     // SUP_OPEN=<chat index> opens a chat at launch, for screenshots.
     if let Some(chat) = std::env::var("SUP_OPEN").ok().and_then(|v| v.parse().ok()) {
@@ -122,7 +125,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         let weak = app.as_weak();
         let data = state.clone();
         Timer::single_shot(Duration::from_millis(100), move || {
-            measure::stage(&weak.unwrap(), &data, &name);
+            let app = weak.unwrap();
+            if name == "autoscroll" {
+                // Middle click in the history, then point 90 px above it.
+                let size = app.window().size().to_logical(app.window().scale_factor());
+                let (x, y) = (size.width * 0.6, size.height * 0.5);
+                gestures.press(gesture::Button::Middle, x, y);
+                gestures.release(gesture::Button::Middle);
+                gestures.moved(x, y - 90.0);
+            }
+            measure::stage(&app, &data, &name);
         });
     }
     if let Some(file) = std::env::var_os("SUP_SNAPSHOT") {

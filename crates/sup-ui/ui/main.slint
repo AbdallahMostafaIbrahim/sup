@@ -1,5 +1,5 @@
 import {ListView} from "std-widgets.slint";
-import {Label, Avatar, Theme, Motion, IconBtn, SearchBox, MenuItem} from "controls.slint";
+import {Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, MenuItem} from "controls.slint";
 import {Bubble, Row, Chip} from "bubble.slint";
 import {ContextMenu, EmojiPicker, MenuEntry, Quick} from "menu.slint";
 import {Viewer, Shown} from "viewer.slint";
@@ -54,6 +54,22 @@ export component App inherits Window {
     out property <length> history-visible <=> history.visible-height;
     in-out property <length> menu-x;
     in-out property <length> menu-y;
+    // Press and hold. See src/gesture.rs.
+    out property <int> hold-request;
+    out property <length> hold-x;
+    out property <length> hold-y;
+    in-out property <bool> held;
+    // Middle-button autoscroll: the anchor point, in window coordinates, and
+    // the direction of travel (-1 up, 0 still, 1 down).
+    in property <bool> autoscroll;
+    in property <length> autoscroll-x;
+    in property <length> autoscroll-y;
+    in property <int> autoscroll-dir;
+    // False while a menu or picker opens, then true a frame later, so it
+    // grows in. See Inbox::open_modal.
+    in property <bool> menu-open: true;
+    private property <bool> picker-up;
+    changed modal => { if modal != "emoji" { picker-up = false; } }
     private property <bool> info;
     // Details slide in over 160 ms and reverse from wherever they are.
     private property <float> info-t: info ? 1 : 0;
@@ -104,6 +120,24 @@ export component App inherits Window {
         align-id = id; align-offset = offset; align-request += 1;
     }
     public function anchor-offset() -> length { return top-y + history.content-y; }
+    // True when the window point (x, y) is over the message history.
+    public pure function in-history(x: length, y: length) -> bool {
+        return x >= main.x + history.x && x < main.x + history.x + history.width
+            && y >= main.y + history.y && y < main.y + history.y + history.height;
+    }
+    // A hold may start here: over the history, with no menu or drag open.
+    public pure function hold-target(x: length, y: length) -> bool {
+        return root.modal == "" && !root.dragging && in-history(x, y);
+    }
+    // Select the message under (x, y). Each row checks the point.
+    public function hold-at(x: length, y: length) {
+        hold-x = x; hold-y = y; hold-request += 1;
+    }
+    // Scroll the history down by `dy`, or up when negative.
+    public function scroll-by(dy: length) {
+        history.content-y = clamp(history.content-y - dy, min(0px, history.visible-height - history.content-height), 0px);
+        root.pinned = root.at-bottom;
+    }
     public function type-here() { history-focus = false; composer.focus(); }
     public function focus-history() { history-focus = true; history-keys.focus(); root.history-key("focus"); }
     public function menu-at-focus() { menu-request += 1; }
@@ -193,6 +227,14 @@ export component App inherits Window {
 
     main := Rectangle {
         x: root.side; width: root.width - self.x - (root.width >= 1000px ? 260px * root.info-t : 0px); height: root.height;
+        // Doodle wallpaper behind the conversation. Faint, so text stays readable.
+        Image {
+            y: 68px; width: parent.width; height: parent.height - self.y;
+            source: @image-url("../../../assets/pattern.svg");
+            horizontal-tiling: repeat; vertical-tiling: repeat;
+            opacity: 0.045;
+            accessible-role: none;
+        }
         Rectangle {
             y: 0; width: parent.width; height: 68px; background: Theme.panel;
             Avatar { x: 21px; width: 40px; height: 40px; photo: root.person.photo; initials: root.person.initials; tint: root.person.tint; }
@@ -258,6 +300,7 @@ export component App inherits Window {
                 dragging: root.dragging;
                 flash-id: root.flash-id;
                 align-id: root.align-id; align-request: root.align-request; align-offset: root.align-offset;
+                hold-request: root.hold-request; hold-x: root.hold-x; hold-y: root.hold-y; held: root.held;
                 action(a) => { root.action(a, row.id); }
                 menu(mx, my) => { root.open-menu(row.id, mx, my, false); }
                 react-menu(mx, my) => { root.open-menu(row.id, mx, my, true); }
@@ -370,6 +413,7 @@ export component App inherits Window {
         root.menu-x = main.x + compose-box.x + compose-box.width - 316px;
         root.menu-y = compose-box.y - 330px;
         root.action("emoji", -1);
+        root.picker-up = true;
     }
 
     if root.info-t > 0: Rectangle {
@@ -396,6 +440,8 @@ export component App inherits Window {
         if root.modal == "menu": ContextMenu {
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
             y: clamp(root.menu-y, 8px, root.height - self.height - 8px);
+            origin-x: root.menu-x - self.x; origin-y: root.menu-y - self.y;
+            open: root.menu-open;
             entries: root.menu-entries; strip: root.menu-strip; current-reaction: root.menu-reaction;
             run(a) => { root.action(a, -2); }
             react(e) => { root.pick-emoji(e); }
@@ -403,20 +449,26 @@ export component App inherits Window {
             close => { root.dismiss(); }
         }
         if root.modal == "emoji": EmojiPicker {
+            // Place by the full height, so the picker grows in place.
+            property <length> top: clamp(root.menu-y, 8px, root.height - self.full-height - 8px);
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
-            y: clamp(root.menu-y, 8px, root.height - self.height - 8px);
+            y: self.up ? self.top + self.full-height - self.height : self.top;
+            up: root.picker-up;
+            open: root.menu-open;
+            origin-x: root.picker-up ? self.width - 30px : root.menu-x - self.x;
+            origin-y: root.menu-y - self.top;
             title: root.picker-title; current: root.menu-reaction;
             pick(e) => { root.pick-emoji(e); }
             close => { root.dismiss(); }
         }
         if root.modal == "shortcuts": Rectangle {
-            width: 400px; height: 66px + 12 * 31px; border-radius: 16px; background: Theme.surface;
+            width: 400px; height: 66px + 14 * 31px; border-radius: 16px; background: Theme.surface;
             accessible-role: list; accessible-label: "Keyboard shortcuts";
             Label { x: 22px; y: 22px; font-weight: 600; font-size: 18px; text: "Keyboard shortcuts"; }
             IconBtn { x: parent.width - 52px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close"; fired => { root.dismiss(); } }
-            for key[i] in ["Ctrl+K", "Ctrl+F", "Ctrl+/", "Esc", "Up", "Shift+F10", "R  E  C", "Space", "Ctrl+click", "Shift+click", "Drag in margin", "Alt+Left"]: Rectangle {
+            for key[i] in ["Ctrl+K", "Ctrl+F", "Ctrl+/", "Esc", "Up", "Shift+F10", "R  E  C", "Space", "Ctrl+click", "Shift+click", "Press and hold", "Drag in margin", "Middle-click", "Alt+Left"]: Rectangle {
                 x: 22px; y: 59px + i * 31px; width: parent.width - 44px; height: 31px;
-                Label { x: 0; width: parent.width - 120px; text: ["Find a chat", "Search this chat", "Keyboard shortcuts", "Close, cancel or move to history", "Edit your last message", "Message menu in history", "Reply, edit or copy in history", "Select in history", "Select a message", "Select a range", "Select messages", "Back to where you were"][i]; }
+                Label { x: 0; width: parent.width - 120px; text: ["Find a chat", "Search this chat", "Keyboard shortcuts", "Close, cancel or move to history", "Edit your last message", "Message menu in history", "Reply, edit or copy in history", "Select in history", "Select a message", "Select a range", "Select a message", "Select messages", "Scroll by pointing", "Back to where you were"][i]; }
                 Label { x: parent.width - self.preferred-width; text: key; color: Theme.mint; }
             }
         }
@@ -429,6 +481,31 @@ export component App inherits Window {
         step(d) => { self.reset(); root.viewer-step(d); }
         closed => { root.modal = ""; root.viewer-closed(); }
         show-in-chat => { root.viewer-show(); }
+    }
+
+    // Autoscroll anchor. The arrow in the direction of travel lights up.
+    Rectangle {
+        property <bool> live: root.autoscroll;
+        visible: self.opacity > 0;
+        opacity: live ? 1 : 0;
+        animate opacity { duration: Motion.hover; }
+        x: root.autoscroll-x - self.width / 2; y: root.autoscroll-y - self.height / 2;
+        width: 30px; height: 30px; border-radius: 15px;
+        background: #0b0e10e0; border-width: 1px; border-color: #ffffff38;
+        transform-scale: live ? 1 : 0.5;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+        Image {
+            y: 2px; width: 12px; height: 12px; source: @image-url("../../../assets/icons/chevron-right.svg");
+            transform-rotation: -90deg;
+            colorize: root.autoscroll-dir < 0 ? Theme.mint : Theme.muted;
+        }
+        Rectangle { width: 4px; height: 4px; border-radius: 2px; background: Theme.text; }
+        Image {
+            y: parent.height - self.height - 2px; width: 12px; height: 12px; source: @image-url("../../../assets/icons/chevron-right.svg");
+            transform-rotation: 90deg;
+            colorize: root.autoscroll-dir > 0 ? Theme.mint : Theme.muted;
+        }
     }
 
     if root.notice != "": Rectangle {

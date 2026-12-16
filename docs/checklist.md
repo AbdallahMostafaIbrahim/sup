@@ -26,13 +26,13 @@ Mark a row verified only after recording the check. A prototype covers part of a
 
 ## Queued UI requests
 
-The owner asked for these on December 16, 2026, after the protocol work.
+The owner asked for these on December 16, 2026, after the protocol work. All five are built. Each needs a real mouse check on a visible desktop.
 
-- WhatsApp-style pattern background behind conversations.
-- Press and hold a message to select it.
-- Middle-button autoscroll: hold the wheel button and move up or down.
-- Remove the extra right padding on single reaction chips.
-- Spring and layout animations: context menu, selection checkboxes, icons, the emoji picker's height, adding and removing reactions.
+- Done: an original doodle pattern behind conversations, in `assets/pattern.svg`.
+- Done: press and hold a message for 450 ms to select it. It also works over message text.
+- Done: middle-button autoscroll with an anchor at the press point.
+- Done: single reaction chips have equal padding on both sides.
+- Done: spring animations for the context menu, emoji picker, selection checks, icon buttons, the hover reaction button and adding or removing reactions. Reduced motion turns them off.
 
 ## Session log
 
@@ -61,3 +61,9 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 - Blocked: whatsapp-rust's mock server image needs credentials the project does not have. No live or library-level message exchange has run.
 - Open: quoted replies and media in the adapter, edits and cancellation in the queue, the 24-hour confirmation and a packaged build.
 - Next: Week 2, history and delivery. Then the queued UI requests.
+
+### December 16, 2026. Queued UI requests
+
+- Evidence: 46 workspace tests pass. New UI tests cover press and hold, hold never removing a selection, autoscroll start, steer and stop, the speed curve, and growing and shrinking reaction chips. Screenshots show the pattern, the menu, the picker, selection checks and the autoscroll anchor.
+- Built: a winit event hook in `src/gesture.rs`. Message text takes ordinary presses, so press and hold and autoscroll watch raw pointer events. Menus and new chips start closed and open one frame later, so the change animates. Chip models persist per message.
+- Open: snapshots in this session render no live frames, so the animations themselves were not seen moving. Check hold, autoscroll and the animations with a real mouse.

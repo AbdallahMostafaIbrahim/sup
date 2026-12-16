@@ -1,0 +1,87 @@
+<!-- Sup chat background. Original line doodles on a 256 px tile. Each doodle
+     stays clear of the edges, so tiles repeat without seams. The app draws it
+     at low opacity. -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256"
+     fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Speech bubble with dots -->
+  <g transform="translate(34 30) rotate(-8)">
+    <path d="M-11 -9h22a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H-3l-6 5v-5h-2a3 3 0 0 1-3-3V-6a3 3 0 0 1 3-3z"/>
+    <circle cx="-5" cy="-1" r="0.6"/><circle cx="0" cy="-1" r="0.6"/><circle cx="5" cy="-1" r="0.6"/>
+  </g>
+  <!-- Heart -->
+  <g transform="translate(98 40) rotate(12)">
+    <path d="M0 9C-9 3-12-2-10-6c2-4 8-4 10 1 2-5 8-5 10-1 2 4-1 9-10 15z"/>
+  </g>
+  <!-- Coffee cup -->
+  <g transform="translate(160 28) rotate(-4)">
+    <path d="M-10 -3h16v6a7 7 0 0 1-7 7h-2a7 7 0 0 1-7-7z"/>
+    <path d="M6 0h2a3.5 3.5 0 0 1 0 7H5.5"/>
+    <path d="M-5 -11c-1.5 2 1.5 3 0 5M0 -11c-1.5 2 1.5 3 0 5"/>
+  </g>
+  <!-- Paper plane -->
+  <g transform="translate(222 44) rotate(-10)">
+    <path d="M-12 1 12-10 4 11-1 3z"/><path d="M-1 3 12-10"/>
+  </g>
+  <!-- Music note -->
+  <g transform="translate(30 96) rotate(6)">
+    <path d="M-3 7V-9l11-3v15"/><circle cx="-6" cy="7" r="3"/><circle cx="5" cy="3" r="3"/>
+  </g>
+  <!-- Camera -->
+  <g transform="translate(92 104) rotate(-10)">
+    <rect x="-12" y="-6" width="24" height="16" rx="3"/>
+    <circle cx="0" cy="2" r="4.5"/><path d="M-5-6l2-4h6l2 4"/>
+  </g>
+  <!-- Leaf -->
+  <g transform="translate(158 92) rotate(18)">
+    <path d="M-10 10C-10-4 0-11 11-11 11 1 4 10-10 10z"/><path d="M-10 10 4-4"/>
+  </g>
+  <!-- Moon -->
+  <g transform="translate(220 108) rotate(-14)">
+    <path d="M4-10a10 10 0 1 0 7 15A8 8 0 0 1 4-10z"/>
+  </g>
+  <!-- Sparkle -->
+  <g transform="translate(36 160)">
+    <path d="M0-10 2-2 10 0 2 2 0 10-2 2-10 0-2-2z"/>
+  </g>
+  <!-- Cloud -->
+  <g transform="translate(100 164) rotate(-4)">
+    <path d="M-9 7h17a5 5 0 0 0 0-10 7 7 0 0 0-13-2 5 5 0 0 0-4 12z"/>
+  </g>
+  <!-- Envelope -->
+  <g transform="translate(162 156) rotate(9)">
+    <rect x="-12" y="-8" width="24" height="16" rx="2"/><path d="M-12-7 0 2 12-7"/>
+  </g>
+  <!-- Smiling face -->
+  <g transform="translate(224 168) rotate(-6)">
+    <circle r="10"/><path d="M-5 3a6 6 0 0 0 10 0"/>
+    <circle cx="-3.5" cy="-3" r="0.6"/><circle cx="3.5" cy="-3" r="0.6"/>
+  </g>
+  <!-- Umbrella -->
+  <g transform="translate(32 222) rotate(-12)">
+    <path d="M-12 0a12 12 0 0 1 24 0z"/><path d="M0 0v9a3 3 0 0 1-6 0"/>
+  </g>
+  <!-- Balloon -->
+  <g transform="translate(96 226) rotate(8)">
+    <ellipse cx="0" cy="-4" rx="7" ry="8.5"/><path d="M-1.5 6.5h3L0 4.5z"/><path d="M0 6.5c-2 3 2 5 0 8"/>
+  </g>
+  <!-- Wave -->
+  <g transform="translate(160 222) rotate(-6)">
+    <path d="M-12 0c3-5 6-5 8 0s5 5 8 0 5-5 8 0"/>
+  </g>
+  <!-- Star -->
+  <g transform="translate(222 226) rotate(10)">
+    <path d="M0-11 2.9-4 10.5-3.4 4.8 1.6 6.5 8.9 0 5-6.5 8.9-4.8 1.6-10.5-3.4-2.9-4z"/>
+  </g>
+  <!-- Small fillers between rows -->
+  <g stroke-width="1.4">
+    <path d="M64 64h6M67 61v6"/>
+    <path d="M190 66h6M193 63v6"/>
+    <circle cx="128" cy="130" r="2"/>
+    <circle cx="62" cy="194" r="1.6"/>
+    <path d="M190 192h6M193 189v6"/>
+    <circle cx="128" cy="62" r="1.6"/>
+    <circle cx="128" cy="196" r="2"/>
+    <circle cx="60" cy="130" r="1.6"/>
+    <circle cx="192" cy="130" r="1.6"/>
+  </g>
+</svg>
