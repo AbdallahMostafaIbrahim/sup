@@ -89,6 +89,16 @@ Name: "{userprograms}\Sup"; Filename: "{app}\sup.exe"; Parameters: "{#MainArgs}"
 Name: "{userprograms}\Sup (mock)"; Filename: "{app}\sup.exe"; Parameters: "--mock"; WorkingDir: "{app}"; Comment: "Open Sup against its built-in mock server"
 Name: "{userdesktop}\Sup"; Filename: "{app}\sup.exe"; Parameters: "{#MainArgs}"; WorkingDir: "{app}"; Comment: "{#MainComment}"; Tasks: desktopicon
 
+[Registry]
+; Sup writes these at runtime. Uninstall removes them so nothing points at
+; a missing program: the start-with-Windows entry and the toast app ID.
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: none; ValueName: "Sup"; Flags: uninsdeletevalue dontcreatekey
+Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Sup.Desktop"; Flags: uninsdeletekey dontcreatekey
+
+[UninstallDelete]
+; The toast logo Sup renders for Windows notifications.
+Type: files; Name: "{localappdata}\Sup\sup-icon.png"
+
 [Run]
 Filename: "{app}\sup.exe"; Parameters: "{#MainArgs}"; Description: "Open Sup"; Flags: nowait postinstall skipifsilent
 

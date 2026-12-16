@@ -86,7 +86,7 @@ These need Windows itself and were not run automatically:
 ## Gaps
 
 - Clicking a toast after Sup quit opens Action Center only. A COM activator would relaunch Sup.
-- Uninstall must remove the `Run` value, the `AppUserModelId` key and `sup-icon.png`.
+- Uninstall removes the `Run` value, the `AppUserModelId` key and `sup-icon.png` (see `packaging/sup.iss`).
 - Mentions do not override mute or quiet hours yet.
 - Per-chat settings cover mute only.
 - Hidden windows keep Slint's window object. How much memory Slint releases on hide is not measured.
