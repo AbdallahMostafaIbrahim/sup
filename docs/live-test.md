@@ -11,7 +11,7 @@ Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804
 - Shows a warning screen. Nothing connects until you accept it.
 - Links through a QR code, like WhatsApp Web.
 - Receives messages, history, contact names and groups.
-- Keeps sending off until you press **Turn on sending**. Until then the engine refuses sends, reactions, edits and deletes for everyone, and queued messages wait. Sup remembers the choice.
+- Sends right away. There is no unlock step. Sends, reactions, edits and deletes for everyone go out as you make them.
 - Appears in your phone's Linked devices as Chrome on Windows, like WhatsApp Web.
 - Never announces that you are online, so your phone keeps its notifications.
 - Sends one read receipt per chat for a burst of new messages.
@@ -21,9 +21,9 @@ Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804
 - Supports replies, reactions, edits within 15 minutes, and delete for me or for everyone.
 - Stops on a ban, rate limit, replaced session or outdated client, and does not retry on its own. Group details refresh one group at a time, at most once a minute each.
 - Shows photos and stickers from their thumbnails and loads them as they scroll into view, two at a time. Voice notes, videos and documents download when opened. The adapter's media mapping is unit tested only; this is its first run against WhatsApp.
-- Sends photos and files from the paperclip, a paste or a drop, once sending is on.
+- Sends photos and files from the paperclip, a paste or a drop.
 - Keeps running in the notification area when you close the window, so the connection stays up. Quit from the tray menu to disconnect. You can turn this off in Settings.
-- Shows Windows notifications for new messages. **Mark as read** sends a read receipt for that chat. **Reply** sends only after you turn on sending.
+- Shows Windows notifications for new messages. **Mark as read** sends a read receipt for that chat. **Reply** sends the reply.
 - Names people from your address book first, then the name they chose (shown as "~ Name"), then their phone number. Group members WhatsApp lists by an anonymous ID resolve when Sup learns their number.
 - Shows archived, pinned and muted chats as your phone set them. Archived chats sit behind the **Archived** row at the top of the list.
 - Keeps chat changes you make in Sup (archive, pin, mute, mark unread, star, delete chat) on this PC. Your phone does not see them. Marking a chat read sends read receipts for new messages only.
@@ -42,7 +42,7 @@ Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804
 3. On your phone, open WhatsApp, then **Settings**, **Linked devices**, **Link a device**, and scan the code.
 4. Wait for chats to appear. The first sync can take a few minutes.
 5. Open a few chats and read. Check names, groups, quotes and dates.
-6. When you are ready, press **Turn on sending**. Send one message to yourself or a trusted contact first.
+6. Send your first message to yourself or a trusted contact.
 
 ## Stop or undo
 

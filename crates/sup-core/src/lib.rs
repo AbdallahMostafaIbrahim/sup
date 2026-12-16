@@ -666,21 +666,45 @@ impl Chat {
         to: MessageId,
         visible: Option<&[usize]>,
     ) {
-        let (Some(a), Some(b)) = (self.position(from), self.position(to)) else {
-            return;
-        };
-        let (lo, hi) = (a.min(b), a.max(b));
+        let span = self.span(from, to, visible);
         let mut next = base.clone();
-        match visible {
-            Some(rows) => next.extend(
-                rows.iter()
-                    .filter(|&&p| (lo..=hi).contains(&p))
-                    .map(|&p| self.messages[p].id),
-            ),
-            None => next.extend(self.messages[lo..=hi].iter().map(|m| m.id)),
-        }
+        next.extend(span);
         self.selected = next;
         self.anchor = Some(from);
+    }
+
+    /// Like [`Chat::select_span`], but removes the rows from `base`. A drag
+    /// that starts on a selected row calls this.
+    pub fn unselect_span(
+        &mut self,
+        base: &BTreeSet<MessageId>,
+        from: MessageId,
+        to: MessageId,
+        visible: Option<&[usize]>,
+    ) {
+        let span = self.span(from, to, visible);
+        let mut next = base.clone();
+        for id in span {
+            next.remove(&id);
+        }
+        self.selected = next;
+        self.anchor = (!self.selected.is_empty()).then_some(from);
+    }
+
+    /// Message IDs between `from` and `to`, limited to `visible` rows.
+    fn span(&self, from: MessageId, to: MessageId, visible: Option<&[usize]>) -> Vec<MessageId> {
+        let (Some(a), Some(b)) = (self.position(from), self.position(to)) else {
+            return vec![];
+        };
+        let (lo, hi) = (a.min(b), a.max(b));
+        match visible {
+            Some(rows) => rows
+                .iter()
+                .filter(|&&p| (lo..=hi).contains(&p))
+                .map(|&p| self.messages[p].id)
+                .collect(),
+            None => self.messages[lo..=hi].iter().map(|m| m.id).collect(),
+        }
     }
 
     pub fn clear_selection(&mut self) {
@@ -851,6 +875,21 @@ mod tests {
         let up = id(&c, 0);
         c.select_span(&base, from, up, None);
         assert_eq!(c.selected.len(), 3);
+    }
+
+    #[test]
+    fn drag_from_a_selected_row_unselects_its_span() {
+        let mut c = demo::chats().remove(0);
+        let id = |c: &Chat, p: usize| c.messages()[p].id;
+        let base: BTreeSet<_> = (1..=6).map(|p| id(&c, p)).collect();
+        c.unselect_span(&base, id(&c, 2), id(&c, 4), None);
+        let left: Vec<_> = c.selection().iter().map(|m| m.id).collect();
+        assert_eq!(left, [id(&c, 1), id(&c, 5), id(&c, 6)]);
+        c.unselect_span(&base, id(&c, 2), id(&c, 3), None);
+        assert_eq!(c.selected.len(), 4, "reversing gives rows back");
+        c.unselect_span(&base, id(&c, 0), id(&c, 7), None);
+        assert!(c.selected.is_empty());
+        assert_eq!(c.anchor, None);
     }
 
     #[test]

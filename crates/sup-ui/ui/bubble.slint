@@ -40,6 +40,11 @@ export component Bubble inherits Rectangle {
     in property <length> hold-x;
     in property <length> hold-y;
     in property <bool> held;
+    // A click on the history background at tap-y, in viewport coordinates,
+    // while selecting. The row under it toggles, or extends with Shift.
+    in property <int> tap-request;
+    in property <length> tap-y;
+    in property <bool> tap-shift;
     callback action(string);
     callback menu(length, length);
     callback react-menu(length, length);
@@ -77,13 +82,29 @@ export component Bubble inherits Rectangle {
             root.action("hold");
         }
     }
+    changed tap-request => {
+        if root.tap-y >= root.band-top && root.tap-y < root.band-top + root.height {
+            root.action(root.tap-shift ? "range" : "select");
+        }
+    }
     changed align-request => {
         if root.msg.id == root.align-id { root.align-to(root.align-offset - root.y); }
     }
 
-    background: msg.id == flash-id ? #2c5d51 : msg.selected ? #18352f : transparent;
+    // A quote jump flashes the row, then fades.
+    background: msg.id == flash-id ? #2c5d51 : transparent;
     animate background { duration: msg.id == flash-id ? 0ms : (Motion.reduce ? 0ms : 700ms); easing: ease-out; }
     height: gap + bubble.height + (msg.reactions.length > 0 ? 22px : 0px);
+
+    // The selection tint spans the row below any date pill, so a run of
+    // selected rows reads as one band. While selecting, the row under the
+    // pointer lightens to show that a click anywhere on it toggles it.
+    Rectangle {
+        y: root.header; height: root.height - root.header;
+        background: msg.selected ? Theme.selected
+            : root.selecting && !root.dragging && (root.in-band || zone.has-hover) ? Theme.selectable : transparent;
+        animate background { duration: Motion.hover; easing: ease-out; }
+    }
 
     if msg.day != "": Rectangle {
         y: 8px; height: 26px; width: day-text.preferred-width + 24px;
@@ -291,6 +312,10 @@ export component Bubble inherits Rectangle {
             visible: root.msg.body != "";
             text: root.msg.body; font-size: 15px; wrap: word-wrap;
             single-line: false; read-only: true;
+            // Read-only text keeps selection and copy but shows no caret.
+            text-cursor-width: 0px;
+            // While selecting, a click on the text toggles the message.
+            enabled: !root.selecting;
             color: Theme.text;
             selection-background-color: #3a7d6b;
             selection-foreground-color: Theme.text;
@@ -373,10 +398,10 @@ export component Bubble inherits Rectangle {
         x: root.msg.mine ? bubble.x - 38px : bubble.x + bubble.width + 6px;
         y: bubble.y + (bubble.height - 30px) / 2;
         width: 30px; height: 30px; border-radius: 15px;
-        transform-scale: !live ? 0.5 : react-area.pressed ? 0.88 : react-area.has-hover ? 1.1 : 1;
+        transform-scale: !live ? 0.6 : react-area.pressed ? 0.9 : react-area.has-hover ? 1.08 : 1;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         opacity: live ? 1 : 0;
-        animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+        animate transform-scale { duration: Motion.menu; easing: Ease.settle; }
         animate opacity { duration: Motion.hover; }
         background: react-area.has-hover ? #3a454c : #262e34;
         animate background { duration: Motion.hover; }
@@ -390,25 +415,33 @@ export component Bubble inherits Rectangle {
         clicked => { root.react-menu(self.absolute-position.x, self.absolute-position.y + 34px); }
     }
 
-    // Selection checkbox. It grows in when selection starts, and the mint
-    // fill pops in and out as the message is toggled.
+    // Selection checkbox, centered in the margin. It grows in when
+    // selection starts, and the mint fill pops in and out as the message is
+    // toggled. The dark fill keeps the ring visible over the doodle.
     Rectangle {
         property <bool> live: root.selecting;
         visible: live || self.transform-scale > 0.01;
-        x: 6px; y: bubble.y + 10px; width: 18px; height: 18px; border-radius: 9px; border-width: 1px;
-        border-color: root.msg.selected ? Theme.mint : Theme.muted;
+        x: max(4px, (root.margin - self.width) / 2); y: bubble.y + 7px;
+        width: 20px; height: 20px; border-radius: 10px; border-width: 2px;
+        background: #101417b3;
+        border-color: root.msg.selected ? Theme.mint : zone.has-hover || root.in-band ? Theme.text : #8a99a2;
+        animate border-color { duration: Motion.hover; }
         transform-scale: live ? 1 : 0;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+        accessible-role: checkbox;
+        accessible-checkable: true;
+        accessible-checked: root.msg.selected;
+        accessible-label: "Select message";
         Rectangle {
             width: parent.width; height: parent.height; border-radius: self.width / 2;
             background: Theme.mint;
-            transform-scale: root.msg.selected ? 1 : 0;
+            transform-scale: root.msg.selected ? 1 : 0.4;
             transform-origin: { x: self.width / 2, y: self.height / 2 };
             opacity: root.msg.selected ? 1 : 0;
             animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
             animate opacity { duration: Motion.hover; }
-            Image { source: @image-url("../../../assets/icons/check.svg"); width: 14px; height: 14px; colorize: Theme.base; }
+            Image { source: @image-url("../../../assets/icons/check.svg"); width: 13px; height: 13px; colorize: #0f3028; }
         }
         TouchArea { enabled: root.selecting; mouse-cursor: pointer; clicked => { if !root.held { root.action("select"); } } }
     }

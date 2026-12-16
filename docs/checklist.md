@@ -118,3 +118,10 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 - Built: an alias table and read-time names (address book, then "~ push name", then phone number), push names kept apart from address book names, app state for archive, pin, mute, read state, clear, delete, stars and delete for me, the Archived row, pinned and muted chats, Ctrl and Shift selection in the chat list, the chat menu with Shift+F10, a delete confirmation and a starred messages view.
 - Local only: chat changes made in Sup. Marking read uses the receipt path. See [chat state](protocol.md#chat-state).
 - Open: a real mouse and screen check of the chat list, sending app state after a live check, merging a contact's LID and phone-number chats, and stars for messages older than the stored history.
+
+### December 17, 2026. Message interaction polish
+
+- Evidence: 183 workspace tests pass. New UI tests dispatch synthetic pointer events through Slint: a right-click replaces an open menu in one click, a click on a row's margin selects and deselects it, and a left click outside a menu only closes it. Other new tests cover drag-unselect, picker search in English and Arabic, tabs, keys and Recent, the About screen and quick replies in the live test. Screenshots of the demo cover every menu, the picker's tabs, search and empty states, selection and About. Nothing connected to WhatsApp.
+- Built: no caret in message text, right-clicks that replace the open menu, a 6 px inset around every menu, no divider under a lone reaction strip, a searchable emoji picker with ten tabs that never changes size, row-band toggling and drag-unselect while selecting, a mint selection tint, faster autoscroll, sending on by default in the live test and an About screen with `AboutSlint`.
+- Found: Windows' emoji font draws country flags as letter pairs. The picker leaves them out. Flags in messages still show as letters.
+- Open: animation smoothness, hover and right-click spam need a real mouse on a visible desktop.

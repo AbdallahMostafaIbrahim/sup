@@ -51,14 +51,14 @@ impl Inbox {
 
     /// Whether a quick reply can go out now.
     pub fn can_send(&self) -> bool {
-        self.backend.is_some() && self.send_enabled
+        self.backend.is_some()
     }
 
     /// Send `text` to a chat without opening it. The engine queues and
     /// paces it like any other send.
     pub fn quick_reply(&mut self, app: &App, jid: &str, text: &str) -> Result<(), &'static str> {
         if !self.can_send() {
-            return Err("Sending is off. Open Sup to turn it on");
+            return Err("Not connected. Open Sup to send");
         }
         let text = text.trim();
         if text.is_empty() || !self.index_of(jid).is_some_and(|i| self.synced(i)) {

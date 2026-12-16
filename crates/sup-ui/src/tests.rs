@@ -413,7 +413,18 @@ fn autoscroll_speed_grows_with_distance() {
     assert!(speed(40.0) > 0.0 && speed(-40.0) < 0.0);
     assert!(speed(200.0) > speed(100.0));
     assert_eq!(speed(-200.0), -speed(200.0));
-    assert!(speed(100_000.0) <= 5000.0, "speed has a ceiling");
+    assert!(
+        speed(100_000.0) <= gesture::MAX_SPEED,
+        "speed has a ceiling"
+    );
+    // Faster than the first live test's 7 px/s per pixel, most of all far out.
+    assert!(speed(112.0) >= 1500.0);
+    assert!(speed(312.0) >= 8000.0);
+    assert!(
+        speed(60.0) >= 600.0,
+        "near the anchor it stays controllable"
+    );
+    assert!(speed(60.0) < 800.0);
 }
 
 #[test]
@@ -946,7 +957,7 @@ fn synced_reactions_edits_and_deletes_go_through_the_engine() {
 }
 
 #[test]
-fn live_test_starts_locked_and_unlocks_on_request() {
+fn live_test_sends_at_once_and_stops_on_a_block() {
     use backend::MIRA;
     use sup_engine::{Request, Status, Update};
     i_slint_backend_testing::init_no_event_loop();
@@ -961,29 +972,7 @@ fn live_test_starts_locked_and_unlocks_on_request() {
     state.borrow_mut().set_live(&app);
     app.show().unwrap();
     let apply = |u: Update| state.borrow_mut().apply(&app, u);
-    assert!(app.get_send_locked());
     assert_eq!(row(&app, 0).sender, "Sup", "the explainer chat opens first");
-
-    let mut early = stored(
-        9,
-        MIRA,
-        "r9",
-        false,
-        "before unlock",
-        sup_core::Delivery::None,
-        None,
-    );
-    early.ts = sup_protocol::now_ms();
-    apply(Update::Message(early));
-    app.invoke_open_chat(1);
-    let first = row(&app, 0);
-    app.invoke_react(first.id, "👍".into());
-    assert!(
-        !log.borrow()
-            .iter()
-            .any(|q| matches!(q, Request::React { .. })),
-        "reactions wait for the send lock too"
-    );
     app.invoke_open_chat(0);
     apply(Update::Status(Status::Pairing("2@synthetic-code".into())));
     assert_eq!(app.get_modal(), "pairing");
@@ -999,17 +988,9 @@ fn live_test_starts_locked_and_unlocks_on_request() {
     app.set_draft("hello".into());
     app.invoke_send();
     assert!(
-        last_send(&log).is_none(),
-        "nothing is sent while sending is off"
+        !log.borrow().contains(&Request::Unlock),
+        "sending is on from the start, with no unlock step"
     );
-    assert_eq!(app.get_draft(), "hello", "the draft stays");
-    app.invoke_action("unlock-send".into(), 0);
-    assert!(!app.get_send_locked());
-    assert!(log.borrow().contains(&Request::SaveState {
-        key: "live.send".into(),
-        value: Some("on".into())
-    }));
-    app.invoke_send();
     assert_eq!(
         last_send(&log),
         Some(Request::Send {
@@ -2092,4 +2073,219 @@ fn chat_actions_run_from_the_command_menu_and_the_guide() {
         .collect();
     assert!(labels.contains(&"Chats".to_string()));
     assert!(labels.contains(&"Mute for 8 hours".to_string()));
+}
+
+fn pointer(app: &App, x: f32, y: f32, button: slint::platform::PointerEventButton, down: bool) {
+    let position = slint::LogicalPosition::new(x, y);
+    app.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+    app.window().dispatch_event(if down {
+        WindowEvent::PointerPressed { position, button }
+    } else {
+        WindowEvent::PointerReleased { position, button }
+    });
+}
+
+/// Right-click points over the history until one opens a message menu.
+fn right_click_a_message(app: &App, g: &Rc<gesture::Gestures>, xs: &[f32]) -> (f32, f32) {
+    use slint::platform::PointerEventButton::Right;
+    for y in (420..680).rev().step_by(6) {
+        for &x in xs {
+            let y = y as f32;
+            g.press(gesture::Button::Right, x, y);
+            pointer(app, x, y, Right, true);
+            pointer(app, x, y, Right, false);
+            if app.get_modal() == "menu" {
+                return (x, y);
+            }
+        }
+    }
+    panic!("no message took the right-click");
+}
+
+#[test]
+fn right_click_replaces_an_open_menu_at_once() {
+    use slint::platform::PointerEventButton::Left;
+    let (app, _, g) = sized_window();
+    let first = right_click_a_message(&app, &g, &[400.0, 1040.0]);
+    assert_eq!((app.get_menu_x(), app.get_menu_y()), first);
+    // A right-click elsewhere closes this menu without being consumed, so
+    // the message under it opens its own menu in the same click.
+    let before = (app.get_menu_x(), app.get_menu_y());
+    assert!(
+        !g.press(gesture::Button::Right, 10.0, 10.0),
+        "the press still reaches Slint"
+    );
+    assert!(app.get_modal().is_empty(), "the old menu closes first");
+    let second = right_click_a_message(&app, &g, &[420.0, 1020.0]);
+    assert_ne!(second, before);
+    assert_eq!(app.get_modal(), "menu");
+    // A left click outside still only dismisses.
+    pointer(&app, 300.0, 700.0, Left, true);
+    pointer(&app, 300.0, 700.0, Left, false);
+    assert!(app.get_modal().is_empty());
+}
+
+#[test]
+fn clicking_a_row_band_toggles_it_while_selecting() {
+    use slint::platform::PointerEventButton::Left;
+    let (app, _, _) = sized_window();
+    let far = row(&app, 0).id;
+    app.invoke_action("select".into(), far);
+    assert_eq!(app.get_counts().total, 1);
+    // The right margin is part of every row's band and outside any bubble.
+    let (x, y) = (1100.0, 600.0);
+    pointer(&app, x, y, Left, true);
+    pointer(&app, x, y, Left, false);
+    assert_eq!(app.get_counts().total, 2, "a click on the band selects");
+    pointer(&app, x, y, Left, true);
+    pointer(&app, x, y, Left, false);
+    assert_eq!(app.get_counts().total, 1, "a second click deselects");
+    app.invoke_action("clear".into(), 0);
+    pointer(&app, x, y, Left, true);
+    pointer(&app, x, y, Left, false);
+    assert_eq!(
+        app.get_counts().total,
+        0,
+        "outside selection a plain click selects nothing"
+    );
+}
+
+#[test]
+fn dragging_from_a_selected_row_unselects() {
+    let (app, _) = window(false);
+    let id = |i| row(&app, i).id;
+    app.invoke_drag_over(id(1), true);
+    app.invoke_drag_over(id(6), false);
+    app.invoke_drag_end();
+    assert_eq!(app.get_counts().total, 6);
+    app.invoke_drag_over(id(3), true);
+    app.invoke_drag_over(id(4), false);
+    assert_eq!(app.get_counts().total, 4);
+    assert!(!row(&app, 3).selected && !row(&app, 4).selected);
+    app.invoke_drag_over(id(7), false);
+    assert_eq!(app.get_counts().total, 2, "only rows 1 and 2 stay");
+    app.invoke_drag_end();
+    app.invoke_drag_over(id(5), true);
+    app.invoke_drag_over(id(7), false);
+    app.invoke_drag_end();
+    assert_eq!(
+        app.get_counts().total,
+        5,
+        "a drag from an unselected row adds again"
+    );
+}
+
+fn pane(app: &App) -> Vec<String> {
+    let rows = app.global::<EmojiPane>().get_rows();
+    (0..rows.row_count())
+        .flat_map(|r| {
+            let cells = rows.row_data(r).unwrap().cells;
+            (0..cells.row_count())
+                .map(|c| cells.row_data(c).unwrap().emoji.to_string())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Let Slint build the open overlay, so its `init` runs and takes focus.
+fn settle(app: &App) {
+    let position = slint::LogicalPosition::new(1.0, 1.0);
+    app.window()
+        .dispatch_event(WindowEvent::PointerMoved { position });
+}
+
+fn search_emoji(app: &App, query: &str) -> Vec<String> {
+    app.global::<EmojiPane>().set_query(query.into());
+    app.global::<EmojiPane>().invoke_changed();
+    pane(app)
+}
+
+#[test]
+fn emoji_picker_searches_pages_and_remembers() {
+    let (app, _) = window(false);
+    let (index, target) = find(&app, |r| r.kind == "text" && !r.mine);
+    app.invoke_open_menu(target.id, 100.0, 100.0, true);
+    assert_eq!(
+        app.get_menu_entries().row_count(),
+        0,
+        "the strip opens alone"
+    );
+    app.invoke_action("more-reactions".into(), -2);
+    assert_eq!(app.get_modal(), "emoji");
+    settle(&app);
+    let p = app.global::<EmojiPane>();
+    assert_eq!(p.get_tab(), 0, "Recent comes first");
+    assert_eq!(pane(&app)[0], "👍");
+    assert_eq!(p.get_count() as usize, pane(&app).len());
+
+    assert!(search_emoji(&app, "heart").contains(&"❤️".to_string()));
+    assert!(search_emoji(&app, "قلب").contains(&"❤️".to_string()));
+    assert!(search_emoji(&app, "zzzz").is_empty());
+    assert_eq!(p.get_count(), 0);
+    search_emoji(&app, "");
+    p.set_tab(9);
+    p.invoke_changed();
+    assert!(pane(&app).contains(&"🏁".to_string()), "the Flags tab");
+    // Every row holds eight emoji except the last.
+    let rows = p.get_rows();
+    assert!((0..rows.row_count() - 1).all(|r| rows.row_data(r).unwrap().cells.row_count() == 8));
+
+    // Typing goes to the search box. Arrows move and Enter picks.
+    p.set_tab(0);
+    p.invoke_changed();
+    for ch in ["p", "a", "r", "t", "y"] {
+        key(&app, ch);
+    }
+    assert_eq!(p.get_query(), "party");
+    let found = pane(&app);
+    assert!(found.contains(&"🎉".to_string()));
+    key(&app, Key::RightArrow);
+    assert_eq!(p.get_index(), 1);
+    key(&app, Key::LeftArrow);
+    key(&app, Key::Return);
+    assert!(app.get_modal().is_empty());
+    assert!(
+        row(&app, index)
+            .reactions
+            .iter()
+            .any(|c| c.mine && c.emoji == found[0].as_str())
+    );
+
+    // The pick leads Recent next time, and Esc clears a search first.
+    app.invoke_action("emoji".into(), -1);
+    assert_eq!(app.get_modal(), "emoji");
+    settle(&app);
+    assert_eq!(pane(&app)[0], found[0]);
+    key(&app, "x");
+    key(&app, Key::Escape);
+    assert_eq!(app.get_modal(), "emoji", "Esc clears the search");
+    assert_eq!(p.get_query(), "");
+    key(&app, Key::Tab);
+    assert_eq!(p.get_tab(), 1, "Tab moves to the next category");
+    key(&app, Key::Return);
+    assert!(
+        app.get_draft().ends_with("😀"),
+        "the composer gets the emoji"
+    );
+}
+
+#[test]
+fn about_shows_the_version_and_opens_from_the_command_menu() {
+    let (app, _) = window(false);
+    let info = app.global::<AboutInfo>();
+    assert_eq!(info.get_version(), env!("CARGO_PKG_VERSION"));
+    assert_eq!(info.get_flavor(), flavor());
+    key(&app, Key::Escape);
+    with(&app, Key::Control, "k");
+    let items = palette_for(&app, "about");
+    let at = items
+        .iter()
+        .position(|i| i.label == "About Sup")
+        .expect("About in the command menu");
+    app.invoke_palette_run(at as i32);
+    assert_eq!(app.get_modal(), "about");
+    assert!(notices_path().is_some(), "the repository has the notices");
+    key(&app, Key::Escape);
+    assert!(app.get_modal().is_empty());
 }

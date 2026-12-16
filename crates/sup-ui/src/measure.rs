@@ -369,11 +369,14 @@ mod process {
     }
 }
 
-/// `SUP_STAGE=<name>` sets up a state for screenshots: `menu`, `picker`,
-/// `viewer`, `select`, `reply`, `search`, `search-arabic`, `search-jump`,
-/// `search-filters`, `search-narrow`, `palette`, `guide`, `guide-capture`,
-/// `chats`, `archived`, `starred`, `chat-menu`, `chat-select`, `confirm`,
-/// `attach`, `media` or `header-narrow`. `a+b` runs b two seconds after a.
+/// `SUP_STAGE=<name>` sets up a state for screenshots: `menu`, `menu-mine`,
+/// `menu-photo`, `menu-select`, `react`, `picker`, `picker-search`,
+/// `picker-arabic`, `picker-flags`, `picker-empty`, `picker-composer`,
+/// `viewer`, `select`, `about`, `reply`, `search`, `search-arabic`,
+/// `search-jump`, `search-filters`, `search-narrow`, `palette`, `guide`,
+/// `guide-capture`, `chats`, `archived`, `starred`, `chat-menu`,
+/// `chat-select`, `confirm`, `attach`, `media` or `header-narrow`. `a+b`
+/// runs b two seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
 pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
     use slint::Model;
@@ -386,15 +389,47 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             .map(|r| r.id)
             .unwrap_or_default()
     };
+    let mine = (0..rows.row_count())
+        .rev()
+        .filter_map(|i| rows.row_data(i))
+        .find(|r| r.kind == "text" && r.mine)
+        .map(|r| r.id)
+        .unwrap_or_default();
+    let id = |raw: i32| sup_core::MessageId(raw as u32);
+    let picker = |s: &mut Inbox, query: &str, tab: i32| {
+        s.open_menu(app, id(find("text")), 560.0, 200.0, true);
+        s.act(app, "more-reactions", -2);
+        let pane = app.global::<crate::EmojiPane>();
+        pane.set_query(query.into());
+        pane.set_tab(tab);
+        s.emoji_changed(app);
+    };
     let mut s = state.borrow_mut();
     match name {
-        "menu" => s.open_menu(
-            app,
-            sup_core::MessageId(find("text") as u32),
-            560.0,
-            300.0,
-            false,
-        ),
+        "menu" => s.open_menu(app, id(find("text")), 560.0, 300.0, false),
+        // Your own message: in a synced chat it offers delete for everyone.
+        "menu-mine" => s.open_menu(app, id(mine), 760.0, 260.0, false),
+        "menu-photo" => s.open_menu(app, id(find("photo")), 560.0, 200.0, false),
+        // The hover button's strip, with no menu items under it.
+        "react" => s.open_menu(app, id(find("text")), 560.0, 300.0, true),
+        "menu-select" => {
+            let picked: Vec<i32> = (0..rows.row_count())
+                .rev()
+                .filter_map(|i| rows.row_data(i))
+                .take(3)
+                .map(|r| r.id)
+                .collect();
+            for &r in &picked {
+                s.act(app, "select", r);
+            }
+            s.open_menu(app, id(picked[0]), 560.0, 260.0, false);
+        }
+        "picker-search" => picker(&mut s, "heart", 0),
+        "picker-arabic" => picker(&mut s, "قلب", 0),
+        "picker-flags" => picker(&mut s, "", 9),
+        "picker-empty" => picker(&mut s, "zzzz", 0),
+        "picker-composer" => s.act(app, "emoji", -1),
+        "about" => app.set_modal("about".into()),
         "picker" => {
             s.open_menu(
                 app,

@@ -807,13 +807,18 @@ fn open_external(name: &str, bytes: &[u8]) -> std::io::Result<()> {
     let dir = open_dir();
     std::fs::create_dir_all(&dir)?;
     let path = save_named(&dir, name, bytes)?;
+    open_path(&path)
+}
+
+/// Open a file in its default app.
+pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(windows)]
     let opener = "explorer";
     #[cfg(target_os = "macos")]
     let opener = "open";
     #[cfg(all(unix, not(target_os = "macos")))]
     let opener = "xdg-open";
-    std::process::Command::new(opener).arg(&path).spawn()?;
+    std::process::Command::new(opener).arg(path).spawn()?;
     Ok(())
 }
 

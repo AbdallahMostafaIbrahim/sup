@@ -170,6 +170,7 @@ component Heading inherits Rectangle {
 
 export component SettingsPanel inherits Rectangle {
     callback close();
+    callback about();
     private property <bool> setting-code;
     border-radius: 16px; background: Theme.surface; clip: true;
     drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
@@ -303,6 +304,12 @@ export component SettingsPanel inherits Rectangle {
                     label: "Start with Windows"; note: "Sup starts in the tray";
                     on: Prefs.autostart; enabled: Prefs.tray;
                     toggled => { Prefs.set("autostart", Prefs.autostart ? "off" : "on"); }
+                }
+
+                Heading { text: "About"; }
+                HorizontalLayout {
+                    padding-left: 12px; padding-top: 4px; alignment: start;
+                    Action { label: "About Sup"; fired => { root.about(); } }
                 }
             }
         }

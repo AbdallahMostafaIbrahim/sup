@@ -1,7 +1,8 @@
 import {ListView} from "std-widgets.slint";
 import {Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, MenuItem} from "controls.slint";
 import {Bubble, Row, Chip} from "bubble.slint";
-import {ContextMenu, EmojiPicker, MenuEntry, Quick} from "menu.slint";
+import {ContextMenu, EmojiPicker, MenuEntry, EmojiPane} from "menu.slint";
+import {AboutPanel, AboutInfo} from "about.slint";
 import {Viewer, Shown} from "viewer.slint";
 import {Entry, ChatRow, ArchivedRow, ListHeader, ConfirmDialog} from "chats.slint";
 import {SearchPanel, SearchHit, FilterChip} from "search.slint";
@@ -9,7 +10,7 @@ import {Palette, PaletteItem, Guide, GuideRow} from "palette.slint";
 import {SettingsPanel, Prefs} from "settings.slint";
 import {LockScreen, Locker} from "lock.slint";
 import {AttachTray, Attachment} from "media.slint";
-export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker }
+export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker, EmojiPane, AboutInfo }
 
 export struct Context { kind:string, title:string, text:string, thumb:image, has-thumb:bool }
 export struct Counts { total:int, files:int, text:int, forward:int }
@@ -17,10 +18,9 @@ export struct Counts { total:int, files:int, text:int, forward:int }
 export component App inherits Window {
     in property <string> mode: "Offline demo";
     in property <string> connection: "Offline demo";
-    // Live test: the pairing QR code, and whether sending is still off.
+    // Live test: the pairing QR code.
     in property <image> pairing-qr;
     in property <string> pairing-note;
-    in property <bool> send-locked;
     // The day of the top visible message, shown while scrolling history.
     in property <string> top-day;
     // Messages that arrived below while the reader was scrolled up.
@@ -140,6 +140,10 @@ export component App inherits Window {
     private property <length> align-offset;
     private property <int> menu-request;
     private property <bool> drag-blocked;
+    // A click on the history background while selecting. See Bubble.tap-y.
+    private property <int> tap-request;
+    private property <length> tap-y;
+    private property <bool> tap-shift;
     // True while the reader stays at the newest message. The history then
     // follows the bottom when the composer grows or shrinks.
     private property <bool> pinned: true;
@@ -413,6 +417,11 @@ export component App inherits Window {
             x: history.x; y: history.y; width: history.width; height: history.height;
             pointer-event(e) => {
                 if e.kind == PointerEventKind.down { root.drag-blocked = false; }
+                // A click, not a drag, toggles the row under it while selecting.
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && !root.dragging && !root.held
+                    && self.has-hover && (root.counts.total > 0 || e.modifiers.control || e.modifiers.shift) {
+                    root.tap-y = self.mouse-y; root.tap-shift = e.modifiers.shift; root.tap-request += 1;
+                }
                 if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
                     if root.dragging { root.dragging = false; root.drag-end(); }
                     root.drag-blocked = false;
@@ -458,6 +467,7 @@ export component App inherits Window {
                 flash-id: root.flash-id;
                 align-id: root.align-id; align-request: root.align-request; align-offset: root.align-offset;
                 hold-request: root.hold-request; hold-x: root.hold-x; hold-y: root.hold-y; held: root.held;
+                tap-request: root.tap-request; tap-y: root.tap-y; tap-shift: root.tap-shift;
                 action(a) => { root.action(a, row.id); }
                 menu(mx, my) => { root.open-menu(row.id, mx, my, false); }
                 react-menu(mx, my) => { root.open-menu(row.id, mx, my, true); }
@@ -495,7 +505,7 @@ export component App inherits Window {
 
         // Low in the history, so it never covers the message it jumped to.
         if root.jumped: Rectangle {
-            y: compose-box.y - self.height - (root.send-locked ? 62px : 14px); x: (parent.width - self.width) / 2; height: 34px; width: back-label.preferred-width + 52px;
+            y: compose-box.y - self.height - 14px; x: (parent.width - self.width) / 2; height: 34px; width: back-label.preferred-width + 52px;
             border-radius: 17px; background: back-area.has-hover ? #3b4a50 : #2c383e;
             drop-shadow-blur: 10px; drop-shadow-offset-y: 3px; drop-shadow-color: #00000055;
             accessible-role: button; accessible-label: "Back to where you were";
@@ -522,13 +532,6 @@ export component App inherits Window {
             top-day-text := Text { text: root.top-day; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
         }
 
-        if root.send-locked: Rectangle {
-            x: root.gap - 6px; width: parent.width - self.x * 2; height: 40px;
-            y: compose-box.y - self.height - 8px;
-            border-radius: 10px; background: #2d2a1c; border-width: 1px; border-color: #5a5231;
-            Text { x: 14px; width: parent.width - 180px; text: "Sending is off for this test. What you type stays a draft."; color: #e9dca5; font-size: 13px; vertical-alignment: center; overflow: elide; }
-            MenuItem { x: parent.width - 164px; y: 2px; width: 158px; label: "Turn on sending"; icon: @image-url("../../../assets/icons/send-horizontal.svg"); fired => { root.action("unlock-send", 0); } }
-        }
         compose-box := Rectangle {
             x: root.gap - 6px; width: parent.width - self.x * 2;
             y: parent.height - self.height - 18px;
@@ -572,7 +575,7 @@ export component App inherits Window {
                         return root.keys(e);
                     }
                 }
-                IconBtn { x: parent.width - 90px; icon: @image-url("../../../assets/icons/smile.svg"); label: "Emoji"; fired => { root.picker-for-composer(); } }
+                IconBtn { x: parent.width - 90px; icon: @image-url("../../../assets/icons/smile.svg"); label: "Emoji"; fired => { root.action("emoji", -1); } }
                 IconBtn { x: parent.width - 45px; primary: true; icon: @image-url("../../../assets/icons/send-horizontal.svg"); label: root.mode == "Offline demo" ? "Send locally" : "Send"; fired => { root.send(); } }
             }
             if root.counts.total > 0: Rectangle {
@@ -591,10 +594,11 @@ export component App inherits Window {
         }
     }
 
-    function picker-for-composer() {
-        root.menu-x = main.x + compose-box.x + compose-box.width - 316px;
-        root.menu-y = compose-box.y - 330px;
-        root.action("emoji", -1);
+    // Place the emoji picker above the composer's emoji button. Rust calls
+    // this before it opens the picker for the composer.
+    public function picker-for-composer() {
+        root.menu-x = main.x + compose-box.x + compose-box.width - 330px;
+        root.menu-y = compose-box.y - 328px;
         root.picker-up = true;
     }
 
@@ -641,7 +645,7 @@ export component App inherits Window {
     }
 
     if root.modal != "" && root.modal != "viewer" && !Locker.locked: Rectangle {
-        background: root.modal == "shortcuts" || root.modal == "palette" || root.modal == "settings" ? #00000090 : transparent;
+        background: root.modal == "shortcuts" || root.modal == "palette" || root.modal == "settings" || root.modal == "about" ? #00000090 : transparent;
         TouchArea { clicked => { root.dismiss(); } }
         if root.modal == "menu": ContextMenu {
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
@@ -655,15 +659,15 @@ export component App inherits Window {
             close => { root.dismiss(); }
         }
         if root.modal == "emoji": EmojiPicker {
-            // Place by the full height, so the picker grows in place.
-            property <length> top: clamp(root.menu-y, 8px, root.height - self.full-height - 8px);
-            x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
-            y: self.up ? self.top + self.full-height - self.height : self.top;
-            up: root.picker-up;
+            // Above the composer it grows from the emoji button. From a
+            // menu it takes the menu's corner and grows from its + button.
+            property <length> menu-left: clamp(root.menu-x, 8px, root.width - 236px - 8px);
+            x: clamp(root.picker-up ? root.menu-x : menu-left, 8px, root.width - self.width - 8px);
+            y: clamp(root.menu-y, 8px, root.height - self.height - 8px);
             open: root.menu-open;
-            origin-x: root.picker-up ? self.width - 30px : root.menu-x - self.x;
-            origin-y: root.menu-y - self.top;
-            title: root.picker-title; current: root.menu-reaction;
+            origin-x: root.picker-up ? self.width - 30px : menu-left + 214px - self.x;
+            origin-y: root.picker-up ? self.height : root.menu-y + 26px - self.y;
+            label: root.picker-title; current: root.menu-reaction;
             pick(e) => { root.pick-emoji(e); }
             close => { root.dismiss(); }
         }
@@ -677,7 +681,7 @@ export component App inherits Window {
                 Text { text: "Link your WhatsApp account"; font-size: 20px; font-weight: 700; color: Theme.text; }
                 Text {
                     wrap: word-wrap; color: Theme.muted; font-size: 14px;
-                    text: "Sup is an unofficial client. WhatsApp says linking one can lead to a temporary or permanent ban of your number, even with light use. This test build behaves like WhatsApp Web: it reads messages, sends read receipts only for chats you open, and keeps sending off until you turn it on.";
+                    text: "Sup is an unofficial client. WhatsApp says linking one can lead to a temporary or permanent ban of your number, even with light use. This test build behaves like WhatsApp Web: it reads messages, sends read receipts only for chats you open, and spaces sends a second apart.";
                 }
                 Text {
                     wrap: word-wrap; color: Theme.muted; font-size: 14px;
@@ -711,6 +715,10 @@ export component App inherits Window {
         }
         if root.modal == "settings": SettingsPanel {
             width: min(root.width - 32px, 480px); height: min(root.height - 32px, 660px);
+            close => { root.dismiss(); }
+            about => { root.modal = "about"; }
+        }
+        if root.modal == "about": AboutPanel {
             close => { root.dismiss(); }
         }
         if root.modal == "shortcuts": Guide {
