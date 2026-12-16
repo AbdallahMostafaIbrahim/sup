@@ -22,6 +22,7 @@ pub enum Scope {
 pub enum Group {
     General,
     Navigation,
+    Chats,
     Messages,
     Selection,
     Composer,
@@ -29,9 +30,10 @@ pub enum Group {
 }
 
 impl Group {
-    pub const ORDER: [Group; 6] = [
+    pub const ORDER: [Group; 7] = [
         Group::General,
         Group::Navigation,
+        Group::Chats,
         Group::Messages,
         Group::Selection,
         Group::Composer,
@@ -41,6 +43,7 @@ impl Group {
         match self {
             Group::General => "General",
             Group::Navigation => "Navigation",
+            Group::Chats => "Chats",
             Group::Messages => "Messages",
             Group::Selection => "Selection",
             Group::Composer => "Composer",
@@ -57,6 +60,8 @@ pub enum Menu {
     Message,
     /// The menu for a selection of messages.
     Selection,
+    /// The menu for one chat, or the selected chats.
+    Chat,
 }
 
 /// What an action can see when deciding whether it applies.
@@ -79,6 +84,10 @@ pub struct Ctx {
     pub revocable: bool,
     /// The target is in the selection.
     pub selected: bool,
+    /// The target is starred, or can be: synced messages need an archive
+    /// row.
+    pub starred: bool,
+    pub starrable: bool,
     /// The chat syncs through the engine.
     pub synced: bool,
     pub selection: usize,
@@ -88,6 +97,17 @@ pub struct Ctx {
     pub can_back: bool,
     pub can_forward: bool,
     pub chats: usize,
+    /// Chats a chat action applies to: the chat under the menu, the
+    /// selected chats or the open chat.
+    pub chat_targets: usize,
+    /// Whether every target chat is pinned, muted or archived.
+    pub chats_pinned: bool,
+    pub chats_muted: bool,
+    pub chats_archived: bool,
+    /// Whether any target chat is unread or marked unread.
+    pub chats_unread: bool,
+    /// The side panel shows archived chats or starred messages.
+    pub side_view: bool,
 }
 
 pub struct Action {
@@ -127,6 +147,23 @@ impl Action {
             "forward-selection" => format!("Forward {}", ctx.selection_forward),
             "delete" if ctx.synced => "Delete for me".into(),
             "select" if ctx.selected => "Deselect".into(),
+            id if id.starts_with("chat-") && ctx.chat_targets > 1 => {
+                let n = ctx.chat_targets;
+                match id {
+                    "chat-pin" => format!("Pin {n} chats"),
+                    "chat-unpin" => format!("Unpin {n} chats"),
+                    "chat-mute-8h" => format!("Mute {n} chats for 8 hours"),
+                    "chat-mute-week" => format!("Mute {n} chats for 1 week"),
+                    "chat-mute-always" => format!("Mute {n} chats always"),
+                    "chat-unmute" => format!("Unmute {n} chats"),
+                    "chat-archive" => format!("Archive {n} chats"),
+                    "chat-unarchive" => format!("Unarchive {n} chats"),
+                    "chat-read" => format!("Mark {n} chats as read"),
+                    "chat-unread" => format!("Mark {n} chats as unread"),
+                    "chat-delete" => format!("Delete {n} chats"),
+                    _ => self.label.into(),
+                }
+            }
             _ => self.label.into(),
         }
     }
@@ -163,6 +200,20 @@ const fn menu(mut a: Action, menu: Menu, icon: &'static str) -> Action {
 const fn alias(mut a: Action, words: &'static str) -> Action {
     a.alias = words;
     a
+}
+
+/// A chat menu action. It has no default shortcut; one can be set.
+const fn chat(
+    id: &'static str,
+    label: &'static str,
+    icon: &'static str,
+    when: fn(&Ctx) -> bool,
+) -> Action {
+    menu(
+        act(id, label, Group::Chats, "", Scope::Global, when),
+        Menu::Chat,
+        icon,
+    )
 }
 
 /// Listed in the guide only.
@@ -290,14 +341,76 @@ pub static ACTIONS: &[Action] = &[
         Scope::Fixed,
         always,
     )),
+    alias(
+        act(
+            "show-starred",
+            "Starred messages",
+            Group::Navigation,
+            "",
+            Scope::Global,
+            always,
+        ),
+        "star favorite saved",
+    ),
+    act(
+        "show-archived",
+        "Archived chats",
+        Group::Navigation,
+        "",
+        Scope::Global,
+        always,
+    ),
+    act(
+        "side-main",
+        "Back to all chats",
+        Group::Navigation,
+        "",
+        Scope::Global,
+        |c| c.side_view,
+    ),
     shown(act(
         "menu",
-        "Open the message menu",
+        "Open the message or chat menu",
         Group::Navigation,
         "Shift+F10",
         Scope::Fixed,
         always,
     )),
+    // Chats, in chat menu order. They act on the chat under the menu, the
+    // selected chats or the open chat.
+    chat("chat-pin", "Pin chat", "pin", |c| {
+        c.chat_targets > 0 && !c.chats_pinned
+    }),
+    chat("chat-unpin", "Unpin chat", "pin", |c| {
+        c.chat_targets > 0 && c.chats_pinned
+    }),
+    chat("chat-mute-8h", "Mute for 8 hours", "bell-off", |c| {
+        c.chat_targets > 0 && !c.chats_muted
+    }),
+    chat("chat-mute-week", "Mute for 1 week", "bell-off", |c| {
+        c.chat_targets > 0 && !c.chats_muted
+    }),
+    chat("chat-mute-always", "Mute always", "bell-off", |c| {
+        c.chat_targets > 0 && !c.chats_muted
+    }),
+    chat("chat-unmute", "Unmute", "bell", |c| {
+        c.chat_targets > 0 && c.chats_muted
+    }),
+    chat("chat-archive", "Archive chat", "archive", |c| {
+        c.chat_targets > 0 && !c.chats_archived
+    }),
+    chat("chat-unarchive", "Unarchive chat", "archive", |c| {
+        c.chat_targets > 0 && c.chats_archived
+    }),
+    chat("chat-read", "Mark as read", "check", |c| {
+        c.chat_targets > 0 && c.chats_unread
+    }),
+    chat("chat-unread", "Mark as unread", "mail", |c| {
+        c.chat_targets > 0 && !c.chats_unread
+    }),
+    chat("chat-delete", "Delete chat", "trash", |c| {
+        c.chat_targets > 0
+    }),
     // Messages, in context menu order.
     menu(
         act(
@@ -403,6 +516,28 @@ pub static ACTIONS: &[Action] = &[
         ),
         Menu::Message,
         "x",
+    ),
+    menu(
+        alias(
+            act("star", "Star", Group::Messages, "", Scope::History, |c| {
+                c.message && c.starrable && !c.starred
+            }),
+            "favorite save",
+        ),
+        Menu::Message,
+        "star",
+    ),
+    menu(
+        act(
+            "unstar",
+            "Unstar",
+            Group::Messages,
+            "",
+            Scope::History,
+            |c| c.message && c.starrable && c.starred,
+        ),
+        Menu::Message,
+        "star",
     ),
     menu(
         alias(
@@ -524,6 +659,14 @@ pub static ACTIONS: &[Action] = &[
         "Select messages",
         Group::Mouse,
         "Drag in margin",
+        Scope::Fixed,
+        never,
+    )),
+    shown(act(
+        "chat-toggle",
+        "Select several chats",
+        Group::Mouse,
+        "Ctrl+click chat",
         Scope::Fixed,
         never,
     )),
@@ -903,6 +1046,52 @@ mod tests {
         assert!(save.available(&ctx));
         assert_eq!(save.label(&ctx), "Save 1 file");
         assert!(!action("copy-selection").unwrap().available(&ctx));
+    }
+
+    #[test]
+    fn chat_and_star_actions_follow_context() {
+        let mut ctx = Ctx {
+            chat_targets: 1,
+            ..Default::default()
+        };
+        let menu: Vec<_> = ACTIONS
+            .iter()
+            .filter(|a| a.menu == Menu::Chat && a.available(&ctx))
+            .map(|a| a.label(&ctx))
+            .collect();
+        assert_eq!(
+            menu,
+            [
+                "Pin chat",
+                "Mute for 8 hours",
+                "Mute for 1 week",
+                "Mute always",
+                "Archive chat",
+                "Mark as unread",
+                "Delete chat"
+            ]
+        );
+        ctx.chat_targets = 3;
+        ctx.chats_pinned = true;
+        ctx.chats_unread = true;
+        assert!(action("chat-unpin").unwrap().available(&ctx));
+        assert_eq!(action("chat-unpin").unwrap().label(&ctx), "Unpin 3 chats");
+        assert_eq!(
+            action("chat-read").unwrap().label(&ctx),
+            "Mark 3 chats as read"
+        );
+        assert!(!action("side-main").unwrap().available(&ctx));
+        ctx.side_view = true;
+        assert!(action("side-main").unwrap().available(&ctx));
+
+        let star = action("star").unwrap();
+        ctx.message = true;
+        assert!(!star.available(&ctx), "synced messages need an archive row");
+        ctx.starrable = true;
+        assert!(star.available(&ctx));
+        ctx.starred = true;
+        assert!(!star.available(&ctx));
+        assert!(action("unstar").unwrap().available(&ctx));
     }
 
     #[test]

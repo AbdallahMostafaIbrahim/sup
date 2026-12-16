@@ -103,10 +103,13 @@ pub struct Quote {
     pub thumb: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Reaction {
     pub emoji: String,
     pub sender: String,
+    /// The sender's protocol address, so a later name can replace
+    /// `sender`. Empty for our own and demo reactions.
+    pub sender_jid: String,
 }
 
 pub const YOU: &str = "You";
@@ -149,6 +152,10 @@ pub struct Message {
     pub ts: i64,
     /// The sender deleted it for everyone.
     pub deleted: bool,
+    /// The sender's protocol address, so a later name can replace
+    /// `sender`. Empty for demo messages.
+    pub sender_jid: String,
+    pub starred: bool,
 }
 
 impl Message {
@@ -169,6 +176,8 @@ impl Message {
             store_id: None,
             ts: 0,
             deleted: false,
+            sender_jid: String::new(),
+            starred: false,
         }
     }
 
@@ -227,6 +236,7 @@ impl Message {
             self.reactions.push(Reaction {
                 emoji: emoji.into(),
                 sender: sender.into(),
+                ..Default::default()
             });
         }
     }
@@ -272,6 +282,14 @@ pub struct Chat {
     pub attachment: Option<String>,
     pub selected: BTreeSet<MessageId>,
     pub anchor: Option<MessageId>,
+    /// Chat state synced from WhatsApp or set on this device.
+    pub archived: bool,
+    /// When it was pinned, in Unix milliseconds. 0 when not pinned.
+    pub pinned_at: i64,
+    /// 0 when not muted, -1 until changed, otherwise the end in Unix
+    /// milliseconds.
+    pub muted_until: i64,
+    pub marked_unread: bool,
 }
 
 impl Chat {
@@ -287,6 +305,21 @@ impl Chat {
 
     pub fn is_group(&self) -> bool {
         self.group || !self.members.is_empty()
+    }
+
+    pub fn muted(&self, now: i64) -> bool {
+        self.muted_until == -1 || self.muted_until > now
+    }
+
+    /// Drop every message, as when the chat is cleared.
+    pub fn clear(&mut self) {
+        self.messages.clear();
+        self.index.clear();
+        self.selected.clear();
+        self.anchor = None;
+        self.reply = None;
+        self.editing = None;
+        self.unread = 0;
     }
 
     pub fn by_store_id(&self, store_id: i64) -> Option<MessageId> {
@@ -406,7 +439,7 @@ impl Chat {
 
     pub fn matches(&self, filter: usize, query: &str) -> bool {
         (match filter {
-            1 => self.unread > 0,
+            1 => self.unread > 0 || self.marked_unread,
             2 => self.is_group(),
             _ => true,
         }) && (query.is_empty()

@@ -38,6 +38,33 @@ pub struct Contact {
     pub name: String,
 }
 
+/// Whether a JID is an anonymous LID address, such as `123@lid`.
+pub fn is_lid(jid: &str) -> bool {
+    jid.ends_with("@lid")
+}
+
+/// Chat state that WhatsApp syncs between linked devices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatChange {
+    Archive(bool),
+    Pin(bool),
+    /// 0 unmutes, -1 mutes until changed, anything else mutes until that
+    /// time in Unix milliseconds.
+    Mute(i64),
+    /// `false` marks the chat unread. `true` means another device read it,
+    /// so Sup must not send receipts for it.
+    Read(bool),
+    /// Remove messages, up to `until` in Unix milliseconds when given. The
+    /// chat stays.
+    Clear {
+        until: Option<i64>,
+    },
+    /// Remove the chat and its messages up to `until` when given.
+    Delete {
+        until: Option<i64>,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
     Delivered,
@@ -146,6 +173,30 @@ pub enum Event {
     /// automatically would look like abuse, so the engine stops.
     Blocked {
         reason: String,
+    },
+    /// LID addresses and the phone-number JIDs they stand for, as
+    /// `(lid, pn)` pairs. Names keyed by either form then apply to both.
+    Aliases(Vec<(Jid, Jid)>),
+    /// Names people chose for themselves. They never replace address
+    /// book names.
+    PushNames(Vec<Contact>),
+    /// Another device changed a chat's state. `ts` is when, in Unix
+    /// milliseconds.
+    ChatState {
+        chat: Jid,
+        change: ChatChange,
+        ts: i64,
+    },
+    /// Another device starred or unstarred a message.
+    Starred {
+        chat: Jid,
+        id: String,
+        starred: bool,
+    },
+    /// Another device deleted a message for this account only.
+    DeletedForMe {
+        chat: Jid,
+        id: String,
     },
 }
 

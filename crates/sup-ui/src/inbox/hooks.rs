@@ -24,6 +24,12 @@ impl Inbox {
         Some((c.name.clone(), c.is_group()))
     }
 
+    /// Whether a chat is muted, in Sup or on the phone.
+    pub fn chat_muted(&self, jid: &str, now: i64) -> bool {
+        self.index_of(jid)
+            .is_some_and(|i| self.chats[i].borrow().muted(now))
+    }
+
     /// Open a chat by its WhatsApp ID. Returns false when it is unknown.
     pub fn open_jid(&mut self, app: &App, jid: &str) -> bool {
         let Some(i) = self.index_of(jid) else {

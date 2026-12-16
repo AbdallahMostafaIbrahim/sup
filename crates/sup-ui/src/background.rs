@@ -358,6 +358,14 @@ impl Background {
                     from_me: m.from_me,
                 };
                 let at = self.moment();
+                // A muted chat, in Sup or on the phone, stays quiet.
+                let muted = self
+                    .inbox
+                    .try_borrow()
+                    .is_ok_and(|i| i.chat_muted(&m.chat, at.now));
+                if muted {
+                    return self.schedule(at.now);
+                }
                 let out = self
                     .notes
                     .borrow_mut()
@@ -785,7 +793,7 @@ impl Background {
         let Some(app) = self.app() else { return };
         match name {
             "settings" => app.set_modal("settings".into()),
-            "privacy" => self.set("privacy", "on"),
+            "privacy" | "header-narrow" => self.set("privacy", "on"),
             "lock" => {
                 let old = self.settings.borrow().clone();
                 let mut s = old.clone();

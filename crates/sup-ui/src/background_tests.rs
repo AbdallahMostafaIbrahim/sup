@@ -246,6 +246,7 @@ fn notifications_group_by_chat_and_skip_the_chat_being_read() {
             is_group: false,
             unread: 0,
             updated_at: 0,
+            ..Default::default()
         }]),
     );
     assert_eq!(toasts(&r), vec![format!("remove {}", notify::tag(MIRA))]);

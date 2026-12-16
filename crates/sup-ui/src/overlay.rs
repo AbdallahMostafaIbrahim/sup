@@ -52,6 +52,7 @@ impl Inbox {
             chats: self.chats.len(),
             ..Default::default()
         };
+        self.chat_ctx(&mut ctx, &self.chat_targets());
         if let Some(m) = target.and_then(|id| chat.get(id)) {
             let queued =
                 matches!(m.delivery, Delivery::Pending | Delivery::Failed) && m.store_id.is_some();
@@ -70,8 +71,57 @@ impl Inbox {
                 && !m.deleted
                 && sup_protocol::now_ms() - m.ts <= sup_engine::REVOKE_WINDOW_MS;
             ctx.selected = chat.selected.contains(&m.id);
+            ctx.starred = m.starred;
+            ctx.starrable = m.store_id.is_some() || !synced;
         }
         ctx
+    }
+
+    /// The chats a chat action from a shortcut or the command menu acts
+    /// on: the selected chats, or else the open chat.
+    pub(super) fn chat_targets(&self) -> Vec<usize> {
+        if self.chat_selection.is_empty() {
+            (self.current < self.chats.len())
+                .then_some(self.current)
+                .into_iter()
+                .collect()
+        } else {
+            self.chat_selection.iter().copied().collect()
+        }
+    }
+
+    /// Fill in what chat actions see for `targets`.
+    pub(super) fn chat_ctx(&self, ctx: &mut Ctx, targets: &[usize]) {
+        let now = sup_protocol::now_ms();
+        let all = |test: &dyn Fn(&sup_core::Chat) -> bool| {
+            !targets.is_empty() && targets.iter().all(|&i| test(&self.chats[i].borrow()))
+        };
+        ctx.chat_targets = targets.len();
+        ctx.chats_pinned = all(&|c| c.pinned_at > 0);
+        ctx.chats_muted = all(&|c| c.muted(now));
+        ctx.chats_archived = all(&|c| c.archived);
+        ctx.chats_unread = targets.iter().any(|&i| {
+            let c = self.chats[i].borrow();
+            c.unread > 0 || c.marked_unread
+        });
+    }
+
+    /// The chat menu entries for `targets`.
+    pub(super) fn chat_menu_entries(&self, targets: &[usize]) -> Vec<crate::MenuEntry> {
+        let mut ctx = self.ctx(None);
+        self.chat_ctx(&mut ctx, targets);
+        ACTIONS
+            .iter()
+            .filter(|a| a.menu == Menu::Chat && a.available(&ctx))
+            .map(|a| {
+                entry(
+                    &a.label(&ctx),
+                    &display(self.keymap.keys(a.id)),
+                    a.id,
+                    a.icon,
+                )
+            })
+            .collect()
     }
 
     /// The context menu entries for a message, or for the selection.
@@ -127,7 +177,9 @@ impl Inbox {
                 })
             })
             .flatten();
-        if !a.available(&self.ctx(target)) {
+        let mut ctx = self.ctx(target);
+        ctx.side_view = !app.get_side_view().is_empty();
+        if !a.available(&ctx) {
             return false;
         }
         if in_history && self.history.focused().is_none() && target.is_some() {
@@ -150,6 +202,11 @@ impl Inbox {
             "forward" => self.go_forward(app),
             "next-chat" | "previous-chat" => self.step_chat(app, id == "next-chat"),
             "forward-message" => self.act(app, "forward", raw),
+            id if id.starts_with("chat-") => {
+                // The chat menu sets its own targets before it runs.
+                self.chat_menu = self.chat_targets();
+                self.act(app, id, raw);
+            }
             _ => self.act(app, id, raw),
         }
     }
@@ -185,7 +242,8 @@ impl Inbox {
     pub fn palette_changed(&mut self, app: &App) {
         let query = app.get_palette_query().to_string();
         let all = app.get_palette_all();
-        let ctx = self.ctx(self.overlay.target);
+        let mut ctx = self.ctx(self.overlay.target);
+        ctx.side_view = !app.get_side_view().is_empty();
         let mut scored: Vec<(bool, i32, Item)> = vec![];
         for (n, &ci) in self.order.iter().enumerate() {
             if query.trim().is_empty() && n >= RECENT_CHATS {
