@@ -238,7 +238,7 @@ fn reactions_add_replace_remove_from_menu() {
                 .to_string()
         })
         .collect();
-    assert_eq!(labels, ["Reply", "Copy", "Forward", "Select"]);
+    assert_eq!(labels, ["Reply", "Copy", "Forward", "Delete", "Select"]);
     app.invoke_pick_emoji("👍".into());
     assert!(app.get_modal().is_empty());
     let chips = row(&app, index).reactions;
@@ -549,8 +549,8 @@ fn engine_updates_drive_a_synced_chat() {
     )));
     app.invoke_action("edit".into(), mine.id);
     assert!(
-        app.get_notice().contains("Edits"),
-        "sent messages cannot change yet"
+        app.get_notice().contains("15 minutes"),
+        "messages older than the edit window cannot change"
     );
 
     apply(Update::History {
@@ -701,4 +701,85 @@ fn synced_history_merges_in_time_and_queue_actions_work() {
     assert!(
         matches!(log.borrow().last(), Some(Request::SaveState { key, .. }) if key == "selected")
     );
+}
+
+#[test]
+fn synced_reactions_edits_and_deletes_go_through_the_engine() {
+    use backend::MIRA;
+    use sup_core::Delivery;
+    use sup_engine::{Request, Update};
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    let log = Rc::new(RefCell::new(vec![]));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(log.clone())));
+    app.show().unwrap();
+    let apply = |u: Update| state.borrow_mut().apply(&app, u);
+    let mut mine = stored(1, MIRA, "r1", true, "just sent", Delivery::Sent, None);
+    mine.ts = sup_protocol::now_ms();
+    apply(Update::Message(mine.clone()));
+    let row0 = row(&app, 0);
+
+    app.invoke_react(row0.id, "👍".into());
+    assert_eq!(
+        log.borrow().last(),
+        Some(&Request::React {
+            id: 1,
+            emoji: "👍".into()
+        })
+    );
+    mine.reactions = vec![sup_store::StoredReaction {
+        sender: sup_store::ME.into(),
+        sender_name: "You".into(),
+        emoji: "👍".into(),
+    }];
+    apply(Update::Changed(mine.clone()));
+    assert_eq!(row(&app, 0).reactions.row_count(), 1);
+    app.invoke_react(row0.id, "👍".into());
+    assert_eq!(
+        log.borrow().last(),
+        Some(&Request::React {
+            id: 1,
+            emoji: String::new()
+        }),
+        "the same emoji removes it"
+    );
+
+    app.invoke_open_menu(row0.id, 0.0, 0.0, false);
+    let labels: Vec<_> = (0..app.get_menu_entries().row_count())
+        .map(|i| {
+            app.get_menu_entries()
+                .row_data(i)
+                .unwrap()
+                .label
+                .to_string()
+        })
+        .collect();
+    for expected in ["Edit", "Delete for me", "Delete for everyone"] {
+        assert!(
+            labels.contains(&expected.to_string()),
+            "{expected} in {labels:?}"
+        );
+    }
+    app.invoke_action("edit".into(), row0.id);
+    app.set_draft("just sent, fixed".into());
+    app.invoke_send();
+    assert!(log.borrow().contains(&Request::Edit {
+        id: 1,
+        text: "just sent, fixed".into()
+    }));
+    app.invoke_action("delete-all".into(), row0.id);
+    assert_eq!(
+        log.borrow().last(),
+        Some(&Request::Delete {
+            id: 1,
+            everyone: true
+        })
+    );
+    mine.edited = true;
+    mine.text = "just sent, fixed".into();
+    apply(Update::Changed(mine));
+    assert!(row(&app, 0).edited);
 }

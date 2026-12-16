@@ -12,7 +12,7 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Search | In progress | The encrypted archive answers Arabic, substring and short-word queries across 1,000,000 messages in under 10 ms. [Results](prototype.md#search-at-scale). Connect the search panel and add filters |
 | Protocol | In progress | [Engine tests](../crates/sup-engine/tests/alpha.rs) pass against Sup's mock server. The whatsapp-rust adapter compiles and shares the SQLCipher store. The library's mock server image is private, so no live protocol run yet. See [protocol notes](protocol.md) |
 | Offline queue | Verified (mock) | Pending sends survive restarts and resend with the same IDs. Queued messages change or withdraw, day-old ones wait for confirmation, sends are paced and failures retry. [Engine tests](../crates/sup-engine/tests/alpha.rs) |
-| Chat actions | Prototype | Local edits, replies with previews and quote jumps, and grouped reactions work. Add deletion, stars, forwards and group mentions |
+| Chat actions | In progress | Replies, reactions, edits within 15 minutes and delete for me or everyone go through the engine and mock server. Add stars, forwards, mentions and link previews |
 | Rich content | Pending | Verify each [message type](../PRODUCT.md#v1-scope), including events and restricted media |
 | Media and downloads | Prototype | Open, zoom, pan and save photos. The viewer browses its source list. Add recording, transfers and retries |
 | Selection | Prototype | Mixed counts and per-file save failures pass. Drag in the margin selects a live range and Esc cancels. Check the drag with a real mouse |

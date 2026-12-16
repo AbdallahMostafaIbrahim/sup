@@ -26,6 +26,10 @@ use tokio::sync::mpsc;
 
 /// Give up on a message after this many send attempts.
 pub const MAX_ATTEMPTS: u32 = 5;
+/// WhatsApp allows edits for 15 minutes after sending.
+pub const EDIT_WINDOW_MS: i64 = 15 * 60 * 1000;
+/// Delete for everyone is allowed for about two days.
+pub const REVOKE_WINDOW_MS: i64 = 60 * 60 * 60 * 1000;
 /// Ask before sending anything queued longer than this.
 pub const STALE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 
@@ -93,6 +97,22 @@ pub enum Request {
     LoadOlder {
         chat: String,
         before: i64,
+    },
+    /// React to a stored message. An empty emoji removes our reaction.
+    React {
+        id: i64,
+        emoji: String,
+    },
+    /// Edit one of our sent messages within [`EDIT_WINDOW_MS`].
+    Edit {
+        id: i64,
+        text: String,
+    },
+    /// Delete a message for this device, or for everyone when it is ours
+    /// and within [`REVOKE_WINDOW_MS`].
+    Delete {
+        id: i64,
+        everyone: bool,
     },
     /// Search the archive. `chat` limits it to one conversation.
     Search {
@@ -532,6 +552,31 @@ impl<P: Fn(Update)> Worker<P> {
                     (self.publish)(Update::Changed(m));
                 }
             }
+            Event::Reaction {
+                chat,
+                id,
+                sender,
+                sender_name,
+                emoji,
+            } => {
+                let name = self
+                    .report(self.store.archive.contact_name(&sender))
+                    .flatten()
+                    .unwrap_or(sender_name);
+                let ts = self.now();
+                if let Some(Some(m)) = self.report(
+                    self.store
+                        .archive
+                        .set_reaction(&chat, &id, &sender, &name, &emoji, ts),
+                ) {
+                    (self.publish)(Update::Changed(m));
+                }
+            }
+            Event::Edited { chat, id, text } => {
+                if let Some(Some(m)) = self.report(self.store.archive.edit(&chat, &id, &text)) {
+                    (self.publish)(Update::Changed(m));
+                }
+            }
             Event::Ack { id } => self.advance(&id, Delivery::Sent),
             Event::Receipt { id, status } => self.advance(
                 &id,
@@ -541,6 +586,13 @@ impl<P: Fn(Update)> Worker<P> {
                 },
             ),
             Event::SendFailed { id, .. } => self.advance(&id, Delivery::Failed),
+        }
+    }
+
+    async fn command(&mut self, command: Command) {
+        let Some(link) = &self.link else { return };
+        if link.commands.send(command).await.is_err() {
+            self.dropped();
         }
     }
 
@@ -639,6 +691,108 @@ impl<P: Fn(Update)> Worker<P> {
                         older: true,
                     });
                 }
+            }
+            Request::React { id, emoji } => {
+                let Some(Some(m)) = self.report(self.store.archive.get(id)) else {
+                    return;
+                };
+                if !self.online {
+                    return (self.publish)(Update::Error(
+                        "Reactions need a connection. Try again when online".into(),
+                    ));
+                }
+                let author = if m.from_me {
+                    self.report(self.store.session.get("account"))
+                        .flatten()
+                        .and_then(|a| String::from_utf8(a).ok())
+                        .unwrap_or_default()
+                } else {
+                    m.sender.clone()
+                };
+                let ts = self.now();
+                if let Some(Some(changed)) = self.report(self.store.archive.set_reaction(
+                    &m.chat,
+                    &m.remote_id,
+                    sup_store::ME,
+                    sup_core::YOU,
+                    &emoji,
+                    ts,
+                )) {
+                    (self.publish)(Update::Changed(changed));
+                }
+                self.command(Command::React {
+                    chat: m.chat,
+                    id: m.remote_id,
+                    author,
+                    emoji,
+                })
+                .await;
+            }
+            Request::Edit { id, text } => {
+                let Some(Some(m)) = self.report(self.store.archive.get(id)) else {
+                    return;
+                };
+                let refusal = if !m.from_me || m.deleted {
+                    Some("Only your own messages can change")
+                } else if self.now() - m.ts > EDIT_WINDOW_MS {
+                    Some("Messages can change for 15 minutes after sending")
+                } else if !self.online {
+                    Some("Edits need a connection. Try again when online")
+                } else {
+                    None
+                };
+                if let Some(reason) = refusal {
+                    return (self.publish)(Update::Error(reason.into()));
+                }
+                if let Some(Some(changed)) =
+                    self.report(self.store.archive.edit(&m.chat, &m.remote_id, &text))
+                {
+                    (self.publish)(Update::Changed(changed));
+                }
+                self.command(Command::Edit {
+                    chat: m.chat,
+                    id: m.remote_id,
+                    text,
+                })
+                .await;
+            }
+            Request::Delete { id, everyone } => {
+                let Some(Some(m)) = self.report(self.store.archive.get(id)) else {
+                    return;
+                };
+                if !everyone {
+                    if self
+                        .report(self.store.archive.delete_local(id))
+                        .flatten()
+                        .is_some()
+                    {
+                        self.held.remove(&id);
+                        (self.publish)(Update::Removed { chat: m.chat, id });
+                    }
+                    return;
+                }
+                let refusal = if !m.from_me {
+                    Some("Only your own messages can be deleted for everyone")
+                } else if self.now() - m.ts > REVOKE_WINDOW_MS {
+                    Some("This message is too old to delete for everyone")
+                } else if !self.online {
+                    Some("Deleting for everyone needs a connection. Try again when online")
+                } else {
+                    None
+                };
+                if let Some(reason) = refusal {
+                    return (self.publish)(Update::Error(reason.into()));
+                }
+                if let Some(Some(changed)) =
+                    self.report(self.store.archive.revoke(&m.chat, &m.remote_id))
+                {
+                    (self.publish)(Update::Changed(changed));
+                }
+                self.command(Command::Revoke {
+                    chat: m.chat,
+                    id: m.remote_id,
+                })
+                .await;
             }
             Request::Search { query, chat, limit } => {
                 if let Some(messages) =

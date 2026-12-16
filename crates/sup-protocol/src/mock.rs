@@ -55,6 +55,9 @@ struct State {
     clients: HashMap<u64, Client>,
     /// Message ID to sender and recipients still waiting for delivery.
     waiting: HashMap<String, (Jid, usize)>,
+    /// Message ID to its author and chat, to route reactions and check
+    /// that only the author edits or deletes.
+    authors: HashMap<String, (Jid, Jid)>,
     deliveries: HashMap<String, usize>,
     faults: Vec<Fault>,
     auto_pair: Option<Jid>,
@@ -384,6 +387,24 @@ impl State {
         }
     }
 
+    /// Who else sees `chat`, and the chat address each of them uses.
+    fn audience(&self, me: &str, chat: &str) -> Vec<(Jid, Jid)> {
+        if is_group(chat) {
+            self.groups
+                .get(chat)
+                .map(|g| {
+                    g.members
+                        .iter()
+                        .filter(|m| *m != me)
+                        .map(|m| (m.clone(), chat.to_string()))
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            vec![(chat.to_string(), me.to_string())]
+        }
+    }
+
     fn take(&mut self, fault: Fault) -> bool {
         match self.faults.iter().position(|f| *f == fault) {
             Some(i) => {
@@ -490,6 +511,7 @@ impl State {
                     };
                     self.waiting
                         .insert(id.clone(), (me.clone(), recipients.len()));
+                    self.authors.insert(id.clone(), (me.clone(), to.clone()));
                     for r in recipients {
                         self.deliver(&r, Event::Message(incoming.clone()));
                     }
@@ -504,6 +526,62 @@ impl State {
                             status: Receipt::Read,
                         },
                     );
+                }
+            }
+            Command::React {
+                chat, id, emoji, ..
+            } => {
+                let name = self
+                    .accounts
+                    .get(&me)
+                    .map(|a| a.name.clone())
+                    .unwrap_or_default();
+                for (recipient, seen_as) in self.audience(&me, &chat) {
+                    self.deliver(
+                        &recipient,
+                        Event::Reaction {
+                            chat: seen_as,
+                            id: id.clone(),
+                            sender: me.clone(),
+                            sender_name: name.clone(),
+                            emoji: emoji.clone(),
+                        },
+                    );
+                }
+            }
+            Command::Edit { chat, id, text } => {
+                if self
+                    .authors
+                    .get(&id)
+                    .is_some_and(|(author, _)| *author == me)
+                {
+                    for (recipient, seen_as) in self.audience(&me, &chat) {
+                        self.deliver(
+                            &recipient,
+                            Event::Edited {
+                                chat: seen_as,
+                                id: id.clone(),
+                                text: text.clone(),
+                            },
+                        );
+                    }
+                }
+            }
+            Command::Revoke { chat, id } => {
+                if self
+                    .authors
+                    .get(&id)
+                    .is_some_and(|(author, _)| *author == me)
+                {
+                    for (recipient, seen_as) in self.audience(&me, &chat) {
+                        self.deliver(
+                            &recipient,
+                            Event::Revoked {
+                                chat: seen_as,
+                                id: id.clone(),
+                            },
+                        );
+                    }
                 }
             }
             Command::Logout => {

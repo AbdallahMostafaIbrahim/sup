@@ -79,7 +79,18 @@ const STEPS: &[&str] = &[
          INSERT INTO messages_tri (rowid, search) VALUES (new.id, new.search);
      END;
      INSERT INTO messages_tri (messages_tri) VALUES ('rebuild');",
+    "CREATE TABLE reactions (
+        message INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        sender TEXT NOT NULL,
+        sender_name TEXT NOT NULL DEFAULT '',
+        emoji TEXT NOT NULL,
+        ts INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (message, sender)
+     ) STRICT;",
 ];
+
+/// The sender key for our own reactions.
+pub const ME: &str = "me";
 
 /// Text kept for content Sup must not store, such as view-once media.
 pub const VIEW_ONCE_TEXT: &str = "View-once message. Open it on your phone.";
@@ -134,6 +145,16 @@ pub struct StoredMessage {
     pub deleted: bool,
     pub view_once: bool,
     pub expires_at: Option<i64>,
+    /// One reaction per sender, oldest first.
+    pub reactions: Vec<StoredReaction>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StoredReaction {
+    /// [`ME`] for our own reaction.
+    pub sender: String,
+    pub sender_name: String,
+    pub emoji: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -184,6 +205,7 @@ fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
         deleted: r.get(12)?,
         view_once: r.get(13)?,
         expires_at: r.get(14)?,
+        reactions: vec![],
     })
 }
 
@@ -344,18 +366,124 @@ impl Archive {
             .collect::<rusqlite::Result<Vec<_>>>()
         })?;
         rows.reverse();
+        self.attach_reactions(&mut rows)?;
         Ok(rows)
     }
 
+    fn attach_reactions(&self, rows: &mut [StoredMessage]) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let (lo, hi) = rows.iter().fold((i64::MAX, i64::MIN), |(lo, hi), m| {
+            (lo.min(m.id), hi.max(m.id))
+        });
+        let found: Vec<(i64, StoredReaction)> = self.read(|c| {
+            c.prepare_cached(
+                "SELECT message, sender, sender_name, emoji FROM reactions
+                 WHERE message BETWEEN ?1 AND ?2 ORDER BY ts, rowid",
+            )?
+            .query_map(params![lo, hi], |r| {
+                Ok((
+                    r.get(0)?,
+                    StoredReaction {
+                        sender: r.get(1)?,
+                        sender_name: r.get(2)?,
+                        emoji: r.get(3)?,
+                    },
+                ))
+            })?
+            .collect()
+        })?;
+        for (id, reaction) in found {
+            if let Some(m) = rows.iter_mut().find(|m| m.id == id) {
+                m.reactions.push(reaction);
+            }
+        }
+        Ok(())
+    }
+
     pub fn get(&self, id: i64) -> Result<Option<StoredMessage>> {
-        self.read(|c| {
+        let found = self.read(|c| {
             c.query_row(
                 &format!("SELECT {COLUMNS} FROM messages WHERE id = ?1"),
                 [id],
                 message,
             )
             .optional()
-        })
+        })?;
+        let mut rows: Vec<_> = found.into_iter().collect();
+        self.attach_reactions(&mut rows)?;
+        Ok(rows.pop())
+    }
+
+    /// Find any message in a chat by its protocol ID.
+    pub fn find(&self, chat: &str, remote_id: &str) -> Result<Option<StoredMessage>> {
+        let id: Option<i64> = self.read(|c| {
+            c.query_row(
+                "SELECT id FROM messages WHERE chat = ?1 AND remote_id = ?2",
+                params![chat, remote_id],
+                |r| r.get(0),
+            )
+            .optional()
+        })?;
+        match id {
+            Some(id) => self.get(id),
+            None => Ok(None),
+        }
+    }
+
+    /// Set, replace or clear (empty `emoji`) one sender's reaction.
+    /// Returns the message with its reactions.
+    pub fn set_reaction(
+        &self,
+        chat: &str,
+        remote_id: &str,
+        sender: &str,
+        sender_name: &str,
+        emoji: &str,
+        ts: i64,
+    ) -> Result<Option<StoredMessage>> {
+        let Some(m) = self.find(chat, remote_id)? else {
+            return Ok(None);
+        };
+        let conn = self.write();
+        if emoji.is_empty() {
+            conn.execute(
+                "DELETE FROM reactions WHERE message = ?1 AND sender = ?2",
+                params![m.id, sender],
+            )?;
+        } else {
+            conn.execute(
+                "INSERT INTO reactions (message, sender, sender_name, emoji, ts) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (message, sender) DO UPDATE SET emoji = excluded.emoji, ts = excluded.ts",
+                params![m.id, sender, sender_name, emoji, ts],
+            )?;
+        }
+        drop(conn);
+        self.get(m.id)
+    }
+
+    /// Replace a message's text after its author edited it.
+    pub fn edit(&self, chat: &str, remote_id: &str, text: &str) -> Result<Option<StoredMessage>> {
+        let changed = self.write().execute(
+            "UPDATE messages SET text = ?3, search = ?4, edited = 1
+             WHERE chat = ?1 AND remote_id = ?2 AND deleted = 0 AND view_once = 0",
+            params![chat, remote_id, text, index_text(text)],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.find(chat, remote_id)
+    }
+
+    /// Delete a message from this device only.
+    pub fn delete_local(&self, id: i64) -> Result<Option<StoredMessage>> {
+        let found = self.get(id)?;
+        if found.is_some() {
+            self.write()
+                .execute("DELETE FROM messages WHERE id = ?1", [id])?;
+        }
+        Ok(found)
     }
 
     pub fn by_remote(&self, remote_id: &str) -> Result<Option<StoredMessage>> {

@@ -59,6 +59,25 @@ pub enum Command {
         chat: Jid,
         ids: Vec<(String, Jid)>,
     },
+    /// React to message `id` written by `author`. An empty emoji removes
+    /// our reaction.
+    React {
+        chat: Jid,
+        id: String,
+        author: Jid,
+        emoji: String,
+    },
+    /// Replace the text of one of our messages.
+    Edit {
+        chat: Jid,
+        id: String,
+        text: String,
+    },
+    /// Delete one of our messages for everyone.
+    Revoke {
+        chat: Jid,
+        id: String,
+    },
     Logout,
 }
 
@@ -107,6 +126,20 @@ pub enum Event {
     Revoked {
         chat: Jid,
         id: String,
+    },
+    /// `sender` reacted to message `id`. An empty emoji removes it.
+    Reaction {
+        chat: Jid,
+        id: String,
+        sender: Jid,
+        sender_name: String,
+        emoji: String,
+    },
+    /// The author changed a message's text.
+    Edited {
+        chat: Jid,
+        id: String,
+        text: String,
     },
 }
 

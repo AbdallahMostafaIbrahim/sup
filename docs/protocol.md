@@ -51,6 +51,8 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 11. Name chats and senders from contacts. Keep group members with their roles.
 12. A revoke removes the text and its search entry and keeps a placeholder. Disappearing messages leave the archive when they expire. View-once content is never stored; a notice takes its place.
 13. Keep drafts and the selected chat in the encrypted archive.
+14. Keep one reaction per sender. Reacting with the same emoji removes it.
+15. Allow edits to our own messages for 15 minutes and delete for everyone for about two and a half days. Delete for me works on any message. Reactions, edits and deletes need a connection.
 
 ## Mock server
 
@@ -73,6 +75,8 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 | Day-old queue waits for confirmation | `day_old_queue_waits_for_confirmation` |
 | Queued messages change or are withdrawn | `queued_messages_can_change_or_be_withdrawn` |
 | Drafts and selected chat survive a restart | `saved_state_returns_after_restart` |
+| Reactions, edits and deletes travel both ways, with time windows | `reactions_edits_and_deletes_travel_both_ways` |
+| Search runs in the engine | `search_runs_in_the_engine` |
 
 ### What the mock cannot exercise
 
@@ -80,13 +84,13 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 - Real pairing: QR rendering, pair codes and the phone's confirmation.
 - Multi-device fan-out, history sync, app state sync and contact names.
 - Server rate limits, nack codes, stream errors and ban signals.
-- Media upload and download, edits, reactions and deletes over the wire.
+- Media upload and download, and the real wire format of edits, reactions and deletes.
 
 ## whatsapp-rust adapter
 
 `sup-wa` maps Sup's commands and events to whatsapp-rust at revision `8d17998`. Calling stays off because the `voip` features are disabled. whatsapp-rust keeps its session in Sup's `session.db` and keys every pooled connection through `with_connection_init`. Both libraries link one libsqlite3-sys 0.40 built with SQLCipher. `library_store_opens_keyed_and_stays_encrypted` checks this offline.
 
-Not mapped yet: quoted replies, media and contact names. A wrong-key open takes about 30 s before it fails, likely while the pool retries. Check that before shipping.
+Not mapped yet: quoted replies, reactions, edits, deletes, media and contact names. A wrong-key open takes about 30 s before it fails, likely while the pool retries. Check that before shipping.
 
 ### Blocked
 

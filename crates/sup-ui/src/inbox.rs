@@ -66,6 +66,29 @@ pub struct Inbox {
 
 const DELETED: &str = "This message was deleted";
 
+fn reactions(m: &StoredMessage) -> Vec<sup_core::Reaction> {
+    m.reactions
+        .iter()
+        .map(|r| sup_core::Reaction {
+            emoji: r.emoji.clone(),
+            sender: if r.sender == sup_store::ME {
+                YOU.into()
+            } else {
+                r.sender_name.clone()
+            },
+        })
+        .collect()
+}
+
+/// A synced message can change while queued, or for 15 minutes after it
+/// was sent.
+fn editable_synced(m: &Message) -> bool {
+    m.mine
+        && !m.deleted
+        && (matches!(m.delivery, Delivery::Pending | Delivery::Failed)
+            || sup_protocol::now_ms() - m.ts <= sup_engine::EDIT_WINDOW_MS)
+}
+
 fn list<T: 'static + Clone>(v: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(v)).into()
 }
@@ -193,6 +216,8 @@ impl Inbox {
         message.store_id = Some(m.id);
         message.ts = m.ts;
         message.deleted = m.deleted;
+        message.edited = m.edited;
+        message.reactions = reactions(m);
         if m.deleted {
             message.text = DELETED.into();
         } else {
@@ -312,6 +337,8 @@ impl Inbox {
                             m.text.clone()
                         };
                         msg.deleted = m.deleted;
+                        msg.edited = m.edited;
+                        msg.reactions = reactions(&m);
                         if m.deleted {
                             msg.quote = None;
                         }
@@ -608,14 +635,27 @@ impl Inbox {
             )
         };
         if editing {
-            // Only queued messages that never left can change here.
+            // Queued messages change locally; sent ones go to the network.
             let target = {
                 let c = self.chat();
                 c.editing.and_then(|id| c.get(id)).and_then(|m| m.store_id)
             };
             let text = app.get_draft().trim().to_string();
+            let queued = {
+                let c = self.chat();
+                c.editing
+                    .and_then(|id| c.get(id))
+                    .is_some_and(|m| matches!(m.delivery, Delivery::Pending | Delivery::Failed))
+            };
             if let (Some(id), false) = (target, text.is_empty()) {
-                self.ask(app, Request::EditPending { id, text });
+                self.ask(
+                    app,
+                    if queued {
+                        Request::EditPending { id, text }
+                    } else {
+                        Request::Edit { id, text }
+                    },
+                );
             }
             let draft = {
                 let mut c = self.chat();
@@ -824,12 +864,22 @@ impl Inbox {
                 entries.push(entry("Send now", "", "send-held", "forward"));
                 entries.push(entry("Discard", "", "discard-held", "x"));
             }
-            let editable = if chat.jid.is_empty() { m.mine } else { queued };
-            if editable && (m.has_text() || m.media.is_none()) {
+            let synced = !chat.jid.is_empty() && self.backend.is_some();
+            let editable = if synced { editable_synced(m) } else { m.mine };
+            if editable && !m.deleted && (m.has_text() || m.media.is_none()) {
                 entries.push(entry("Edit", "E", "edit", "pencil"));
             }
             if queued && !held {
                 entries.push(entry("Withdraw", "", "withdraw", "x"));
+            }
+            if !synced {
+                entries.push(entry("Delete", "D", "delete", "x"));
+            } else if !queued {
+                entries.push(entry("Delete for me", "D", "delete-me", "x"));
+                let recent = sup_protocol::now_ms() - m.ts <= sup_engine::REVOKE_WINDOW_MS;
+                if m.mine && !m.deleted && recent {
+                    entries.push(entry("Delete for everyone", "", "delete-all", "x"));
+                }
             }
             entries.push(entry(
                 if chat.selected.contains(&id) {
@@ -865,6 +915,33 @@ impl Inbox {
 
     pub fn react(&mut self, app: &App, id: MessageId, emoji: &str) {
         app.set_modal("".into());
+        if self.synced(self.current) {
+            // The engine stores the reaction and publishes it back.
+            let target = self.chat().get(id).and_then(|m| {
+                let same = m.reaction_of(YOU) == Some(emoji);
+                m.store_id.map(|s| {
+                    (
+                        s,
+                        if same {
+                            String::new()
+                        } else {
+                            emoji.to_string()
+                        },
+                    )
+                })
+            });
+            if let Some((store_id, emoji)) = target {
+                self.ask(
+                    app,
+                    Request::React {
+                        id: store_id,
+                        emoji,
+                    },
+                );
+            }
+            self.refocus(app);
+            return;
+        }
         if let Some(m) = self.chat().get_mut(id) {
             m.react(YOU, emoji);
         }
@@ -1292,17 +1369,32 @@ impl Inbox {
             "edit"
                 if self.synced(self.current)
                     && !id
-                        .and_then(|id| {
-                            self.chat()
-                                .get(id)
-                                .map(|m| matches!(m.delivery, Delivery::Pending | Delivery::Failed))
-                        })
+                        .and_then(|id| self.chat().get(id).map(editable_synced))
                         .unwrap_or(false) =>
             {
-                self.notify(
-                    app,
-                    "Edits are not sent to WhatsApp yet. Queued messages can still change",
-                );
+                self.notify(app, "Messages can change for 15 minutes after sending");
+                return;
+            }
+            "delete" | "delete-me" | "delete-all" => {
+                let Some(id) = id else { return };
+                if self.synced(self.current) {
+                    if let Some(store_id) = self.chat().get(id).and_then(|m| m.store_id) {
+                        self.ask(
+                            app,
+                            Request::Delete {
+                                id: store_id,
+                                everyone: action == "delete-all",
+                            },
+                        );
+                    }
+                } else {
+                    let position = self.chat().remove(id);
+                    if let Some(p) = position {
+                        self.history.removed(p);
+                    }
+                    self.render(app);
+                }
+                self.refocus(app);
                 return;
             }
             "withdraw" | "send-held" | "discard-held" => {

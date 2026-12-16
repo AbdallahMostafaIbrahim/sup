@@ -626,3 +626,82 @@ fn search_runs_in_the_engine() {
     });
     assert_eq!(found.len(), 1);
 }
+
+#[test]
+fn reactions_edits_and_deletes_travel_both_ways() {
+    let s = server();
+    let (now, read) = clock(sup_protocol::now_ms());
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = start_with(da.path(), "a", &s, |c| c.clock = read.clone());
+    let b = start(db.path(), "b", &s);
+    a.pair(&s, A);
+    b.pair(&s, B);
+    a.request(Request::Send {
+        chat: B.into(),
+        text: "draft wording".into(),
+        quote: None,
+    });
+    let mine = a.message("draft wording");
+    a.delivery(&mine.remote_id, Delivery::Sent);
+    let theirs = b.message("draft wording");
+
+    b.request(Request::React {
+        id: theirs.id,
+        emoji: "🔥".into(),
+    });
+    let reacted = a.wait("reaction", |u| match u {
+        Update::Changed(m) if m.id == mine.id && !m.reactions.is_empty() => Some(m.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        (
+            reacted.reactions[0].emoji.as_str(),
+            reacted.reactions[0].sender_name.as_str()
+        ),
+        ("🔥", "Bo Mock")
+    );
+    b.request(Request::React {
+        id: theirs.id,
+        emoji: String::new(),
+    });
+    a.wait("reaction removed", |u| {
+        matches!(u, Update::Changed(m) if m.id == mine.id && m.reactions.is_empty()).then_some(())
+    });
+
+    a.request(Request::Edit {
+        id: mine.id,
+        text: "final wording".into(),
+    });
+    b.wait("edit arrives", |u| matches!(u, Update::Changed(m) if m.id == theirs.id && m.edited && m.text == "final wording").then_some(()));
+    b.request(Request::Edit {
+        id: theirs.id,
+        text: "not mine".into(),
+    });
+    b.wait("refused", |u| {
+        matches!(u, Update::Error(e) if e.contains("own messages")).then_some(())
+    });
+
+    now.fetch_add(sup_engine::EDIT_WINDOW_MS + 1, Ordering::SeqCst);
+    a.request(Request::Edit {
+        id: mine.id,
+        text: "too late".into(),
+    });
+    a.wait("window closed", |u| {
+        matches!(u, Update::Error(e) if e.contains("15 minutes")).then_some(())
+    });
+
+    a.request(Request::Delete {
+        id: mine.id,
+        everyone: true,
+    });
+    b.wait("deleted for everyone", |u| {
+        matches!(u, Update::Changed(m) if m.id == theirs.id && m.deleted).then_some(())
+    });
+    b.request(Request::Delete {
+        id: theirs.id,
+        everyone: false,
+    });
+    b.wait("deleted here", |u| {
+        matches!(u, Update::Removed { id, .. } if *id == theirs.id).then_some(())
+    });
+}

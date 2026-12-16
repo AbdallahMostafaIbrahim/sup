@@ -106,7 +106,7 @@ fn restart_restores_history_and_session() {
         s.session.set("token", b"t-1").unwrap();
     }
     let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
-    assert_eq!(s.archive.version().unwrap(), 4);
+    assert_eq!(s.archive.version().unwrap(), 5);
     assert_eq!(s.archive.message_count().unwrap(), 50);
     assert_eq!(s.archive.chats().unwrap()[0].unread, 50);
     let page = s.archive.messages("c1", None, 20).unwrap();
@@ -449,4 +449,45 @@ fn bulk_inserts_skip_duplicates() {
         .collect();
     assert_eq!(a.insert_many(&batch).unwrap(), 60);
     assert_eq!(a.search("bulk", 1000).unwrap().len(), 60);
+}
+
+#[test]
+fn reactions_edits_and_local_deletes() {
+    let root = tempfile::tempdir().unwrap();
+    let a = Archive::open(&root.path().join("r.db"), &Key::random().unwrap(), 1).unwrap();
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    a.insert(&note("c1", "m1", "original words")).unwrap();
+    a.set_reaction("c1", "m1", ME, "You", "👍", 1).unwrap();
+    a.set_reaction("c1", "m1", "x@s", "Xena", "😂", 2).unwrap();
+    let m = a
+        .set_reaction("c1", "m1", ME, "You", "❤️", 3)
+        .unwrap()
+        .unwrap();
+    let got: Vec<_> = m
+        .reactions
+        .iter()
+        .map(|r| (r.sender.as_str(), r.emoji.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [("x@s", "😂"), (ME, "❤️")],
+        "one reaction per sender, replaced in place"
+    );
+    a.set_reaction("c1", "m1", "x@s", "Xena", "", 4).unwrap();
+    assert_eq!(
+        a.messages("c1", None, 10).unwrap()[0].reactions.len(),
+        1,
+        "pages carry reactions"
+    );
+    let edited = a.edit("c1", "m1", "better words").unwrap().unwrap();
+    assert!(edited.edited);
+    assert!(a.search("original", 10).unwrap().is_empty());
+    assert_eq!(a.search("better", 10).unwrap().len(), 1);
+    assert!(a.delete_local(edited.id).unwrap().is_some());
+    assert!(a.find("c1", "m1").unwrap().is_none());
+    assert!(
+        a.set_reaction("c1", "m1", ME, "You", "👍", 5)
+            .unwrap()
+            .is_none()
+    );
 }

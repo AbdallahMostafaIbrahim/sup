@@ -6,7 +6,8 @@ mod archive;
 mod keys;
 
 pub use archive::{
-    Archive, ChatRecord, Inserted, Member, NewMessage, StoredMessage, VIEW_ONCE_TEXT,
+    Archive, ChatRecord, Inserted, ME, Member, NewMessage, StoredMessage, StoredReaction,
+    VIEW_ONCE_TEXT,
 };
 pub use keys::{Key, KeyFiles, Protector, Unprotected, WindowsUser};
 

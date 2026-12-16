@@ -184,6 +184,9 @@ async fn run(
                         let _ = client.mark_as_read(&chat, sender.as_ref(), &[id.as_str()]).await;
                     }
                 }
+                // Not mapped yet: whatsapp-rust has the calls, but they are
+                // unverified without a server.
+                Some(Command::React { .. } | Command::Edit { .. } | Command::Revoke { .. }) => {}
                 Some(Command::Logout) => {
                     let _ = client.logout().await;
                 }
