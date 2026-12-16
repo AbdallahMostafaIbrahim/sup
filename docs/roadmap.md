@@ -1,0 +1,48 @@
+# Roadmap
+
+## First week
+
+The proposed first milestone is an offline chat prototype on Windows. The schedule depends on the results of these tests.
+
+| Test | Evidence to collect |
+| --- | --- |
+| Rendering | Scroll a chat with 100,000 mixed-height messages. Prepend history and load thumbnails without moving the message under the cursor. Test mixed Arabic and English editing, emoji deletion, selection, copy and input method composition. |
+| Storage | Search one million synthetic messages across 10,000 chats. Reopen the encrypted store after a restart. Confirm the wrong key cannot open it. |
+| Protocol | Use the mock server to test pairing flows it supports, message delivery, reconnects and duplicate events. List what still needs a manual check. |
+
+Record the Windows build, hardware, release build settings, test data and results. Choose a UI framework after comparing the same conversation and editor in each candidate.
+
+## V1
+
+1. Open a cached inbox, switch chats, send text and reconcile offline messages.
+2. Add the [message types](../PRODUCT.md#v1-scope), attachment previews, media viewer and batch downloads.
+3. Connect search, group details, selection, the command menu and the shortcut guide.
+4. Add tray behavior, notifications, privacy controls and storage management. Repeat the [benchmarks](engineering.md#performance-targets) on the packaged build.
+
+Before live use, review the account risk with the owner. Keep live checks manual. Record unsupported message types and any missed performance targets.
+
+## After V1
+
+Release order remains open.
+
+- Allow tabs, split views and separate conversation windows. Share the connection and cache limits across windows.
+- Add a shared media library across chats, private bookmarks, collections, smart folders and reminders.
+- Add text snippets, screenshots, annotations and scheduled messages. Ask before sending an overdue message.
+- Expand the attachment editor with crop, rotation, drawing and video trimming. Support importing and exporting themes.
+- Explore a combined timeline for selected chats. Previewing a message must preserve its unread state.
+
+## Ideas to revisit
+
+**Local AI.** Explore voice transcription, translation, image text recognition, document search, summaries and semantic search. Try an optional priority inbox that explains why it ranked a message. Keep chronological order available. Load models only when the user enables them.
+
+**Sup Wrapped.** Plan for a 2027 recap with sent and received counts, frequent contacts and groups, favorite emoji and stickers, and activity by day. Show the dates covered by the local archive. Let the user reset or disable statistics. Respect deletions and expiry.
+
+**Local MCP server.** Consider read-only access to selected chats. Decide permissions before exposing any messages or files to another app.
+
+## Open decisions
+
+- Which UI and media libraries pass the Windows tests?
+- Which database and key storage configuration should ship?
+- How should Sup display WhatsApp emoji if the artwork is unavailable?
+- What must pass before the first manual account link?
+- Which parts of the proposed first milestone fit the first week?

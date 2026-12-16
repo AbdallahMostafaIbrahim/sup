@@ -1,0 +1,69 @@
+# Desktop interactions
+
+## Layout and motion
+
+Keep the chat list on the left and the conversation in the center. Open search or chat details on the right. Let users resize or hide panes. Collapse side panes on narrow windows. Restore widths, window position and the selected chat on restart.
+
+Start in compact mode. Offer comfortable and dense layouts, independent text size, light and dark themes, system appearance, accents and per-chat wallpapers.
+
+Open menus at the pointer or focused control. Aim for 100 ms for menus, 160 ms for sidebars and 180 ms for the media viewer. Accept input on the first frame. Reverse or interrupt transitions when the user changes direction.
+
+## Navigation and selection
+
+Support pinning, archiving, muting, marking chats read or unread and applying actions to several chats. Sync favorites and other changes that WhatsApp supports. Store custom folders and their order locally.
+
+Keep the reader's place when history loads or images change size. Follow incoming messages only at the bottom. Otherwise show unread and mention counts. Group consecutive messages by sender and keep the date visible while scrolling.
+
+Right-clicking a selected message acts on the selection. Right-clicking another message acts on that message alone. Keep text selection separate from message selection. Support dragging across text and selecting messages in the gutter.
+
+For three photos, one PDF and two text messages, offer "Save 4 files", "Copy text (2)" and "Forward 6" when all six allow forwarding. Keep the selection after saving. Name any files that failed and offer to retry them.
+
+Support copying with names and times, Markdown, links or files. Allow ZIP downloads, filtering a selection by type, starring and deletion where permitted. Show the recipients and ordered preview before forwarding.
+
+## Keyboard
+
+The command menu, shortcut guide and context menus share the same actions. Show available actions first. Let the user search all actions and rebind keys. Preserve focus and selection when the guide closes. Shortcuts work only inside Sup.
+
+| Default | Action |
+| --- | --- |
+| Ctrl+K | Find a chat or run a command |
+| Ctrl+/ | Open the shortcut guide |
+| Ctrl+F or Ctrl+Shift+F | Search this chat or all chats |
+| Alt+Left or Alt+Right | Go back or forward through chats, profiles and searches |
+| Ctrl+click or Shift+click | Toggle one message or extend a range |
+| Shift+F10 | Open the focused item's menu |
+| Up in an empty composer | Edit the last eligible outgoing message |
+| Shift+Enter | Insert a line break |
+| Esc | Dismiss the current overlay, cancel the current action or switch focus between the composer and history |
+
+In history, use the arrow keys to move, Shift with arrows to extend a range and Space to toggle selection. Enter opens content. R, E, F, S, C and D reply, edit, forward, star, copy and download. Disable these letter bindings while typing.
+
+## Composer
+
+Support undo, redo, formatting, plain-text paste, mentions, emoji names and mixed Arabic and English input. Preserve each chat's draft, cursor, attachment references and reply context on restart. Keep an optional encrypted draft history. Double-click a message to reply by default. Clicking a quote opens the original message.
+
+Accept files through paste, drag and drop or a file picker. Preview, reorder, caption and remove items before sending. Offer original files or compressed media when supported. Show progress, cancellation and retry per file. The downloads manager links each transfer to the message and saved file.
+
+Keep searchable emoji, GIFs and stickers together. Include recent items, skin tones, favorites, imported packs and sticker creation. Verify which sticker changes sync with the phone.
+
+Record voice notes by holding or clicking. Support pause, preview, microphone choice and cancellation. Show a seekable waveform and playback speeds between 0.5x and 2x. Keep playback controls available across chats.
+
+## Search and media
+
+Search messages, contacts, chats, filenames, links and captions. Offer visible filters and equivalent queries such as `from:ahmed has:image` and `in:"Work Group" after:2026-01-01 has:document`.
+
+Open profile pictures from avatars. The group sidebar includes a searchable member list, roles, shared media, links, documents, voice notes and polls. Let users filter by sender or date and select several items.
+
+Use one media viewer throughout Sup. If opened from filtered results, arrow keys stay within those results. If opened from a chat, they browse that chat. Esc restores the previous view. "Show in chat" jumps to the original message and keeps a way back.
+
+Include a filmstrip, zoom around the pointer, pan, rotate, fullscreen playback, copy, save, forward and drag to Explorer.
+
+## Background behavior
+
+Closing the window releases rendering resources. The tray keeps the connection alive. Quit ends the process. Starting with Windows is optional.
+
+Group Windows notifications by chat. Respect quiet hours, mute settings, mentions and preview preferences. Skip history imports and the conversation the user is reading. Offer reply and mark as read where Windows allows.
+
+Mark messages as read when the focused conversation displays them long enough to read. Skip previews and rapid scrolling. Respect WhatsApp privacy settings. Let users disable outgoing typing indicators.
+
+Privacy mode hides previews, pictures and media. Offer an app lock with Windows Hello or a local passcode, inactivity timeout and lock on Windows lock. Hide notification content while locked.
