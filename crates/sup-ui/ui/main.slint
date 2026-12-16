@@ -20,6 +20,8 @@ export component App inherits Window {
     in property <string> top-day;
     // Messages that arrived below while the reader was scrolled up.
     in-out property <int> new-count;
+    // Whether the window has focus. Read receipts wait until it does.
+    in-out property <bool> window-active: true;
     title: "Sup · " + mode;
     icon: @image-url("../../../assets/icon.svg");
     min-width: 740px; min-height: 540px;

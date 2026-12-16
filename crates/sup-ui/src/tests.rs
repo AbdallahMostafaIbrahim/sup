@@ -1158,3 +1158,45 @@ fn day_pills_and_unread_divider() {
     assert_eq!(row(&app, 3).unread_mark, "2 unread messages");
     assert!(!row(&app, 3).grouped, "the divider starts a new run");
 }
+
+#[test]
+fn read_receipts_wait_for_the_window() {
+    use backend::MIRA;
+    use sup_engine::{Request, Update};
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    let log = Rc::new(RefCell::new(vec![]));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(log.clone())));
+    app.show().unwrap();
+    let reads = |log: &Rc<RefCell<Vec<Request>>>| {
+        log.borrow()
+            .iter()
+            .filter(|r| matches!(r, Request::MarkRead(_)))
+            .count()
+    };
+    app.set_window_active(false);
+    let mut m = stored(
+        1,
+        MIRA,
+        "r1",
+        false,
+        "while away",
+        sup_core::Delivery::None,
+        None,
+    );
+    m.ts = sup_protocol::now_ms();
+    state.borrow_mut().apply(&app, Update::Message(m));
+    assert_eq!(
+        reads(&log),
+        0,
+        "no receipt while the window is in the background"
+    );
+    app.set_window_active(true);
+    state.borrow_mut().window_focused(&app);
+    assert_eq!(reads(&log), 1);
+    state.borrow_mut().window_focused(&app);
+    assert_eq!(reads(&log), 1, "only once");
+}

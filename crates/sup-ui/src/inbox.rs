@@ -71,6 +71,9 @@ pub struct Inbox {
     /// The oldest archive ID already requested for older history, so one
     /// scroll asks once.
     loading_before: Option<i64>,
+    /// Messages arrived in the open chat while the window was in the
+    /// background. They are marked read when it comes forward.
+    read_pending: bool,
     chip_timer: Timer,
     chip_grow: Timer,
     menu_timer: Timer,
@@ -160,6 +163,7 @@ impl Inbox {
             live: false,
             send_enabled: true,
             loading_before: None,
+            read_pending: false,
             chip_timer: Timer::default(),
             chip_grow: Timer::default(),
             menu_timer: Timer::default(),
@@ -259,6 +263,14 @@ impl Inbox {
                 before: oldest,
             },
         );
+    }
+
+    /// The window came forward: send receipts held back while it was not.
+    pub fn window_focused(&mut self, app: &App) {
+        if std::mem::take(&mut self.read_pending) && self.synced(self.current) {
+            let jid = self.chat().jid.clone();
+            self.ask(app, Request::MarkRead(jid));
+        }
     }
 
     pub fn set_backend(&mut self, backend: Box<dyn Backend>) {
@@ -415,7 +427,13 @@ impl Inbox {
                         app.set_new_count(app.get_new_count() + 1);
                     }
                     if !m.from_me {
-                        self.ask(app, Request::MarkRead(m.chat.clone()));
+                        // Like WhatsApp Web, only mark read what the user
+                        // can see: the window must be in front.
+                        if app.get_window_active() {
+                            self.ask(app, Request::MarkRead(m.chat.clone()));
+                        } else {
+                            self.read_pending = true;
+                        }
                     }
                 }
             }

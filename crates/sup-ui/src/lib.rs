@@ -141,7 +141,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         bind(&app, Inbox::new(stress))
     };
     let gestures = gesture::Gestures::new(&app);
-    gesture::install(&app, gestures.clone());
+    {
+        let weak = app.as_weak();
+        let data = state.clone();
+        gesture::install(&app, gestures.clone(), move |focused| {
+            if let Some(app) = weak.upgrade() {
+                app.set_window_active(focused);
+                if focused && let Ok(mut s) = data.try_borrow_mut() {
+                    s.window_focused(&app);
+                }
+            }
+        });
+    }
     app.show()?;
     // SUP_OPEN=<chat index> opens a chat at launch, for screenshots.
     if let Some(chat) = std::env::var("SUP_OPEN").ok().and_then(|v| v.parse().ok()) {

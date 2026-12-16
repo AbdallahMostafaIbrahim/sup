@@ -279,7 +279,9 @@ impl Gestures {
 
 /// Feed the window's raw pointer events to `gestures`. Events that start or
 /// stop autoscroll do not reach Slint. Everything else passes through.
-pub fn install(app: &App, gestures: Rc<Gestures>) {
+///
+/// `on_focus` hears when the window gains or loses focus.
+pub fn install(app: &App, gestures: Rc<Gestures>, on_focus: impl Fn(bool) + 'static) {
     use slint::winit_030::{
         EventResult, WinitWindowAccessor,
         winit::{
@@ -326,8 +328,11 @@ pub fn install(app: &App, gestures: Rc<Gestures>) {
             {
                 gestures.escape()
             }
-            WindowEvent::Focused(false) => {
-                gestures.cancel();
+            WindowEvent::Focused(focused) => {
+                if !focused {
+                    gestures.cancel();
+                }
+                on_focus(*focused);
                 false
             }
             _ => false,
