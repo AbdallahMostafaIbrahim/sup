@@ -986,14 +986,14 @@ fn live_test_starts_locked_and_unlocks_on_request() {
     );
     app.invoke_open_chat(0);
     apply(Update::Status(Status::Pairing("2@synthetic-code".into())));
-    assert_eq!(app.get_modal(), "pairing");
+    assert_eq!(app.get_onboarding(), "pairing");
     app.invoke_dismiss();
-    assert_eq!(app.get_modal(), "pairing", "Esc does not skip pairing");
+    assert_eq!(app.get_onboarding(), "pairing", "Esc does not skip pairing");
     apply(Update::Status(Status::Online {
         account: "x".into(),
         name: "You".into(),
     }));
-    assert!(app.get_modal().is_empty());
+    assert_eq!(app.get_onboarding(), "linked", "a moment to show it worked");
 
     app.invoke_open_chat(1);
     app.set_draft("hello".into());
@@ -1743,7 +1743,7 @@ fn the_chat_menu_acts_on_one_chat_or_the_selection() {
                 .to_string()
         })
         .collect();
-    assert_eq!(labels[0], "Unpin chat");
+    assert_eq!(labels[3], "Unpin chat", "after the three ways to open it");
     app.set_modal("".into());
 
     app.invoke_chat_menu(mira, 20.0, 200.0);
@@ -1759,6 +1759,7 @@ fn the_chat_menu_acts_on_one_chat_or_the_selection() {
     assert_eq!(
         labels,
         [
+            "Open 2 chats in new tabs",
             "Pin 2 chats",
             "Mute 2 chats for 8 hours",
             "Mute 2 chats for 1 week",

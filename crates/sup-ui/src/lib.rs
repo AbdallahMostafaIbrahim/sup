@@ -10,6 +10,7 @@ mod audio;
 mod backend;
 mod background;
 mod commands;
+mod frame;
 mod gesture;
 mod history;
 mod inbox;
@@ -19,6 +20,7 @@ mod media;
 mod notify;
 mod privacy;
 mod settings;
+mod tabs;
 mod text;
 
 use inbox::Inbox;
@@ -26,12 +28,15 @@ use inbox::Inbox;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]
+mod shell_tests;
+#[cfg(test)]
 mod tests;
 
 fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     app.global::<Motion>()
         .set_reduce(sup_platform::reduced_motion());
     let state = Rc::new(RefCell::new(inbox));
+    state.borrow_mut().me = Rc::downgrade(&state);
     state.borrow().attach(app);
 
     macro_rules! on {
@@ -62,7 +67,8 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
             let app = weak.unwrap();
             match action.as_str() {
                 "live-accept" => {
-                    app.set_modal("".into());
+                    // The code screen shows at once; the code follows.
+                    app.set_onboarding("pairing".into());
                     backend::start_live(&app, &data);
                 }
                 "live-quit" => {
@@ -141,6 +147,27 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_chat_key, |s, app, key| s.chat_key(&app, &key));
     on!(on_open_starred, |s, app, row| s
         .open_starred(&app, row as usize));
+    on!(on_chat_open_tab, |s, app, chat| s
+        .chat_open_tab(&app, chat as usize));
+    on!(on_details_changed, |s, app| if app.get_details_open() {
+        s.details_search(&app)
+    });
+    on!(on_details_search, |s, app| s.details_search(&app));
+    {
+        // Window buttons need no inbox state.
+        let weak = app.as_weak();
+        app.on_window_frame(move |kind, x, y| {
+            let Some(app) = weak.upgrade() else { return };
+            match kind.as_str() {
+                "press" => frame::press(&app, x, y),
+                "menu" => frame::system_menu(&app, x, y),
+                "minimize" => frame::minimize(&app),
+                "toggle-max" => frame::toggle_max(&app),
+                "close" => frame::close(&app),
+                _ => frame::sync(&app),
+            }
+        });
+    }
     media_hooks(app, &state);
     app.on_emoji_backspace(|text, cursor| {
         text::emoji_cluster_start(&text, cursor.max(0) as usize).map_or(-1, |s| s as i32)
@@ -239,7 +266,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         app.set_connection("WhatsApp · not linked".into());
         let state = bind(&app, Inbox::with_chats(backend::live_chats()));
         state.borrow_mut().set_live(&app);
-        app.set_modal("live-warning".into());
+        app.set_onboarding("welcome".into());
         state
     } else if mock {
         app.set_mode("Mock server".into());
@@ -267,9 +294,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     background::start(&app, state.clone(), resident, &instance, mode, hidden);
+    app.set_custom_frame(frame::custom());
     if !hidden {
         app.show()?;
     }
+    frame::install(&app);
     // SUP_OPEN=<chat index> opens a chat at launch, for screenshots.
     if let Some(chat) = std::env::var("SUP_OPEN").ok().and_then(|v| v.parse().ok()) {
         state.borrow_mut().open(&app, chat);

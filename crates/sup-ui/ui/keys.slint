@@ -1,0 +1,58 @@
+// Shortcuts drawn as keycaps. Rust splits a shortcut such as
+// "Ctrl+Shift+F" or "Alt+Left" into caps; see `commands::caps`.
+import {Theme} from "controls.slint";
+
+// `kind` is "key" for a labelled cap, "arrow" for an arrow cap turned by
+// `turn`, "word" for plain text such as "click chat" and "gap" between
+// alternatives.
+export struct Cap { kind:string, text:string, turn:angle }
+
+component OneCap inherits Rectangle {
+    in property <Cap> cap;
+    in property <length> size;
+    in property <bool> dim;
+    in property <bool> live;
+    private property <bool> boxed: cap.kind == "key" || cap.kind == "arrow";
+    width: cap.kind == "gap" ? 3px : cap.kind == "word" ? word.preferred-width : max(root.size, label.preferred-width + root.size * 0.55);
+    height: root.size;
+    // The lower edge gives the cap depth.
+    if root.boxed: Rectangle {
+        y: 1px; height: parent.height - 1px; border-radius: 5px;
+        background: root.live ? #18382f : #0b0f12;
+    }
+    if root.boxed: Rectangle {
+        height: parent.height - 2px; y: 0; border-radius: 5px;
+        background: root.live ? Theme.mint-deep : #252d33;
+        border-width: 1px; border-color: root.live ? Theme.mint : #3a454c;
+    }
+    label := Text {
+        y: 0; height: parent.height - 2px;
+        visible: cap.kind == "key";
+        text: cap.text; font-size: root.size * 0.52; font-weight: 600;
+        color: root.dim ? #b7c2c8 : Theme.text;
+        horizontal-alignment: center; vertical-alignment: center;
+    }
+    if cap.kind == "arrow": Image {
+        y: (parent.height - 2px - self.height) / 2;
+        width: root.size * 0.6; height: self.width;
+        source: @image-url("../../../assets/icons/arrow-left.svg");
+        transform-rotation: cap.turn;
+        colorize: root.dim ? #b7c2c8 : Theme.text;
+    }
+    word := Text {
+        visible: cap.kind == "word";
+        text: cap.text; font-size: root.size * 0.58;
+        color: Theme.muted; vertical-alignment: center;
+    }
+}
+
+export component KeyCombo inherits HorizontalLayout {
+    in property <[Cap]> caps;
+    in property <length> size: 20px;
+    in property <bool> dim;
+    in property <bool> live;
+    spacing: 3px;
+    height: root.size;
+    width: self.preferred-width;
+    for c in root.caps: OneCap { cap: c; size: root.size; dim: root.dim; live: root.live; }
+}

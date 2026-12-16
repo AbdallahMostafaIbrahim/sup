@@ -2,12 +2,13 @@
 //! (Ctrl+K) and the shortcut guide (Ctrl+/). See commands.rs for the
 //! registry itself.
 
-use super::{Inbox, editable_synced, entry, list};
+use super::{Inbox, editable_synced, entry, list, tabbar::Pick};
 use crate::{
-    App, GuideRow, PaletteItem,
-    commands::{self, ACTIONS, Ctx, Group, Menu, Refusal, Scope, action, display, fuzzy},
+    App, Cap, GuideRow, PaletteItem,
+    commands::{self, ACTIONS, Ctx, Group, Menu, Part, Refusal, Scope, action, display, fuzzy},
     history::sender_color,
 };
+use slint::ModelRc;
 use sup_core::{Delivery, Media, MessageId};
 use sup_engine::Request;
 
@@ -33,6 +34,38 @@ pub(super) struct Overlay {
     /// A shortcut that another action uses, waiting for a second press to
     /// move it.
     pending: Option<String>,
+    /// The command menu picks a chat for a new tab, split view or window.
+    pick: Option<Pick>,
+}
+
+/// A shortcut as keycaps for the guide, the command menu and the title bar.
+pub fn caps(keys: &str) -> ModelRc<Cap> {
+    let caps: Vec<Cap> = commands::parts(keys)
+        .into_iter()
+        .map(|p| match p {
+            Part::Key(text) => Cap {
+                kind: "key".into(),
+                text: text.into(),
+                turn: 0.0,
+            },
+            Part::Arrow(turn) => Cap {
+                kind: "arrow".into(),
+                text: "".into(),
+                turn,
+            },
+            Part::Word(text) => Cap {
+                kind: "word".into(),
+                text: text.into(),
+                turn: 0.0,
+            },
+            Part::Gap => Cap {
+                kind: "gap".into(),
+                text: "".into(),
+                turn: 0.0,
+            },
+        })
+        .collect();
+    list(caps)
 }
 
 impl Inbox {
@@ -50,6 +83,8 @@ impl Inbox {
             can_back: !self.nav.back.is_empty(),
             can_forward: !self.nav.forward.is_empty(),
             chats: self.chats.len(),
+            tabs: self.tabs.len(),
+            split: self.split_chat().is_some(),
             ..Default::default()
         };
         self.chat_ctx(&mut ctx, &self.chat_targets());
@@ -183,7 +218,7 @@ impl Inbox {
             return false;
         };
         let Some(a) = self.keymap.lookup(&combo, in_history) else {
-            return false;
+            return self.tab_number(app, &combo);
         };
         // In the history, actions apply to the focused row, or the newest
         // one before any row has focus.
@@ -244,6 +279,8 @@ impl Inbox {
     }
 
     pub fn open_palette(&mut self, app: &App) {
+        self.overlay.pick = None;
+        app.set_palette_hint("Find a chat or run a command".into());
         self.overlay.target = app
             .get_history_focus()
             .then(|| self.history.focused())
@@ -255,6 +292,15 @@ impl Inbox {
         self.open_modal(app, "palette");
     }
 
+    /// The command menu as a chat picker, for a new tab, split view or a
+    /// new window.
+    pub(super) fn open_picker(&mut self, app: &App, pick: Pick) {
+        self.open_palette(app);
+        self.overlay.pick = Some(pick);
+        app.set_palette_hint(pick.hint().into());
+        self.palette_changed(app);
+    }
+
     /// Rank chats and actions for the query. Available actions come first;
     /// the All view adds the rest.
     pub fn palette_changed(&mut self, app: &App) {
@@ -263,16 +309,23 @@ impl Inbox {
         let mut ctx = self.ctx(self.overlay.target);
         ctx.side_view = !app.get_side_view().is_empty();
         let mut scored: Vec<(bool, i32, Item)> = vec![];
+        let pick = self.overlay.pick;
         for (n, &ci) in self.order.iter().enumerate() {
-            if query.trim().is_empty() && n >= RECENT_CHATS {
+            if query.trim().is_empty() && n >= RECENT_CHATS && pick.is_none() {
                 break;
+            }
+            if matches!(pick, Some(Pick::Split | Pick::Tab)) && ci == self.current {
+                continue;
             }
             let name = self.chats[ci].borrow().name.clone();
             if let Some(score) = fuzzy(&query, &name) {
                 scored.push((true, score, Item::Chat(ci)));
             }
         }
-        for a in ACTIONS.iter().filter(|a| a.runnable && a.id != "palette") {
+        for a in ACTIONS
+            .iter()
+            .filter(|a| a.runnable && a.id != "palette" && pick.is_none())
+        {
             let available = a.available(&ctx);
             if !available && !all {
                 continue;
@@ -303,6 +356,7 @@ impl Inbox {
                         label: e.name,
                         detail: if group { "Group" } else { "Chat" }.into(),
                         hint: "".into(),
+                        caps: ModelRc::default(),
                         enabled: true,
                         initials: e.initials,
                         tint: e.tint,
@@ -316,6 +370,7 @@ impl Inbox {
                         label: a.label(&ctx).into(),
                         detail: a.group.title().into(),
                         hint: display(self.keymap.keys(id)).into(),
+                        caps: caps(self.keymap.keys(id)),
                         enabled: available,
                         initials: "".into(),
                         tint: sender_color(""),
@@ -338,9 +393,14 @@ impl Inbox {
         }
         app.set_modal("".into());
         app.invoke_restore_focus();
-        match item {
-            Item::Chat(ci) => self.open(app, ci),
-            Item::Action(id) => {
+        match (item, self.overlay.pick.take()) {
+            (Item::Chat(ci), Some(Pick::Tab)) => self.open_in_tab(app, ci),
+            (Item::Chat(ci), Some(Pick::Split)) => {
+                self.split_with(app, ci, crate::tabs::Side::Right)
+            }
+            (Item::Chat(ci), Some(Pick::Window)) => self.open_window(app, ci),
+            (Item::Chat(ci), None) => self.open(app, ci),
+            (Item::Action(id), _) => {
                 let target = self.overlay.target;
                 self.run_action(app, id, target);
             }
@@ -381,11 +441,13 @@ impl Inbox {
                 id: "".into(),
                 label: group.title().into(),
                 keys: "".into(),
+                caps: ModelRc::default(),
                 fixed: true,
                 capturing: false,
             });
             for a in matching {
                 let keys = self.keymap.keys(a.id);
+                let capturing = self.overlay.capture == Some(a.id);
                 rows.push(GuideRow {
                     header: false,
                     id: a.id.into(),
@@ -394,6 +456,17 @@ impl Inbox {
                         "None".into()
                     } else {
                         display(keys).into()
+                    },
+                    caps: if capturing {
+                        list(vec![Cap {
+                            kind: "key".into(),
+                            text: "Press keys".into(),
+                            turn: 0.0,
+                        }])
+                    } else if keys.is_empty() {
+                        caps("None")
+                    } else {
+                        caps(keys)
                     },
                     fixed: a.scope == Scope::Fixed,
                     capturing: self.overlay.capture == Some(a.id),
@@ -429,7 +502,15 @@ impl Inbox {
         }
     }
 
+    /// The command menu's shortcut in the title bar.
+    pub(super) fn render_palette_keys(&self, app: &App) {
+        let keys = self.keymap.keys("palette");
+        app.set_palette_keys(display(keys).into());
+        app.set_palette_caps(caps(keys));
+    }
+
     fn end_capture(&mut self, app: &App, note: &str) {
+        self.render_palette_keys(app);
         self.overlay.capture = None;
         self.overlay.pending = None;
         app.set_guide_note(note.into());

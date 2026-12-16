@@ -25,7 +25,7 @@ Before live use, review the account risk with the owner. Keep live checks manual
 
 Release order remains open.
 
-- Allow tabs, split views and separate conversation windows. Share the connection and cache limits across windows.
+- Allow tabs, split views and separate conversation windows. Share the connection and cache limits across windows. Started early after the owner's first live test: see [window, tabs and split view](interactions.md#window-tabs-and-split-view). Chat windows still lack menus, reactions, attachments and selection.
 - Add a shared media library across chats, private bookmarks, collections, smart folders and reminders.
 - Add text snippets, screenshots, annotations and scheduled messages. Ask before sending an overdue message.
 - Expand the attachment editor with crop, rotation, drawing and video trimming. Support importing and exporting themes.

@@ -395,6 +395,7 @@ impl Background {
     fn show_window(&self) {
         let Some(app) = self.app() else { return };
         let _ = app.show();
+        crate::frame::install(&app);
         self.visible.set(true);
         use slint::winit_030::WinitWindowAccessor;
         app.window().with_winit_window(|w| {
@@ -540,16 +541,14 @@ impl Background {
         if let Ok(inbox) = self.inbox.try_borrow() {
             inbox.media.stop();
             inbox.media.view(None);
+            inbox.lock_windows(true);
         }
         if let Some(t) = &self.toaster {
             t.clear();
         }
         if let Some(app) = self.app() {
-            let modal = app.get_modal();
-            // The live warning and pairing screens wait under the lock.
-            if modal != "live-warning" && modal != "pairing" {
-                app.set_modal("".into());
-            }
+            // Onboarding waits under the lock; menus and dialogs close.
+            app.set_modal("".into());
             let locker = app.global::<Locker>();
             locker.set_error("".into());
             locker.set_hello(self.settings.borrow().hello && self.hello_available.get());
@@ -560,6 +559,9 @@ impl Background {
 
     fn unlocked(&self) {
         let Some(app) = self.app() else { return };
+        if let Ok(inbox) = self.inbox.try_borrow() {
+            inbox.lock_windows(false);
+        }
         let locker = app.global::<Locker>();
         locker.set_locked(false);
         locker.set_error("".into());

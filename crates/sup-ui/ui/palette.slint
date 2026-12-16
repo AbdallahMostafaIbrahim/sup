@@ -1,21 +1,10 @@
 import {ListView} from "std-widgets.slint";
 import {Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem} from "controls.slint";
+import {KeyCombo, Cap} from "keys.slint";
 
-export struct PaletteItem { kind:string, label:string, detail:string, hint:string, enabled:bool, initials:string, tint:color, photo:image }
-export struct GuideRow { header:bool, id:string, label:string, keys:string, fixed:bool, capturing:bool }
-
-component KeyCap inherits Rectangle {
-    in property <string> keys;
-    in property <bool> dim;
-    in property <bool> live;
-    height: 24px;
-    width: cap.preferred-width + 16px;
-    border-radius: 6px;
-    background: root.live ? Theme.mint-deep : #1c2328;
-    border-width: 1px;
-    border-color: root.live ? Theme.mint : #3a454c;
-    cap := Label { text: root.keys; font-size: 12px; color: root.dim ? Theme.muted : Theme.mint; horizontal-alignment: center; }
-}
+// `caps` is the shortcut as keycaps; see `commands::parts`.
+export struct PaletteItem { kind:string, label:string, detail:string, hint:string, caps:[Cap], enabled:bool, initials:string, tint:color, photo:image }
+export struct GuideRow { header:bool, id:string, label:string, keys:string, caps:[Cap], fixed:bool, capturing:bool }
 
 component QueryInput inherits Rectangle {
     in-out property <string> text <=> input.text;
@@ -44,6 +33,7 @@ export component Palette inherits Rectangle {
     in-out property <int> index;
     in-out property <bool> all;
     in property <bool> open: true;
+    in property <string> hint: "Find a chat or run a command";
     callback changed-query();
     callback run(int);
     callback close();
@@ -72,7 +62,7 @@ export component Palette inherits Rectangle {
     field := QueryInput {
         y: 0; width: parent.width;
         text <=> root.query;
-        hint: "Find a chat or run a command";
+        hint: root.hint;
         edited => { root.index = 0; root.changed-query(); }
         key(e) => {
             if e.text == Key.Escape { root.close(); return accept; }
@@ -108,7 +98,7 @@ export component Palette inherits Rectangle {
                     x: parent.width - self.preferred-width - (item.hint != "" ? hint.width + 24px : 12px);
                     text: item.detail; font-size: 12px; color: Theme.muted;
                 }
-                hint := KeyCap { x: parent.width - self.width - 12px; visible: item.hint != ""; keys: item.hint; dim: !item.enabled; }
+                hint := KeyCombo { x: parent.width - self.width - 12px; visible: item.hint != ""; caps: item.caps; size: 22px; dim: !item.enabled; }
                 hot := TouchArea { mouse-cursor: pointer; clicked => { root.index = i; root.run(i); } }
             }
         }
@@ -204,12 +194,18 @@ export component Guide inherits Rectangle {
                 accessible-label: row.label + ", " + row.keys;
                 hot := TouchArea { clicked => { root.index = i; field.focus(); } }
                 Label { x: 12px; width: parent.width - cap.width - 36px; text: row.label; }
-                cap := KeyCap {
-                    x: parent.width - self.width - 8px;
-                    keys: row.capturing ? "Press keys" : row.keys;
-                    dim: row.fixed || row.keys == "None";
-                    live: row.capturing;
-                    TouchArea {
+                cap := Rectangle {
+                    x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
+                    width: combo.width + 8px; height: 26px; border-radius: 7px;
+                    background: !row.fixed && cap-area.has-hover ? #ffffff0d : transparent;
+                    combo := KeyCombo {
+                        x: 4px; y: 2px;
+                        caps: row.caps;
+                        size: 22px;
+                        dim: row.fixed;
+                        live: row.capturing;
+                    }
+                    cap-area := TouchArea {
                         mouse-cursor: row.fixed ? default : pointer;
                         clicked => { root.index = i; if !row.fixed { root.capture(row.id); } }
                     }
