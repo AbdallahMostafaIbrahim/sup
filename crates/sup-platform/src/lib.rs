@@ -1,6 +1,12 @@
-//! Windows integration: key protection, settings and folders.
+//! Windows integration: key protection, settings, folders, the tray,
+//! notifications, Windows Hello and session events.
 
 use std::{io, path::PathBuf};
+
+pub mod hello;
+pub mod startup;
+pub mod toast;
+pub mod tray;
 
 /// Where Sup keeps account data. `SUP_DATA_DIR` overrides it.
 pub fn data_dir() -> PathBuf {

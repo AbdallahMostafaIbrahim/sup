@@ -24,9 +24,16 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rfd = "0.17"
 png = "0.18"
 unicode-segmentation = "1.14"
+# The app lock's passcode hash. RustCrypto, MIT or Apache-2.0.
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+getrandom = "0.4"
 
 [build-dependencies]
 slint-build = "1.19.1"
+
+[target.'cfg(windows)'.build-dependencies]
+# Renders the logo for toasts. Same version and features as the desktop app.
+resvg = { version = "0.49", default-features = false }
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.19.1"

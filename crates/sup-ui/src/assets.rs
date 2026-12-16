@@ -7,7 +7,12 @@ use std::{cell::RefCell, collections::HashMap, rc::Rc};
 pub struct Photos(Rc<RefCell<HashMap<String, Image>>>);
 
 impl Photos {
+    /// The picture for `key`. Privacy mode veils it.
     pub fn get(&self, key: &str) -> Image {
+        crate::privacy::picture(key, || self.load(key))
+    }
+
+    fn load(&self, key: &str) -> Image {
         if let Some(image) = self.0.borrow().get(key) {
             return image.clone();
         }

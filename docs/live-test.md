@@ -21,6 +21,8 @@ Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804
 - Supports replies, reactions, edits within 15 minutes, and delete for me or for everyone.
 - Stops on a ban, rate limit, replaced session or outdated client, and does not retry on its own. Group details refresh one group at a time, at most once a minute each.
 - Shows photos, voice notes and other media as text placeholders. Sup cannot open media yet.
+- Keeps running in the notification area when you close the window, so the connection stays up. Quit from the tray menu to disconnect. You can turn this off in Settings.
+- Shows Windows notifications for new messages. **Mark as read** sends a read receipt for that chat. **Reply** sends only after you turn on sending.
 
 ## Steps
 
@@ -40,7 +42,7 @@ Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804
 
 ## Stop or undo
 
-- Quit Sup to disconnect.
+- Quit Sup to disconnect: right-click the Sup icon in the notification area and choose **Quit Sup**. Closing the window does not disconnect.
 - To unlink, open **Linked devices** on your phone and remove Sup.
 - Sup's data lives in `%LOCALAPPDATA%\Sup\live`. Your Windows account protects the keys. Delete the folder to remove everything Sup stored.
 

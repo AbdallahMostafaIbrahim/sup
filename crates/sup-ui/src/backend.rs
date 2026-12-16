@@ -48,7 +48,9 @@ fn deliver(update: Update) {
             if let Some((weak, state)) = &*ui.borrow()
                 && let Some(app) = weak.upgrade()
             {
+                let seen = crate::background::Seen::of(&update);
                 state.borrow_mut().apply(&app, update);
+                crate::background::observe(seen);
             }
         });
     });

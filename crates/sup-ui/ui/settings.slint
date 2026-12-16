@@ -1,0 +1,311 @@
+// Settings for notifications, privacy, the app lock and the tray.
+// Rust owns the values. Controls report changes through Prefs.set.
+import { ScrollView } from "std-widgets.slint";
+import { Label, Theme, Motion, IconBtn } from "controls.slint";
+
+export global Prefs {
+    in-out property <bool> notifications: true;
+    in-out property <bool> previews: true;
+    in-out property <bool> quiet-on;
+    in-out property <string> quiet-from: "22:00";
+    in-out property <string> quiet-to: "07:00";
+    in-out property <bool> privacy;
+    in-out property <bool> close-to-tray: true;
+    in-out property <bool> autostart;
+    // A tray icon exists, so Sup can keep running with the window closed.
+    in-out property <bool> tray;
+    // Settings are saved in the archive. The offline demo has none.
+    in-out property <bool> persists: true;
+    in-out property <bool> passcode-set;
+    in-out property <string> lock-after: "15 min";
+    in-out property <bool> lock-with-windows: true;
+    in-out property <bool> hello;
+    in-out property <bool> hello-available;
+    // Notifications are off for the open chat.
+    in-out property <bool> muted;
+    in-out property <string> passcode-error;
+    // A setting changed: "notifications" with "on" or "off", "quiet-from"
+    // with "+" or "-", "lock-now", "remove-passcode" and so on.
+    callback set(string, string);
+    callback set-passcode(string, string);
+}
+
+component Switch inherits Rectangle {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    width: 38px; height: 22px; border-radius: 11px;
+    background: !root.enabled ? Theme.raised : root.on ? Theme.mint : #3a454c;
+    animate background { duration: Motion.hover; }
+    Rectangle {
+        x: root.on ? parent.width - self.width - 3px : 3px; y: 3px;
+        width: 16px; height: 16px; border-radius: 8px;
+        background: !root.enabled ? Theme.muted : root.on ? #0f3028 : Theme.text;
+        animate x { duration: Motion.menu; easing: ease-out; }
+    }
+}
+
+// Shared look for a focusable row.
+component Plate inherits Rectangle {
+    in property <bool> focused;
+    in property <bool> hovered;
+    border-radius: 8px;
+    background: root.hovered ? #2a333a : transparent;
+    border-width: root.focused ? 2px : 0;
+    border-color: Theme.mint;
+}
+
+export component ToggleRow inherits FocusScope {
+    in property <string> label;
+    in property <string> note;
+    in property <bool> on;
+    callback toggled();
+    height: root.note == "" ? 44px : 60px;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.toggled(); } }
+    key-pressed(e) => {
+        if root.enabled && (e.text == " " || e.text == Key.Return) { root.toggled(); return accept; }
+        return reject;
+    }
+    Plate { focused: root.has-focus; hovered: area.has-hover && root.enabled; }
+    Label { x: 12px; y: root.note == "" ? 0px : 9px; height: root.note == "" ? parent.height : 20px; width: parent.width - 80px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
+    if root.note != "": Label { x: 12px; y: 31px; height: 18px; width: parent.width - 80px; text: root.note; font-size: 12px; color: Theme.muted; }
+    Switch { x: parent.width - self.width - 12px; on: root.on; enabled: root.enabled; }
+    area := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { if root.enabled { root.focus(); root.toggled(); } }
+    }
+}
+
+// A value changed with arrows: Left and Right, or the buttons.
+export component StepRow inherits FocusScope {
+    in property <string> label;
+    in property <string> value;
+    callback step(int);
+    height: 44px;
+    accessible-role: spinbox;
+    accessible-label: root.label;
+    accessible-value: root.value;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => { if root.enabled { root.step(1); } }
+    accessible-action-decrement => { if root.enabled { root.step(-1); } }
+    key-pressed(e) => {
+        if !root.enabled { return reject; }
+        if e.text == Key.LeftArrow || e.text == "-" { root.step(-1); return accept; }
+        if e.text == Key.RightArrow || e.text == "+" { root.step(1); return accept; }
+        return reject;
+    }
+    Plate { focused: root.has-focus; }
+    Label { x: 12px; width: parent.width - 190px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
+    IconBtn {
+        x: parent.width - 140px; y: 4px; enabled: root.enabled; glyph: 16px; label: "";
+        icon: @image-url("../../../assets/icons/chevron-left.svg");
+        fired => { root.focus(); root.step(-1); }
+    }
+    Label { x: parent.width - 104px; width: 60px; horizontal-alignment: center; text: root.value; color: root.enabled ? Theme.text : Theme.muted; }
+    IconBtn {
+        x: parent.width - 48px; y: 4px; enabled: root.enabled; glyph: 16px; label: "";
+        icon: @image-url("../../../assets/icons/chevron-right.svg");
+        fired => { root.focus(); root.step(1); }
+    }
+}
+
+export component Action inherits FocusScope {
+    in property <string> label;
+    in property <bool> primary;
+    callback fired();
+    width: text.preferred-width + 28px; height: 34px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.fired(); }
+    key-pressed(e) => {
+        if e.text == " " || e.text == Key.Return { root.fired(); return accept; }
+        return reject;
+    }
+    Rectangle {
+        border-radius: 8px;
+        background: root.primary ? (area.has-hover ? #8df2d0 : Theme.mint) : area.has-hover ? Theme.hover : Theme.raised;
+        animate background { duration: Motion.hover; }
+        border-width: root.has-focus ? 2px : 0;
+        border-color: root.primary ? Theme.text : Theme.mint;
+    }
+    text := Label { text: root.label; color: root.primary ? #0f3028 : Theme.text; font-weight: 600; horizontal-alignment: center; }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.fired(); } }
+}
+
+// A passcode field. The text never leaves Slint except through callbacks.
+export component Secret inherits Rectangle {
+    in property <string> hint;
+    in-out property <string> text <=> input.text;
+    callback accepted();
+    callback escape();
+    forward-focus: input;
+    height: 40px; border-radius: 9px; background: Theme.base;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.mint : Theme.line;
+    if input.text == "": Label { x: 12px; width: parent.width - 24px; text: root.hint; color: Theme.muted; font-size: 13px; }
+    input := TextInput {
+        x: 12px; width: parent.width - 24px; height: parent.height;
+        input-type: password; single-line: true; vertical-alignment: center;
+        accessible-label: root.hint;
+        color: Theme.text; font-size: 15px;
+        accepted => { root.accepted(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.escape(); return accept; }
+            return reject;
+        }
+    }
+}
+
+// Lines up with the row labels inside each row.
+component Heading inherits Rectangle {
+    in property <string> text;
+    height: 34px;
+    Label { x: 12px; width: parent.width - 24px; height: parent.height; text: root.text; font-size: 13px; font-weight: 600; color: Theme.mint; vertical-alignment: bottom; }
+}
+
+export component SettingsPanel inherits Rectangle {
+    callback close();
+    private property <bool> setting-code;
+    border-radius: 16px; background: Theme.surface; clip: true;
+    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
+    accessible-role: groupbox;
+    accessible-label: "Settings";
+    TouchArea {}
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape {
+                if root.setting-code { root.setting-code = false; return accept; }
+                root.close();
+                return accept;
+            }
+            return reject;
+        }
+        Label { x: 22px; y: 16px; height: 30px; text: "Settings"; font-size: 18px; font-weight: 600; }
+        IconBtn { x: parent.width - 52px; y: 12px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; fired => { root.close(); } }
+        ScrollView {
+            y: 58px; height: parent.height - self.y; width: parent.width;
+            content-width: self.visible-width;
+            content-height: col.preferred-height;
+            col := VerticalLayout {
+                width: parent.width;
+                padding-left: 10px; padding-right: 14px; padding-bottom: 18px; spacing: 2px;
+                if !Prefs.persists: Rectangle {
+                    height: 26px;
+                    Label { x: 12px; width: parent.width - 24px; text: "The offline demo keeps these until Sup quits."; font-size: 12px; color: Theme.muted; }
+                }
+                Heading { text: "Notifications"; }
+                first := ToggleRow {
+                    label: "Show notifications"; on: Prefs.notifications;
+                    toggled => { Prefs.set("notifications", Prefs.notifications ? "off" : "on"); }
+                }
+                ToggleRow {
+                    label: "Show message text"; note: "Off shows the chat name only";
+                    on: Prefs.previews; enabled: Prefs.notifications;
+                    toggled => { Prefs.set("previews", Prefs.previews ? "off" : "on"); }
+                }
+                ToggleRow {
+                    label: "Quiet hours"; note: "No notifications from " + Prefs.quiet-from + " to " + Prefs.quiet-to;
+                    on: Prefs.quiet-on; enabled: Prefs.notifications;
+                    toggled => { Prefs.set("quiet", Prefs.quiet-on ? "off" : "on"); }
+                }
+                if Prefs.quiet-on: StepRow {
+                    label: "Quiet from"; value: Prefs.quiet-from; enabled: Prefs.notifications;
+                    step(d) => { Prefs.set("quiet-from", d > 0 ? "+" : "-"); }
+                }
+                if Prefs.quiet-on: StepRow {
+                    label: "Quiet until"; value: Prefs.quiet-to; enabled: Prefs.notifications;
+                    step(d) => { Prefs.set("quiet-to", d > 0 ? "+" : "-"); }
+                }
+
+                Heading { text: "Privacy"; }
+                ToggleRow {
+                    label: "Privacy mode"; note: "Hides previews and pictures. Ctrl+Shift+H";
+                    on: Prefs.privacy;
+                    toggled => { Prefs.set("privacy", Prefs.privacy ? "off" : "on"); }
+                }
+
+                Heading { text: "App lock"; }
+                if !root.setting-code: Rectangle {
+                    height: 60px;
+                    Label { x: 12px; y: 9px; height: 20px; text: "Passcode"; }
+                    Label {
+                        x: 12px; y: 31px; height: 18px; width: parent.width - 220px; font-size: 12px; color: Theme.muted;
+                        text: Prefs.passcode-set ? "Sup asks for it when locked" : "Lock Sup with a passcode";
+                    }
+                    HorizontalLayout {
+                        x: parent.width - self.width - 8px; width: self.preferred-width;
+                        alignment: end; spacing: 8px; padding-top: 13px; padding-bottom: 13px;
+                        if !Prefs.passcode-set: Action { label: "Set passcode"; fired => { Prefs.passcode-error = ""; root.setting-code = true; } }
+                        if Prefs.passcode-set: Action { label: "Change"; fired => { Prefs.passcode-error = ""; root.setting-code = true; } }
+                        if Prefs.passcode-set: Action { label: "Remove"; fired => { Prefs.set("remove-passcode", ""); } }
+                    }
+                }
+                if root.setting-code: VerticalLayout {
+                    padding: 12px; spacing: 8px;
+                    new-code := Secret {
+                        hint: "New passcode, at least 4 characters";
+                        init => { self.focus(); }
+                        accepted => { again.focus(); }
+                        escape => { root.setting-code = false; keys.focus(); }
+                    }
+                    again := Secret {
+                        hint: "Type it again";
+                        accepted => {
+                            Prefs.set-passcode(new-code.text, again.text);
+                            if Prefs.passcode-error == "" { root.setting-code = false; keys.focus(); }
+                        }
+                        escape => { root.setting-code = false; keys.focus(); }
+                    }
+                    if Prefs.passcode-error != "": Label { height: 20px; text: Prefs.passcode-error; color: #f0a39a; font-size: 13px; }
+                    HorizontalLayout {
+                        alignment: end; spacing: 8px;
+                        Action { label: "Cancel"; fired => { root.setting-code = false; keys.focus(); } }
+                        Action {
+                            label: "Save passcode"; primary: true;
+                            fired => {
+                                Prefs.set-passcode(new-code.text, again.text);
+                                if Prefs.passcode-error == "" { root.setting-code = false; keys.focus(); }
+                            }
+                        }
+                    }
+                }
+                StepRow {
+                    label: "Lock when idle for"; value: Prefs.lock-after; enabled: Prefs.passcode-set;
+                    step(d) => { Prefs.set("lock-after", d > 0 ? "+" : "-"); }
+                }
+                ToggleRow {
+                    label: "Lock when Windows locks"; on: Prefs.lock-with-windows; enabled: Prefs.passcode-set;
+                    toggled => { Prefs.set("lock-with-windows", Prefs.lock-with-windows ? "off" : "on"); }
+                }
+                ToggleRow {
+                    label: "Unlock with Windows Hello";
+                    note: Prefs.hello-available ? "Face, fingerprint or PIN" : "Set up Windows Hello in Windows settings first";
+                    on: Prefs.hello; enabled: Prefs.passcode-set && Prefs.hello-available;
+                    toggled => { Prefs.set("hello", Prefs.hello ? "off" : "on"); }
+                }
+                if Prefs.passcode-set: HorizontalLayout {
+                    padding-left: 12px; padding-top: 4px; alignment: start;
+                    Action { label: "Lock now  ·  Ctrl+L"; fired => { root.close(); Prefs.set("lock-now", ""); } }
+                }
+
+                Heading { text: "Background"; }
+                ToggleRow {
+                    label: "Keep running in the tray"; note: "Closing the window keeps notifications coming";
+                    on: Prefs.close-to-tray; enabled: Prefs.tray;
+                    toggled => { Prefs.set("close-to-tray", Prefs.close-to-tray ? "off" : "on"); }
+                }
+                ToggleRow {
+                    label: "Start with Windows"; note: "Sup starts in the tray";
+                    on: Prefs.autostart; enabled: Prefs.tray;
+                    toggled => { Prefs.set("autostart", Prefs.autostart ? "off" : "on"); }
+                }
+            }
+        }
+        init => { first.focus(); }
+    }
+}

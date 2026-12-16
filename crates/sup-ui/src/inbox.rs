@@ -93,6 +93,8 @@ pub struct Inbox {
     menu_timer: Timer,
 }
 
+mod hooks;
+
 const DELETED: &str = "This message was deleted";
 
 /// Whether the live adapter maps reactions, edits and deletes for everyone.
@@ -642,6 +644,9 @@ impl Inbox {
             name: chat.name.as_str().into(),
             preview: last
                 .map(|m| {
+                    if crate::privacy::on() {
+                        return crate::privacy::HIDDEN_PREVIEW.to_string();
+                    }
                     if chat.is_group() && !m.mine {
                         format!(
                             "{}: {}",

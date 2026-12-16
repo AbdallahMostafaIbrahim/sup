@@ -1,0 +1,50 @@
+// The lock screen. While it shows, the rest of the window is hidden, so no
+// chat names, previews or pictures render.
+import { Label, Theme } from "controls.slint";
+import { Secret, Action } from "settings.slint";
+
+export global Locker {
+    in-out property <bool> locked;
+    in-out property <string> error;
+    // Windows Hello is turned on and available.
+    in-out property <bool> hello;
+    callback unlock(string);
+    callback hello-unlock();
+}
+
+export component LockScreen inherits Rectangle {
+    background: Theme.base;
+    accessible-role: groupbox;
+    accessible-label: "Sup is locked";
+    TouchArea {}
+    VerticalLayout {
+        alignment: center;
+        spacing: 12px;
+        HorizontalLayout {
+            alignment: center;
+            Image { width: 56px; height: 56px; source: @image-url("../../../assets/icon.svg"); }
+        }
+        Label { text: "Sup is locked"; font-size: 21px; font-weight: 700; horizontal-alignment: center; }
+        Label { text: "Enter your passcode to open your chats"; color: Theme.muted; horizontal-alignment: center; }
+        HorizontalLayout {
+            alignment: center;
+            padding-top: 6px;
+            code := Secret {
+                width: 280px;
+                hint: "Passcode";
+                init => { self.focus(); }
+                accepted => { Locker.unlock(self.text); self.text = ""; }
+            }
+        }
+        Label {
+            height: 20px; text: Locker.error; color: #f0a39a; font-size: 13px; horizontal-alignment: center;
+            accessible-role: text;
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            if Locker.hello: Action { label: "Use Windows Hello"; fired => { Locker.hello-unlock(); } }
+            Action { label: "Unlock"; primary: true; fired => { Locker.unlock(code.text); code.text = ""; code.focus(); } }
+        }
+    }
+}

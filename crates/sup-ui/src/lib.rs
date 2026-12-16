@@ -7,10 +7,15 @@ slint::include_modules!();
 mod assets;
 mod backend;
 mod commands;
+mod background;
 mod gesture;
 mod history;
 mod inbox;
+mod lock;
 pub mod measure;
+mod notify;
+mod privacy;
+mod settings;
 mod text;
 
 use inbox::Inbox;
@@ -39,7 +44,10 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     let id = MessageId::from_ui;
     on!(on_refresh, |s, app| s.refresh(&app));
     on!(on_top_changed, |s, app, top| s.near_top(&app, top));
-    on!(on_open_chat, |s, app, chat| s.open(&app, chat as usize));
+    on!(on_open_chat, |s, app, chat| {
+        s.open(&app, chat as usize);
+        background::opened(&s.current_jid());
+    });
     on!(on_send, |s, app| s.send(&app));
     {
         // The live warning's buttons need the shared state, not a borrow.
@@ -145,6 +153,28 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let stress = std::env::args().any(|s| s == "--stress");
     let mock = std::env::args().any(|s| s == "--mock");
     let live = std::env::args().any(|s| s == "--live");
+    // Screenshots and measurements run without the tray or notifications.
+    let resident = ["SUP_SNAPSHOT", "SUP_MEASURE", "SUP_STAGE"]
+        .iter()
+        .all(|v| std::env::var_os(v).is_none());
+    let mode = match (live, mock, stress) {
+        (true, _, _) => "--live",
+        (_, true, _) => "--mock",
+        (_, _, true) => "--stress",
+        _ => "",
+    };
+    // One Sup per mode. A second launch brings the first one forward.
+    let instance = format!("Sup.Desktop{}", mode.replace("--", "."));
+    let _instance = if resident {
+        match sup_platform::tray::Instance::claim(&instance) {
+            Some(claim) => Some(claim),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
+    // `--tray` starts hidden, as Start with Windows does.
+    let hidden = resident && std::env::args().any(|s| s == "--tray");
     let app = App::new()?;
     let state = if live {
         // The owner's real account. Nothing connects until they accept the
@@ -174,10 +204,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 if focused && let Ok(mut s) = data.try_borrow_mut() {
                     s.window_focused(&app);
                 }
+                if focused {
+                    background::focused();
+                }
             }
         });
     }
-    app.show()?;
+    background::start(&app, state.clone(), resident, &instance, mode, hidden);
+    if !hidden {
+        app.show()?;
+    }
     // SUP_OPEN=<chat index> opens a chat at launch, for screenshots.
     if let Some(chat) = std::env::var("SUP_OPEN").ok().and_then(|v| v.parse().ok()) {
         state.borrow_mut().open(&app, chat);
@@ -215,7 +251,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         measure::schedule(&app, state.clone(), start, stress, file.into());
     }
     eprintln!("Window shown in {:?}", start.elapsed());
-    slint::run_event_loop()?;
+    // Closing the window can leave Sup in the tray, so the loop runs until
+    // Quit, not until the last window hides.
+    slint::run_event_loop_until_quit()?;
     state.borrow_mut().save_open_draft(&app);
+    // The engine finishes queued saves, then stops.
+    state.borrow_mut().shutdown();
+    background::stop();
     Ok(())
 }
