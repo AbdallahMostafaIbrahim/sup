@@ -1,0 +1,989 @@
+//! Inbox state and the actions behind every control. Message actions take
+//! stable identities, so they stay attached when the list changes.
+
+use crate::{
+    App, Context, Counts, Entry, MenuEntry, Shown,
+    assets::{Photos, icon},
+    history::{History, Thread},
+};
+use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
+use std::{
+    cell::RefCell,
+    collections::{BTreeSet, HashMap},
+    path::Path,
+    rc::Rc,
+    time::Duration,
+};
+use sup_core::{Chat, Media, MessageId, YOU, demo, search_key};
+
+/// A reading position: the message at the top of the history and how far it
+/// sits from the top edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Anchor {
+    pub id: MessageId,
+    pub offset: f32,
+}
+
+#[derive(Default)]
+struct Drag {
+    origin: Option<MessageId>,
+    base: BTreeSet<MessageId>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Picker {
+    Composer,
+    Message(MessageId),
+}
+
+pub struct Inbox {
+    pub chats: Vec<Thread>,
+    order: Vec<usize>,
+    pub current: usize,
+    pub photos: Photos,
+    pub history: Rc<History>,
+    toast: Timer,
+    flash: Timer,
+    menu_target: Option<MessageId>,
+    picker: Picker,
+    drag: Drag,
+    /// Reading positions to return to after jumping to a quote.
+    back: Vec<Anchor>,
+    /// Reading position before a search filtered the chat.
+    before_search: Option<Anchor>,
+    /// Reading position per chat, restored when the chat opens again.
+    positions: HashMap<usize, Anchor>,
+    viewer: Vec<MessageId>,
+    viewer_at: usize,
+}
+
+fn list<T: 'static + Clone>(v: Vec<T>) -> ModelRc<T> {
+    Rc::new(VecModel::from(v)).into()
+}
+
+fn entry(label: &str, hint: &str, action: &str, icon_name: &str) -> MenuEntry {
+    MenuEntry {
+        action: action.into(),
+        label: label.into(),
+        hint: hint.into(),
+        icon: icon(icon_name),
+    }
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+impl Inbox {
+    pub fn new(stress: bool) -> Self {
+        let mut chats = demo::chats();
+        if stress {
+            let missing = 100_000 - chats[0].len();
+            chats[0].prepend(missing, |i, id| demo::history_row(id, i));
+        }
+        let chats: Vec<Thread> = chats
+            .into_iter()
+            .map(|c| Rc::new(RefCell::new(c)))
+            .collect();
+        let photos = Photos::default();
+        let history = History::new(chats[0].clone(), photos.clone());
+        Self {
+            order: (0..chats.len()).collect(),
+            chats,
+            current: 0,
+            photos,
+            history,
+            toast: Timer::default(),
+            flash: Timer::default(),
+            menu_target: None,
+            picker: Picker::Composer,
+            drag: Drag::default(),
+            back: vec![],
+            before_search: None,
+            positions: HashMap::new(),
+            viewer: vec![],
+            viewer_at: 0,
+        }
+    }
+
+    pub fn attach(&self, app: &App) {
+        app.set_messages(ModelRc::from(self.history.clone()));
+        self.render(app);
+    }
+
+    fn chat(&self) -> std::cell::RefMut<'_, Chat> {
+        self.chats[self.current].borrow_mut()
+    }
+
+    fn entry(&self, id: usize) -> Entry {
+        let chat = self.chats[id].borrow();
+        let last = chat.last();
+        Entry {
+            id: id as i32,
+            name: chat.name.as_str().into(),
+            preview: last
+                .map(|m| {
+                    if chat.is_group() && !m.mine {
+                        format!(
+                            "{}: {}",
+                            m.sender.split(' ').next().unwrap_or(""),
+                            m.preview()
+                        )
+                    } else {
+                        m.preview()
+                    }
+                })
+                .unwrap_or_default()
+                .into(),
+            photo: self.photos.get(&chat.avatar),
+            time: last.map(|m| m.time.as_str()).unwrap_or_default().into(),
+            unread: chat.unread as i32,
+        }
+    }
+
+    /// Refresh everything except the history rows, which update on their own.
+    pub fn render(&self, app: &App) {
+        let key = search_key(&app.get_filter_query());
+        let entries = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&i| {
+                self.chats[i]
+                    .borrow()
+                    .matches(app.get_filter() as usize, &key)
+            })
+            .map(|i| self.entry(i))
+            .collect();
+        app.set_chats(list(entries));
+        app.set_person(self.entry(self.current));
+        let chat = self.chats[self.current].borrow();
+        app.set_members(list(
+            chat.members
+                .iter()
+                .map(|n| SharedString::from(n.as_str()))
+                .collect(),
+        ));
+        app.set_detail(if chat.is_group() {
+            format!("{} members", chat.members.len()).into()
+        } else {
+            plural(chat.len(), "message", "messages").into()
+        });
+        let c = chat.counts();
+        app.set_counts(Counts {
+            total: c.total as i32,
+            files: c.files as i32,
+            text: c.text as i32,
+            forward: c.forward as i32,
+        });
+        app.set_context(self.context(&chat));
+        app.set_can_back(!self.back.is_empty());
+    }
+
+    fn context(&self, chat: &Chat) -> Context {
+        let thumb = |key: Option<&str>| match key {
+            Some(k) => (self.photos.get(k), true),
+            None => (Image::default(), false),
+        };
+        if let Some(m) = chat.editing.and_then(|id| chat.get(id)) {
+            let (thumb, has_thumb) = thumb(m.media.as_ref().and_then(Media::image_key));
+            return Context {
+                kind: "edit".into(),
+                title: "Editing message".into(),
+                text: m.preview().into(),
+                thumb,
+                has_thumb,
+            };
+        }
+        if let Some(m) = chat.reply.and_then(|id| chat.get(id)) {
+            let (thumb, has_thumb) = thumb(m.media.as_ref().and_then(Media::image_key));
+            let mut text = m.preview();
+            if let Some(key) = &chat.attachment {
+                let _ = key;
+                text = format!("{text}  ·  Photo attached");
+            }
+            return Context {
+                kind: "reply".into(),
+                title: format!(
+                    "Replying to {}",
+                    if m.mine { "yourself" } else { &m.sender }
+                )
+                .into(),
+                text: text.into(),
+                thumb,
+                has_thumb,
+            };
+        }
+        if let Some(key) = &chat.attachment {
+            return Context {
+                kind: "photo".into(),
+                title: "Photo attached".into(),
+                text: "Add a caption or press Enter to send".into(),
+                thumb: self.photos.get(key),
+                has_thumb: true,
+            };
+        }
+        Context::default()
+    }
+
+    pub fn notify(&self, app: &App, text: &str) {
+        app.set_notice(text.into());
+        let weak = app.as_weak();
+        self.toast.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(2600),
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    app.set_notice("".into());
+                }
+            },
+        );
+    }
+
+    /// Current reading position, as reported by the list.
+    pub fn anchor(&self, app: &App) -> Option<Anchor> {
+        let id = MessageId::from_ui(app.get_top_id())?;
+        self.chat().get(id)?;
+        Some(Anchor {
+            id,
+            offset: app.invoke_anchor_offset(),
+        })
+    }
+
+    /// Scroll so the anchored message sits where it was.
+    pub fn restore(&self, app: &App, anchor: Anchor) {
+        let Some(row) = self.history.row_of(anchor.id) else {
+            return;
+        };
+        app.invoke_reveal(row as i32);
+        let weak = app.as_weak();
+        Timer::single_shot(Duration::from_millis(16), move || {
+            if let Some(app) = weak.upgrade() {
+                app.invoke_align(anchor.id.ui(), anchor.offset);
+            }
+        });
+    }
+
+    fn highlight(&self, app: &App, id: MessageId) {
+        app.set_flash_id(id.ui());
+        let weak = app.as_weak();
+        self.flash.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(900),
+            move || {
+                if let Some(app) = weak.upgrade() {
+                    app.set_flash_id(-1);
+                }
+            },
+        );
+    }
+
+    pub fn open(&mut self, app: &App, id: usize) {
+        if id == self.current {
+            app.invoke_type_here();
+            return;
+        }
+        if let Some(anchor) = self.anchor(app) {
+            self.positions.insert(self.current, anchor);
+        }
+        {
+            let mut old = self.chat();
+            if old.editing.take().is_none() {
+                old.draft = app.get_draft().to_string();
+            }
+            old.clear_selection();
+        }
+        self.current = id;
+        self.back.clear();
+        self.before_search = None;
+        self.chat().unread = 0;
+        app.set_draft(self.chat().draft.as_str().into());
+        app.set_query("".into());
+        app.set_is_search(false);
+        app.set_top_id(-1);
+        self.history.show(self.chats[id].clone());
+        self.render(app);
+        app.invoke_type_here();
+        match self.positions.get(&id).copied() {
+            Some(anchor) => self.restore(app, anchor),
+            None => scroll_bottom(app),
+        }
+    }
+
+    /// Apply the in-chat search box.
+    pub fn refresh(&mut self, app: &App) {
+        let query = search_key(&app.get_query());
+        let filter = (!query.is_empty()).then(|| self.chat().search(&query));
+        match (self.history.is_filtered(), filter.is_some()) {
+            (false, true) => self.before_search = self.anchor(app),
+            (true, false) => {
+                self.history.set_filter(None);
+                if let Some(anchor) = self.before_search.take() {
+                    self.restore(app, anchor);
+                }
+            }
+            _ => {}
+        }
+        self.history.set_filter(filter);
+        self.render(app);
+    }
+
+    pub fn send(&mut self, app: &App) {
+        if self.chat().counts().total > 0 || !app.get_modal().is_empty() {
+            return;
+        }
+        let editing = self.chat().editing;
+        let time = chrono::Local::now().format("%H:%M").to_string();
+        let Some(id) = self.chat().submit(&app.get_draft(), &time) else {
+            return;
+        };
+        let draft = self.chat().draft.clone();
+        app.set_draft(draft.as_str().into());
+        if editing.is_some() {
+            self.history.changed(id);
+        } else {
+            if self.history.is_filtered() {
+                app.set_query("".into());
+                app.set_is_search(false);
+                self.before_search = None;
+                self.history.set_filter(None);
+            }
+            self.history.appended();
+            self.order.retain(|&c| c != self.current);
+            self.order.insert(0, self.current);
+        }
+        self.render(app);
+        app.invoke_type_here();
+        if editing.is_none() {
+            scroll_bottom(app);
+        }
+    }
+
+    fn visible(&self) -> Option<Vec<usize>> {
+        self.history.filter()
+    }
+
+    fn set_selection(&self, change: impl FnOnce(&mut Chat)) {
+        let before = self.chat().selected.clone();
+        change(&mut self.chat());
+        let after = self.chat().selected.clone();
+        self.history.changed_many(
+            before
+                .symmetric_difference(&after)
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+    }
+
+    pub fn open_menu(&mut self, app: &App, id: MessageId, x: f32, y: f32, strip_only: bool) {
+        let thread = self.chats[self.current].clone();
+        let chat = thread.borrow();
+        let Some(m) = chat.get(id) else { return };
+        self.menu_target = Some(id);
+        let mut entries = vec![];
+        let multi = chat.selected.contains(&id) && !strip_only;
+        if multi {
+            let c = chat.counts();
+            if c.text > 0 {
+                entries.push(entry(
+                    &format!("Copy text ({})", c.text),
+                    "",
+                    "copy-selection",
+                    "copy",
+                ));
+            }
+            if c.files > 0 {
+                entries.push(entry(
+                    &format!("Save {}", plural(c.files, "file", "files")),
+                    "",
+                    "save-selection",
+                    "download",
+                ));
+            }
+            if c.forward > 0 {
+                entries.push(entry(
+                    &format!("Forward {}", c.forward),
+                    "",
+                    "forward-selection",
+                    "forward",
+                ));
+            }
+            entries.push(entry("Clear selection", "Esc", "clear", "x"));
+        } else if !strip_only {
+            entries.push(entry("Reply", "R", "reply", "reply"));
+            if m.has_text() {
+                entries.push(entry("Copy", "C", "copy", "copy"));
+            }
+            if m.media.as_ref().is_some_and(Media::is_file) {
+                entries.push(entry("Save", "S", "save", "download"));
+            }
+            if m.forwardable {
+                entries.push(entry("Forward", "F", "forward", "forward"));
+            }
+            if m.mine && (m.has_text() || m.media.is_none()) {
+                entries.push(entry("Edit", "E", "edit", "pencil"));
+            }
+            entries.push(entry(
+                if chat.selected.contains(&id) {
+                    "Deselect"
+                } else {
+                    "Select"
+                },
+                "Space",
+                "select",
+                "check",
+            ));
+        }
+        app.set_menu_reaction(m.reaction_of(YOU).unwrap_or_default().into());
+        app.set_menu_strip(!multi);
+        app.set_menu_entries(list(entries));
+        app.set_menu_x(x);
+        app.set_menu_y(y);
+        drop(chat);
+        self.picker = Picker::Message(id);
+        app.set_modal("menu".into());
+    }
+
+    pub fn pick_emoji(&mut self, app: &App, emoji: &str) {
+        app.set_modal("".into());
+        match self.picker {
+            Picker::Composer => {
+                app.set_draft(format!("{}{emoji}", app.get_draft()).into());
+                app.invoke_type_here();
+            }
+            Picker::Message(id) => self.react(app, id, emoji),
+        }
+    }
+
+    pub fn react(&mut self, app: &App, id: MessageId, emoji: &str) {
+        app.set_modal("".into());
+        if let Some(m) = self.chat().get_mut(id) {
+            m.react(YOU, emoji);
+        }
+        self.history.changed(id);
+        self.refocus(app);
+    }
+
+    fn refocus(&self, app: &App) {
+        if app.get_history_focus() {
+            app.invoke_focus_history();
+        } else {
+            app.invoke_type_here();
+        }
+    }
+
+    pub fn drag_over(&mut self, app: &App, id: MessageId, start: bool) {
+        if start || self.drag.origin.is_none() {
+            self.drag.origin = Some(id);
+            let base = self.chat().selected.clone();
+            self.drag.base = base;
+        }
+        let origin = self.drag.origin.unwrap();
+        let visible = self.visible();
+        let base = self.drag.base.clone();
+        self.set_selection(|c| c.select_span(&base, origin, id, visible.as_deref()));
+        self.counts(app);
+    }
+
+    /// Update only the selection counts, for live feedback while dragging.
+    fn counts(&self, app: &App) {
+        let c = self.chat().counts();
+        app.set_counts(Counts {
+            total: c.total as i32,
+            files: c.files as i32,
+            text: c.text as i32,
+            forward: c.forward as i32,
+        });
+    }
+
+    pub fn drag_end(&mut self, app: &App) {
+        self.drag.origin = None;
+        self.render(app);
+    }
+
+    pub fn drag_cancel(&mut self, app: &App) {
+        let base = std::mem::take(&mut self.drag.base);
+        self.drag.origin = None;
+        self.set_selection(|c| {
+            c.selected = base;
+            if c.selected.is_empty() {
+                c.anchor = None;
+            }
+        });
+        self.render(app);
+    }
+
+    /// Open the photo viewer on `id`. Arrow keys browse the photos in the
+    /// current view, so a search keeps the viewer within its results.
+    pub fn open_photo(&mut self, app: &App, id: MessageId, rect: Option<[f32; 4]>) {
+        let thread = self.chats[self.current].clone();
+        let chat = thread.borrow();
+        let rows: Vec<usize> = match self.history.filter() {
+            Some(rows) => rows,
+            None => (0..chat.len()).collect(),
+        };
+        self.viewer = rows
+            .into_iter()
+            .filter_map(|p| chat.messages().get(p))
+            .filter(|m| m.photo().is_some())
+            .map(|m| m.id)
+            .collect();
+        drop(chat);
+        let Some(at) = self.viewer.iter().position(|&v| v == id) else {
+            return;
+        };
+        self.viewer_at = at;
+        let [x, y, w, h] = rect.unwrap_or_default();
+        app.set_from_x(x);
+        app.set_from_y(y);
+        app.set_from_w(w);
+        app.set_from_h(h);
+        self.show_photo(app);
+        app.set_modal("viewer".into());
+        let weak = app.as_weak();
+        Timer::single_shot(Duration::from_millis(16), move || {
+            if let Some(app) = weak.upgrade() {
+                app.invoke_show_viewer();
+            }
+        });
+    }
+
+    fn show_photo(&self, app: &App) {
+        let chat = self.chat();
+        let Some(m) = self.viewer.get(self.viewer_at).and_then(|&id| chat.get(id)) else {
+            return;
+        };
+        let avatar = if m.mine {
+            Image::default()
+        } else if chat.is_group() {
+            self.photos
+                .get(&m.sender.split(' ').next().unwrap_or("").to_lowercase())
+        } else {
+            self.photos.get(&chat.avatar)
+        };
+        app.set_shown(Shown {
+            picture: self.photos.get(m.photo().unwrap_or_default()),
+            caption: m.text.as_str().into(),
+            sender: m.sender.as_str().into(),
+            time: m.time.as_str().into(),
+            position: self.viewer_at as i32 + 1,
+            count: self.viewer.len() as i32,
+            avatar,
+        });
+    }
+
+    pub fn viewer_step(&mut self, app: &App, delta: i32) {
+        let next = self.viewer_at as i64 + delta as i64;
+        if next < 0 || next >= self.viewer.len() as i64 {
+            return;
+        }
+        self.viewer_at = next as usize;
+        // Other photos have no thumbnail rectangle to return to.
+        app.set_from_w(0.0);
+        self.show_photo(app);
+    }
+
+    pub fn viewer_closed(&self, app: &App) {
+        self.refocus(app);
+    }
+
+    /// "Show in chat" from the viewer: close it and point at the message.
+    pub fn viewer_show(&mut self, app: &App) {
+        let Some(&id) = self.viewer.get(self.viewer_at) else {
+            return;
+        };
+        app.set_modal("".into());
+        self.jump(app, id);
+    }
+
+    /// Scroll to a message and remember where the reader was.
+    pub fn jump(&mut self, app: &App, id: MessageId) {
+        if self.chat().get(id).is_none() {
+            self.notify(app, "The original message is not loaded");
+            return;
+        }
+        if let Some(anchor) = self.anchor(app) {
+            self.back.push(anchor);
+        }
+        if self.history.row_of(id).is_none() {
+            app.set_query("".into());
+            app.set_is_search(false);
+            self.before_search = None;
+            self.history.set_filter(None);
+        }
+        if let Some(row) = self.history.row_of(id) {
+            app.invoke_reveal(row as i32);
+            let weak = app.as_weak();
+            Timer::single_shot(Duration::from_millis(16), move || {
+                if let Some(app) = weak.upgrade() {
+                    app.invoke_align(id.ui(), 80.0);
+                }
+            });
+        }
+        self.highlight(app, id);
+        self.render(app);
+        self.refocus(app);
+    }
+
+    pub fn go_back(&mut self, app: &App) {
+        if let Some(anchor) = self.back.pop() {
+            self.restore(app, anchor);
+        }
+        self.render(app);
+        self.refocus(app);
+    }
+
+    /// Keys while the history has focus. Returns whether the key was used.
+    pub fn history_key(&mut self, app: &App, key: &str) -> bool {
+        let rows = self.history.row_count_now();
+        if rows == 0 {
+            return false;
+        }
+        let current = self
+            .history
+            .focused()
+            .and_then(|id| self.history.row_of(id))
+            .unwrap_or(rows - 1);
+        let focused = self.history.id_at(current);
+        let move_to = |row: usize, extend: bool, this: &mut Self| {
+            let Some(id) = this.history.id_at(row) else {
+                return;
+            };
+            if extend {
+                let visible = this.visible();
+                if let Some(from) = focused {
+                    this.set_selection(|c| {
+                        if c.anchor.is_none() {
+                            c.anchor = Some(from);
+                        }
+                        c.select(id, true, visible.as_deref());
+                    });
+                }
+            }
+            this.history.focus(Some(id));
+            app.invoke_reveal(row as i32);
+            this.render(app);
+        };
+        match key {
+            "focus" => {
+                if self.history.focused().is_none() {
+                    move_to(current, false, self);
+                }
+            }
+            "up" | "shift-up" => move_to(current.saturating_sub(1), key == "shift-up", self),
+            "down" | "shift-down" => {
+                move_to((current + 1).min(rows - 1), key == "shift-down", self)
+            }
+            _ => {
+                let Some(id) = focused else { return false };
+                let action = match key {
+                    "enter" => "open",
+                    "space" => "select",
+                    "r" => "reply",
+                    "e" => "edit",
+                    "c" => "copy",
+                    "s" => "save",
+                    "f" => "forward",
+                    _ => return false,
+                };
+                if self.history.focused().is_none() {
+                    self.history.focus(Some(id));
+                }
+                self.act(app, action, id.ui());
+            }
+        }
+        true
+    }
+
+    pub fn act(&mut self, app: &App, action: &str, raw: i32) {
+        let target = match raw {
+            -2 => self.menu_target,
+            _ => MessageId::from_ui(raw),
+        };
+        let in_modal = app.get_modal();
+        if in_modal == "menu" || in_modal == "emoji" {
+            app.set_modal("".into());
+        }
+        let id = target.filter(|&id| self.chat().get(id).is_some());
+        match action {
+            "open" => {
+                if let Some(id) =
+                    id.filter(|&id| self.chat().get(id).is_some_and(|m| m.photo().is_some()))
+                {
+                    self.open_photo(app, id, None);
+                    return;
+                }
+            }
+            "quote" => {
+                let source = id.and_then(|id| {
+                    self.chat()
+                        .get(id)
+                        .and_then(|m| m.quote.as_ref().map(|q| q.id))
+                });
+                if let Some(source) = source {
+                    self.jump(app, source);
+                }
+                return;
+            }
+            "select" | "range" => {
+                let Some(id) = id else { return };
+                let visible = self.visible();
+                self.set_selection(|c| c.select(id, action == "range", visible.as_deref()));
+            }
+            "clear" => self.set_selection(Chat::clear_selection),
+            "more-reactions" => {
+                let Some(id) = id else { return };
+                self.picker = Picker::Message(id);
+                let current = self
+                    .chat()
+                    .get(id)
+                    .and_then(|m| m.reaction_of(YOU).map(String::from));
+                app.set_menu_reaction(current.unwrap_or_default().into());
+                app.set_picker_title("React".into());
+                app.set_modal("emoji".into());
+                return;
+            }
+            "emoji" => {
+                self.picker = Picker::Composer;
+                app.set_menu_reaction("".into());
+                app.set_picker_title("Insert emoji".into());
+                app.set_modal("emoji".into());
+                return;
+            }
+            "save" | "save-selection" => {
+                let rows: Vec<_> = {
+                    let chat = self.chat();
+                    if action == "save" {
+                        id.and_then(|id| chat.get(id))
+                            .into_iter()
+                            .cloned()
+                            .collect()
+                    } else {
+                        chat.selection().into_iter().cloned().collect()
+                    }
+                };
+                let files: Vec<_> = rows
+                    .into_iter()
+                    .filter(|m| m.media.as_ref().is_some_and(Media::is_file))
+                    .collect();
+                if files.is_empty() {
+                    return;
+                }
+                let Some(folder) = rfd::FileDialog::new().pick_folder() else {
+                    return;
+                };
+                let report = save_files(&folder, &files, &self.photos);
+                self.notify(app, &report);
+                self.refocus(app);
+                return;
+            }
+            "forward" | "forward-selection" => {
+                self.notify(
+                    app,
+                    "Forwarding needs a WhatsApp connection. Sup is offline.",
+                );
+                return;
+            }
+            "play" => {
+                self.notify(app, "Voice playback is not available yet");
+                return;
+            }
+            "copy" | "copy-selection" => {
+                let text = {
+                    let chat = self.chat();
+                    if action == "copy" {
+                        id.and_then(|id| chat.get(id))
+                            .map(|m| m.text.clone())
+                            .unwrap_or_default()
+                    } else {
+                        chat.selection()
+                            .iter()
+                            .filter(|m| m.has_text())
+                            .map(|m| m.text.as_str())
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    }
+                };
+                let result = if text.is_empty() {
+                    "No text to copy"
+                } else if arboard::Clipboard::new()
+                    .and_then(|mut c| c.set_text(text))
+                    .is_ok()
+                {
+                    "Text copied"
+                } else {
+                    "Clipboard unavailable"
+                };
+                self.notify(app, result);
+                self.refocus(app);
+                return;
+            }
+            "edit-last" => {
+                let last = self
+                    .chat()
+                    .messages()
+                    .iter()
+                    .rev()
+                    .find(|m| m.mine && m.has_text())
+                    .map(|m| m.id);
+                if let Some(last) = last {
+                    self.act(app, "edit", last.ui());
+                }
+                return;
+            }
+            "edit" => {
+                let Some(id) = id else { return };
+                let mut chat = self.chat();
+                let Some(text) = chat.get(id).filter(|m| m.mine).map(|m| m.text.clone()) else {
+                    return;
+                };
+                if chat.editing.is_none() {
+                    chat.draft = app.get_draft().to_string();
+                }
+                chat.editing = Some(id);
+                chat.reply = None;
+                app.set_draft(text.into());
+                drop(chat);
+                self.set_selection(Chat::clear_selection);
+                self.render(app);
+                app.invoke_type_here();
+                return;
+            }
+            "reply" => {
+                let Some(id) = id else { return };
+                {
+                    let mut chat = self.chat();
+                    if chat.editing.take().is_some() {
+                        app.set_draft(chat.draft.as_str().into());
+                    }
+                    chat.reply = Some(id);
+                }
+                self.set_selection(Chat::clear_selection);
+                self.render(app);
+                app.invoke_type_here();
+                return;
+            }
+            "cancel" => {
+                let mut chat = self.chat();
+                if chat.editing.take().is_some() {
+                    app.set_draft(chat.draft.as_str().into());
+                } else if chat.reply.take().is_none()
+                    && let Some(key) = chat.attachment.take()
+                {
+                    self.photos.remove(&key);
+                }
+            }
+            "attach" => {
+                if self.chat().editing.is_some() {
+                    self.notify(app, "Finish editing first");
+                    return;
+                }
+                let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Images", &["jpg", "jpeg", "png"])
+                    .pick_file()
+                else {
+                    return;
+                };
+                self.attach_file(app, &path);
+            }
+            _ => return,
+        }
+        self.render(app);
+        self.refocus(app);
+    }
+
+    pub fn attach_file(&mut self, app: &App, path: &Path) {
+        let Ok(img) = Image::load_from_path(path) else {
+            self.notify(app, "Could not open this image");
+            return;
+        };
+        let mut chat = self.chat();
+        if let Some(old) = chat.attachment.take() {
+            self.photos.remove(&old);
+        }
+        let key = format!("attachment-{}-{}", self.current, chat.len());
+        self.photos.insert(key.clone(), img);
+        chat.attachment = Some(key);
+        drop(chat);
+        self.render(app);
+    }
+}
+
+impl History {
+    pub fn row_count_now(&self) -> usize {
+        slint::Model::row_count(self)
+    }
+}
+
+/// Save message files into `folder` and describe the result, naming any
+/// file that failed.
+pub fn save_files(folder: &Path, rows: &[sup_core::Message], photos: &Photos) -> String {
+    let mut saved = 0;
+    let mut failed = vec![];
+    for m in rows {
+        let result = match &m.media {
+            Some(Media::Photo { key }) => {
+                save_photo(folder, m.id.0 as usize, &photos.get(key)).map_err(|e| e.to_string())
+            }
+            Some(media) => Err(format!("{} is not downloaded", media.label())),
+            None => continue,
+        };
+        match result {
+            Ok(()) => saved += 1,
+            Err(e) => failed.push(e),
+        }
+    }
+    match (saved, failed.is_empty()) {
+        (n, true) => format!("Saved {}", plural(n, "file", "files")),
+        (0, false) => format!("Nothing saved. {}", failed.join(". ")),
+        (n, false) => format!(
+            "Saved {}. {}",
+            plural(n, "file", "files"),
+            failed.join(". ")
+        ),
+    }
+}
+
+fn save_photo(
+    folder: &Path,
+    number: usize,
+    image: &Image,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let pixels = image.to_rgba8().ok_or("Photo could not be decoded")?;
+    let mut data = vec![];
+    {
+        let mut encoder = png::Encoder::new(&mut data, pixels.width(), pixels.height());
+        encoder.set_color(png::ColorType::Rgba);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(pixels.as_bytes())?;
+        writer.finish()?;
+    }
+    save_unique(folder, number, &data)?;
+    Ok(())
+}
+
+pub fn save_unique(folder: &Path, number: usize, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::{ErrorKind, Write};
+    for copy in 0..1000 {
+        let name = if copy == 0 {
+            format!("Sup-{number}.png")
+        } else {
+            format!("Sup-{number}-{copy}.png")
+        };
+        match std::fs::File::create_new(folder.join(name)) {
+            Ok(mut file) => return file.write_all(bytes),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(ErrorKind::AlreadyExists.into())
+}
+
+pub fn scroll_bottom(app: &App) {
+    let weak = app.as_weak();
+    Timer::single_shot(Duration::ZERO, move || {
+        if let Some(app) = weak.upgrade() {
+            app.invoke_bottom();
+        }
+    });
+}

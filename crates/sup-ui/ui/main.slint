@@ -1,255 +1,415 @@
 import {ListView} from "std-widgets.slint";
-import {Label, Avatar, Theme, IconBtn, SearchBox, MenuItem} from "controls.slint";
-import {Bubble, Row} from "bubble.slint";
-export { Row }
+import {Label, Avatar, Theme, Motion, IconBtn, SearchBox, MenuItem} from "controls.slint";
+import {Bubble, Row, Chip} from "bubble.slint";
+import {ContextMenu, EmojiPicker, MenuEntry, Quick} from "menu.slint";
+import {Viewer, Shown} from "viewer.slint";
+export { Row, Chip, MenuEntry, Shown, Motion }
 
 export struct Entry { id:int, name:string, preview:string, photo:image, time:string, unread:int }
+export struct Context { kind:string, title:string, text:string, thumb:image, has-thumb:bool }
+export struct Counts { total:int, files:int, text:int, forward:int }
 
 export component App inherits Window {
-    title:"Sup · Offline demo";
-    icon:@image-url("../../../assets/icon.svg");
+    title: "Sup · Offline demo";
+    icon: @image-url("../../../assets/icon.svg");
     min-width: 740px; min-height: 540px;
-    preferred-width:1120px; preferred-height:760px;
-    default-font-size:14px;
-    background:Theme.base;
+    preferred-width: 1120px; preferred-height: 760px;
+    default-font-size: 14px;
+    background: Theme.base;
     in property <[Entry]> chats;
     in property <[Row]> messages;
     in property <Entry> person;
     in property <string> detail;
     in property <[string]> members;
-    in property <int> selected;
-    in property <int> copy-count;
-    in property <int> save-count;
-    private property <bool> multi;
-    private property <bool> with-photo;
-    in property <string> context;
-    in property <image> attachment;
-    in property <bool> attached;
+    in property <Counts> counts;
+    in property <Context> context;
+    in property <[MenuEntry]> menu-entries;
+    in property <bool> menu-strip;
+    in property <string> menu-reaction;
+    in property <string> picker-title;
+    in property <bool> can-back;
+    in property <Shown> shown;
+    in property <length> from-x;
+    in property <length> from-y;
+    in property <length> from-w;
+    in property <length> from-h;
     in-out property <string> draft <=> composer.text;
     in-out property <string> filter-query <=> find.query;
     in-out property <string> query <=> local.query;
     in-out property <int> filter;
     in-out property <bool> is-search;
     in-out property <string> modal;
-    in-out property <image> preview;
     in-out property <string> notice;
+    in-out property <bool> dragging;
+    in-out property <bool> history-focus;
+    in-out property <int> flash-id: -1;
+    in-out property <int> top-id: -1;
+    out property <length> top-y;
+    in-out property <length> history-y <=> history.content-y;
+    out property <length> history-height <=> history.content-height;
+    out property <length> history-visible <=> history.visible-height;
+    in-out property <length> menu-x;
+    in-out property <length> menu-y;
     private property <bool> info;
+    private property <bool> viewer-open;
     private property <length> side: clamp(root.width * 0.30, 267px, 350px);
-    private property <length> gap: clamp(main.width*0.046,28px,55px);
-    private property <length> menu-x;
-    private property <length> menu-y;
-    private property <int> menu-id;
-    private property <bool> own;
-    private property <bool> liked;
+    private property <length> gap: clamp(main.width * 0.046, 28px, 55px);
+    private property <int> align-id: -1;
+    private property <int> align-request;
+    private property <length> align-offset;
+    private property <int> menu-request;
+    private property <bool> drag-blocked;
+    // True while the reader stays at the newest message. The history then
+    // follows the bottom when the composer grows or shrinks.
+    private property <bool> pinned: true;
+    private property <bool> at-bottom: history.content-y <= history.visible-height - history.content-height + 4px;
+
     callback refresh();
     callback open-chat(int);
-    callback action(string,int);
+    callback action(string, int);
     callback send();
-    forward-focus:composer;
+    callback open-menu(int, length, length, bool);
+    callback react(int, string);
+    callback pick-emoji(string);
+    callback drag-over(int, bool);
+    callback drag-end();
+    callback drag-cancel();
+    callback open-photo(int, length, length, length, length);
+    callback viewer-step(int);
+    callback viewer-closed();
+    callback viewer-show();
+    callback back();
+    callback history-key(string) -> bool;
+    pure callback emoji-backspace(string, int) -> int;
+    forward-focus: composer;
 
     public function bottom() {
-        if messages.length > 0 {history.ensure-row-visible(messages.length - 1, ScrollBehavior.instant);}
+        pinned = true;
+        if messages.length > 0 { history.ensure-row-visible(messages.length - 1, ScrollBehavior.instant); }
     }
-    public function type-here() {composer.focus();}
+    public function reveal(row: int) {
+        if row >= 0 && row < messages.length { history.ensure-row-visible(row, ScrollBehavior.instant); }
+    }
+    // Put the message `id` at `offset` from the top of the history. The row
+    // must be on screen, so call reveal() first.
+    public function align(id: int, offset: length) {
+        align-id = id; align-offset = offset; align-request += 1;
+    }
+    public function anchor-offset() -> length { return top-y + history.content-y; }
+    public function type-here() { history-focus = false; composer.focus(); }
+    public function focus-history() { history-focus = true; history-keys.focus(); root.history-key("focus"); }
+    public function menu-at-focus() { menu-request += 1; }
+    public function show-viewer() { viewer-open = true; }
     function show-search() { root.is-search = true; local.focus(); }
-    function dismiss() {
-        if modal != "" {modal="";}
-        else if root.selected > 0 {root.action("clear",0);}
-        else if root.is-search { root.is-search=false; query=""; root.refresh(); }
-        else if root.context != "" {root.action("cancel",0);}
-        else {root.info=false;}
-        composer.focus();
+    public function dismiss() {
+        if root.dragging { root.dragging = false; root.drag-blocked = true; root.drag-cancel(); return; }
+        if modal != "" { modal = ""; }
+        else if root.counts.total > 0 { root.action("clear", 0); }
+        else if root.is-search { root.is-search = false; query = ""; root.refresh(); }
+        else if root.context.kind != "" { root.action("cancel", 0); }
+        else if root.info { root.info = false; }
+        else if !root.history-focus && root.messages.length > 0 { root.focus-history(); return; }
+        root.type-here();
     }
-    function keys(e:KeyEvent) -> EventResult {
-        if e.text == Key.Escape {dismiss();return accept;}
-        if root.modal != "" || root.selected > 0 {return accept;}
+    function keys(e: KeyEvent) -> EventResult {
+        if e.text == Key.Escape { dismiss(); return accept; }
+        if root.modal != "" { return accept; }
+        if e.modifiers.alt && e.text == Key.LeftArrow && root.can-back { root.back(); return accept; }
         if e.modifiers.control {
             if e.text == "k" || (e.text.to-lowercase() == "f" && e.modifiers.shift) { find.focus(); return accept; }
-            if e.text == "f" {show-search();return accept;}
-            if e.text == "/" {modal = "shortcuts"; return accept;}
+            if e.text == "f" { show-search(); return accept; }
+            if e.text == "/" { modal = "shortcuts"; return accept; }
         }
         return reject;
     }
+
     side-panel := Rectangle {
-        x:0; width:root.side; height:parent.height; background:Theme.panel;
-        Rectangle {x:parent.width - 1px; height:parent.height; width:1px; background:Theme.line;}
-        Image {x:17px; y:17px; width:30px; height:30px; source:@image-url("../../../assets/icon.svg");}
-        Label {x:57px; y:14px; height:34px; text:"Chats"; font-size:23px; font-weight:700;}
-        IconBtn { x:parent.width - 51px; y:13px; icon:@image-url("../../../assets/icons/keyboard.svg"); label:"Keyboard shortcuts"; fired=>{root.modal="shortcuts";} }
+        x: 0; width: root.side; height: parent.height; background: Theme.panel;
+        Rectangle { x: parent.width - 1px; height: parent.height; width: 1px; background: Theme.line; }
+        Image { x: 17px; y: 17px; width: 30px; height: 30px; source: @image-url("../../../assets/icon.svg"); }
+        Label { x: 57px; y: 14px; height: 34px; text: "Chats"; font-size: 23px; font-weight: 700; }
+        IconBtn { x: parent.width - 51px; y: 13px; icon: @image-url("../../../assets/icons/keyboard.svg"); label: "Keyboard shortcuts"; fired => { root.modal = "shortcuts"; } }
         find := SearchBox {
-            x:16px; y:61px; width:parent.width - 32px; hint:"Search chats and messages";
-            shortcut(e)=>{return root.keys(e);}
-            changed-query=>{root.refresh();}
-            close=>{self.query="";root.refresh();composer.focus();}
-            submit=>{if root.chats.length > 0 {root.open-chat(root.chats[0].id);}}
+            x: 16px; y: 61px; width: parent.width - 32px; hint: "Search chats and messages";
+            shortcut(e) => { return root.keys(e); }
+            changed-query => { root.refresh(); }
+            close => { self.query = ""; root.refresh(); composer.focus(); }
+            submit => { if root.chats.length > 0 { root.open-chat(root.chats[0].id); } }
         }
         for name[i] in ["All", "Unread", "Groups"]: Rectangle {
-            x: i == 0 ? 16px : i == 1 ? 68px : 149px; y:111px;
-            width:i == 0 ? 45px : 74px; height:28px;
-            background: root.filter == i ? #214a40 : hit.has-hover ? #343d44 : Theme.surface;
-            border-radius:14px;
-            Label { text:name; font-size:13px; font-weight:600; color:root.filter == i ? Theme.mint : #c3cdd3; }
-            hit := TouchArea {mouse-cursor:pointer; clicked=>{root.filter=i;root.refresh();}}
+            x: i == 0 ? 16px : i == 1 ? 68px : 149px; y: 111px;
+            width: i == 0 ? 45px : 74px; height: 28px;
+            background: root.filter == i ? Theme.mint-deep : hit.has-hover ? Theme.hover : Theme.surface;
+            border-radius: 14px;
+            accessible-role: button; accessible-label: name;
+            Label { text: name; font-size: 13px; font-weight: 600; color: root.filter == i ? Theme.mint : #c3cdd3; }
+            hit := TouchArea { mouse-cursor: pointer; clicked => { root.filter = i; root.refresh(); } }
         }
-        ListView {
-            x:8px; y:152px; width:parent.width - 16px; height:parent.height - 202px;
-            horizontal-scrollbar-policy:always-off;
+        // The list runs to the panel edge. Rows stop 14px short, so the
+        // overlay scrollbar has its own gutter and never covers a badge.
+        chat-list := ListView {
+            x: 8px; y: 152px; width: parent.width - 9px; height: parent.height - 202px;
+            horizontal-scrollbar-policy: always-off;
             for c in root.chats: Rectangle {
-                width:parent.visible-width; height:68px;
+                width: chat-list.visible-width - 14px; height: 68px;
                 Rectangle {
-                    width:parent.width; height:64px; border-radius:11px;
+                    width: parent.width; height: 64px; border-radius: 11px;
                     background: c.id == root.person.id ? #223b37 : hot.has-hover ? #22292f : transparent;
-                    animate background {duration:90ms;}
-                    Avatar { x:10px; width:44px;height:44px; photo:c.photo; }
-                    Label { x:66px; y:10px; text:c.name; font-size:15px; font-weight:600; width:parent.width - 124px; }
-                    Label { x:66px; y:34px; height:20px; text:c.preview; font-size:13px; width:parent.width - (c.unread > 0 ? 106px : 80px); color: #aebbc2; }
-                    Label { x:parent.width - 50px; y:14px; text:c.time; font-size:11px; color:c.unread>0 ? Theme.mint : Theme.muted; }
+                    animate background { duration: Motion.hover; }
+                    accessible-role: list-item;
+                    accessible-label: c.name + (c.unread > 0 ? ", " + c.unread + " unread" : "");
+                    hot := TouchArea { mouse-cursor: pointer; clicked => { root.open-chat(c.id); } }
+                    Avatar { x: 10px; width: 44px; height: 44px; photo: c.photo; }
+                    Label { x: 66px; y: 10px; text: c.name; font-size: 15px; font-weight: 600; width: parent.width - 124px; }
+                    Label { x: 66px; y: 34px; height: 20px; text: c.preview; font-size: 13px; width: parent.width - self.x - (c.unread > 0 ? badge-w + 18px : 12px); color: #aebbc2; }
+                    Label { x: parent.width - self.preferred-width - 12px; y: 14px; text: c.time; font-size: 11px; color: c.unread > 0 ? Theme.mint : Theme.muted; }
+                    property <length> badge-w: max(19px, count.preferred-width + 10px);
                     if c.unread > 0: Rectangle {
-                        x:parent.width - 32px; y:34px; width:19px; height:19px; border-radius:10px; background:Theme.mint;
-                        Label {text:c.unread; color:#13372d; font-weight:700; font-size:11px;}
+                        x: parent.width - self.width - 12px; y: 34px; width: badge-w; height: 19px; border-radius: 10px; background: Theme.mint;
                     }
-                    hot := TouchArea { mouse-cursor:pointer; clicked=>{root.open-chat(c.id);} }
-                    TouchArea { x:10px; width:44px;height:44px; mouse-cursor:pointer;clicked=>{root.preview=c.photo;root.modal="photo";} }
+                    count := Label {
+                        x: parent.width - badge-w - 12px; y: 34px; width: badge-w; height: 19px;
+                        visible: c.unread > 0; text: c.unread; color: #13372d; font-weight: 700; font-size: 11px; horizontal-alignment: center;
+                    }
                 }
             }
         }
-        if root.chats.length==0: Label { y:186px; text:"No matching chats";color:Theme.muted; }
+        if root.chats.length == 0: Label { y: 186px; text: "No matching chats"; color: Theme.muted; }
         Rectangle {
-            y:parent.height - 48px; height:48px; width:parent.width;
-            Rectangle {y:0; height:1px; width:parent.width; background:Theme.line;}
-            Label { x:17px; text:"Sup";font-weight:700;}
-            Label { x:parent.width - self.preferred-width - 16px; text:"Offline demo";font-size:12px;color:Theme.muted;}
+            y: parent.height - 48px; height: 48px; width: parent.width;
+            Rectangle { y: 0; height: 1px; width: parent.width; background: Theme.line; }
+            Label { x: 17px; text: "Sup"; font-weight: 700; }
+            Label { x: parent.width - self.preferred-width - 16px; text: "Offline demo"; font-size: 12px; color: Theme.muted; }
         }
     }
+
     main := Rectangle {
-        x:root.side; width:root.width - self.x - (root.info && root.width >= 1000px ? 260px : 0px); height:root.height;
+        x: root.side; width: root.width - self.x - (root.info && root.width >= 1000px ? 260px : 0px); height: root.height;
         Rectangle {
-            y:0; width:parent.width; height:68px; background:Theme.panel;
-            Avatar {x:21px;width:40px;height:40px;photo:root.person.photo;}
-            Label { x:74px;y:12px; text:root.person.name; font-weight:600; font-size:16px; }
-            Label { x:74px;y:36px; text:root.detail; color:Theme.muted;font-size:12px; }
-            TouchArea {x:0;width:parent.width - 120px; mouse-cursor:pointer;clicked=>{root.info=!root.info;}}
-            TouchArea {x:21px;width:40px;height:40px;mouse-cursor:pointer;clicked=>{root.preview=root.person.photo;root.modal="photo";}}
-            IconBtn { x:parent.width - 100px;icon:@image-url("../../../assets/icons/search.svg");label:"Search this chat";active:root.is-search;fired=>{if root.is-search {root.dismiss();}else {root.show-search();}} }
-            IconBtn { x:parent.width - 56px;icon:@image-url("../../../assets/icons/panel-right.svg");label:"Chat details";active:root.info; fired=>{root.info=!root.info;} }
+            y: 0; width: parent.width; height: 68px; background: Theme.panel;
+            Avatar { x: 21px; width: 40px; height: 40px; photo: root.person.photo; }
+            Label { x: 74px; y: 12px; text: root.person.name; font-weight: 600; font-size: 16px; }
+            Label { x: 74px; y: 36px; text: root.detail; color: Theme.muted; font-size: 12px; }
+            TouchArea { x: 0; width: parent.width - 120px; mouse-cursor: pointer; clicked => { root.info = !root.info; } }
+            IconBtn { x: parent.width - 100px; icon: @image-url("../../../assets/icons/search.svg"); label: "Search this chat (Ctrl+F)"; active: root.is-search; fired => { if root.is-search { root.dismiss(); } else { root.show-search(); } } }
+            IconBtn { x: parent.width - 56px; icon: @image-url("../../../assets/icons/panel-right.svg"); label: "Chat details"; active: root.info; fired => { root.info = !root.info; } }
         }
-        local := SearchBox { y:76px; x:root.gap; width:parent.width - root.gap*2; visible:root.is-search;
-            hint:"Filter messages in this chat";changed-query=>{root.refresh();}close=>{root.dismiss();}shortcut(e)=>{return root.keys(e);} }
-        history := ListView {
-            x:0; y:root.is-search ? 122px : 80px; width:parent.width; height:compose-box.y - self.y - 10px;
-            horizontal-scrollbar-policy: always-off;
-            for row in root.messages: Bubble {
-                msg:row; width:history.visible-width; margin:root.gap;
-                selecting:root.selected>0;
-                action(a)=>{root.action(a,row.id);}
-                menu(mx,my)=>{
-                    root.menu-id=row.id;root.menu-x=mx;root.menu-y=my;root.own=row.mine;root.liked=row.liked;
-                    root.multi=row.selected;root.with-photo=row.has-photo;root.modal="menu";
+        local := SearchBox {
+            y: 76px; x: root.gap; width: parent.width - root.gap * 2; visible: root.is-search;
+            hint: "Filter messages in this chat"; changed-query => { root.refresh(); } close => { root.dismiss(); } shortcut(e) => { return root.keys(e); }
+        }
+
+        // Presses on the history background start drag selection. It sits
+        // under the list, so bubbles keep their own clicks and text selection.
+        drag-zone := TouchArea {
+            x: history.x; y: history.y; width: history.width; height: history.height;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down { root.drag-blocked = false; }
+                if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                    if root.dragging { root.dragging = false; root.drag-end(); }
+                    root.drag-blocked = false;
+                }
+            }
+            moved => {
+                if self.pressed && !root.dragging && !root.drag-blocked && abs(self.mouse-y - self.pressed-y) > 6px {
+                    root.dragging = true;
                 }
             }
         }
-        if root.messages.length == 0: Label { text:"No matching messages";color:Theme.muted; }
+        // Scroll while dragging near an edge.
+        Timer {
+            interval: 16ms;
+            running: root.dragging && (drag-zone.mouse-y < 28px || drag-zone.mouse-y > drag-zone.height - 28px);
+            triggered => {
+                history.content-y = clamp(
+                    history.content-y + (drag-zone.mouse-y < 28px ? 14px : -14px),
+                    min(0px, history.visible-height - history.content-height), 0px);
+            }
+        }
+
+        history := ListView {
+            x: 0; y: root.is-search ? 122px : 80px; width: parent.width; height: compose-box.y - self.y - 10px;
+            horizontal-scrollbar-policy: always-off;
+            scrolled => { root.pinned = root.at-bottom; }
+            changed visible-height => { if root.pinned { root.bottom(); } }
+            for row in root.messages: Bubble {
+                msg: row; width: history.visible-width; margin: root.gap;
+                selecting: root.counts.total > 0;
+                viewport-y: history.content-y;
+                pointer-y: root.dragging ? clamp(drag-zone.mouse-y, 1px, drag-zone.height - 1px) : drag-zone.has-hover ? drag-zone.mouse-y : -1px;
+                dragging: root.dragging;
+                flash-id: root.flash-id;
+                align-id: root.align-id; align-request: root.align-request; align-offset: root.align-offset;
+                action(a) => { root.action(a, row.id); }
+                menu(mx, my) => { root.open-menu(row.id, mx, my, false); }
+                react-menu(mx, my) => { root.open-menu(row.id, mx, my, true); }
+                react(emoji) => { root.react(row.id, emoji); }
+                open-photo(x, y, w, h) => { root.open-photo(row.id, x, y, w, h); }
+                drag-over => { root.drag-over(row.id, false); }
+                top(y) => { root.top-id = row.id; root.top-y = y; }
+                align-to(v) => {
+                    history.content-y = clamp(v, min(0px, history.visible-height - history.content-height), 0px);
+                }
+                key(e) => { return root.keys(e); }
+                changed dragging => { if self.dragging && self.pointer-y >= self.y + history.content-y && self.pointer-y < self.y + history.content-y + self.height { root.drag-over(row.id, true); } }
+                changed menu-request => { if row.focused { root.open-menu(row.id, self.absolute-position.x + root.gap + 40px, self.absolute-position.y + 20px, false); } }
+                property <int> menu-request: root.menu-request;
+            }
+        }
+        if root.messages.length == 0: Label { text: "No matching messages"; color: Theme.muted; }
+
+        // Keyboard navigation through history: arrows move, Space selects,
+        // Enter opens, Shift+F10 opens the menu, Esc returns to the composer.
+        history-keys := FocusScope {
+            x: history.x; y: history.y; width: 0; height: 0;
+            key-pressed(e) => {
+                if e.text == Key.Escape { root.dismiss(); return accept; }
+                if root.keys(e) == EventResult.accept { return accept; }
+                if (e.text == Key.F10 && e.modifiers.shift) || e.text == Key.Menu { root.menu-at-focus(); return accept; }
+                if e.text == Key.UpArrow { return root.history-key(e.modifiers.shift ? "shift-up" : "up") ? accept : reject; }
+                if e.text == Key.DownArrow { return root.history-key(e.modifiers.shift ? "shift-down" : "down") ? accept : reject; }
+                if e.text == Key.Return { return root.history-key("enter") ? accept : reject; }
+                if e.text == " " { return root.history-key("space") ? accept : reject; }
+                if !e.modifiers.control && !e.modifiers.alt && e.text != "" {
+                    return root.history-key(e.text.to-lowercase()) ? accept : reject;
+                }
+                return reject;
+            }
+        }
+
+        if root.can-back: Rectangle {
+            y: history.y + 12px; x: (parent.width - self.width) / 2; height: 34px; width: back-label.preferred-width + 52px;
+            border-radius: 17px; background: back-area.has-hover ? #3b4a50 : #2c383e;
+            drop-shadow-blur: 10px; drop-shadow-offset-y: 3px; drop-shadow-color: #00000055;
+            accessible-role: button; accessible-label: "Back to where you were";
+            Image { x: 14px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/arrow-left.svg"); colorize: Theme.mint; }
+            back-label := Label { x: 38px; text: "Back to where you were"; font-size: 13px; }
+            back-area := TouchArea { mouse-cursor: pointer; clicked => { root.back(); } }
+        }
+        if !root.at-bottom && root.messages.length > 0: IconBtn {
+            x: parent.width - root.gap - 40px; y: compose-box.y - 52px; width: 40px; height: 40px; border-radius: 20px;
+            background: Theme.raised;
+            icon: @image-url("../../../assets/icons/arrow-down.svg"); label: "Jump to latest";
+            fired => { root.bottom(); }
+        }
+
         compose-box := Rectangle {
-            x:root.gap - 6px; width:parent.width - self.x*2;
-            y:parent.height - self.height - 18px; height:input-row.height + (root.context != "" ? 42px : 0px);
-            background:Theme.surface; border-radius:15px;
-            if root.context != "": Rectangle {
-                y:4px; width:parent.width; height:40px;
-                if root.attached: Image {x:10px; width:38px; height:36px; source:root.attachment; image-fit:cover;}
-                Label {x:root.attached ? 58px : 16px; text:root.context; width:parent.width - self.x - 50px; color: Theme.mint;}
-                IconBtn {x:parent.width - 44px; icon:@image-url("../../../assets/icons/x.svg"); label:"Cancel"; fired=>{root.action("cancel",0);} }
+            x: root.gap - 6px; width: parent.width - self.x * 2;
+            y: parent.height - self.height - 18px; height: input-row.height + (root.context.kind != "" ? 54px : 0px);
+            background: Theme.surface; border-radius: 15px;
+            if root.context.kind != "": Rectangle {
+                x: 8px; y: 8px; width: parent.width - 16px; height: 48px;
+                background: #1c2328; border-radius: 9px;
+                Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: Theme.mint; }
+                if root.context.has-thumb: Rectangle {
+                    x: 12px; y: 5px; width: 38px; height: 38px; border-radius: 6px; clip: true;
+                    Image { width: parent.width; height: parent.height; source: root.context.thumb; image-fit: cover; }
+                }
+                Label { x: root.context.has-thumb ? 60px : 14px; y: 6px; height: 18px; width: parent.width - self.x - 52px; text: root.context.title; font-size: 12px; font-weight: 600; color: Theme.mint; }
+                Label { x: root.context.has-thumb ? 60px : 14px; y: 24px; height: 18px; width: parent.width - self.x - 52px; text: root.context.text; font-size: 13px; color: #c3cdd3; }
+                IconBtn { x: parent.width - 42px; y: 6px; icon: @image-url("../../../assets/icons/x.svg"); label: "Cancel (Esc)"; fired => { root.action("cancel", 0); } }
             }
             input-row := Rectangle {
-                y:parent.height - self.height; height:clamp(composer.preferred-height + 24px,54px,140px); width:parent.width;
-                IconBtn { x:9px; icon:@image-url("../../../assets/icons/paperclip.svg");label:"Choose photo";fired=>{root.action("attach",0);} }
-                if root.draft == "": Label {x:54px;width:parent.width - 156px;text:"Write a message";color:Theme.muted;font-size:15px;}
+                y: parent.height - self.height; height: clamp(composer.preferred-height + 24px, 54px, 140px); width: parent.width;
+                IconBtn { x: 9px; icon: @image-url("../../../assets/icons/paperclip.svg"); label: "Choose photo"; fired => { root.action("attach", 0); } }
+                if root.draft == "": Label { x: 54px; width: parent.width - 156px; text: "Write a message"; color: Theme.muted; font-size: 15px; }
                 composer := TextInput {
-                    x:54px; width:parent.width - 156px; height:parent.height - 14px; font-size:15px; color:Theme.text;
-                    vertical-alignment:center;single-line:false;wrap:word-wrap;
-                    key-pressed(e)=>{
-                        if e.text == Key.Return && !e.modifiers.shift {root.send(); return accept;}
+                    x: 54px; width: parent.width - 156px; height: parent.height - 14px; font-size: 15px; color: Theme.text;
+                    vertical-alignment: center; single-line: false; wrap: word-wrap;
+                    selection-background-color: #3a7d6b;
+                    key-pressed(e) => {
+                        if e.text == Key.Return && !e.modifiers.shift { root.send(); return accept; }
+                        if e.text == Key.UpArrow && self.text == "" && root.counts.total == 0 { root.action("edit-last", 0); return accept; }
+                        if e.text == Key.Backspace && !self.has-selection {
+                            // Delete multi-part emoji whole. See src/text.rs.
+                            let start = root.emoji-backspace(self.text, self.cursor-position-byte-offset);
+                            if start >= 0 { self.set-selection-offsets(start, self.cursor-position-byte-offset); }
+                            return reject;
+                        }
                         return root.keys(e);
                     }
                 }
-                IconBtn {x:parent.width - 90px; icon:@image-url("../../../assets/icons/smile.svg"); label:"Emoji"; fired=>{root.modal="emoji";} }
-                IconBtn {x:parent.width - 45px; primary:true; icon:@image-url("../../../assets/icons/send-horizontal.svg"); label:"Send locally"; fired=>{root.send();} }
+                IconBtn { x: parent.width - 90px; icon: @image-url("../../../assets/icons/smile.svg"); label: "Emoji"; fired => { root.picker-for-composer(); } }
+                IconBtn { x: parent.width - 45px; primary: true; icon: @image-url("../../../assets/icons/send-horizontal.svg"); label: "Send locally"; fired => { root.send(); } }
             }
-            if root.selected > 0: Rectangle {
-                width:parent.width;height:parent.height; background:#214a40;border-radius:15px;
-                Label {x:20px; text:root.selected + " selected"; }
-                if root.copy-count>0: MenuItem {x:parent.width - 151px;width:102px;label:"Copy " + root.copy-count;icon:@image-url("../../../assets/icons/copy.svg");fired=>{root.action("copy-selection",0);} }
-                if root.save-count>0: MenuItem {x:parent.width - (root.copy-count > 0 ? 254px : 151px);width:102px;label:"Save " + root.save-count;icon:@image-url("../../../assets/icons/download.svg");fired=>{root.action("save-selection",0);} }
-                IconBtn {x:parent.width - 46px;icon:@image-url("../../../assets/icons/x.svg");label:"Clear selection";fired=>{root.action("clear",0);} }
+            if root.counts.total > 0: Rectangle {
+                width: parent.width; height: parent.height; background: Theme.mint-deep; border-radius: 15px;
+                Label { x: 20px; text: root.counts.total + " selected"; font-weight: 600; }
+                HorizontalLayout {
+                    x: parent.width - self.width - 52px; width: self.preferred-width; height: parent.height;
+                    padding-top: (parent.height - 36px) / 2; padding-bottom: self.padding-top;
+                    spacing: 4px;
+                    if root.counts.text > 0: MenuItem { width: 136px; label: "Copy text (" + root.counts.text + ")"; icon: @image-url("../../../assets/icons/copy.svg"); fired => { root.action("copy-selection", 0); } }
+                    if root.counts.files > 0: MenuItem { width: 128px; label: "Save " + root.counts.files + (root.counts.files == 1 ? " file" : " files"); icon: @image-url("../../../assets/icons/download.svg"); fired => { root.action("save-selection", 0); } }
+                    if root.counts.forward > 0: MenuItem { width: 128px; label: "Forward " + root.counts.forward; icon: @image-url("../../../assets/icons/forward.svg"); fired => { root.action("forward-selection", 0); } }
+                }
+                IconBtn { x: parent.width - 46px; icon: @image-url("../../../assets/icons/x.svg"); label: "Clear selection (Esc)"; fired => { root.action("clear", 0); } }
             }
         }
     }
 
+    function picker-for-composer() {
+        root.menu-x = main.x + compose-box.x + compose-box.width - 316px;
+        root.menu-y = compose-box.y - 330px;
+        root.action("emoji", -1);
+    }
+
     if root.info: Rectangle {
-        width:260px; x:root.width - self.width; background:Theme.panel; height:root.height;
-        Rectangle {x:0; width:1px; height:parent.height; background:Theme.line;}
-        Label {x:18px; y:22px; text:"Chat details";font-size:16px;font-weight:600;}
-        IconBtn {x:parent.width - 48px;y:14px;icon:@image-url("../../../assets/icons/x.svg"); label:"Close details"; fired=>{root.info=false;}}
-        Avatar { y:80px; width:110px; height:110px;photo:root.person.photo;
-            TouchArea {mouse-cursor:pointer;clicked=>{root.preview=root.person.photo;root.modal="photo";}}
-        }
-        Label { y:210px; text:root.person.name;font-size:19px;font-weight:600; }
-        Label { y:239px; text:root.detail;color:Theme.muted; }
-        MenuItem { x:12px;y:280px;width:236px;label:"Search messages";icon:@image-url("../../../assets/icons/search.svg");fired=>{root.info=false;root.show-search();} }
-        if root.members.length > 0: Label { x:21px;y:350px;text:"Members";color:Theme.muted; }
-        for m[i] in root.members: Label { x:21px; y:385px+i*30px; text:m; }
+        width: 260px; x: root.width - self.width; background: Theme.panel; height: root.height;
+        Rectangle { x: 0; width: 1px; height: parent.height; background: Theme.line; }
+        Label { x: 18px; y: 22px; text: "Chat details"; font-size: 16px; font-weight: 600; }
+        IconBtn { x: parent.width - 48px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close details"; fired => { root.info = false; } }
+        Avatar { y: 80px; width: 110px; height: 110px; photo: root.person.photo; }
+        Label { y: 210px; text: root.person.name; font-size: 19px; font-weight: 600; }
+        Label { y: 239px; text: root.detail; color: Theme.muted; }
+        MenuItem { x: 12px; y: 280px; width: 236px; label: "Search messages"; icon: @image-url("../../../assets/icons/search.svg"); fired => { root.info = false; root.show-search(); } }
+        if root.members.length > 0: Label { x: 21px; y: 350px; text: "Members"; color: Theme.muted; }
+        for m[i] in root.members: Label { x: 21px; y: 380px + i * 28px; text: m; width: parent.width - 40px; }
     }
-    if root.modal != "": Rectangle {
-        background:root.modal=="photo" ? #ed0a0d10 : root.modal=="shortcuts" ? #a0000000 : transparent;
-        TouchArea { clicked=>{root.dismiss();} }
-        if root.modal=="photo": Image {
-            source:root.preview; width:parent.width*0.88; height:parent.height*0.86; image-fit:contain;
+
+    if root.modal != "" && root.modal != "viewer": Rectangle {
+        background: root.modal == "shortcuts" ? #000000a0 : transparent;
+        TouchArea { clicked => { root.dismiss(); } }
+        if root.modal == "menu": ContextMenu {
+            x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
+            y: clamp(root.menu-y, 8px, root.height - self.height - 8px);
+            entries: root.menu-entries; strip: root.menu-strip; current-reaction: root.menu-reaction;
+            run(a) => { root.action(a, -2); }
+            react(e) => { root.pick-emoji(e); }
+            more => { root.action("more-reactions", -2); }
+            close => { root.dismiss(); }
         }
-        if root.modal=="photo": IconBtn {x:parent.width - 60px;y:18px;icon:@image-url("../../../assets/icons/x.svg");label:"Close image";fired=>{root.dismiss();}}
-        if root.modal=="menu": Rectangle {
-            width:188px;height:12px + (root.multi ? (1 + (root.copy-count > 0 ? 1 : 0) + (root.save-count > 0 ? 1 : 0)) : (4 + (root.own ? 1 : 0) + (root.with-photo ? 1 : 0))) * 36px;
-            property <bool> ready;
-            init=>{ready=true;}
-            opacity: ready ? 1 : 0.25;
-            animate opacity {duration:95ms;easing:ease-out;}
-            x: clamp(root.menu-x,8px,root.width - self.width - 8px);
-            y: clamp(root.menu-y,8px,root.height - self.height - 8px);
-            border-radius:12px; background:#2a333a; border-width:1px;border-color:#455159;
-            drop-shadow-blur:18px;drop-shadow-offset-y:6px;drop-shadow-color:#66000000;
-            VerticalLayout {
-                padding:6px;
-                if root.multi && root.copy-count>0: MenuItem {label:"Copy text ("+root.copy-count+")";icon:@image-url("../../../assets/icons/copy.svg");fired=>{root.action("copy-selection",0);}}
-                if root.multi && root.save-count>0: MenuItem {label:"Save photos ("+root.save-count+")";icon:@image-url("../../../assets/icons/download.svg");fired=>{root.action("save-selection",0);}}
-                if !root.multi && root.with-photo: MenuItem {label:"Save photo";icon:@image-url("../../../assets/icons/download.svg");fired=>{root.action("save",root.menu-id);}}
-                if !root.multi: MenuItem {label:"Reply";icon:@image-url("../../../assets/icons/reply.svg");fired=>{root.action("reply",root.menu-id);}}
-                if !root.multi: MenuItem {label:root.liked ? "Remove heart" : "Add heart";icon:@image-url("../../../assets/icons/heart.svg");fired=>{root.action("like",root.menu-id);}}
-                if !root.multi: MenuItem {label:"Copy";icon:@image-url("../../../assets/icons/copy.svg");fired=>{root.action("copy",root.menu-id);}}
-                MenuItem {label:"Toggle selection";icon:@image-url("../../../assets/icons/check.svg");fired=>{root.action("select",root.menu-id);}}
-                if !root.multi && root.own: MenuItem {label:"Edit";icon:@image-url("../../../assets/icons/pencil.svg");fired=>{root.action("edit",root.menu-id);}}
-            }
+        if root.modal == "emoji": EmojiPicker {
+            x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
+            y: clamp(root.menu-y, 8px, root.height - self.height - 8px);
+            title: root.picker-title; current: root.menu-reaction;
+            pick(e) => { root.pick-emoji(e); }
+            close => { root.dismiss(); }
         }
-        if root.modal=="emoji": Rectangle {
-            width:308px; height:104px; x:main.x+compose-box.x+compose-box.width - self.width; y:compose-box.y - self.height - 8px;
-            border-radius:12px; background:#293137; border-width:1px;border-color:#39474d;
-            for emoji[i] in ["😀","😂","🥰","😅","😍","😎","🥳","👍","❤️","🙌","🔥","🎉","👌","✨"]: Rectangle {
-                x:7px + mod(i,7)*42px; y:8px + floor(i/7)*44px; width:42px;height:44px;
-                background:ea.has-hover ? #435058 : transparent;border-radius:8px;
-                Label {text:emoji; font-size:23px;}
-                ea := TouchArea {mouse-cursor:pointer;clicked=>{root.draft+=emoji;root.dismiss();}}
-            }
-        }
-        if root.modal=="shortcuts": Rectangle {
-            width:372px;height:318px;border-radius:16px;background:Theme.surface;
-            Label { x:22px; y:22px; font-weight:600; font-size:18px; text:"Keyboard shortcuts"; }
-            IconBtn {x:320px;y:14px;icon:@image-url("../../../assets/icons/x.svg");label:"Close"; fired=>{root.dismiss();}}
-            for key[i] in ["Ctrl+K","Ctrl+F","Ctrl+click","Shift+click","Enter","Esc","Ctrl+/"]: Rectangle {
-                x:22px;y:59px+i*35px; width:parent.width - 44px; height:35px;
-                Label {x:0;text:["Find a chat","Search here","Select message","Select range","Send locally","Back","Keyboard shortcuts"][i];}
-                Label {x:parent.width - self.preferred-width;text:key;color:Theme.mint;}
+        if root.modal == "shortcuts": Rectangle {
+            width: 400px; height: 66px + 12 * 31px; border-radius: 16px; background: Theme.surface;
+            accessible-role: list; accessible-label: "Keyboard shortcuts";
+            Label { x: 22px; y: 22px; font-weight: 600; font-size: 18px; text: "Keyboard shortcuts"; }
+            IconBtn { x: parent.width - 52px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close"; fired => { root.dismiss(); } }
+            for key[i] in ["Ctrl+K", "Ctrl+F", "Ctrl+/", "Esc", "Up", "Shift+F10", "R  E  C", "Space", "Ctrl+click", "Shift+click", "Drag in margin", "Alt+Left"]: Rectangle {
+                x: 22px; y: 59px + i * 31px; width: parent.width - 44px; height: 31px;
+                Label { x: 0; width: parent.width - 120px; text: ["Find a chat", "Search this chat", "Keyboard shortcuts", "Close, cancel or move to history", "Edit your last message", "Message menu in history", "Reply, edit or copy in history", "Select in history", "Select a message", "Select a range", "Select messages", "Back to where you were"][i]; }
+                Label { x: parent.width - self.preferred-width; text: key; color: Theme.mint; }
             }
         }
     }
-    if root.notice!="": Rectangle {
-        width: min(root.width - 48px, toast.preferred-width+36px); height:38px; y:78px; background:#36434c; border-radius:12px;
-        toast := Label { text:root.notice; width:parent.width - 28px; horizontal-alignment:center; }
+
+    if root.modal == "viewer": Viewer {
+        shown: root.shown;
+        from-x: root.from-x; from-y: root.from-y; from-w: root.from-w; from-h: root.from-h;
+        open <=> root.viewer-open;
+        step(d) => { self.reset(); root.viewer-step(d); }
+        closed => { root.modal = ""; root.viewer-closed(); }
+        show-in-chat => { root.viewer-show(); }
+    }
+
+    if root.notice != "": Rectangle {
+        width: min(root.width - 48px, toast.preferred-width + 36px); height: 38px; y: 78px; background: #36434c; border-radius: 12px;
+        toast := Label { text: root.notice; width: parent.width - 28px; horizontal-alignment: center; }
     }
 }

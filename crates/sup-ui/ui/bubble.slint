@@ -1,83 +1,239 @@
-import {Theme, Label, IconBtn} from "controls.slint";
+import {Theme, Label, Motion} from "controls.slint";
+
+export struct Chip { emoji:string, count:int, mine:bool, who:string }
 
 export struct Row {
-    id:int, body:string, time:string, mine:bool, liked:bool, selected:bool,
-    quote:string, picture:image, has-photo:bool,
+    id:int, kind:string, body:string, time:string, mine:bool, edited:bool,
+    sender:string, show-sender:bool, sender-color:color,
+    selected:bool, focused:bool,
+    quote-id:int, quote-sender:string, quote-text:string, quote-thumb:image, has-quote-thumb:bool,
+    picture:image, file-name:string, file-meta:string, wave:[float],
+    reactions:[Chip],
 }
 
 export component Bubble inherits Rectangle {
     in property <Row> msg;
     in property <bool> selecting;
     in property <length> margin;
+    // Pointer position over the history background, in viewport coordinates.
+    in property <length> pointer-y: -1px;
+    in property <length> viewport-y;
+    in property <bool> dragging;
+    in property <int> flash-id: -1;
+    in property <int> align-id: -1;
+    in property <int> align-request;
+    in property <length> align-offset;
     callback action(string);
-    callback menu(length,length);
-    background: msg.selected ? #18352f : transparent;
-    height: bubble.height + (msg.liked ? 26px : 9px);
+    callback menu(length, length);
+    callback react-menu(length, length);
+    callback react(string);
+    callback open-photo(length, length, length, length);
+    callback drag-over();
+    callback top(length);
+    callback align-to(length);
+    callback key(KeyEvent) -> EventResult;
+
+    private property <bool> photo-kind: msg.kind == "photo";
+    private property <bool> sticker: msg.kind == "sticker";
+    private property <bool> quoted: msg.quote-id >= 0;
+    private property <length> band-top: root.y + root.viewport-y;
+    private property <bool> in-band: root.pointer-y >= 0 && root.pointer-y >= band-top && root.pointer-y < band-top + root.height;
+    private property <bool> hot: zone.has-hover || react-area.has-hover || (in-band && !root.dragging);
+    private property <bool> is-top: band-top <= 0 && band-top + root.height > 0;
+
+    changed in-band => { if self.in-band && root.dragging { root.drag-over(); } }
+    changed is-top => { if self.is-top { root.top(root.y); } }
+    changed y => { if self.is-top { root.top(root.y); } }
+    changed msg => { if self.is-top { root.top(root.y); } }
+    changed align-request => {
+        if root.msg.id == root.align-id { root.align-to(root.align-offset - root.y); }
+    }
+
+    background: msg.id == flash-id ? #2c5d51 : msg.selected ? #18352f : transparent;
+    animate background { duration: msg.id == flash-id ? 0ms : (Motion.reduce ? 0ms : 700ms); easing: ease-out; }
+    height: bubble.height + (msg.reactions.length > 0 ? 26px : 9px) + (msg.show-sender ? 6px : 0px);
+    accessible-role: list-item;
+    accessible-label: (msg.mine ? "You" : msg.sender) + ", " + msg.time + ". " + (msg.body != "" ? msg.body : msg.file-name);
+
     bubble := Rectangle {
-        y: 3px;
+        y: msg.show-sender ? 9px : 3px;
         x: root.msg.mine ? parent.width - self.width - root.margin : root.margin;
-        width: min(parent.width * 0.84, 535px, max(96px,
-            root.msg.has-photo ? 344px : 0px,
-            body.preferred-width+28px,
-            root.msg.quote != "" ? 245px : 0px));
+        width: sticker ? 150px : min(parent.width * 0.84, 535px, max(112px,
+            photo-kind ? 344px : 0px,
+            msg.kind == "document" ? 300px : 0px,
+            msg.kind == "voice" ? 290px : 0px,
+            body.preferred-width + 28px,
+            name.preferred-width + 28px,
+            quoted ? 245px : 0px));
         height: stamp.y + 23px;
-        background: root.msg.mine ? #174c41 : #232b31;
+        background: sticker ? transparent : root.msg.mine ? Theme.outgoing : Theme.incoming;
         border-radius: 14px;
         border-bottom-left-radius: root.msg.mine ? 14px : 4px;
         border-bottom-right-radius: root.msg.mine ? 4px : 14px;
-        if root.msg.quote != "": Rectangle {
-            x:7px; y:7px; width:parent.width - 14px; height: 32px;
-            background:#24000000; border-radius:7px;
-            Label { text:root.msg.quote; color:#b6ddd2; x:9px; width:parent.width - 18px; font-size:13px; }
-        }
-        photo := Rectangle {
-            x:5px; y:root.msg.quote == "" ? 5px : 44px;
-            height: root.msg.has-photo ? self.width * 0.55 : 0px; width:parent.width - 10px;
-            clip:true; border-radius:10px;
-            if root.msg.has-photo: Image { source:root.msg.picture; width:parent.width;height: parent.height; image-fit:cover; }
-        }
-        body := Text {
-            x:13px; y:photo.y + photo.height + (root.msg.has-photo ? 8px : 4px);
-            width:parent.width - 26px;
-            height:root.msg.body == "" ? 0px : self.preferred-height;
-            text:root.msg.body; font-size:15px; wrap:word-wrap;
-            color:Theme.text;
-        }
-        stamp := Label {
-            x:parent.width - self.preferred-width - (root.msg.mine ? 32px : 12px);
-            y:body.y+body.height+2px; text:root.msg.time; font-size:11px;
-            color:root.msg.mine ? #add2c8 : Theme.muted;
-        }
-        if root.msg.mine: Image {
-            x:parent.width - 26px; y:stamp.y; width:15px; height:15px;
-            source:@image-url("../../../assets/icons/check.svg"); colorize:Theme.mint;
-        }
+        border-width: msg.focused ? 2px : 0px;
+        border-color: Theme.mint;
+
         zone := TouchArea {
-            mouse-cursor: root.msg.has-photo || root.selecting ? pointer : default;
-            double-clicked => {if !root.selecting && !root.msg.has-photo { root.action("reply"); }}
+            mouse-cursor: root.selecting ? pointer : default;
+            double-clicked => { if !root.selecting { root.action("reply"); } }
             pointer-event(e) => {
                 if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.has-hover {
-                    if e.modifiers.shift {root.action("range");}
+                    if e.modifiers.shift { root.action("range"); }
                     else if root.selecting || e.modifiers.control { root.action("select"); }
-                    else if root.msg.has-photo {root.action("open");}
                 }
                 if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                     root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
             }
         }
+
+        name := Label {
+            x: 13px; y: 6px; height: msg.show-sender ? 18px : 0px;
+            visible: msg.show-sender;
+            text: msg.sender; font-size: 13px; font-weight: 600; color: msg.sender-color;
+        }
+
+        if quoted: Rectangle {
+            x: 6px; y: name.y + name.height + 2px; width: parent.width - 12px; height: 46px;
+            background: quote-area.has-hover ? #00000038 : #00000024; border-radius: 8px;
+            Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: Theme.mint; }
+            Label { x: 13px; y: 6px; height: 17px; width: parent.width - self.x - (msg.has-quote-thumb ? 50px : 8px); text: msg.quote-sender; font-size: 12px; font-weight: 600; color: Theme.mint; }
+            Label { x: 13px; y: 23px; height: 17px; width: parent.width - self.x - (msg.has-quote-thumb ? 50px : 8px); text: msg.quote-text; font-size: 13px; color: #b6ddd2; }
+            if msg.has-quote-thumb: Rectangle {
+                x: parent.width - 44px; y: 4px; width: 38px; height: 38px; border-radius: 5px; clip: true;
+                Image { width: parent.width; height: parent.height; source: msg.quote-thumb; image-fit: cover; }
+            }
+            quote-area := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { if root.selecting { root.action("select"); } else { root.action("quote"); } }
+            }
+        }
+
+        media := Rectangle {
+            x: sticker ? 0px : 5px;
+            y: name.y + name.height + (quoted ? 50px : 0px) + (sticker ? 0px : 3px);
+            width: parent.width - self.x * 2;
+            height: photo-kind ? self.width * 0.62 : sticker ? 150px : msg.kind == "document" || msg.kind == "voice" ? 56px : 0px;
+            clip: true;
+            border-radius: 10px;
+
+            if photo-kind || sticker: Image {
+                source: msg.picture; width: parent.width; height: parent.height;
+                image-fit: sticker ? contain : cover;
+            }
+            if photo-kind || sticker: TouchArea {
+                mouse-cursor: pointer;
+                pointer-event(e) => {
+                    if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.has-hover {
+                        if e.modifiers.shift { root.action("range"); }
+                        else if root.selecting || e.modifiers.control { root.action("select"); }
+                        else if photo-kind {
+                            root.open-photo(self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                        }
+                    }
+                    if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                        root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
+                }
+            }
+
+            if msg.kind == "document": Rectangle {
+                background: #00000022;
+                Rectangle {
+                    x: 8px; width: 40px; height: 40px; border-radius: 8px; background: #ffffff33;
+                    Image { width: 22px; height: 22px; source: @image-url("../../../assets/icons/file-text.svg"); colorize: Theme.text; }
+                }
+                Label { x: 58px; y: 9px; height: 20px; width: parent.width - 68px; text: msg.file-name; font-weight: 600; }
+                Label { x: 58px; y: 29px; height: 18px; width: parent.width - 68px; text: msg.file-meta; font-size: 12px; color: root.msg.mine ? #add2c8 : Theme.muted; }
+            }
+
+            if msg.kind == "voice": Rectangle {
+                Rectangle {
+                    x: 6px; width: 40px; height: 40px; border-radius: 20px; background: Theme.mint;
+                    accessible-role: button; accessible-label: "Play voice message";
+                    Image { x: 12px; width: 18px; height: 18px; source: @image-url("../../../assets/icons/play.svg"); colorize: #0f3028; }
+                    TouchArea { mouse-cursor: pointer; clicked => { root.action("play"); } }
+                }
+                for level[i] in msg.wave: Rectangle {
+                    x: 58px + i * 6px; width: 3px; border-radius: 1.5px;
+                    height: max(4px, 30px * level); y: (parent.height - self.height) / 2 - 6px;
+                    background: root.msg.mine ? #7fcfb8 : #8a99a2;
+                }
+                Label { x: 58px; y: 38px; height: 16px; text: msg.file-meta; font-size: 11px; color: root.msg.mine ? #add2c8 : Theme.muted; }
+            }
+        }
+
+        body := TextInput {
+            x: 13px;
+            y: media.y + media.height + (media.height > 0 ? 7px : 2px);
+            width: parent.width - 26px;
+            height: root.msg.body == "" ? 0px : self.preferred-height;
+            visible: root.msg.body != "";
+            text: root.msg.body; font-size: 15px; wrap: word-wrap;
+            single-line: false; read-only: true;
+            color: Theme.text;
+            selection-background-color: #3a7d6b;
+            selection-foreground-color: Theme.text;
+            key-pressed(e) => { return root.key(e); }
+        }
+        stamp := Label {
+            x: parent.width - self.preferred-width - (root.msg.mine ? 32px : 12px);
+            y: body.y + body.height + 1px;
+            text: (msg.edited ? "Edited  " : "") + root.msg.time; font-size: 11px;
+            color: sticker ? Theme.muted : root.msg.mine ? #add2c8 : Theme.muted;
+        }
+        if root.msg.mine: Image {
+            x: parent.width - 26px; y: stamp.y; width: 15px; height: 15px;
+            source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.mint;
+        }
     }
-    if root.msg.liked: Rectangle {
-        x:bubble.x + 12px; y:bubble.y + bubble.height - 5px; height:23px; width:34px;
-        border-radius:12px; background:#303a40; border-width:2px; border-color:Theme.base;
-        Image {width:14px; height:14px; source:@image-url("../../../assets/icons/heart.svg"); colorize:#ff8495;}
-        TouchArea {mouse-cursor:pointer; clicked=>{root.action("like");}}
+
+    // Reaction chips, grouped by emoji.
+    chips := HorizontalLayout {
+        x: root.msg.mine ? bubble.x + bubble.width - self.preferred-width - 10px : bubble.x + 10px;
+        y: bubble.y + bubble.height - 5px; height: 25px;
+        spacing: 4px;
+        for chip in msg.reactions: Rectangle {
+            width: chip-row.preferred-width + 14px;
+            border-radius: 12px; border-width: 2px; border-color: Theme.base;
+            background: chip.mine ? #1f5a4b : (chip-area.has-hover ? #3a454c : #303a40);
+            accessible-role: button;
+            accessible-label: chip.emoji + " " + chip.count + ", " + chip.who;
+            chip-row := HorizontalLayout {
+                padding-left: 7px; spacing: 3px; alignment: start;
+                Label { text: chip.emoji; font-size: 13px; }
+                if chip.count > 1: Label { text: chip.count; font-size: 12px; color: chip.mine ? Theme.mint : Theme.muted; }
+            }
+            chip-area := TouchArea { mouse-cursor: pointer; clicked => { root.react(chip.emoji); } }
+            if chip-area.has-hover: Rectangle {
+                y: -32px; x: 0; width: who.preferred-width + 16px; height: 26px;
+                border-radius: 6px; background: #0b0e10;
+                who := Label { text: chip.who; font-size: 12px; }
+            }
+        }
     }
+
+    // Hover control for the reaction strip.
+    if root.hot && !root.selecting && !sticker: Rectangle {
+        x: root.msg.mine ? bubble.x - 38px : bubble.x + bubble.width + 6px;
+        y: bubble.y + (bubble.height - 30px) / 2;
+        width: 30px; height: 30px; border-radius: 15px;
+        background: react-area.has-hover ? #3a454c : #262e34;
+        Image { width: 17px; height: 17px; source: @image-url("../../../assets/icons/smile-plus.svg"); colorize: react-area.has-hover ? Theme.text : Theme.muted; }
+    }
+    react-area := TouchArea {
+        x: root.msg.mine ? bubble.x - 38px : bubble.x + bubble.width + 6px;
+        y: bubble.y + (bubble.height - 30px) / 2;
+        width: root.hot && !root.selecting && !sticker ? 30px : 0px; height: 30px;
+        mouse-cursor: pointer;
+        clicked => { root.react-menu(self.absolute-position.x, self.absolute-position.y + 34px); }
+    }
+
     if root.selecting: Rectangle {
-        x:6px; y:bubble.y + 10px; width:18px; height:18px; border-radius:9px; border-width:1px;
+        x: 6px; y: bubble.y + 10px; width: 18px; height: 18px; border-radius: 9px; border-width: 1px;
         border-color: root.msg.selected ? Theme.mint : Theme.muted;
         background: root.msg.selected ? Theme.mint : transparent;
-        if root.msg.selected: Image {source:@image-url("../../../assets/icons/check.svg");width:14px;height:14px;colorize:Theme.base;}
-        TouchArea {mouse-cursor:pointer; clicked=>{root.action("select");}}
+        if root.msg.selected: Image { source: @image-url("../../../assets/icons/check.svg"); width: 14px; height: 14px; colorize: Theme.base; }
+        TouchArea { mouse-cursor: pointer; clicked => { root.action("select"); } }
     }
 }

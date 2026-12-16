@@ -1,0 +1,78 @@
+//! Bundled demo photos and icons. Decoded images are cached by key.
+
+use slint::Image;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+#[derive(Clone, Default)]
+pub struct Photos(Rc<RefCell<HashMap<String, Image>>>);
+
+impl Photos {
+    pub fn get(&self, key: &str) -> Image {
+        if let Some(image) = self.0.borrow().get(key) {
+            return image.clone();
+        }
+        macro_rules! jpg {
+            ($name:literal) => {
+                (
+                    include_bytes!(concat!("../../../assets/demo/", $name, ".jpg")).as_slice(),
+                    "jpg",
+                )
+            };
+        }
+        let (bytes, format) = match key {
+            "nadia" => jpg!("nadia"),
+            "lina" => jpg!("lina"),
+            "youssef" => jpg!("youssef"),
+            "sara" => jpg!("sara"),
+            "omar" => jpg!("omar"),
+            "city" => jpg!("city"),
+            "hills" => jpg!("hills"),
+            "sea" => jpg!("sea"),
+            "dune" => jpg!("dune"),
+            "sticker" => (
+                include_bytes!("../../../assets/demo/sticker.svg").as_slice(),
+                "svg",
+            ),
+            _ => return Image::default(),
+        };
+        let image = if format == "svg" {
+            Image::load_from_svg_data(bytes).expect("bundled sticker")
+        } else {
+            Image::load_from_data(bytes, Some(format)).expect("bundled demo image")
+        };
+        self.0.borrow_mut().insert(key.into(), image.clone());
+        image
+    }
+
+    pub fn insert(&self, key: String, image: Image) {
+        self.0.borrow_mut().insert(key, image);
+    }
+
+    pub fn remove(&self, key: &str) {
+        self.0.borrow_mut().remove(key);
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.0.borrow().contains_key(key) || !self.get(key).size().is_empty()
+    }
+}
+
+pub fn icon(name: &str) -> Image {
+    macro_rules! svg {
+        ($name:literal) => {
+            include_bytes!(concat!("../../../assets/icons/", $name, ".svg")).as_slice()
+        };
+    }
+    let bytes = match name {
+        "reply" => svg!("reply"),
+        "copy" => svg!("copy"),
+        "check" => svg!("check"),
+        "pencil" => svg!("pencil"),
+        "download" => svg!("download"),
+        "forward" => svg!("forward"),
+        "smile-plus" => svg!("smile-plus"),
+        "search" => svg!("search"),
+        _ => svg!("x"),
+    };
+    Image::load_from_svg_data(bytes).unwrap_or_default()
+}

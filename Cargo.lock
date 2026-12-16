@@ -4312,6 +4312,8 @@ dependencies = [
  "slint",
  "slint-build",
  "sup-core",
+ "unicode-segmentation",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

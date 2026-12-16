@@ -1,0 +1,274 @@
+//! The conversation model behind the history list. It reports row changes
+//! incrementally, so the list keeps its scroll position when a message
+//! changes or older history loads above the viewport.
+
+use crate::{Chip, Row, assets::Photos};
+use slint::{Color, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
+use std::{cell::RefCell, rc::Rc};
+use sup_core::{Chat, Media, Message, MessageId, duration, file_size};
+
+pub type Thread = Rc<RefCell<Chat>>;
+
+pub struct History {
+    chat: RefCell<Thread>,
+    /// Positions shown when a search filters the conversation.
+    filter: RefCell<Option<Vec<usize>>>,
+    focused: RefCell<Option<MessageId>>,
+    photos: Photos,
+    notify: ModelNotify,
+}
+
+const SENDER_COLORS: [(u8, u8, u8); 8] = [
+    (0x7f, 0xd6, 0xff),
+    (0xff, 0xb8, 0x6b),
+    (0xc9, 0xa7, 0xff),
+    (0xff, 0x9a, 0xb0),
+    (0x8e, 0xe6, 0x9a),
+    (0xff, 0xd8, 0x66),
+    (0x6f, 0xe0, 0xd5),
+    (0xf0, 0xa0, 0xf0),
+];
+
+pub fn sender_color(name: &str) -> Color {
+    let hash = name
+        .bytes()
+        .fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
+    let (r, g, b) = SENDER_COLORS[hash as usize % SENDER_COLORS.len()];
+    Color::from_rgb_u8(r, g, b)
+}
+
+fn wave(id: MessageId) -> ModelRc<f32> {
+    let mut seed = id.0.wrapping_mul(2_654_435_761);
+    let levels: Vec<f32> = (0..32)
+        .map(|_| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            0.2 + (seed % 80) as f32 / 100.0
+        })
+        .collect();
+    Rc::new(VecModel::from(levels)).into()
+}
+
+impl History {
+    pub fn new(chat: Thread, photos: Photos) -> Rc<Self> {
+        Rc::new(Self {
+            chat: RefCell::new(chat),
+            filter: Default::default(),
+            focused: Default::default(),
+            photos,
+            notify: Default::default(),
+        })
+    }
+
+    pub fn chat(&self) -> Thread {
+        self.chat.borrow().clone()
+    }
+
+    /// Show another conversation. The list resets.
+    pub fn show(&self, chat: Thread) {
+        *self.chat.borrow_mut() = chat;
+        *self.filter.borrow_mut() = None;
+        *self.focused.borrow_mut() = None;
+        self.notify.reset();
+    }
+
+    pub fn set_filter(&self, rows: Option<Vec<usize>>) {
+        if *self.filter.borrow() == rows {
+            return;
+        }
+        *self.filter.borrow_mut() = rows;
+        self.notify.reset();
+    }
+
+    pub fn filter(&self) -> Option<Vec<usize>> {
+        self.filter.borrow().clone()
+    }
+
+    pub fn is_filtered(&self) -> bool {
+        self.filter.borrow().is_some()
+    }
+
+    /// Row index of a message in the current view.
+    pub fn row_of(&self, id: MessageId) -> Option<usize> {
+        let position = self.chat.borrow().borrow().position(id)?;
+        match &*self.filter.borrow() {
+            Some(rows) => rows.binary_search(&position).ok(),
+            None => Some(position),
+        }
+    }
+
+    pub fn id_at(&self, row: usize) -> Option<MessageId> {
+        let position = match &*self.filter.borrow() {
+            Some(rows) => *rows.get(row)?,
+            None => row,
+        };
+        let chat = self.chat.borrow();
+        let chat = chat.borrow();
+        chat.messages().get(position).map(|m| m.id)
+    }
+
+    pub fn changed(&self, id: MessageId) {
+        if let Some(row) = self.row_of(id) {
+            self.notify.row_changed(row);
+            // The next row may hide or show its sender name.
+            if row + 1 < self.row_count() {
+                self.notify.row_changed(row + 1);
+            }
+        }
+    }
+
+    pub fn changed_all(&self) {
+        for row in 0..self.row_count() {
+            self.notify.row_changed(row);
+        }
+    }
+
+    /// Notify about rows whose selection state may have changed.
+    pub fn changed_many(&self, ids: impl IntoIterator<Item = MessageId>) {
+        for id in ids {
+            if let Some(row) = self.row_of(id) {
+                self.notify.row_changed(row);
+            }
+        }
+    }
+
+    pub fn appended(&self) {
+        if self.is_filtered() {
+            return;
+        }
+        let count = self.row_count();
+        if count > 0 {
+            self.notify.row_added(count - 1, 1);
+            if count > 1 {
+                self.notify.row_changed(count - 2);
+            }
+        }
+    }
+
+    pub fn prepended(&self, count: usize) {
+        if self.is_filtered() {
+            self.notify.reset();
+        } else {
+            self.notify.row_added(0, count);
+        }
+    }
+
+    pub fn focused(&self) -> Option<MessageId> {
+        *self.focused.borrow()
+    }
+
+    pub fn focus(&self, id: Option<MessageId>) {
+        let old = self.focused.replace(id);
+        if let Some(old) = old {
+            self.changed(old);
+        }
+        if let Some(id) = id {
+            self.changed(id);
+        }
+    }
+
+    fn row(&self, chat: &Chat, position: usize) -> Option<Row> {
+        let m = chat.messages().get(position)?;
+        let prev = position.checked_sub(1).and_then(|p| chat.messages().get(p));
+        let show_sender = chat.is_group()
+            && !m.mine
+            && !matches!(m.media, Some(Media::Sticker { .. }))
+            && prev.is_none_or(|p| p.sender != m.sender || self.is_filtered());
+        let (kind, file_name, file_meta) = match &m.media {
+            None => ("text", String::new(), String::new()),
+            Some(Media::Photo { .. }) => ("photo", String::new(), String::new()),
+            Some(Media::Document { name, bytes }) => (
+                "document",
+                name.clone(),
+                format!("{}  ·  {}", file_size(*bytes), extension(name)),
+            ),
+            Some(Media::Voice { seconds }) => ("voice", String::new(), duration(*seconds)),
+            Some(Media::Sticker { .. }) => ("sticker", String::new(), String::new()),
+        };
+        let quote = m.quote.as_ref();
+        Some(Row {
+            id: m.id.ui(),
+            kind: kind.into(),
+            body: m.text.as_str().into(),
+            time: m.time.as_str().into(),
+            mine: m.mine,
+            edited: m.edited,
+            sender: m.sender.as_str().into(),
+            show_sender,
+            sender_color: sender_color(&m.sender),
+            selected: chat.selected.contains(&m.id),
+            focused: *self.focused.borrow() == Some(m.id),
+            quote_id: quote.map_or(-1, |q| q.id.ui()),
+            quote_sender: quote.map(|q| q.sender.as_str()).unwrap_or_default().into(),
+            quote_text: quote.map(|q| q.excerpt.as_str()).unwrap_or_default().into(),
+            quote_thumb: quote
+                .and_then(|q| q.thumb.as_deref())
+                .map(|k| self.photos.get(k))
+                .unwrap_or_default(),
+            has_quote_thumb: quote.is_some_and(|q| q.thumb.is_some()),
+            picture: m
+                .media
+                .as_ref()
+                .and_then(Media::image_key)
+                .map(|k| self.photos.get(k))
+                .unwrap_or_default(),
+            file_name: file_name.into(),
+            file_meta: file_meta.into(),
+            wave: if kind == "voice" {
+                wave(m.id)
+            } else {
+                ModelRc::default()
+            },
+            reactions: chips(m),
+        })
+    }
+}
+
+fn extension(name: &str) -> String {
+    name.rsplit_once('.')
+        .map(|(_, e)| e.to_uppercase())
+        .unwrap_or_else(|| "File".into())
+}
+
+fn chips(m: &Message) -> ModelRc<Chip> {
+    if m.reactions.is_empty() {
+        return ModelRc::default();
+    }
+    let chips: Vec<Chip> = m
+        .reaction_groups()
+        .into_iter()
+        .map(|(emoji, who)| Chip {
+            emoji: emoji.into(),
+            count: who.len() as i32,
+            mine: who.iter().any(|w| w == sup_core::YOU),
+            who: SharedString::from(who.join(", ")),
+        })
+        .collect();
+    Rc::new(VecModel::from(chips)).into()
+}
+
+impl Model for History {
+    type Data = Row;
+
+    fn row_count(&self) -> usize {
+        match &*self.filter.borrow() {
+            Some(rows) => rows.len(),
+            None => self.chat.borrow().borrow().len(),
+        }
+    }
+
+    fn row_data(&self, row: usize) -> Option<Row> {
+        let position = match &*self.filter.borrow() {
+            Some(rows) => *rows.get(row)?,
+            None => row,
+        };
+        let chat = self.chat.borrow();
+        let chat = chat.borrow();
+        self.row(&chat, position)
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+}

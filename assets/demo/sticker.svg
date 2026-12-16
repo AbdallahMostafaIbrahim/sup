@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Original artwork for the Sup demo. -->
+  <circle cx="128" cy="132" r="104" fill="#ffffff"/>
+  <circle cx="128" cy="132" r="92" fill="#ffc94a"/>
+  <path d="M68 70 Q128 20 188 70" fill="none" stroke="#ff8f3d" stroke-width="12" stroke-linecap="round"/>
+  <ellipse cx="96" cy="118" rx="12" ry="17" fill="#3b2a1a"/>
+  <ellipse cx="160" cy="118" rx="12" ry="17" fill="#3b2a1a"/>
+  <circle cx="100" cy="112" r="4" fill="#ffffff"/>
+  <circle cx="164" cy="112" r="4" fill="#ffffff"/>
+  <ellipse cx="78" cy="152" rx="14" ry="9" fill="#ff9a7a" opacity="0.7"/>
+  <ellipse cx="178" cy="152" rx="14" ry="9" fill="#ff9a7a" opacity="0.7"/>
+  <path d="M92 160 Q128 196 164 160" fill="#7a2e1f" stroke="#3b2a1a" stroke-width="6" stroke-linejoin="round"/>
+  <path d="M108 174 Q128 186 148 174 Q140 188 128 188 Q116 188 108 174Z" fill="#ff6f7d"/>
+</svg>

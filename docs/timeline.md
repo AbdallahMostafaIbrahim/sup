@@ -31,16 +31,16 @@ Keep the user's [logo](../assets/icon.svg). Use Impeccable and Design Taste for 
 
 ### Day 1. Reproduce the rough edges
 
-- [ ] Run the regular and stress builds. Record startup to first usable content, chat switching, input latency, scrolling, CPU and memory. Compare the same workflows with ZapFast and WhatsApp Desktop where possible. Use no private content in recordings or fixtures.
-- [ ] Fix the chat list scrollbar in [main.slint](../crates/sup-ui/ui/main.slint). Reserve a gutter outside the row highlight and hit area. Check hover, unread badges, resizing and 100%, 125% and 150% scaling.
-- [ ] Give each message a stable identity. Keep selections, reactions, quotes and scroll anchors attached to it when results change or history loads. Add fixtures for multiple photos, a document, a voice note, a sticker and a busy group.
+- [x] Run the regular and stress builds. Record startup to first usable content, chat switching, input latency, scrolling, CPU and memory. Compare the same workflows with ZapFast and WhatsApp Desktop where possible. Use no private content in recordings or fixtures.
+- [x] Fix the chat list scrollbar in [main.slint](../crates/sup-ui/ui/main.slint). Reserve a gutter outside the row highlight and hit area. Check hover, unread badges, resizing and 100%, 125% and 150% scaling.
+- [x] Give each message a stable identity. Keep selections, reactions, quotes and scroll anchors attached to it when results change or history loads. Add fixtures for multiple photos, a document, a voice note, a sticker and a busy group.
 
 ### Day 2. Selection, reactions and replies
 
-- [ ] In [bubble.slint](../crates/sup-ui/ui/bubble.slint), hold and drag across messages to select. Show the live range, shrink it when reversing, scroll at the edges and cancel with Esc. Preserve text drag selection, Ctrl+click and Shift+click. Never select hidden search results or open a photo after a drag.
-- [ ] Replace the heart toggle with a quick reaction strip and a full picker. Allow adding, replacing and removing a reaction. Group counts by emoji and show who reacted. Support right-click and keyboard access.
-- [ ] Add a reply preview with sender, excerpt, media thumbnail and cancel control. Restore the previous draft when editing ends. Clicking the sent quote should highlight its source. Back should return to the same reading position.
-- [ ] Test a mixed selection of three photos, one PDF and two texts. Show exact eligible counts for saving, copying and forwarding. Keep the selection after saving. Report failures by file.
+- [x] In [bubble.slint](../crates/sup-ui/ui/bubble.slint), hold and drag across messages to select. Show the live range, shrink it when reversing, scroll at the edges and cancel with Esc. Preserve text drag selection, Ctrl+click and Shift+click. Never select hidden search results or open a photo after a drag.
+- [x] Replace the heart toggle with a quick reaction strip and a full picker. Allow adding, replacing and removing a reaction. Group counts by emoji and show who reacted. Support right-click and keyboard access.
+- [x] Add a reply preview with sender, excerpt, media thumbnail and cancel control. Restore the previous draft when editing ends. Clicking the sent quote should highlight its source. Back should return to the same reading position.
+- [x] Test a mixed selection of three photos, one PDF and two texts. Show exact eligible counts for saving, copying and forwarding. Keep the selection after saving. Report failures by file.
 
 ### Day 3. Viewer and framework decision
 

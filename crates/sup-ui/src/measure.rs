@@ -1,0 +1,316 @@
+//! `SUP_MEASURE=<file>` runs a scripted session and writes timings as
+//! Markdown, then quits. Frame times come from `take_snapshot`, which renders
+//! the whole window with the software renderer. They include no display
+//! latency.
+
+use crate::{App, inbox::Inbox};
+use slint::{
+    ComponentHandle, SharedString, Timer,
+    platform::{Key, WindowEvent},
+};
+use std::{
+    cell::RefCell,
+    fmt::Write,
+    path::{Path, PathBuf},
+    rc::Rc,
+    time::{Duration, Instant},
+};
+
+pub fn write_png(app: &App, file: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let img = app.window().take_snapshot()?;
+    let mut out = png::Encoder::new(std::fs::File::create(file)?, img.width(), img.height());
+    out.set_color(png::ColorType::Rgba);
+    out.write_header()?.write_image_data(img.as_bytes())?;
+    Ok(())
+}
+
+struct Stats(Vec<f64>);
+
+impl Stats {
+    fn row(mut self, out: &mut String, name: &str) {
+        self.0.sort_by(f64::total_cmp);
+        let n = self.0.len();
+        let pick = |q: f64| self.0[((n as f64 - 1.0) * q).round() as usize];
+        let _ = writeln!(
+            out,
+            "| {name} | {n} | {:.2} | {:.2} | {:.2} |",
+            pick(0.5),
+            pick(0.95),
+            self.0[n - 1]
+        );
+    }
+}
+
+fn ms(d: Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+fn frame(app: &App) -> f64 {
+    let t = Instant::now();
+    let _ = app.window().take_snapshot();
+    ms(t.elapsed())
+}
+
+fn key(app: &App, text: impl Into<SharedString>) {
+    let text = text.into();
+    app.window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    app.window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+pub fn schedule(app: &App, state: Rc<RefCell<Inbox>>, start: Instant, stress: bool, file: PathBuf) {
+    let weak = app.as_weak();
+    // The first timer tick runs once the event loop has started.
+    Timer::single_shot(Duration::ZERO, move || {
+        let loop_ready = start.elapsed();
+        let app = weak.unwrap();
+        let first = frame(&app);
+        let weak = app.as_weak();
+        // Let the window settle, then measure idle use before scripting input.
+        Timer::single_shot(Duration::from_millis(500), move || {
+            let app = weak.unwrap();
+            let cpu0 = process::cpu();
+            let idle_start = Instant::now();
+            let weak = app.as_weak();
+            Timer::single_shot(Duration::from_secs(5), move || {
+                let app = weak.unwrap();
+                let idle_cpu = (process::cpu() - cpu0).as_secs_f64()
+                    / idle_start.elapsed().as_secs_f64()
+                    / process::cores() as f64
+                    * 100.0;
+                let idle_memory = process::memory();
+                let report = script(
+                    &app,
+                    &state,
+                    stress,
+                    loop_ready,
+                    first,
+                    idle_cpu,
+                    idle_memory,
+                );
+                std::fs::write(&file, report).unwrap();
+                slint::quit_event_loop().unwrap();
+            });
+        });
+    });
+}
+
+fn script(
+    app: &App,
+    state: &Rc<RefCell<Inbox>>,
+    stress: bool,
+    loop_ready: Duration,
+    first: f64,
+    idle_cpu: f64,
+    idle_memory: (u64, u64),
+) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "Dataset: {}\n",
+        if stress {
+            "stress, 100,000 messages in the first chat"
+        } else {
+            "regular demo, nine chats"
+        }
+    );
+    let _ = writeln!(out, "| Measure | Value |\n| --- | --- |");
+    let _ = writeln!(
+        out,
+        "| Process start to event loop running | {:.0} ms |",
+        ms(loop_ready)
+    );
+    let _ = writeln!(out, "| First full frame render | {first:.1} ms |");
+    let _ = writeln!(
+        out,
+        "| Idle CPU over 5 s, share of all cores | {idle_cpu:.2}% |"
+    );
+    let _ = writeln!(
+        out,
+        "| Idle working set | {:.1} MB |",
+        idle_memory.0 as f64 / 1048576.0
+    );
+    let _ = writeln!(
+        out,
+        "| Idle private bytes | {:.1} MB |",
+        idle_memory.1 as f64 / 1048576.0
+    );
+
+    let _ = writeln!(
+        out,
+        "\n| Interaction, ms | Samples | Median | 95th | Worst |\n| --- | --- | --- | --- | --- |"
+    );
+
+    // Chat switching: the state change, then the frame that shows it.
+    let (mut switch, mut switch_frame) = (vec![], vec![]);
+    for i in 0..90 {
+        let target = [1usize, 4, 2, 0][i % 4];
+        let t = Instant::now();
+        state.borrow_mut().open(app, target);
+        switch.push(ms(t.elapsed()));
+        switch_frame.push(frame(app));
+    }
+    Stats(switch).row(&mut out, "Switch chat, state update");
+    Stats(switch_frame).row(&mut out, "Switch chat, next frame");
+
+    // Typing into the composer.
+    state.borrow_mut().open(app, 0);
+    app.invoke_type_here();
+    let (mut input, mut input_frame) = (vec![], vec![]);
+    for (i, ch) in "Cairo موعدنا ٥ 👍 see you there "
+        .chars()
+        .cycle()
+        .take(120)
+        .enumerate()
+    {
+        let t = Instant::now();
+        if i % 40 == 39 {
+            key(app, Key::Backspace);
+        } else {
+            key(app, ch.to_string());
+        }
+        input.push(ms(t.elapsed()));
+        input_frame.push(frame(app));
+    }
+    app.set_draft("".into());
+    Stats(input).row(&mut out, "Keystroke, event handling");
+    Stats(input_frame).row(&mut out, "Keystroke, next frame");
+
+    // Scrolling the first chat from the bottom upward in 120 px steps.
+    let mut scroll = vec![];
+    app.invoke_bottom();
+    frame(app);
+    for _ in 0..240 {
+        let y = app.get_history_y();
+        app.set_history_y((y + 120.0).min(0.0));
+        scroll.push(frame(app));
+    }
+    Stats(scroll).row(&mut out, "Scroll 120 px, next frame");
+
+    let mut jump = vec![];
+    for i in 0..40 {
+        let height = app.get_history_height() - app.get_history_visible();
+        app.set_history_y(-height * ((i * 37) % 100) as f32 / 100.0);
+        jump.push(frame(app));
+    }
+    Stats(jump).row(&mut out, "Jump to a random position, next frame");
+
+    let memory = process::memory();
+    let _ = writeln!(
+        out,
+        "\nAfter the script: working set {:.1} MB, private bytes {:.1} MB.",
+        memory.0 as f64 / 1048576.0,
+        memory.1 as f64 / 1048576.0
+    );
+    out
+}
+
+#[cfg(windows)]
+mod process {
+    use std::time::Duration;
+    use windows_sys::Win32::{
+        Foundation::FILETIME,
+        System::{
+            ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
+            SystemInformation::{GetSystemInfo, SYSTEM_INFO},
+            Threading::{GetCurrentProcess, GetProcessTimes},
+        },
+    };
+
+    /// Working set and private bytes.
+    pub fn memory() -> (u64, u64) {
+        let mut c: PROCESS_MEMORY_COUNTERS_EX = unsafe { std::mem::zeroed() };
+        c.cb = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        // SAFETY: the struct is sized and owned by this frame.
+        unsafe {
+            K32GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                (&mut c as *mut PROCESS_MEMORY_COUNTERS_EX).cast(),
+                c.cb,
+            )
+        };
+        (c.WorkingSetSize as u64, c.PrivateUsage as u64)
+    }
+
+    /// User plus kernel CPU time used by this process.
+    pub fn cpu() -> Duration {
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut a, mut b, mut kernel, mut user) = (zero, zero, zero, zero);
+        // SAFETY: all four pointers refer to locals.
+        unsafe { GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut kernel, &mut user) };
+        let ticks = |f: FILETIME| ((f.dwHighDateTime as u64) << 32) | f.dwLowDateTime as u64;
+        Duration::from_nanos((ticks(kernel) + ticks(user)) * 100)
+    }
+
+    pub fn cores() -> u32 {
+        let mut info: SYSTEM_INFO = unsafe { std::mem::zeroed() };
+        // SAFETY: GetSystemInfo fills the struct.
+        unsafe { GetSystemInfo(&mut info) };
+        info.dwNumberOfProcessors.max(1)
+    }
+}
+
+#[cfg(not(windows))]
+mod process {
+    pub fn memory() -> (u64, u64) {
+        (0, 0)
+    }
+    pub fn cpu() -> std::time::Duration {
+        Default::default()
+    }
+    pub fn cores() -> u32 {
+        1
+    }
+}
+
+/// `SUP_STAGE=<name>` sets up a state for screenshots: `menu`, `picker`,
+/// `viewer`, `select` or `reply`.
+pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
+    use slint::Model;
+    let rows = app.get_messages();
+    let find = |kind: &str| {
+        (0..rows.row_count())
+            .rev()
+            .filter_map(|i| rows.row_data(i))
+            .find(|r| r.kind == kind)
+            .map(|r| r.id)
+            .unwrap_or_default()
+    };
+    let mut s = state.borrow_mut();
+    match name {
+        "menu" => s.open_menu(
+            app,
+            sup_core::MessageId(find("text") as u32),
+            560.0,
+            300.0,
+            false,
+        ),
+        "picker" => {
+            s.open_menu(
+                app,
+                sup_core::MessageId(find("text") as u32),
+                560.0,
+                200.0,
+                true,
+            );
+            s.act(app, "more-reactions", -2);
+        }
+        "viewer" => s.open_photo(app, sup_core::MessageId(find("photo") as u32), None),
+        "select" => {
+            for i in 0..6 {
+                if let Some(r) = rows.row_data(i) {
+                    s.act(app, "select", r.id);
+                }
+            }
+        }
+        "reply" => {
+            s.act(app, "reply", find("photo"));
+            app.set_draft("Looks great — نشوفك بكرة".into());
+        }
+        _ => {}
+    }
+}

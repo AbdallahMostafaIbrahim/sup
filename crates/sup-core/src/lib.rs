@@ -1,7 +1,10 @@
-use std::collections::BTreeSet;
+//! Message types and chat rules shared by the UI, storage and protocol layers.
+
+use std::collections::{BTreeSet, HashMap};
 
 pub mod demo;
 
+/// Fold Arabic variants, diacritics and digits so queries match the stored text.
 pub fn search_key(text: &str) -> String {
     text.chars()
         .filter_map(|c| match c {
@@ -14,75 +17,331 @@ pub fn search_key(text: &str) -> String {
         .collect()
 }
 
+/// Local identity of a message. It never changes when history loads, results
+/// filter or the message is edited. Values stay below `i32::MAX` so the UI can
+/// carry them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MessageId(pub u32);
+
+impl MessageId {
+    pub fn ui(self) -> i32 {
+        self.0 as i32
+    }
+    pub fn from_ui(id: i32) -> Option<Self> {
+        u32::try_from(id).ok().map(Self)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Media {
+    Photo { key: String },
+    Document { name: String, bytes: u64 },
+    Voice { seconds: u32 },
+    Sticker { key: String },
+}
+
+impl Media {
+    /// Whether "Save" writes this item to a file.
+    pub fn is_file(&self) -> bool {
+        matches!(
+            self,
+            Media::Photo { .. } | Media::Document { .. } | Media::Voice { .. }
+        )
+    }
+    pub fn label(&self) -> String {
+        match self {
+            Media::Photo { .. } => "Photo".into(),
+            Media::Document { name, .. } => name.clone(),
+            Media::Voice { seconds } => format!("Voice message ({})", duration(*seconds)),
+            Media::Sticker { .. } => "Sticker".into(),
+        }
+    }
+    pub fn image_key(&self) -> Option<&str> {
+        match self {
+            Media::Photo { key } | Media::Sticker { key } => Some(key),
+            _ => None,
+        }
+    }
+}
+
+pub fn duration(seconds: u32) -> String {
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+pub fn file_size(bytes: u64) -> String {
+    match bytes {
+        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
+        b if b >= 1 << 10 => format!("{} KB", b >> 10),
+        b => format!("{b} B"),
+    }
+}
+
+/// What a reply shows about its source. WhatsApp sends this with the reply, so
+/// it survives when the source is not loaded.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quote {
+    pub id: MessageId,
+    pub sender: String,
+    pub excerpt: String,
+    pub thumb: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub sender: String,
+}
+
+pub const YOU: &str = "You";
+
 #[derive(Clone, Debug)]
 pub struct Message {
+    pub id: MessageId,
+    pub sender: String,
     pub text: String,
     pub time: String,
     pub mine: bool,
-    pub photo: Option<String>,
-    pub quote: Option<String>,
-    pub liked: bool,
+    pub media: Option<Media>,
+    pub quote: Option<Quote>,
+    pub reactions: Vec<Reaction>,
     pub edited: bool,
+    pub forwardable: bool,
 }
 
 impl Message {
-    pub fn new(text: &str, mine: bool, time: &str) -> Self {
+    pub fn new(id: MessageId, sender: &str, text: &str, mine: bool, time: &str) -> Self {
         Self {
+            id,
+            sender: if mine { YOU.into() } else { sender.into() },
             text: text.into(),
             time: time.into(),
             mine,
-            photo: None,
+            media: None,
             quote: None,
-            liked: false,
+            reactions: vec![],
             edited: false,
+            forwardable: true,
         }
     }
 
-    pub fn preview(&self) -> &str {
-        if self.text.is_empty() && self.photo.is_some() {
-            "Photo"
-        } else {
-            self.text.lines().next().unwrap_or_default()
+    pub fn with_media(mut self, media: Media) -> Self {
+        self.media = Some(media);
+        self
+    }
+
+    pub fn preview(&self) -> String {
+        match (&self.media, self.text.lines().next()) {
+            (Some(m), None | Some("")) => m.label(),
+            (_, Some(line)) => line.into(),
+            (None, None) => String::new(),
+        }
+    }
+
+    pub fn photo(&self) -> Option<&str> {
+        match &self.media {
+            Some(Media::Photo { key }) => Some(key),
+            _ => None,
+        }
+    }
+
+    pub fn has_text(&self) -> bool {
+        !self.text.trim().is_empty()
+    }
+
+    /// Reactions grouped by emoji in the order each emoji first appeared.
+    pub fn reaction_groups(&self) -> Vec<(String, Vec<String>)> {
+        let mut groups: Vec<(String, Vec<String>)> = vec![];
+        for r in &self.reactions {
+            match groups.iter_mut().find(|(e, _)| *e == r.emoji) {
+                Some((_, who)) => who.push(r.sender.clone()),
+                None => groups.push((r.emoji.clone(), vec![r.sender.clone()])),
+            }
+        }
+        groups
+    }
+
+    pub fn reaction_of(&self, sender: &str) -> Option<&str> {
+        self.reactions
+            .iter()
+            .find(|r| r.sender == sender)
+            .map(|r| r.emoji.as_str())
+    }
+
+    /// Add, replace or remove `sender`'s reaction. One reaction per sender,
+    /// as WhatsApp allows. Reacting with the current emoji removes it.
+    pub fn react(&mut self, sender: &str, emoji: &str) {
+        let old = self.reactions.iter().position(|r| r.sender == sender);
+        let same = old.is_some_and(|i| self.reactions[i].emoji == emoji);
+        if let Some(i) = old {
+            self.reactions.remove(i);
+        }
+        if !same && !emoji.is_empty() {
+            self.reactions.push(Reaction {
+                emoji: emoji.into(),
+                sender: sender.into(),
+            });
+        }
+    }
+
+    pub fn quote_of(&self) -> Quote {
+        Quote {
+            id: self.id,
+            sender: self.sender.clone(),
+            excerpt: self.preview().chars().take(90).collect(),
+            thumb: self
+                .media
+                .as_ref()
+                .and_then(Media::image_key)
+                .map(Into::into),
         }
     }
 }
 
-#[derive(Debug)]
+/// Exact counts for actions on a message selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SelectionCounts {
+    pub total: usize,
+    pub files: usize,
+    pub text: usize,
+    pub forward: usize,
+}
+
+#[derive(Debug, Default)]
 pub struct Chat {
-    pub name: &'static str,
-    pub avatar: &'static str,
-    pub members: &'static [&'static str],
+    pub name: String,
+    pub avatar: String,
+    pub members: Vec<String>,
     pub unread: usize,
-    pub messages: Vec<Message>,
+    messages: Vec<Message>,
+    index: HashMap<MessageId, usize>,
+    next_id: u32,
     pub draft: String,
-    pub reply: Option<usize>,
-    pub editing: Option<usize>,
-    pub photo: Option<String>,
-    pub selected: BTreeSet<usize>,
-    pub anchor: Option<usize>,
+    pub reply: Option<MessageId>,
+    pub editing: Option<MessageId>,
+    pub attachment: Option<String>,
+    pub selected: BTreeSet<MessageId>,
+    pub anchor: Option<MessageId>,
 }
 
 impl Chat {
+    pub fn new(name: &str, avatar: &str, members: &[&str]) -> Self {
+        Self {
+            name: name.into(),
+            avatar: avatar.into(),
+            members: members.iter().map(|m| m.to_string()).collect(),
+            next_id: 1,
+            ..Default::default()
+        }
+    }
+
+    pub fn is_group(&self) -> bool {
+        !self.members.is_empty()
+    }
+
+    pub fn messages(&self) -> &[Message] {
+        &self.messages
+    }
+
+    pub fn len(&self) -> usize {
+        self.messages.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.messages.is_empty()
+    }
+
+    pub fn last(&self) -> Option<&Message> {
+        self.messages.last()
+    }
+
+    pub fn position(&self, id: MessageId) -> Option<usize> {
+        self.index.get(&id).copied()
+    }
+
+    pub fn get(&self, id: MessageId) -> Option<&Message> {
+        self.position(id).map(|i| &self.messages[i])
+    }
+
+    pub fn get_mut(&mut self, id: MessageId) -> Option<&mut Message> {
+        self.position(id).map(|i| &mut self.messages[i])
+    }
+
+    fn allocate(&mut self) -> MessageId {
+        let id = MessageId(self.next_id);
+        self.next_id += 1;
+        id
+    }
+
+    /// Append a new message and return its identity.
+    pub fn push(&mut self, build: impl FnOnce(MessageId) -> Message) -> MessageId {
+        let id = self.allocate();
+        let message = build(id);
+        debug_assert_eq!(message.id, id);
+        self.index.insert(id, self.messages.len());
+        self.messages.push(message);
+        id
+    }
+
+    /// Insert older history above the loaded messages. Existing identities
+    /// keep pointing at the same messages.
+    pub fn prepend(&mut self, count: usize, mut build: impl FnMut(usize, MessageId) -> Message) {
+        let older: Vec<_> = (0..count)
+            .map(|i| {
+                let id = self.allocate();
+                build(i, id)
+            })
+            .collect();
+        self.messages.splice(..0, older);
+        self.reindex();
+    }
+
+    fn reindex(&mut self) {
+        self.index = self
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.id, i))
+            .collect();
+    }
+
     pub fn matches(&self, filter: usize, query: &str) -> bool {
         (match filter {
             1 => self.unread > 0,
-            2 => !self.members.is_empty(),
+            2 => self.is_group(),
             _ => true,
         }) && (query.is_empty()
-            || search_key(self.name).contains(query)
-            || self
-                .messages
-                .iter()
-                .rev()
-                .any(|m| search_key(&m.text).contains(query)))
+            || search_key(&self.name).contains(query)
+            || self.messages.iter().rev().any(|m| m.matches(query)))
     }
 
-    pub fn select(&mut self, id: usize, range: bool) {
-        if id >= self.messages.len() {
+    /// Positions of messages that match a folded query, oldest first.
+    pub fn search(&self, query: &str) -> Vec<usize> {
+        self.messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.matches(query))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Toggle one message, or extend from the anchor to `id` across the rows
+    /// the reader can see. `visible` lists those positions when a filter hides
+    /// some rows.
+    pub fn select(&mut self, id: MessageId, range: bool, visible: Option<&[usize]>) {
+        let Some(target) = self.position(id) else {
             return;
-        }
-        if range && let Some(a) = self.anchor {
-            self.selected.extend(a.min(id)..=a.max(id));
+        };
+        if range && let Some(anchor) = self.anchor.and_then(|a| self.position(a)) {
+            let (lo, hi) = (anchor.min(target), anchor.max(target));
+            let ids: Vec<_> = match visible {
+                Some(rows) => rows
+                    .iter()
+                    .filter(|&&p| (lo..=hi).contains(&p))
+                    .map(|&p| self.messages[p].id)
+                    .collect(),
+                None => self.messages[lo..=hi].iter().map(|m| m.id).collect(),
+            };
+            self.selected.extend(ids);
             return;
         }
         if !self.selected.insert(id) {
@@ -91,35 +350,105 @@ impl Chat {
         self.anchor = (!self.selected.is_empty()).then_some(id);
     }
 
-    pub fn submit(&mut self, text: &str, time: &str) -> bool {
+    /// Replace the selection with the rows between `from` and `to`, limited to
+    /// `visible` rows. Drag selection calls this on every move so the range
+    /// shrinks when the pointer reverses.
+    pub fn select_span(
+        &mut self,
+        base: &BTreeSet<MessageId>,
+        from: MessageId,
+        to: MessageId,
+        visible: Option<&[usize]>,
+    ) {
+        let (Some(a), Some(b)) = (self.position(from), self.position(to)) else {
+            return;
+        };
+        let (lo, hi) = (a.min(b), a.max(b));
+        let mut next = base.clone();
+        match visible {
+            Some(rows) => next.extend(
+                rows.iter()
+                    .filter(|&&p| (lo..=hi).contains(&p))
+                    .map(|&p| self.messages[p].id),
+            ),
+            None => next.extend(self.messages[lo..=hi].iter().map(|m| m.id)),
+        }
+        self.selected = next;
+        self.anchor = Some(from);
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+        self.anchor = None;
+    }
+
+    /// Selected messages in conversation order.
+    pub fn selection(&self) -> Vec<&Message> {
+        let mut rows: Vec<_> = self
+            .selected
+            .iter()
+            .filter_map(|&id| self.get(id))
+            .collect();
+        rows.sort_by_key(|m| self.position(m.id));
+        rows
+    }
+
+    pub fn counts(&self) -> SelectionCounts {
+        let rows = self.selection();
+        SelectionCounts {
+            total: rows.len(),
+            files: rows
+                .iter()
+                .filter(|m| m.media.as_ref().is_some_and(Media::is_file))
+                .count(),
+            text: rows.iter().filter(|m| m.has_text()).count(),
+            forward: rows.iter().filter(|m| m.forwardable).count(),
+        }
+    }
+
+    pub fn submit(&mut self, text: &str, time: &str) -> Option<MessageId> {
         let text = text.trim();
         if let Some(id) = self.editing {
-            if text.is_empty() || !self.messages[id].mine {
-                return false;
+            let m = self.get_mut(id).filter(|m| m.mine)?;
+            if text.is_empty() && m.media.is_none() {
+                return None;
             }
-            self.messages[id].text = text.into();
-            self.messages[id].edited = true;
+            m.text = text.into();
+            m.edited = true;
             self.editing = None;
-            return true;
+            return Some(id);
         }
-        if text.is_empty() && self.photo.is_none() {
-            return false;
+        if text.is_empty() && self.attachment.is_none() {
+            return None;
         }
-        let mut m = Message::new(text, true, time);
-        m.photo = self.photo.take();
-        m.quote = self
+        let quote = self
             .reply
             .take()
-            .map(|id| self.messages[id].preview().chars().take(90).collect());
-        self.messages.push(m);
+            .and_then(|id| self.get(id))
+            .map(Message::quote_of);
+        let media = self.attachment.take().map(|key| Media::Photo { key });
+        let id = self.push(|id| {
+            let mut m = Message::new(id, YOU, text, true, time);
+            m.media = media;
+            m.quote = quote;
+            m
+        });
         self.draft.clear();
-        true
+        Some(id)
+    }
+}
+
+impl Message {
+    pub fn matches(&self, query: &str) -> bool {
+        search_key(&self.text).contains(query)
+            || matches!(&self.media, Some(Media::Document { name, .. }) if search_key(name).contains(query))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn arabic_search_keeps_words_and_folds_variants() {
         let keys = search_key("فِي الـكِتاب مُحَمَّد أحمد ١٢٣ ۴٥۶ Rust");
@@ -132,20 +461,18 @@ mod tests {
     fn local_send_quote_edit_and_drafts() {
         let mut chats = demo::chats();
         let c = &mut chats[0];
-        assert!(!c.submit("  ", "10:00"));
-        c.reply = Some(0);
-        assert!(c.submit(" hello ", "10:01"));
-        let last = c.messages.len() - 1;
-        assert_eq!(
-            c.messages[last].quote.as_deref(),
-            Some(c.messages[0].preview())
-        );
+        assert!(c.submit("  ", "10:00").is_none());
+        let first = c.messages()[0].id;
+        c.reply = Some(first);
+        let sent = c.submit(" hello ", "10:01").unwrap();
+        let quote = c.get(sent).unwrap().quote.clone().unwrap();
+        assert_eq!(quote.id, first);
+        assert_eq!(quote.excerpt, c.messages()[0].preview());
         c.draft = "keep".into();
-        c.editing = Some(last);
-        assert!(c.submit("مرحبا", "10:02"));
+        c.editing = Some(sent);
+        assert_eq!(c.submit("مرحبا", "10:02"), Some(sent));
         assert_eq!(c.draft, "keep");
-        assert_eq!(c.messages.len(), last + 1);
-        assert!(c.messages[last].edited);
+        assert!(c.get(sent).unwrap().edited);
         assert!(chats[1].draft.is_empty());
     }
 
@@ -154,9 +481,108 @@ mod tests {
         let mut c = demo::chats().remove(0);
         assert!(c.matches(0, "nadia"));
         assert!(!c.matches(2, ""));
-        c.select(4, false);
-        c.select(1, true);
-        c.select(2, false);
-        assert_eq!(c.selected.into_iter().collect::<Vec<_>>(), [1, 3, 4]);
+        let id = |c: &Chat, p: usize| c.messages()[p].id;
+        let (a, b, d) = (id(&c, 4), id(&c, 1), id(&c, 2));
+        c.select(a, false, None);
+        c.select(b, true, None);
+        c.select(d, false, None);
+        let picked: Vec<_> = c
+            .selection()
+            .iter()
+            .map(|m| c.position(m.id).unwrap())
+            .collect();
+        assert_eq!(picked, [1, 3, 4]);
+    }
+
+    #[test]
+    fn identity_survives_prepend_and_edits() {
+        let mut c = demo::chats().remove(0);
+        let photo = c
+            .messages()
+            .iter()
+            .find(|m| m.photo().is_some())
+            .unwrap()
+            .id;
+        let before = c.position(photo).unwrap();
+        c.select(photo, false, None);
+        c.get_mut(photo).unwrap().react("Omar Nabil", "🔥");
+        c.reply = Some(photo);
+        let reply = c.submit("Look", "10:00").unwrap();
+        c.prepend(500, |i, id| demo::history_row(id, i));
+        assert_eq!(c.position(photo), Some(before + 500));
+        assert!(c.selected.contains(&photo));
+        assert_eq!(c.get(photo).unwrap().reaction_of("Omar Nabil"), Some("🔥"));
+        assert_eq!(c.get(reply).unwrap().quote.as_ref().unwrap().id, photo);
+        let ids: BTreeSet<_> = c.messages().iter().map(|m| m.id).collect();
+        assert_eq!(ids.len(), c.len(), "identities are unique");
+    }
+
+    #[test]
+    fn range_selection_skips_hidden_rows() {
+        let mut c = demo::chats().remove(0);
+        let visible = [1, 4, 6];
+        let (a, b) = (c.messages()[1].id, c.messages()[6].id);
+        c.select(a, false, Some(&visible));
+        c.select(b, true, Some(&visible));
+        let picked: Vec<_> = c
+            .selection()
+            .iter()
+            .map(|m| c.position(m.id).unwrap())
+            .collect();
+        assert_eq!(picked, visible);
+    }
+
+    #[test]
+    fn drag_span_shrinks_when_reversing() {
+        let mut c = demo::chats().remove(0);
+        let id = |c: &Chat, p: usize| c.messages()[p].id;
+        let base = BTreeSet::new();
+        let (from, far, near) = (id(&c, 2), id(&c, 6), id(&c, 3));
+        c.select_span(&base, from, far, None);
+        assert_eq!(c.selected.len(), 5);
+        c.select_span(&base, from, near, None);
+        assert_eq!(c.selected.len(), 2);
+        let up = id(&c, 0);
+        c.select_span(&base, from, up, None);
+        assert_eq!(c.selected.len(), 3);
+    }
+
+    #[test]
+    fn reactions_add_replace_remove_and_group() {
+        let mut m = Message::new(MessageId(1), "Omar", "Hi", false, "09:00");
+        m.react(YOU, "👍");
+        m.react("Sara", "👍");
+        m.react("Omar", "❤️");
+        assert_eq!(
+            m.reaction_groups(),
+            [
+                ("👍".to_string(), vec![YOU.to_string(), "Sara".into()]),
+                ("❤️".to_string(), vec!["Omar".to_string()]),
+            ]
+        );
+        m.react(YOU, "😂");
+        assert_eq!(m.reaction_of(YOU), Some("😂"));
+        assert_eq!(m.reaction_groups()[0].1, ["Sara"]);
+        m.react(YOU, "😂");
+        assert_eq!(m.reaction_of(YOU), None);
+        assert_eq!(m.reactions.len(), 2);
+    }
+
+    #[test]
+    fn mixed_selection_counts() {
+        let mut c = demo::mixed_media();
+        let ids: Vec<_> = c.messages().iter().take(6).map(|m| m.id).collect();
+        for id in &ids {
+            c.select(*id, false, None);
+        }
+        assert_eq!(
+            c.counts(),
+            SelectionCounts {
+                total: 6,
+                files: 4,
+                text: 2,
+                forward: 6
+            }
+        );
     }
 }

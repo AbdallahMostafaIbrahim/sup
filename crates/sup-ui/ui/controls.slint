@@ -3,9 +3,23 @@ export global Theme {
     out property <color> panel: #181d21;
     out property <color> line: #2a3238;
     out property <color> surface: #242b31;
+    out property <color> raised: #2a333a;
+    out property <color> hover: #343d44;
     out property <color> text: #f2f5f5;
     out property <color> muted: #a0acb4;
     out property <color> mint: #62dfb9;
+    out property <color> mint-deep: #214a40;
+    out property <color> outgoing: #174c41;
+    out property <color> incoming: #232b31;
+}
+
+// Durations follow docs/interactions.md. Reduced motion sets them to zero.
+export global Motion {
+    in-out property <bool> reduce;
+    out property <duration> hover: reduce ? 0ms : 85ms;
+    out property <duration> menu: reduce ? 0ms : 100ms;
+    out property <duration> side: reduce ? 0ms : 160ms;
+    out property <duration> photo: reduce ? 0ms : 180ms;
 }
 
 export component Label inherits Text {
@@ -28,21 +42,33 @@ export component IconBtn inherits Rectangle {
     in property <string> label;
     in property <bool> active;
     in property <bool> primary;
+    in property <bool> enabled: true;
+    in property <length> glyph: 19px;
     width: 36px;
     height: 36px;
     border-radius: 10px;
-    background: root.primary ? (area.has-hover ? #8df2d0 : Theme.mint) : root.active || area.has-hover ? #303a41 : transparent;
-    animate background { duration: 85ms; }
+    opacity: root.enabled ? 1 : 0.45;
+    background: root.primary ? (area.has-hover ? #8df2d0 : Theme.mint) : root.active || (area.has-hover && root.enabled) ? #303a41 : transparent;
+    animate background { duration: Motion.hover; }
     accessible-role: button;
     accessible-label: label;
-    accessible-action-default => { root.fired(); }
+    accessible-action-default => { if root.enabled { root.fired(); } }
     Image {
-        width: area.pressed ? 16px : 19px;
+        width: area.pressed && root.enabled ? root.glyph - 3px : root.glyph;
         height: self.width;
         source: root.icon;
         colorize: root.primary ? #0f3028 : root.active ? Theme.mint : area.has-hover ? Theme.text : #b8c5cd;
     }
-    area := TouchArea { mouse-cursor: pointer; clicked => {root.fired();} }
+    area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.fired(); } } }
+    if area.has-hover && root.label != "" && !root.primary: Rectangle {
+        y: parent.height + 6px;
+        x: (parent.width - self.width) / 2;
+        width: tip.preferred-width + 16px;
+        height: 26px;
+        border-radius: 6px;
+        background: #0b0e10;
+        tip := Label { text: root.label; font-size: 12px; }
+    }
 }
 
 export component SearchBox inherits Rectangle {
@@ -69,7 +95,7 @@ export component SearchBox inherits Rectangle {
         key-pressed(e) => { if e.text == Key.Escape { root.close(); return accept; } return root.shortcut(e); }
     }
     if input.text != "": IconBtn {
-        x:parent.width - 37px; label:"Clear"; icon:@image-url("../../../assets/icons/x.svg");
+        x:parent.width - 37px; label:""; icon:@image-url("../../../assets/icons/x.svg");
         fired => {root.query="";root.changed-query();input.focus();}
     }
 }
@@ -78,12 +104,21 @@ export component MenuItem inherits Rectangle {
     in property <string> label;
     in property <string> hint;
     in property <image> icon;
+    in property <bool> current;
     callback fired();
+    callback hovered();
     height: 36px;
-    background: area.has-hover ? #37434b : transparent;
+    background: area.has-hover || root.current ? #37434b : transparent;
     border-radius: 7px;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.fired(); }
     Image { x:10px; width:16px; height:16px; source: root.icon; colorize: Theme.text; }
-    Label { x:38px; text:root.label; width:parent.width - 50px; }
-    Label { x:parent.width - self.preferred-width - 12px; text:root.hint; color: Theme.muted; font-size:12px; }
-    area := TouchArea { mouse-cursor:pointer; clicked => { root.fired(); } }
+    Label { x:38px; text:root.label; width:parent.width - 50px - hint-text.preferred-width; }
+    hint-text := Label { x:parent.width - self.preferred-width - 12px; text:root.hint; color: Theme.muted; font-size:12px; }
+    area := TouchArea {
+        mouse-cursor:pointer;
+        clicked => { root.fired(); }
+        changed has-hover => { if self.has-hover { root.hovered(); } }
+    }
 }

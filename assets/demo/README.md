@@ -13,5 +13,6 @@ These [Unsplash photos](https://unsplash.com/license) ship with the offline demo
 | [lina.jpg](lina.jpg) | [Portrait](https://images.unsplash.com/photo-1531123897727-8f129e1688ce) |
 | [omar.jpg](omar.jpg) | [Portrait](https://images.unsplash.com/photo-1506794778202-cad84cf45f1d) |
 | [sara.jpg](sara.jpg) | [Portrait](https://images.unsplash.com/photo-1524504388940-b1c1722653e1) |
+| [sticker.svg](sticker.svg) | Drawn for Sup |
 
 The interface uses [Lucide icons](https://lucide.dev/) under the [included license](../icons/LICENSE).
