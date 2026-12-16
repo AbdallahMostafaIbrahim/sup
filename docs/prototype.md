@@ -69,7 +69,7 @@ Measured December 16, 2026 on the same machine. Snapshot frames render the whole
 - Skia's default surface first tries WGPU, which fails on this machine with "Invalid surface". It then falls back to another surface. Memory suggests Direct3D.
 - All Skia variants post the same snapshot times. The snapshot path likely rasterizes on the CPU, so these figures do not show GPU frame cost.
 - Live frame timing needs a visible desktop. This session's window never presented frames, so `SUP_MEASURE` reports near 0% CPU during continuous scrolling. Run it on a visible desktop for a real figure.
-- The executable grows from about 8 MB to 27 MB with Skia.
+- The executable is 27 MB with Skia. The last software-only CI artifact was 7.4 MB zipped. Compare packaged sizes in Week 7.
 
 ### Editing and layout
 
