@@ -12,7 +12,9 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Search | In progress | The encrypted archive answers Arabic, substring and short-word queries across 1,000,000 messages in under 10 ms. [Results](prototype.md#search-at-scale). Connect the search panel and add filters |
 | Protocol | In progress | [Engine tests](../crates/sup-engine/tests/alpha.rs) pass against Sup's mock server. The whatsapp-rust adapter maps history, contacts, groups, quotes, reactions, edits, deletes and terminal states, with 22 offline unit tests. No server run yet. The owner's [live test](live-test.md) is next |
 | Offline queue | Verified (mock) | Pending sends survive restarts and resend with the same IDs. Queued messages change or withdraw, day-old ones wait for confirmation, sends are paced and failures retry. [Engine tests](../crates/sup-engine/tests/alpha.rs) |
-| Chat actions | In progress | Replies, reactions, edits within 15 minutes and delete for me or everyone go through the engine and mock server. Add stars, forwards, mentions and link previews |
+| Chat actions | In progress | Replies, reactions, edits within 15 minutes and delete for me or everyone go through the engine and mock server. Stars are local. Add forwards, mentions and link previews |
+| Chat management | In progress | Archive, pin, mute, read state, clear, delete and stars sync in from other devices. The chat menu and Ctrl or Shift selection change them on this PC only. [Scripted engine tests](../crates/sup-engine/tests/chats.rs) and UI tests. Sending app state waits for a live check |
+| Names | In progress | Address book names, then push names, then phone numbers. LID senders resolve through aliases at read time. Measure the share that resolves after the next live connection |
 | Rich content | Pending | Verify each [message type](../PRODUCT.md#v1-scope), including events and restricted media |
 | Media and downloads | Prototype | Open, zoom, pan and save photos. The viewer browses its source list. Add recording, transfers and retries |
 | Selection | Prototype | Mixed counts and per-file save failures pass. Drag in the margin selects a live range and Esc cancels. Check the drag with a real mouse |
@@ -83,3 +85,10 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 - Reviewed: an independent review of the live path found no retry after a block and no receipts for history. It flagged six issues, all fixed: a reconnect storm after short sessions, the default "rust" device identity, reactions and edits bypassing the send lock, always-on presence, per-message receipts and group refresh bursts.
 - Open: quotes after a restart carry only the message ID.
 - Next: the owner's live test, then fixes from what it shows.
+
+### December 16, 2026. Names and chat management
+
+- Evidence: 90 workspace tests and 25 adapter tests pass. New store, engine and UI tests use synthetic data. On a local copy of the owner's archive, counts only: 46,278 of 46,281 incoming group messages use LID addresses. With the 1,366 aliases the library had already stored, 46,261 of them show a name or phone number; 17 stay "Unknown contact". Chats without a name drop from 14 to 4. Nothing connected to WhatsApp and the archive itself was not changed.
+- Built: an alias table and read-time names (address book, then "~ push name", then phone number), push names kept apart from address book names, app state for archive, pin, mute, read state, clear, delete, stars and delete for me, the Archived row, pinned and muted chats, Ctrl and Shift selection in the chat list, the chat menu with Shift+F10, a delete confirmation and a starred messages view.
+- Local only: chat changes made in Sup. Marking read uses the receipt path. See [chat state](protocol.md#chat-state).
+- Open: a real mouse and screen check of the chat list, sending app state after a live check, merging a contact's LID and phone-number chats, and stars for messages older than the stored history.

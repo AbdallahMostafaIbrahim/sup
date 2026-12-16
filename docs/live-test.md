@@ -21,6 +21,9 @@ Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804
 - Supports replies, reactions, edits within 15 minutes, and delete for me or for everyone.
 - Stops on a ban, rate limit, replaced session or outdated client, and does not retry on its own. Group details refresh one group at a time, at most once a minute each.
 - Shows photos, voice notes and other media as text placeholders. Sup cannot open media yet.
+- Names people from your address book first, then the name they chose (shown as "~ Name"), then their phone number. Group members WhatsApp lists by an anonymous ID resolve when Sup learns their number.
+- Shows archived, pinned and muted chats as your phone set them. Archived chats sit behind the **Archived** row at the top of the list.
+- Keeps chat changes you make in Sup (archive, pin, mute, mark unread, star, delete chat) on this PC. Your phone does not see them. Marking a chat read sends read receipts for new messages only.
 
 ## Steps
 

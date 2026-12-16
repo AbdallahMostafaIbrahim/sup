@@ -48,11 +48,39 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 8. Hold anything queued for more than 24 hours until the user sends or discards it. The clock is injectable for tests.
 9. A queued message that never reached the network can change or be withdrawn. After the first attempt it cannot.
 10. Store history pages in time order. Pages can overlap or arrive out of order; each message is stored once and the UI inserts it in place.
-11. Name chats and senders from contacts. Keep group members with their roles.
+11. Name people when the archive is read: the address book name, then the name they chose (shown as "~ Name"), then the phone number. Never show a raw address. Keep group members with their roles.
 12. A revoke removes the text and its search entry and keeps a placeholder. Disappearing messages leave the archive when they expire. View-once content is never stored; a notice takes its place.
 13. Keep drafts and the selected chat in the encrypted archive.
 14. Keep one reaction per sender. Reacting with the same emoji removes it.
 15. Allow edits to our own messages for 15 minutes and delete for everyone for about two and a half days. Delete for me works on any message. Reactions, edits and deletes need a connection.
+16. Apply chat state from other devices: archive, pin, mute, read or unread, clear, delete, stars and delete for me. A chat read on another device sends no receipts from Sup.
+17. Keep chat changes made in Sup on this PC. Marking a chat read is the exception: it sends read receipts through the usual path, for new messages only. History never triggers receipts.
+
+## Names and aliases
+
+WhatsApp often addresses group members by an anonymous LID, such as `1234@lid`, instead of their phone number. Address book names are keyed by phone number, so Sup keeps aliases that link the two forms.
+
+- Sources: a message's alternate sender or recipient address, group participant lists, the library's own LID store (read once per connection, from disk), history sync mapping lists, each history conversation's two addresses, contact changes and group change notices.
+- Push names are kept apart from address book names in the `contacts` table and never replace them. History sync lists and live messages both update them.
+- Rows keep the address and the name the message carried. Names resolve when the archive is read, from an in-memory table rebuilt after a change. New aliases or names never rewrite stored messages.
+- When names change, the engine sends `Renamed` with the senders whose display name changed, the member lists that show them and the chat list. The UI updates loaded messages, quotes and reactions in place. A rename that is only a phone number applies where the sender has no name yet.
+
+## Chat state
+
+| State | From other devices | Changed in Sup |
+| --- | --- | --- |
+| Archive | Stored and shown | Stored on this PC only |
+| Pin, up to 3 | Stored and shown | Stored on this PC only |
+| Mute | Stored and shown | Stored on this PC only |
+| Mark unread | Stored and shown | Stored on this PC only |
+| Mark read | Stored, no receipts | Read receipts for new messages only |
+| Star | Stored and shown | Stored on this PC only |
+| Clear or delete chat | Applied up to the synced time | Delete is local, after a confirmation |
+| Delete for me | Applied | Local, as before |
+
+whatsapp-rust exposes `chat_actions()` for archive, pin, mute and mark read, with end-to-end tests against its mock server. Sup does not call it yet. Two things need a live check first: whether a chat's app state index uses its LID or phone number for this account, and the message range WhatsApp Web attaches to archive and mark read. A wrong patch would reach every linked device.
+
+State that syncs before a chat has messages is kept out of sight. The chat appears with its state when a message arrives. A star for a message older than the stored history is dropped.
 
 ## Mock server
 
@@ -78,6 +106,18 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 | Reactions, edits and deletes travel both ways, with time windows | `reactions_edits_and_deletes_travel_both_ways` |
 | Search runs in the engine | `search_runs_in_the_engine` |
 
+### Checked with a scripted connection
+
+`crates/sup-engine/tests/chats.rs` plays protocol events into the engine and records what it sends. Synthetic data only.
+
+| Check | Test |
+| --- | --- |
+| Aliases and contacts rename LID senders, member lists and chats; a restart resolves the same names | `aliases_and_contacts_rename_lid_senders_everywhere` |
+| Push names fill in names but never replace address book names | `push_names_fill_in_but_never_replace_address_book_names` |
+| Synced chat state applies, reads elsewhere send no receipts, early state waits, LID addressing finds the chat | `synced_chat_state_applies_without_receipts` |
+| Chat changes stay local, the pin limit holds, marking read sends receipts for new messages only | `local_changes_stay_local_and_mark_read_sends_receipts_for_new_messages_only` |
+| A jump to an old message loads everything up to the loaded page | `a_jump_loads_everything_between_the_target_and_the_loaded_page` |
+
 ### What the mock cannot exercise
 
 - Noise handshakes, Signal sessions, prekeys and message encryption.
@@ -98,11 +138,14 @@ What it maps, checked by 22 offline unit tests on hand-built messages:
 - Acks from the server's acknowledgment, refusals as send failures, and read receipts only on Sup's request, grouped by chat and author.
 - Bans, replaced sessions, outdated clients, expired pairing codes, refused connects and rate limits end the connection as blocked. The library's own endless reconnect loop is cut off; Sup's engine owns reconnects.
 - A phone number address wins over an anonymous LID address when a message carries both, so a contact keeps one chat.
+- LID and phone-number aliases from every source above, push names apart from address book names, and app state for archive, pin, mute, read state, clear, delete, stars and delete for me.
 
 Known gaps:
 
 - A quote carries the quoted text only while that message is among the last 4,000 in memory. Older quotes carry just the ID.
 - Edits and deletes report no failure.
+- Group senders in history keep the address WhatsApp used. Without an alias for a LID, the sender shows as "Unknown contact" or the push name.
+- A direct chat first seen by its LID stays a separate chat from the same contact's phone-number chat. Names resolve for both.
 - The library announces "available" on connect, as WhatsApp Web does, so the phone may hold back notifications while Sup is open.
 - A wrong-key open of the library store takes about 30 s before it fails, likely while the pool retries.
 
