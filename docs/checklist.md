@@ -10,7 +10,7 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Large history | Verified (mock) | Synced chats load their newest page and fetch older pages on scroll without moving the reader's line. Date pills, a sticky date, an unread divider and a new-message count help reading. Demo chats still load in memory |
 | Encrypted storage | Verified | [Store tests](../crates/sup-store/src/tests.rs) cover encrypted pages, journal and FTS5 index, wrong keys, restarts, interrupted migrations, account isolation and DPAPI key files. Expiry waits for Week 2 |
 | Search | In progress | The encrypted archive answers Arabic, substring and short-word queries across 1,000,000 messages in under 10 ms. [Results](prototype.md#search-at-scale). Connect the search panel and add filters |
-| Protocol | In progress | [Engine tests](../crates/sup-engine/tests/alpha.rs) pass against Sup's mock server. The whatsapp-rust adapter compiles and shares the SQLCipher store. The library's mock server image is private, so no live protocol run yet. See [protocol notes](protocol.md) |
+| Protocol | In progress | [Engine tests](../crates/sup-engine/tests/alpha.rs) pass against Sup's mock server. The whatsapp-rust adapter maps history, contacts, groups, quotes, reactions, edits, deletes and terminal states, with 22 offline unit tests. No server run yet. The owner's [live test](live-test.md) is next |
 | Offline queue | Verified (mock) | Pending sends survive restarts and resend with the same IDs. Queued messages change or withdraw, day-old ones wait for confirmation, sends are paced and failures retry. [Engine tests](../crates/sup-engine/tests/alpha.rs) |
 | Chat actions | In progress | Replies, reactions, edits within 15 minutes and delete for me or everyone go through the engine and mock server. Add stars, forwards, mentions and link previews |
 | Rich content | Pending | Verify each [message type](../PRODUCT.md#v1-scope), including events and restricted media |
@@ -21,7 +21,7 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Personalization | In progress | Drafts and the selected chat persist in the encrypted archive. Add cursor, quote, attachments, reading position, window state, density, theme and motion preferences |
 | Tray and notifications | Pending | Check quiet hours, read state, privacy mode, lock and quit |
 | Resource use | In progress | [Day 1](prototype.md#day-1-measurements) and [Day 3](prototype.md#renderers) figures meet startup, input, idle CPU and memory targets. Skia frames take 6 to 7 ms. Live frames need a visible desktop |
-| Alpha | In progress | Mock alpha passes: two clients exchange messages, a restart restores history and a reconnect creates no duplicate. `sup --mock` shows it in the app. Package and review before any manual link |
+| Alpha | Ready for the owner's live test | A gated `--live` build links a real account with safe defaults. See [the live test guide](live-test.md). Package and review before wider use |
 | Later work | Deferred | Review [the backlog](roadmap.md#after-v1), including Sup Wrapped, local AI and MCP |
 
 ## Queued UI requests
@@ -74,3 +74,11 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 - Evidence: 46 workspace tests pass. New UI tests cover press and hold, hold never removing a selection, autoscroll start, steer and stop, the speed curve, and growing and shrinking reaction chips. Screenshots show the pattern, the menu, the picker, selection checks and the autoscroll anchor.
 - Built: a winit event hook in `src/gesture.rs`. Message text takes ordinary presses, so press and hold and autoscroll watch raw pointer events. Menus and new chips start closed and open one frame later, so the change animates. Chip models persist per message.
 - Open: snapshots in this session render no live frames, so the animations themselves were not seen moving. Check hold, autoscroll and the animations with a real mouse.
+
+### December 16, 2026. Live test build
+
+- Evidence: 68 workspace tests and 23 adapter tests pass. The live build links, and screenshots show the warning and pairing screens with a synthetic code. Nothing connected to WhatsApp.
+- Built: the gated `--live` mode with the warning screen, QR pairing, sending off by default, one-second send pacing, read receipts only for new messages in a focused window, stop-on-block, a local diagnostics log, history bulk inserts that never trigger receipts, older history on scroll, date pills, the unread divider and the new-message count.
+- Merged: the completed whatsapp-rust adapter and the queued UI requests, both built by subagents in separate worktrees.
+- Open: an independent review of the live path for unusual traffic is running. Quotes after a restart carry only the message ID.
+- Next: the owner's live test, then fixes from what it shows.
