@@ -60,6 +60,7 @@ struct State {
     authors: HashMap<String, (Jid, Jid)>,
     deliveries: HashMap<String, usize>,
     faults: Vec<Fault>,
+    reads: usize,
     auto_pair: Option<Jid>,
     next: u64,
 }
@@ -195,6 +196,11 @@ impl MockServer {
             let _ = c.tx.try_send(Event::LoggedOut);
         }
         s.clients.retain(|_, c| c.account.as_deref() != Some(jid));
+    }
+
+    /// How many read-receipt commands the server received.
+    pub fn read_commands(&self) -> usize {
+        self.state().reads
     }
 
     /// How many times the server handed message `id` to a recipient.
@@ -534,6 +540,7 @@ impl State {
                 }
             }
             Command::Read { ids, .. } => {
+                self.reads += 1;
                 for (id, sender) in ids {
                     self.deliver(
                         &sender,

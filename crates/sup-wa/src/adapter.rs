@@ -22,6 +22,9 @@ use whatsapp_rust_sqlite_storage::{SqliteDatabase, SqliteDatabaseConfig};
 
 /// A group refreshes at most this often after a change notification.
 const GROUP_REFRESH: Duration = Duration::from_secs(60);
+/// Group refreshes run one at a time with this gap, as WhatsApp Web does.
+/// Bursts of metadata queries can draw a rate limit.
+const GROUP_GAP: Duration = Duration::from_secs(2);
 /// Contacts wait this long to batch into one event.
 const CONTACT_BATCH: Duration = Duration::from_millis(300);
 const CONTACT_BATCH_MAX: usize = 500;
@@ -46,6 +49,9 @@ struct Shared {
     groups_fetched: AtomicBool,
     group_refreshed: Mutex<HashMap<String, Instant>>,
     group_pending: Mutex<HashSet<String>>,
+    /// Groups waiting for a refresh, served by one worker in order.
+    group_queue: Mutex<std::collections::VecDeque<String>>,
+    group_worker: AtomicBool,
     /// JIDs with an address-book name, so a push name never replaces one.
     named: Mutex<HashSet<String>>,
     quotes: Mutex<Quotes>,
@@ -222,8 +228,19 @@ async fn run(
     };
     let gate = Arc::new(Gate::default());
     let (wa_tx, wa_rx) = mpsc::unbounded_channel();
+    // Identify as a browser on Windows, like WhatsApp Web. The library's
+    // default ("rust", platform UNKNOWN) would show oddly in the phone's
+    // Linked devices list and is fixed at pairing.
+    let props = wacore::store::device::DevicePropsOverride::new()
+        .with_os("Windows")
+        .with_platform_type(whatsapp_rust::waproto::whatsapp::device_props::PlatformType::CHROME);
     let built = Bot::builder()
         .with_backend(database.store(1))
+        .with_device_props(props)
+        // Sup never announces "available" on its own: an always-online
+        // companion would show the owner online all day and stop the phone
+        // from getting notifications.
+        .with_presence_policy(whatsapp_rust::PresencePolicy::Manual)
         .with_event_handler(Forwarder {
             tx: wa_tx,
             gate: gate.clone(),
@@ -619,18 +636,40 @@ impl Adapter {
         if let Ok(mut pending) = self.shared.group_pending.lock() {
             pending.remove(&jid);
         }
+        // Changes before the first group list arrives are covered by it.
+        if !self.shared.groups_fetched.load(Ordering::SeqCst) {
+            return;
+        }
         if let Ok(mut seen) = self.shared.group_refreshed.lock() {
             seen.insert(jid.clone(), Instant::now());
         }
-        let Ok(group) = jid.parse::<Jid>() else {
+        if let Ok(mut queue) = self.shared.group_queue.lock()
+            && !queue.contains(&jid)
+        {
+            queue.push_back(jid);
+        }
+        if self.shared.group_worker.swap(true, Ordering::SeqCst) {
             return;
-        };
+        }
         let client = self.client.clone();
+        let shared = self.shared.clone();
         let tx = self.internal.0.clone();
         tokio::spawn(async move {
-            if let Ok(meta) = client.groups().fetch_metadata(&group).await {
-                let _ = tx.send(Internal::Emit(vec![group_event(&meta)]));
+            loop {
+                let next = shared
+                    .group_queue
+                    .lock()
+                    .ok()
+                    .and_then(|mut q| q.pop_front());
+                let Some(jid) = next else { break };
+                if let Ok(group) = jid.parse::<Jid>()
+                    && let Ok(meta) = client.groups().fetch_metadata(&group).await
+                {
+                    let _ = tx.send(Internal::Emit(vec![group_event(&meta)]));
+                }
+                tokio::time::sleep(GROUP_GAP).await;
             }
+            shared.group_worker.store(false, Ordering::SeqCst);
         });
     }
 

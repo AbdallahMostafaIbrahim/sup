@@ -43,6 +43,7 @@ fn start_with(
     config.backoff = Duration::from_millis(30);
     config.max_backoff = Duration::from_millis(120);
     config.send_gap = Duration::ZERO;
+    config.read_delay = Duration::from_millis(20);
     tweak(&mut config);
     let engine = Engine::start(config, Arc::new(server.clone()), move |u| {
         let _ = tx.send(u);
@@ -730,4 +731,104 @@ fn a_blocked_session_stops_reconnecting() {
     assert!(!s.is_online(A));
     a.request(Request::Connect);
     a.online();
+}
+
+#[test]
+fn sessions_that_die_after_login_stop_reconnecting() {
+    let s = server();
+    let da = tempfile::tempdir().unwrap();
+    let a = start_with(da.path(), "a", &s, |c| {
+        c.short_limit = 3;
+        c.stable_after = Duration::from_secs(60);
+    });
+    a.pair(&s, A);
+    for _ in 0..2 {
+        s.disconnect(A);
+        a.wait("offline", |u| {
+            matches!(u, Update::Status(Status::Offline)).then_some(())
+        });
+        a.online();
+    }
+    s.disconnect(A);
+    a.wait("stopped", |u| {
+        matches!(u, Update::Status(Status::Blocked(r)) if r.contains("kept dropping")).then_some(())
+    });
+    let after = a.drain(Duration::from_millis(400));
+    assert!(
+        !after
+            .iter()
+            .any(|u| matches!(u, Update::Status(Status::Connecting)))
+    );
+}
+
+#[test]
+fn a_locked_engine_refuses_outbound_until_unlocked() {
+    let s = server();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = start_with(da.path(), "a", &s, |c| c.locked = true);
+    let b = start(db.path(), "b", &s);
+    a.pair(&s, A);
+    b.pair(&s, B);
+    a.request(Request::Send {
+        chat: B.into(),
+        text: "too early".into(),
+        quote: None,
+    });
+    a.wait("refused", |u| {
+        matches!(u, Update::Error(e) if e.contains("Sending is off")).then_some(())
+    });
+    b.request(Request::Send {
+        chat: A.into(),
+        text: "hello A".into(),
+        quote: None,
+    });
+    let got = a.message("hello A");
+    a.request(Request::React {
+        id: got.id,
+        emoji: "👍".into(),
+    });
+    a.wait("reaction refused", |u| {
+        matches!(u, Update::Error(e) if e.contains("Sending is off")).then_some(())
+    });
+    a.request(Request::MarkRead(B.into()));
+    b.wait("reading still works", |u| {
+        matches!(u, Update::Changed(m) if m.delivery == Delivery::Read).then_some(())
+    });
+    a.request(Request::Unlock);
+    a.request(Request::Send {
+        chat: B.into(),
+        text: "now allowed".into(),
+        quote: None,
+    });
+    b.message("now allowed");
+}
+
+#[test]
+fn read_receipts_for_a_burst_go_together() {
+    let s = server();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = start_with(da.path(), "a", &s, |c| {
+        c.read_delay = Duration::from_millis(200)
+    });
+    let b = start(db.path(), "b", &s);
+    a.pair(&s, A);
+    b.pair(&s, B);
+    for i in 0..5 {
+        b.request(Request::Send {
+            chat: A.into(),
+            text: format!("burst {i}"),
+            quote: None,
+        });
+    }
+    for i in 0..5 {
+        a.message(&format!("burst {i}"));
+        a.request(Request::MarkRead(B.into()));
+    }
+    let reads = b
+        .drain(Duration::from_millis(600))
+        .iter()
+        .filter(|u| matches!(u, Update::Changed(m) if m.delivery == Delivery::Read))
+        .count();
+    assert_eq!(reads, 5, "every message is read");
+    assert_eq!(s.read_commands(), 1, "one receipt command for the burst");
 }

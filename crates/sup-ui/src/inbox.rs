@@ -208,6 +208,7 @@ impl Inbox {
     pub fn unlock_send(&mut self, app: &App) {
         self.send_enabled = true;
         app.set_send_locked(false);
+        self.ask(app, Request::Unlock);
         self.ask(
             app,
             Request::SaveState {
@@ -224,6 +225,14 @@ impl Inbox {
     fn live_blocked(&self, app: &App) -> bool {
         if self.live && !LIVE_ACTIONS {
             self.notify(app, "Not available in the live test yet");
+            return true;
+        }
+        // Reactions, edits and deletes for everyone send to WhatsApp too.
+        if !self.send_enabled {
+            self.notify(
+                app,
+                "Sending is off for this test. Turn it on above the composer",
+            );
             return true;
         }
         false
@@ -507,6 +516,7 @@ impl Inbox {
                 if self.live && values.iter().any(|(k, v)| k == "live.send" && v == "on") {
                     self.send_enabled = true;
                     app.set_send_locked(false);
+                    self.ask(app, Request::Unlock);
                 }
                 if let Some((_, jid)) = values.iter().find(|(k, _)| k == "selected")
                     && let Some(i) = self.chats.iter().position(|c| c.borrow().jid == *jid)

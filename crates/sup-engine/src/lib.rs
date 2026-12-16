@@ -50,6 +50,17 @@ pub struct Config {
     /// How often disappearing messages are swept.
     pub sweep: Duration,
     pub clock: Clock,
+    /// A session must stay up this long before the backoff resets.
+    pub stable_after: Duration,
+    /// Stop after this many sessions that drop before `stable_after`
+    /// within `short_window`, instead of reconnecting again.
+    pub short_limit: usize,
+    pub short_window: Duration,
+    /// Read receipts wait this long so receipts for one chat go together.
+    pub read_delay: Duration,
+    /// Refuse outbound actions until [`Request::Unlock`]. Reading and read
+    /// receipts still work.
+    pub locked: bool,
 }
 
 impl Config {
@@ -58,18 +69,25 @@ impl Config {
             root,
             account: account.into(),
             protector,
-            backoff: Duration::from_millis(500),
+            backoff: Duration::from_secs(3),
             max_backoff: Duration::from_secs(30),
             page: 200,
             send_gap: Duration::from_millis(150),
             sweep: Duration::from_secs(30),
             clock: Arc::new(now_ms),
+            stable_after: Duration::from_secs(60),
+            short_limit: 5,
+            short_window: Duration::from_secs(600),
+            read_delay: Duration::from_millis(800),
+            locked: false,
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
+    /// Allow sends, reactions, edits and deletes for everyone.
+    Unlock,
     OpenChat {
         jid: String,
         name: String,
@@ -259,6 +277,11 @@ struct Worker<P> {
     /// Pending messages held for confirmation, never sent automatically.
     held: HashSet<i64>,
     last_send: Option<Instant>,
+    connected_at: Option<Instant>,
+    short_sessions: std::collections::VecDeque<Instant>,
+    pending_reads: std::collections::BTreeSet<String>,
+    read_due: Option<Instant>,
+    locked: bool,
 }
 
 async fn next_event(link: &mut Option<Link>) -> Option<Event> {
@@ -277,6 +300,8 @@ async fn wait_until(at: Option<Instant>) {
 
 impl<P: Fn(Update)> Worker<P> {
     fn new(config: Config, store: AccountStore, connector: Arc<dyn Connector>, publish: P) -> Self {
+        let locked = config.locked;
+
         let backoff = config.backoff;
         Self {
             config,
@@ -289,6 +314,11 @@ impl<P: Fn(Update)> Worker<P> {
             reconnect_at: Some(Instant::now()),
             held: HashSet::new(),
             last_send: None,
+            connected_at: None,
+            short_sessions: Default::default(),
+            pending_reads: Default::default(),
+            read_due: None,
+            locked,
         }
     }
 
@@ -367,6 +397,7 @@ impl<P: Fn(Update)> Worker<P> {
                     None => self.dropped(),
                 },
                 _ = wait_until(self.reconnect_at), if self.link.is_none() => {}
+                _ = wait_until(self.read_due), if self.read_due.is_some() => self.send_reads().await,
                 _ = sweep.tick() => self.sweep(),
             }
         }
@@ -375,9 +406,68 @@ impl<P: Fn(Update)> Worker<P> {
     fn dropped(&mut self) {
         self.link = None;
         self.online = false;
+        let now = Instant::now();
+        // Only a session that stayed up resets the backoff. One that dies
+        // right after login counts as short; repeated short sessions would
+        // mean a login every few seconds, so Sup stops instead.
+        match self.connected_at.take() {
+            Some(t) if t.elapsed() >= self.config.stable_after => {
+                self.backoff = self.config.backoff
+            }
+            Some(_) => {
+                self.short_sessions.push_back(now);
+                while self
+                    .short_sessions
+                    .front()
+                    .is_some_and(|t| now.duration_since(*t) > self.config.short_window)
+                {
+                    self.short_sessions.pop_front();
+                }
+                if self.short_sessions.len() >= self.config.short_limit {
+                    self.short_sessions.clear();
+                    self.reconnect_at = None;
+                    (self.publish)(Update::Status(Status::Blocked(
+                        "the connection kept dropping right after login".into(),
+                    )));
+                    return;
+                }
+            }
+            None => {}
+        }
         (self.publish)(Update::Status(Status::Offline));
-        self.reconnect_at = Some(Instant::now() + self.backoff);
+        // Up to a quarter more, so many clients never retry in step.
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let jitter = self.backoff.mul_f64((nanos % 1000) as f64 / 4000.0);
+        self.reconnect_at = Some(now + self.backoff + jitter);
         self.backoff = (self.backoff * 2).min(self.config.max_backoff);
+    }
+
+    /// Send read receipts collected for each chat.
+    async fn send_reads(&mut self) {
+        self.read_due = None;
+        let chats = std::mem::take(&mut self.pending_reads);
+        for chat in chats {
+            let Some(unseen) = self.report(self.store.archive.mark_read(&chat)) else {
+                continue;
+            };
+            if let (true, Some(link)) = (self.online && !unseen.is_empty(), &self.link) {
+                let ids = unseen
+                    .into_iter()
+                    .map(|m| (m.remote_id, m.sender))
+                    .collect();
+                let _ = link.commands.send(Command::Read { chat, ids }).await;
+            }
+        }
+    }
+
+    fn refuse_locked(&self) -> bool {
+        if self.locked {
+            (self.publish)(Update::Error("Sending is off for this test".into()));
+        }
+        self.locked
     }
 
     /// Remove disappearing messages whose time has come.
@@ -426,6 +516,10 @@ impl<P: Fn(Update)> Worker<P> {
 
     /// Send queued messages. Anything older than a day waits for the user.
     async fn flush(&mut self) {
+        // Queued messages wait while sending is locked.
+        if self.locked {
+            return;
+        }
         let Some(pending) = self.report(self.store.archive.pending()) else {
             return;
         };
@@ -569,7 +663,7 @@ impl<P: Fn(Update)> Worker<P> {
                 self.report(self.store.session.set("token", token.as_bytes()));
                 self.report(self.store.session.set("account", account.as_bytes()));
                 self.online = true;
-                self.backoff = self.config.backoff;
+                self.connected_at = Some(Instant::now());
                 (self.publish)(Update::Status(Status::Online { account, name }));
                 self.flush().await;
             }
@@ -674,6 +768,11 @@ impl<P: Fn(Update)> Worker<P> {
                 self.report(self.store.archive.upsert_chat(&jid, &name, group));
                 self.publish_chats();
             }
+            Request::Send { .. }
+            | Request::React { .. }
+            | Request::Edit { .. }
+            | Request::Delete { everyone: true, .. }
+                if self.refuse_locked() => {}
             Request::Send { chat, text, quote } => {
                 let group = sup_protocol::is_group(&chat);
                 self.report(self.store.archive.upsert_chat(&chat, "", group));
@@ -734,16 +833,16 @@ impl<P: Fn(Update)> Worker<P> {
                 }
             }
             Request::MarkRead(chat) => {
-                let Some(unseen) = self.report(self.store.archive.mark_read(&chat)) else {
-                    return;
-                };
-                if let (true, Some(link)) = (self.online && !unseen.is_empty(), &self.link) {
-                    let ids = unseen
-                        .into_iter()
-                        .map(|m| (m.remote_id, m.sender))
-                        .collect();
-                    let _ = link.commands.send(Command::Read { chat, ids }).await;
+                // Collect receipts briefly so a burst of messages gets one
+                // receipt per chat, as WhatsApp Web sends them.
+                self.pending_reads.insert(chat);
+                if self.read_due.is_none() {
+                    self.read_due = Some(Instant::now() + self.config.read_delay);
                 }
+            }
+            Request::Unlock => {
+                self.locked = false;
+                self.flush().await;
             }
             Request::LoadOlder { chat, before } => {
                 if let Some(messages) = self.report(self.store.archive.messages(

@@ -11,11 +11,15 @@ Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804
 - Shows a warning screen. Nothing connects until you accept it.
 - Links through a QR code, like WhatsApp Web.
 - Receives messages, history, contact names and groups.
-- Keeps sending off until you press **Turn on sending**. Sup remembers that choice.
+- Keeps sending off until you press **Turn on sending**. Until then the engine refuses sends, reactions, edits and deletes for everyone, and queued messages wait. Sup remembers the choice.
+- Appears in your phone's Linked devices as Chrome on Windows, like WhatsApp Web.
+- Never announces that you are online, so your phone keeps its notifications.
+- Sends one read receipt per chat for a burst of new messages.
+- Waits at least 3 seconds before reconnecting, longer after each drop. After five connections that drop right after login within ten minutes, it stops.
 - Spaces sends at least a second apart.
 - Sends read receipts only for new messages in the open chat while the Sup window is in front. History never triggers receipts.
 - Supports replies, reactions, edits within 15 minutes, and delete for me or for everyone.
-- Stops on a ban, rate limit, replaced session or outdated client, and does not retry on its own.
+- Stops on a ban, rate limit, replaced session or outdated client, and does not retry on its own. Group details refresh one group at a time, at most once a minute each.
 - Shows photos, voice notes and other media as text placeholders. Sup cannot open media yet.
 
 ## Steps

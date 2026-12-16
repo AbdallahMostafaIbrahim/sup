@@ -953,6 +953,27 @@ fn live_test_starts_locked_and_unlocks_on_request() {
     assert!(app.get_send_locked());
     assert_eq!(row(&app, 0).sender, "Sup", "the explainer chat opens first");
 
+    let mut early = stored(
+        9,
+        MIRA,
+        "r9",
+        false,
+        "before unlock",
+        sup_core::Delivery::None,
+        None,
+    );
+    early.ts = sup_protocol::now_ms();
+    apply(Update::Message(early));
+    app.invoke_open_chat(1);
+    let first = row(&app, 0);
+    app.invoke_react(first.id, "👍".into());
+    assert!(
+        !log.borrow()
+            .iter()
+            .any(|q| matches!(q, Request::React { .. })),
+        "reactions wait for the send lock too"
+    );
+    app.invoke_open_chat(0);
     apply(Update::Status(Status::Pairing("2@synthetic-code".into())));
     assert_eq!(app.get_modal(), "pairing");
     app.invoke_dismiss();

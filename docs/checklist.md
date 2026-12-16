@@ -80,5 +80,6 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 - Evidence: 68 workspace tests and 23 adapter tests pass. The live build links, and screenshots show the warning and pairing screens with a synthetic code. Nothing connected to WhatsApp.
 - Built: the gated `--live` mode with the warning screen, QR pairing, sending off by default, one-second send pacing, read receipts only for new messages in a focused window, stop-on-block, a local diagnostics log, history bulk inserts that never trigger receipts, older history on scroll, date pills, the unread divider and the new-message count.
 - Merged: the completed whatsapp-rust adapter and the queued UI requests, both built by subagents in separate worktrees.
-- Open: an independent review of the live path for unusual traffic is running. Quotes after a restart carry only the message ID.
+- Reviewed: an independent review of the live path found no retry after a block and no receipts for history. It flagged six issues, all fixed: a reconnect storm after short sessions, the default "rust" device identity, reactions and edits bypassing the send lock, always-on presence, per-message receipts and group refresh bursts.
+- Open: quotes after a restart carry only the message ID.
 - Next: the owner's live test, then fixes from what it shows.
