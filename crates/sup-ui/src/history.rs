@@ -9,11 +9,36 @@ use sup_core::{Chat, Delivery, Media, Message, MessageId, duration, file_size};
 
 pub type Thread = Rc<RefCell<Chat>>;
 
+/// The local calendar day of a Unix millisecond timestamp.
+pub fn day_of(ts: i64) -> Option<chrono::NaiveDate> {
+    chrono::DateTime::from_timestamp_millis(ts)
+        .map(|t| t.with_timezone(&chrono::Local).date_naive())
+}
+
+/// "Today", "Yesterday", a weekday within the past week, else the date.
+pub fn day_label(ts: i64) -> String {
+    let Some(day) = day_of(ts) else {
+        return String::new();
+    };
+    let today = chrono::Local::now().date_naive();
+    match (today - day).num_days() {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=6 => day.format("%A").to_string(),
+        _ if day.format("%Y").to_string() == today.format("%Y").to_string() => {
+            day.format("%-d %B").to_string()
+        }
+        _ => day.format("%-d %B %Y").to_string(),
+    }
+}
+
 pub struct History {
     chat: RefCell<Thread>,
     /// Positions shown when a search filters the conversation.
     filter: RefCell<Option<Vec<usize>>>,
     focused: RefCell<Option<MessageId>>,
+    /// The first unread message when the chat opened, for the divider.
+    unread_from: RefCell<Option<MessageId>>,
     photos: Photos,
     notify: ModelNotify,
     chips: RefCell<ChipMotion>,
@@ -68,6 +93,7 @@ impl History {
             chat: RefCell::new(chat),
             filter: Default::default(),
             focused: Default::default(),
+            unread_from: Default::default(),
             photos,
             notify: Default::default(),
             chips: Default::default(),
@@ -84,6 +110,7 @@ impl History {
         *self.chat.borrow_mut() = chat;
         *self.filter.borrow_mut() = None;
         *self.focused.borrow_mut() = None;
+        *self.unread_from.borrow_mut() = None;
         self.chip_models.borrow_mut().clear();
         self.notify.reset();
     }
@@ -207,6 +234,15 @@ impl History {
         }
     }
 
+    /// Mark where unread messages start. The divider stays until the chat
+    /// changes.
+    pub fn set_unread_from(&self, id: Option<MessageId>) {
+        let old = self.unread_from.replace(id);
+        for id in [old, id].into_iter().flatten() {
+            self.changed(id);
+        }
+    }
+
     pub fn focused(&self) -> Option<MessageId> {
         *self.focused.borrow()
     }
@@ -226,8 +262,22 @@ impl History {
         let prev = position.checked_sub(1).and_then(|p| chat.messages().get(p));
         // A run is consecutive messages from one sender. Search results
         // stand alone, so each shows its sender.
-        let grouped =
-            !self.is_filtered() && prev.is_some_and(|p| p.sender == m.sender && p.mine == m.mine);
+        let unread_mark = match *self.unread_from.borrow() {
+            Some(first) if first == m.id && !self.is_filtered() => {
+                let n = chat.len() - position;
+                if n == 1 {
+                    "1 unread message".to_string()
+                } else {
+                    format!("{n} unread messages")
+                }
+            }
+            _ => String::new(),
+        };
+        let new_day = m.ts > 0 && prev.is_none_or(|p| p.ts <= 0 || day_of(p.ts) != day_of(m.ts));
+        let grouped = !self.is_filtered()
+            && !new_day
+            && unread_mark.is_empty()
+            && prev.is_some_and(|p| p.sender == m.sender && p.mine == m.mine);
         let indent = chat.is_group() && !m.mine;
         let show_sender = indent && !grouped && !matches!(m.media, Some(Media::Sticker { .. }));
         let avatar_key = m
@@ -293,6 +343,12 @@ impl History {
                 ModelRc::default()
             },
             reactions: self.chips(m),
+            day: if new_day {
+                day_label(m.ts).into()
+            } else {
+                SharedString::default()
+            },
+            unread_mark: unread_mark.into(),
             delivery: match m.delivery {
                 Delivery::None if m.mine => "sent",
                 Delivery::None => "",

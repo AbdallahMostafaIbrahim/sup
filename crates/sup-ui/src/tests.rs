@@ -1086,3 +1086,75 @@ fn scrolling_near_the_top_loads_older_history_once() {
         before: 40
     }));
 }
+
+#[test]
+fn day_pills_and_unread_divider() {
+    use backend::MIRA;
+    use sup_engine::Update;
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(Default::default())));
+    app.show().unwrap();
+    let now = sup_protocol::now_ms();
+    let day = 24 * 60 * 60 * 1000;
+    let msgs: Vec<_> = [
+        (1, now - 3 * day),
+        (2, now - 3 * day + 1000),
+        (3, now - day),
+        (4, now - 10),
+        (5, now),
+    ]
+    .into_iter()
+    .map(|(i, ts)| {
+        let mut m = stored(
+            i,
+            MIRA,
+            &format!("r{i}"),
+            false,
+            "line",
+            sup_core::Delivery::None,
+            None,
+        );
+        m.ts = ts;
+        m
+    })
+    .collect();
+    // Open another chat so Mira's messages count as unread.
+    app.invoke_open_chat(1);
+    state.borrow_mut().apply(
+        &app,
+        Update::History {
+            chat: MIRA.into(),
+            messages: msgs,
+            older: false,
+        },
+    );
+    state.borrow_mut().apply(
+        &app,
+        Update::Chats(vec![sup_store::ChatRecord {
+            jid: MIRA.into(),
+            name: "Mira (mock)".into(),
+            is_group: false,
+            unread: 2,
+            updated_at: now,
+        }]),
+    );
+    let mira = (0..app.get_chats().row_count())
+        .map(|i| app.get_chats().row_data(i).unwrap())
+        .find(|e| e.name == "Mira (mock)")
+        .unwrap();
+    app.invoke_open_chat(mira.id);
+    let days: Vec<_> = (0..5).map(|i| row(&app, i).day.to_string()).collect();
+    assert!(
+        !days[0].is_empty() && days[1].is_empty(),
+        "one pill per day: {days:?}"
+    );
+    assert_eq!(days[2], "Yesterday");
+    assert_eq!(days[3], "Today");
+    assert!(days[4].is_empty());
+    assert_eq!(row(&app, 3).unread_mark, "2 unread messages");
+    assert!(!row(&app, 3).grouped, "the divider starts a new run");
+}

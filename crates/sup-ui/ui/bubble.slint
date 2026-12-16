@@ -11,6 +11,9 @@ export struct Row {
     quote-id:int, quote-sender:string, quote-text:string, quote-thumb:image, has-quote-thumb:bool,
     picture:image, file-name:string, file-meta:string, wave:[float],
     reactions:[Chip], delivery:string,
+    // A date pill above the message when the day changes, and the unread
+    // divider above the first unread message.
+    day:string, unread-mark:string,
 }
 
 export component Bubble inherits Rectangle {
@@ -48,7 +51,8 @@ export component Bubble inherits Rectangle {
     // Incoming group messages leave room for the sender's photo.
     private property <length> lead: msg.indent ? 38px : 0px;
     // Messages in one sender's run sit 2 px apart. A new sender gets 8 px.
-    private property <length> gap: msg.grouped ? 2px : 8px;
+    private property <length> header: (msg.day != "" ? 36px : 0px) + (msg.unread-mark != "" ? 36px : 0px);
+    private property <length> gap: (msg.grouped ? 2px : 8px) + header;
     private property <length> max-w: min(root.width * 0.84 - lead, 535px);
     private property <length> stamp-w: stamp.preferred-width + (msg.mine ? 20px : 0px);
     // The time sits on the last line when the text leaves room for it.
@@ -75,6 +79,20 @@ export component Bubble inherits Rectangle {
     background: msg.id == flash-id ? #2c5d51 : msg.selected ? #18352f : transparent;
     animate background { duration: msg.id == flash-id ? 0ms : (Motion.reduce ? 0ms : 700ms); easing: ease-out; }
     height: gap + bubble.height + (msg.reactions.length > 0 ? 22px : 0px);
+
+    if msg.day != "": Rectangle {
+        y: 8px; height: 26px; width: day-text.preferred-width + 24px;
+        x: (parent.width - self.width) / 2;
+        border-radius: 13px; background: #1f272c;
+        accessible-role: text; accessible-label: msg.day;
+        day-text := Text { text: msg.day; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+    }
+    if msg.unread-mark != "": Rectangle {
+        y: msg.day != "" ? 44px : 8px; height: 26px; width: parent.width;
+        background: #1a2c28;
+        accessible-role: text; accessible-label: msg.unread-mark;
+        Text { text: msg.unread-mark; color: Theme.mint; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; }
+    }
     accessible-role: list-item;
     accessible-label: (msg.mine ? "You" : msg.sender) + ", " + msg.time + ". " + (msg.body != "" ? msg.body : msg.file-name);
 

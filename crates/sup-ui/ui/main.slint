@@ -16,6 +16,10 @@ export component App inherits Window {
     in property <image> pairing-qr;
     in property <string> pairing-note;
     in property <bool> send-locked;
+    // The day of the top visible message, shown while scrolling history.
+    in property <string> top-day;
+    // Messages that arrived below while the reader was scrolled up.
+    in-out property <int> new-count;
     title: "Sup · " + mode;
     icon: @image-url("../../../assets/icon.svg");
     min-width: 740px; min-height: 540px;
@@ -97,6 +101,7 @@ export component App inherits Window {
     // the start of what is loaded.
     callback top-changed(int);
     changed top-id => { root.top-changed(self.top-id); }
+    changed at-bottom => { if self.at-bottom { self.new-count = 0; } }
     callback open-chat(int);
     callback action(string, int);
     callback send();
@@ -360,8 +365,20 @@ export component App inherits Window {
         if !root.at-bottom && root.messages.length > 0: IconBtn {
             x: parent.width - root.gap - 40px; y: compose-box.y - 52px; width: 40px; height: 40px; border-radius: 20px;
             background: Theme.raised;
-            icon: @image-url("../../../assets/icons/arrow-down.svg"); label: "Jump to latest";
+            icon: @image-url("../../../assets/icons/arrow-down.svg");
+            label: root.new-count > 0 ? root.new-count + " new" : "Jump to latest";
             fired => { root.bottom(); }
+        }
+        if !root.at-bottom && root.new-count > 0: Rectangle {
+            x: parent.width - root.gap - 18px; y: compose-box.y - 58px; height: 18px;
+            width: max(18px, new-label.preferred-width + 10px); border-radius: 9px; background: Theme.mint;
+            new-label := Text { text: root.new-count; color: #13372d; font-size: 11px; font-weight: 700; vertical-alignment: center; horizontal-alignment: center; }
+        }
+        if root.top-day != "" && history.content-y < -40px: Rectangle {
+            y: history.y + 8px; height: 26px; width: top-day-text.preferred-width + 24px;
+            x: (parent.width - self.width) / 2;
+            border-radius: 13px; background: #1f272cee;
+            top-day-text := Text { text: root.top-day; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
         }
 
         if root.send-locked: Rectangle {

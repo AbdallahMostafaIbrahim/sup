@@ -228,6 +228,12 @@ impl Inbox {
     /// Ask for older history when the top visible row is within 30 rows of
     /// the oldest loaded message.
     pub fn near_top(&mut self, app: &App, top: i32) {
+        let day = MessageId::from_ui(top)
+            .and_then(|id| self.chat().get(id).map(|m| m.ts))
+            .filter(|ts| *ts > 0)
+            .map(crate::history::day_label)
+            .unwrap_or_default();
+        app.set_top_day(day.into());
         if !self.synced(self.current) || self.history.is_filtered() {
             return;
         }
@@ -405,6 +411,8 @@ impl Inbox {
                     self.history.inserted(inserted_at);
                     if follow {
                         scroll_bottom(app);
+                    } else if !m.from_me {
+                        app.set_new_count(app.get_new_count() + 1);
                     }
                     if !m.from_me {
                         self.ask(app, Request::MarkRead(m.chat.clone()));
@@ -858,7 +866,12 @@ impl Inbox {
         self.current = id;
         self.back.clear();
         self.before_search = None;
+        let first_unread = {
+            let c = self.chat();
+            (c.unread > 0 && c.unread <= c.len()).then(|| c.messages()[c.len() - c.unread].id)
+        };
         self.chat().unread = 0;
+        app.set_new_count(0);
         if self.synced(id) {
             let jid = self.chat().jid.clone();
             self.ask(app, Request::MarkRead(jid.clone()));
@@ -875,6 +888,7 @@ impl Inbox {
         app.set_is_search(false);
         app.set_top_id(-1);
         self.history.show(self.chats[id].clone());
+        self.history.set_unread_from(first_unread);
         self.render(app);
         app.invoke_type_here();
         match self.positions.get(&id).copied() {

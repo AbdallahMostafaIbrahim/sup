@@ -7,7 +7,7 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Rust workspace and Windows CI | In progress | Format, lint, test and build on a clean checkout |
 | UI evaluation | Verified | [Day 3 decision](prototype.md#decision): keep Slint and render with Skia. Input method composition and right-to-left cursor movement still need a real keyboard |
 | Synthetic chat | Verified | [Desktop tests](../crates/sup-ui/src/tests.rs) cover drafts, chat switching, editing and local sends |
-| Large history | In progress | Stable message IDs. The list updates rows in place, so a prepend above the viewport keeps the reader's line. Check real scrolling on prepend |
+| Large history | Verified (mock) | Synced chats load their newest page and fetch older pages on scroll without moving the reader's line. Date pills, a sticky date, an unread divider and a new-message count help reading. Demo chats still load in memory |
 | Encrypted storage | Verified | [Store tests](../crates/sup-store/src/tests.rs) cover encrypted pages, journal and FTS5 index, wrong keys, restarts, interrupted migrations, account isolation and DPAPI key files. Expiry waits for Week 2 |
 | Search | In progress | The encrypted archive answers Arabic, substring and short-word queries across 1,000,000 messages in under 10 ms. [Results](prototype.md#search-at-scale). Connect the search panel and add filters |
 | Protocol | In progress | [Engine tests](../crates/sup-engine/tests/alpha.rs) pass against Sup's mock server. The whatsapp-rust adapter compiles and shares the SQLCipher store. The library's mock server image is private, so no live protocol run yet. See [protocol notes](protocol.md) |
