@@ -2,18 +2,18 @@
 
 # Sup
 
-Sup is a native Rust desktop prototype for Windows. It runs offline with nine sample chats. Messages and drafts live in memory until you quit. Sup does not connect to WhatsApp yet.
+Sup is a native Rust desktop prototype for Windows. It runs offline with nine sample chats. The demo keeps messages and drafts in memory. Mock mode stores them in an encrypted archive. Sup does not connect to WhatsApp yet.
 
 ## Run the demo
 
-Install stable Rust through rustup and the Visual Studio C++ desktop tools with the Windows SDK. Run these commands in the repository root.
+Install stable Rust through rustup, the Visual Studio C++ desktop tools with the Windows SDK, and Strawberry Perl. The SQLCipher build compiles OpenSSL, which needs a full Perl. Run these commands in the repository root.
 
 ```powershell
 cargo run --release --locked
 cargo run --release --locked -- --stress
 ```
 
-The second command loads 100,000 messages into the first chat. Both builds embed the [photos](assets/demo/README.md), icons and [Sup logo](assets/icon.svg).
+The second command loads 100,000 messages into the first chat. `cargo run --release -- --mock` runs the encrypted store and the engine against Sup's in-process mock server with two scripted contacts. No WhatsApp account is involved. Both builds embed the [photos](assets/demo/README.md), icons and [Sup logo](assets/icon.svg).
 
 Press Ctrl+K to find a chat or Ctrl+F to search the open conversation. Right-click a message to reply, react, copy or select it. Hover a message and click the smile to react. Ctrl+click selects individual messages and Shift+click extends a range. Drag in the margin beside messages to select several. Press Esc in an empty composer to move through history with the arrow keys. Click a photo to open the viewer. Use the paperclip to add a local JPEG or PNG. Saving photos exports PNG copies to a folder you choose.
 
@@ -35,6 +35,7 @@ cargo bench -p sup-bench --bench inbox
 | [Product](PRODUCT.md) | Who Sup is for, what V1 includes and how to judge it |
 | [Interactions](docs/interactions.md) | Keyboard commands, selection, search and media |
 | [Engineering](docs/engineering.md) | Account isolation, local storage and performance targets |
+| [Protocol](docs/protocol.md) | Storage, the engine, the mock server and the whatsapp-rust adapter |
 | [Roadmap](docs/roadmap.md) | First prototype, release scope and open decisions |
 | [Checklist](docs/checklist.md) | Implementation status and verification |
 

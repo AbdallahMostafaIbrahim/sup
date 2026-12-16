@@ -1,0 +1,25 @@
+[package]
+name = "sup-wa"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+# The adapter builds only with `--features whatsapp`, so everyday workspace
+# builds stay fast and offline. The pinned revision matches docs/engineering.md.
+[features]
+whatsapp = ["dep:whatsapp-rust", "dep:whatsapp-rust-sqlite-storage", "dep:wacore", "dep:diesel", "dep:sup-store"]
+
+[dependencies]
+sup-protocol.workspace = true
+tokio = { version = "1.54", features = ["rt", "sync", "macros"] }
+# Linking sup-store selects the SQLCipher build of libsqlite3-sys 0.40, which
+# whatsapp-rust's Diesel store then shares.
+sup-store = { workspace = true, optional = true }
+diesel = { version = "2.4", default-features = false, features = ["sqlite"], optional = true }
+whatsapp-rust = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "8d17998a49e08ffbc3d7ff24ba0df88819928572", default-features = false, features = ["sqlite-storage", "tokio-transport", "tokio-runtime", "tokio-native", "ureq-client", "ring"], optional = true }
+whatsapp-rust-sqlite-storage = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "8d17998a49e08ffbc3d7ff24ba0df88819928572", default-features = false, optional = true }
+wacore = { git = "https://github.com/oxidezap/whatsapp-rust", rev = "8d17998a49e08ffbc3d7ff24ba0df88819928572", optional = true }
+
+[dev-dependencies]
+tempfile = "3.27"
+tokio = { version = "1.54", features = ["rt", "macros"] }

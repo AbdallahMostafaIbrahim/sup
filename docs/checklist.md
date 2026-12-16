@@ -8,10 +8,10 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | UI evaluation | Verified | [Day 3 decision](prototype.md#decision): keep Slint and render with Skia. Input method composition and right-to-left cursor movement still need a real keyboard |
 | Synthetic chat | Verified | [Desktop tests](../crates/sup-ui/src/tests.rs) cover drafts, chat switching, editing and local sends |
 | Large history | In progress | Stable message IDs. The list updates rows in place, so a prepend above the viewport keeps the reader's line. Check real scrolling on prepend |
-| Encrypted storage | Pending | Test the wrong key, relaunch, account isolation and expiry |
+| Encrypted storage | Verified | [Store tests](../crates/sup-store/src/tests.rs) cover encrypted pages, journal and FTS5 index, wrong keys, restarts, interrupted migrations, account isolation and DPAPI key files. Expiry waits for Week 2 |
 | Search | Prototype | In-memory filters work. Index a million messages and check short Arabic queries |
-| Protocol | Pending | Pair with a mock server, reconcile duplicates and recover a dropped connection |
-| Offline queue | Pending | Edit, cancel and retry. Confirm sends older than 24 hours |
+| Protocol | In progress | [Engine tests](../crates/sup-engine/tests/alpha.rs) pass against Sup's mock server. The whatsapp-rust adapter compiles and shares the SQLCipher store. The library's mock server image is private, so no live protocol run yet. See [protocol notes](protocol.md) |
+| Offline queue | In progress | Pending sends survive restarts and resend with the same IDs. Failed sends retry. Add edits, cancellation, the 24-hour confirmation and rate limits |
 | Chat actions | Prototype | Local edits, replies with previews and quote jumps, and grouped reactions work. Add deletion, stars, forwards and group mentions |
 | Rich content | Pending | Verify each [message type](../PRODUCT.md#v1-scope), including events and restricted media |
 | Media and downloads | Prototype | Open, zoom, pan and save photos. The viewer browses its source list. Add recording, transfers and retries |
@@ -21,8 +21,18 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Personalization | Pending | Restore drafts, window state, density, theme and motion preferences |
 | Tray and notifications | Pending | Check quiet hours, read state, privacy mode, lock and quit |
 | Resource use | In progress | [Day 1](prototype.md#day-1-measurements) and [Day 3](prototype.md#renderers) figures meet startup, input, idle CPU and memory targets. Skia frames take 6 to 7 ms. Live frames need a visible desktop |
-| Alpha | Pending | Package on Windows, review gaps and decide whether to link manually |
+| Alpha | In progress | Mock alpha passes: two clients exchange messages, a restart restores history and a reconnect creates no duplicate. `sup --mock` shows it in the app. Package and review before any manual link |
 | Later work | Deferred | Review [the backlog](roadmap.md#after-v1), including Sup Wrapped, local AI and MCP |
+
+## Queued UI requests
+
+The owner asked for these on December 16, 2026, after the protocol work.
+
+- WhatsApp-style pattern background behind conversations.
+- Press and hold a message to select it.
+- Middle-button autoscroll: hold the wheel button and move up or down.
+- Remove the extra right padding on single reaction chips.
+- Spring and layout animations: context menu, selection checkboxes, icons, the emoji picker's height, adding and removing reactions.
 
 ## Session log
 
@@ -42,3 +52,12 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 - Decided: keep Slint.
 - Open: input method composition, visual cursor movement in right-to-left text and live frame timing need the owner on a visible desktop.
 - Next: Days 4 and 5, storage and protocol.
+
+### December 16, 2026. Days 4 to 7
+
+- Evidence: 43 workspace tests pass, including six engine scenarios against Sup's mock server and the store's encryption tests. `sup --mock` sent a message, received a scripted reply with a read receipt and restored both after a restart. Screenshots show the delivery states.
+- Built: DPAPI key protection, SQLCipher account stores, the protocol boundary and mock server, the background engine, mock mode in the app and the whatsapp-rust adapter behind a feature flag.
+- Changed tooling: Strawberry Perl is now installed on this machine for the OpenSSL build.
+- Blocked: whatsapp-rust's mock server image needs credentials the project does not have. No live or library-level message exchange has run.
+- Open: quoted replies and media in the adapter, edits and cancellation in the queue, the 24-hour confirmation and a packaged build.
+- Next: Week 2, history and delivery. Then the queued UI requests.

@@ -51,16 +51,16 @@ Keep the user's [logo](../assets/icon.svg). Use Impeccable and Design Taste for 
 
 ### Days 4 and 5. Storage and protocol
 
-- [ ] Separate the UI from storage, protocol, media and Windows integration. Add the planned crates as each gains real work. Use typed events, bounded queues, Tokio and background workers. Keep blocking disk work and decoding off the UI thread.
-- [ ] Add account-scoped SQLCipher databases for sessions and history. Protect separate keys with Windows credentials. Key every pooled connection before migrations. Verify encryption, wrong-key failure, restart, migration recovery and account isolation. Include journals and the FTS5 index.
-- [ ] Test [the pinned whatsapp-rust revision](https://github.com/oxidezap/whatsapp-rust/tree/8d17998a49e08ffbc3d7ff24ba0df88819928572) with calling disabled. Check SQLite compatibility before adding more storage dependencies. Keep protocol types inside the adapter.
-- [ ] Make the mock server reproducible. Test supported pairing flows, session resume, logout and reconnect. Document anything the mock cannot exercise. Keep the synthetic demo available without network access.
+- [x] Separate the UI from storage, protocol, media and Windows integration. Add the planned crates as each gains real work. Use typed events, bounded queues, Tokio and background workers. Keep blocking disk work and decoding off the UI thread.
+- [x] Add account-scoped SQLCipher databases for sessions and history. Protect separate keys with Windows credentials. Key every pooled connection before migrations. Verify encryption, wrong-key failure, restart, migration recovery and account isolation. Include journals and the FTS5 index.
+- [x] Test [the pinned whatsapp-rust revision](https://github.com/oxidezap/whatsapp-rust/tree/8d17998a49e08ffbc3d7ff24ba0df88819928572) with calling disabled. Check SQLite compatibility before adding more storage dependencies. Keep protocol types inside the adapter.
+- [x] Make the mock server reproducible. Test supported pairing flows, session resume, logout and reconnect. Document anything the mock cannot exercise. Keep the synthetic demo available without network access.
 
 ### Days 6 and 7. First complete text workflow
 
-- [ ] Load cached chats before connecting. Wire direct and group text, sender identity, timestamps, incoming events and pending, sent, delivered, read and failed states.
-- [ ] Persist each incoming message once before publishing changes. Queue offline sends. Simulate disconnects and restart mid-send. Reconcile acknowledgments before retrying.
-- [ ] Produce a Windows build and record known gaps. The alpha passes when two mock clients exchange messages, a restart restores history and a reconnect creates no duplicate. If a dependency slips, move the alpha date and keep the demo offline.
+- [x] Load cached chats before connecting. Wire direct and group text, sender identity, timestamps, incoming events and pending, sent, delivered, read and failed states.
+- [x] Persist each incoming message once before publishing changes. Queue offline sends. Simulate disconnects and restart mid-send. Reconcile acknowledgments before retrying.
+- [x] Produce a Windows build and record known gaps. The alpha passes when two mock clients exchange messages, a restart restores history and a reconnect creates no duplicate. If a dependency slips, move the alpha date and keep the demo offline.
 
 ## Week 2. History and delivery
 
