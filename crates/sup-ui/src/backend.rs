@@ -54,6 +54,94 @@ fn deliver(update: Update) {
     });
 }
 
+/// A local chat that explains the live test. It never syncs.
+pub fn live_chats() -> Vec<Chat> {
+    let mut about = Chat::new("About this test", "", &[]);
+    for line in [
+        "This is a test build linked to your own WhatsApp account.",
+        "Sending starts off. Use Turn on sending above the composer when you are ready.",
+        "Sup sends read receipts only for chats you open, and spaces sends a second apart.",
+        "If WhatsApp blocks or replaces the session, Sup stops and does not retry on its own.",
+        "Photos, voice notes and other media show as placeholders for now.",
+    ] {
+        about.push(|id| sup_core::Message::new(id, "Sup", line, false, ""));
+    }
+    vec![about]
+}
+
+/// Render a pairing code as a QR image.
+#[cfg(feature = "live")]
+pub fn qr_image(code: &str) -> slint::Image {
+    use slint::{Rgba8Pixel, SharedPixelBuffer};
+    let Ok(qr) = qrcode::QrCode::new(code.as_bytes()) else {
+        return slint::Image::default();
+    };
+    let width = qr.width();
+    let colors = qr.to_colors();
+    let (quiet, scale) = (4usize, 6usize);
+    let side = (width + quiet * 2) * scale;
+    let mut buffer = SharedPixelBuffer::<Rgba8Pixel>::new(side as u32, side as u32);
+    let pixels = buffer.make_mut_slice();
+    for (i, px) in pixels.iter_mut().enumerate() {
+        let (x, y) = ((i % side) / scale, (i / side) / scale);
+        let dark = x >= quiet
+            && y >= quiet
+            && x < quiet + width
+            && y < quiet + width
+            && colors[(y - quiet) * width + (x - quiet)] == qrcode::Color::Dark;
+        let v = if dark { 0 } else { 255 };
+        *px = Rgba8Pixel {
+            r: v,
+            g: v,
+            b: v,
+            a: 255,
+        };
+    }
+    slint::Image::from_rgba8(buffer)
+}
+
+#[cfg(not(feature = "live"))]
+pub fn qr_image(_code: &str) -> slint::Image {
+    slint::Image::default()
+}
+
+/// Link the owner's WhatsApp account through whatsapp-rust. Data lives in
+/// its own folder, apart from mock mode. Sends are paced a second apart.
+#[cfg(feature = "live")]
+pub fn start_live(app: &App, state: &Rc<RefCell<Inbox>>) {
+    UI.with(|ui| *ui.borrow_mut() = Some((app.as_weak(), state.clone())));
+    let root = sup_platform::data_dir().join("live");
+    let dir = root.join("accounts").join("whatsapp");
+    let started = std::fs::create_dir_all(&dir)
+        .map_err(sup_store::StoreError::from)
+        .and_then(|_| {
+            sup_store::KeyFiles::new(&dir, &sup_store::WindowsUser).load_or_create("session")
+        });
+    let key = match started {
+        Ok(key) => key,
+        Err(e) => {
+            state
+                .borrow()
+                .notify(app, &format!("Could not open the account folder: {e}"));
+            return;
+        }
+    };
+    // whatsapp-rust keeps its own tables in a separate file under the same key.
+    let connector = sup_wa::WhatsApp::new(dir.join("whatsapp.db"), &key);
+    let mut config = Config::new(root, "whatsapp", Arc::new(sup_store::WindowsUser));
+    config.send_gap = Duration::from_secs(1);
+    let engine = Engine::start(config, Arc::new(connector), deliver);
+    state.borrow_mut().set_backend(Box::new(engine));
+}
+
+#[cfg(not(feature = "live"))]
+pub fn start_live(app: &App, state: &Rc<RefCell<Inbox>>) {
+    state.borrow().notify(
+        app,
+        "This build has no live mode. Build with --features live",
+    );
+}
+
 /// Start the mock server, its contacts and the engine.
 pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
     UI.with(|ui| *ui.borrow_mut() = Some((app.as_weak(), state.clone())));

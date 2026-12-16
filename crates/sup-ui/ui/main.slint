@@ -12,6 +12,10 @@ export struct Counts { total:int, files:int, text:int, forward:int }
 export component App inherits Window {
     in property <string> mode: "Offline demo";
     in property <string> connection: "Offline demo";
+    // Live test: the pairing QR code, and whether sending is still off.
+    in property <image> pairing-qr;
+    in property <string> pairing-note;
+    in property <bool> send-locked;
     title: "Sup · " + mode;
     icon: @image-url("../../../assets/icon.svg");
     min-width: 740px; min-height: 540px;
@@ -145,6 +149,8 @@ export component App inherits Window {
     function show-search() { root.is-search = true; local.focus(); }
     public function dismiss() {
         if root.dragging { root.dragging = false; root.drag-blocked = true; root.drag-cancel(); return; }
+        // The live warning and pairing screens need an explicit choice.
+        if modal == "live-warning" || modal == "pairing" { return; }
         if modal != "" { modal = ""; }
         else if root.counts.total > 0 { root.action("clear", 0); }
         else if root.is-search { root.is-search = false; query = ""; root.refresh(); }
@@ -354,6 +360,13 @@ export component App inherits Window {
             fired => { root.bottom(); }
         }
 
+        if root.send-locked: Rectangle {
+            x: root.gap - 6px; width: parent.width - self.x * 2; height: 40px;
+            y: compose-box.y - self.height - 8px;
+            border-radius: 10px; background: #2d2a1c; border-width: 1px; border-color: #5a5231;
+            Text { x: 14px; width: parent.width - 180px; text: "Sending is off for this test. What you type stays a draft."; color: #e9dca5; font-size: 13px; vertical-alignment: center; overflow: elide; }
+            MenuItem { x: parent.width - 164px; y: 2px; width: 158px; label: "Turn on sending"; icon: @image-url("../../../assets/icons/send-horizontal.svg"); fired => { root.action("unlock-send", 0); } }
+        }
         compose-box := Rectangle {
             x: root.gap - 6px; width: parent.width - self.x * 2;
             y: parent.height - self.height - 18px; height: input-row.height + (root.context.kind != "" ? 54px : 0px);
@@ -460,6 +473,48 @@ export component App inherits Window {
             title: root.picker-title; current: root.menu-reaction;
             pick(e) => { root.pick-emoji(e); }
             close => { root.dismiss(); }
+        }
+        if root.modal == "live-warning": Rectangle {
+            width: min(parent.width - 48px, 520px); height: 330px; border-radius: 16px; background: Theme.surface;
+            drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
+            accessible-role: groupbox; accessible-label: "Link your WhatsApp account";
+            TouchArea {}
+            VerticalLayout {
+                padding: 26px; spacing: 14px;
+                Text { text: "Link your WhatsApp account"; font-size: 20px; font-weight: 700; color: Theme.text; }
+                Text {
+                    wrap: word-wrap; color: Theme.muted; font-size: 14px;
+                    text: "Sup is an unofficial client. WhatsApp says linking one can lead to a temporary or permanent ban of your number, even with light use. This test build behaves like WhatsApp Web: it reads messages, sends read receipts only for chats you open, and keeps sending off until you turn it on.";
+                }
+                Text {
+                    wrap: word-wrap; color: Theme.muted; font-size: 14px;
+                    text: "Your messages stay on this PC in an encrypted archive. You can unlink at any time from your phone: Linked devices.";
+                }
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    alignment: end; spacing: 10px;
+                    MenuItem { width: 96px; label: "Quit"; icon: @image-url("../../../assets/icons/x.svg"); fired => { root.action("live-quit", 0); } }
+                    MenuItem { width: 190px; label: "I understand, link it"; icon: @image-url("../../../assets/icons/check.svg"); fired => { root.action("live-accept", 0); } }
+                }
+            }
+        }
+        if root.modal == "pairing": Rectangle {
+            width: 420px; height: 520px; border-radius: 16px; background: Theme.surface;
+            drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
+            accessible-role: groupbox; accessible-label: "Scan this code with WhatsApp on your phone";
+            TouchArea {}
+            Text { x: 26px; y: 24px; text: "Scan with your phone"; font-size: 20px; font-weight: 700; color: Theme.text; }
+            Text {
+                x: 26px; y: 58px; width: parent.width - 52px; wrap: word-wrap; color: Theme.muted; font-size: 13px;
+                text: "On your phone open WhatsApp, then Settings, Linked devices, Link a device, and point it at this code.";
+            }
+            Rectangle {
+                y: 110px; width: 300px; height: 300px; border-radius: 12px; background: white; clip: true;
+                Image { width: 280px; height: 280px; source: root.pairing-qr; image-rendering: pixelated; }
+                if root.pairing-qr.width == 0: Text { text: "Waiting for a code…"; color: #555; }
+            }
+            Text { x: 26px; y: 428px; width: parent.width - 52px; text: root.pairing-note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+            MenuItem { x: parent.width - 122px; y: parent.height - 56px; width: 96px; label: "Quit"; icon: @image-url("../../../assets/icons/x.svg"); fired => { root.action("live-quit", 0); } }
         }
         if root.modal == "shortcuts": Rectangle {
             width: 400px; height: 66px + 14 * 31px; border-radius: 16px; background: Theme.surface;

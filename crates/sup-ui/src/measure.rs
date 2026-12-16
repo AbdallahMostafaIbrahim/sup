@@ -418,6 +418,13 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             app.set_draft("Hello from Sup — مرحبا".into());
             app.invoke_send();
         }
+        // A synthetic pairing code: shows the screen without connecting.
+        "pairing" => s.apply(
+            app,
+            sup_engine::Update::Status(sup_engine::Status::Pairing(
+                "2@synthetic-pairing-code-for-screenshots,not-a-real-session".into(),
+            )),
+        ),
         "narrow" => {
             app.window().set_size(slint::LogicalSize::new(740.0, 540.0));
         }

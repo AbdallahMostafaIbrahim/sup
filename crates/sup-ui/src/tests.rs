@@ -933,3 +933,75 @@ fn synced_reactions_edits_and_deletes_go_through_the_engine() {
     apply(Update::Changed(mine));
     assert!(row(&app, 0).edited);
 }
+
+#[test]
+fn live_test_starts_locked_and_unlocks_on_request() {
+    use backend::MIRA;
+    use sup_engine::{Request, Status, Update};
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let mut chats = backend::live_chats();
+    chats.extend(backend::mock_chats());
+    let state = bind(&app, Inbox::with_chats(chats));
+    let log = Rc::new(RefCell::new(vec![]));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(log.clone())));
+    state.borrow_mut().set_live(&app);
+    app.show().unwrap();
+    let apply = |u: Update| state.borrow_mut().apply(&app, u);
+    assert!(app.get_send_locked());
+    assert_eq!(row(&app, 0).sender, "Sup", "the explainer chat opens first");
+
+    apply(Update::Status(Status::Pairing("2@synthetic-code".into())));
+    assert_eq!(app.get_modal(), "pairing");
+    app.invoke_dismiss();
+    assert_eq!(app.get_modal(), "pairing", "Esc does not skip pairing");
+    apply(Update::Status(Status::Online {
+        account: "x".into(),
+        name: "You".into(),
+    }));
+    assert!(app.get_modal().is_empty());
+
+    app.invoke_open_chat(1);
+    app.set_draft("hello".into());
+    app.invoke_send();
+    assert!(
+        last_send(&log).is_none(),
+        "nothing is sent while sending is off"
+    );
+    assert_eq!(app.get_draft(), "hello", "the draft stays");
+    app.invoke_action("unlock-send".into(), 0);
+    assert!(!app.get_send_locked());
+    assert!(log.borrow().contains(&Request::SaveState {
+        key: "live.send".into(),
+        value: Some("on".into())
+    }));
+    app.invoke_send();
+    assert_eq!(
+        last_send(&log),
+        Some(Request::Send {
+            chat: MIRA.into(),
+            text: "hello".into(),
+            quote: None
+        })
+    );
+
+    let mut m = stored(1, MIRA, "r1", false, "hi", sup_core::Delivery::None, None);
+    m.ts = sup_protocol::now_ms();
+    apply(Update::Message(m));
+    let r = row(&app, 0);
+    app.invoke_react(r.id, "👍".into());
+    assert!(
+        app.get_notice().contains("live test"),
+        "unmapped actions stay off in live mode"
+    );
+    assert!(
+        !log.borrow()
+            .iter()
+            .any(|q| matches!(q, Request::React { .. }))
+    );
+
+    apply(Update::Status(Status::Blocked("Temporary ban".into())));
+    assert!(app.get_connection().contains("Temporary ban"));
+}

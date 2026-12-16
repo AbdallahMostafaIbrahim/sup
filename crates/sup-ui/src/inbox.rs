@@ -62,12 +62,21 @@ pub struct Inbox {
     backend: Option<Box<dyn Backend>>,
     /// Archive IDs of day-old queued messages waiting for the user.
     held: std::collections::HashSet<i64>,
+    /// "Mock server" or "WhatsApp", for status text.
+    network: String,
+    /// Linked to the owner's real account.
+    live: bool,
+    /// Live tests start with sending off.
+    send_enabled: bool,
     chip_timer: Timer,
     chip_grow: Timer,
     menu_timer: Timer,
 }
 
 const DELETED: &str = "This message was deleted";
+
+/// Whether the live adapter maps reactions, edits and deletes for everyone.
+const LIVE_ACTIONS: bool = false;
 
 fn reactions(m: &StoredMessage) -> Vec<sup_core::Reaction> {
     m.reactions
@@ -144,6 +153,9 @@ impl Inbox {
             viewer_at: 0,
             backend: None,
             held: Default::default(),
+            network: "Mock server".into(),
+            live: false,
+            send_enabled: true,
             chip_timer: Timer::default(),
             chip_grow: Timer::default(),
             menu_timer: Timer::default(),
@@ -174,6 +186,39 @@ impl Inbox {
             self.chat().draft = app.get_draft().to_string();
         }
         self.save_draft(self.current);
+    }
+
+    /// Switch to the live test: real account, sending off until the user
+    /// turns it on.
+    pub fn set_live(&mut self, app: &App) {
+        self.live = true;
+        self.network = "WhatsApp".into();
+        self.send_enabled = false;
+        app.set_send_locked(true);
+    }
+
+    pub fn unlock_send(&mut self, app: &App) {
+        self.send_enabled = true;
+        app.set_send_locked(false);
+        self.ask(
+            app,
+            Request::SaveState {
+                key: "live.send".into(),
+                value: Some("on".into()),
+            },
+        );
+        self.notify(app, "Sending is on. Sup spaces sends a second apart");
+        app.invoke_type_here();
+    }
+
+    /// Reactions, edits and deletes for everyone wait until the adapter
+    /// maps them. Returns true when the action is blocked.
+    fn live_blocked(&self, app: &App) -> bool {
+        if self.live && !LIVE_ACTIONS {
+            self.notify(app, "Not available in the live test yet");
+            return true;
+        }
+        false
     }
 
     pub fn set_backend(&mut self, backend: Box<dyn Backend>) {
@@ -237,12 +282,18 @@ impl Inbox {
     pub fn apply(&mut self, app: &App, update: Update) {
         match update {
             Update::Chats(list) => {
-                for c in list {
+                let mut rank = std::collections::HashMap::new();
+                for (n, c) in list.iter().enumerate() {
                     let i = self.chat_index(&c.jid, &c.name, c.is_group);
                     if i != self.current {
                         self.chats[i].borrow_mut().unread = c.unread as usize;
                     }
+                    rank.insert(i, n);
                 }
+                // The archive lists chats by latest activity. Local chats
+                // stay below them.
+                self.order
+                    .sort_by_key(|i| rank.get(i).copied().unwrap_or(usize::MAX));
             }
             Update::History {
                 chat,
@@ -393,6 +444,10 @@ impl Inbox {
                     .collect();
             }
             Update::State(values) => {
+                if self.live && values.iter().any(|(k, v)| k == "live.send" && v == "on") {
+                    self.send_enabled = true;
+                    app.set_send_locked(false);
+                }
                 if let Some((_, jid)) = values.iter().find(|(k, _)| k == "selected")
                     && let Some(i) = self.chats.iter().position(|c| c.borrow().jid == *jid)
                     && i != self.current
@@ -422,14 +477,39 @@ impl Inbox {
                     ),
                 );
             }
-            Update::Status(status) => app.set_connection(match status {
-                Status::Connecting => "Mock server · connecting".into(),
-                Status::Pairing(_) => "Mock server · linking".into(),
-                Status::Online { .. } => "Mock server · online".into(),
-                Status::Offline => "Mock server · offline".into(),
-                Status::LoggedOut => "Mock server · signed out".into(),
-                Status::Blocked(reason) => format!("Stopped: {reason}").into(),
-            }),
+            Update::Status(status) => {
+                let net = &self.network;
+                let text = match &status {
+                    Status::Connecting => format!("{net} · connecting"),
+                    Status::Pairing(_) => format!("{net} · waiting for your phone"),
+                    Status::Online { .. } => format!("{net} · online"),
+                    Status::Offline => format!("{net} · offline, retrying"),
+                    Status::LoggedOut => format!("{net} · unlinked"),
+                    Status::Blocked(reason) => format!("Stopped: {reason}"),
+                };
+                app.set_connection(text.into());
+                match status {
+                    Status::Pairing(code) if self.live => {
+                        app.set_pairing_qr(crate::backend::qr_image(&code));
+                        app.set_pairing_note("The code refreshes on its own. Linking keeps your messages on this PC.".into());
+                        app.set_modal("pairing".into());
+                    }
+                    Status::Online { .. } if app.get_modal() == "pairing" => {
+                        app.set_modal("".into());
+                        self.notify(app, "Linked. Messages will appear as WhatsApp sends them");
+                    }
+                    Status::LoggedOut if self.live => {
+                        self.notify(
+                            app,
+                            "This PC was unlinked from your phone. Restart Sup to link again",
+                        );
+                    }
+                    Status::Blocked(reason) => {
+                        self.notify(app, &format!("WhatsApp stopped this session: {reason}. Sup will not retry on its own"));
+                    }
+                    _ => {}
+                }
+            }
             // Global search arrives with the search panel.
             Update::Results { .. } => {}
             Update::Error(e) => self.notify(app, &e),
@@ -636,6 +716,13 @@ impl Inbox {
     /// Send through the engine. It stores the message as pending and
     /// publishes it back, so the row appears from the archive.
     fn send_synced(&mut self, app: &App) {
+        if !self.send_enabled {
+            self.notify(
+                app,
+                "Sending is off for this test. Turn it on above the composer",
+            );
+            return;
+        }
         let (jid, quote, editing, has_photo) = {
             let c = self.chat();
             let quote = c
@@ -662,6 +749,9 @@ impl Inbox {
                     .and_then(|id| c.get(id))
                     .is_some_and(|m| matches!(m.delivery, Delivery::Pending | Delivery::Failed))
             };
+            if !queued && self.live_blocked(app) {
+                return;
+            }
             if let (Some(id), false) = (target, text.is_empty()) {
                 self.ask(
                     app,
@@ -947,6 +1037,10 @@ impl Inbox {
 
     pub fn react(&mut self, app: &App, id: MessageId, emoji: &str) {
         app.set_modal("".into());
+        if self.synced(self.current) && self.live_blocked(app) {
+            self.refocus(app);
+            return;
+        }
         if self.synced(self.current) {
             // The engine stores the reaction and publishes it back.
             let target = self.chat().get(id).and_then(|m| {
@@ -1462,6 +1556,7 @@ impl Inbox {
                 self.notify(app, "Messages can change for 15 minutes after sending");
                 return;
             }
+            "delete-all" if self.live_blocked(app) => return,
             "delete" | "delete-me" | "delete-all" => {
                 let Some(id) = id else { return };
                 if self.synced(self.current) {
@@ -1482,6 +1577,10 @@ impl Inbox {
                     self.render(app);
                 }
                 self.refocus(app);
+                return;
+            }
+            "unlock-send" => {
+                self.unlock_send(app);
                 return;
             }
             "withdraw" | "send-held" | "discard-held" => {

@@ -39,8 +39,24 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_refresh, |s, app| s.refresh(&app));
     on!(on_open_chat, |s, app, chat| s.open(&app, chat as usize));
     on!(on_send, |s, app| s.send(&app));
-    on!(on_action, |s, app, action, target| s
-        .act(&app, &action, target));
+    {
+        // The live warning's buttons need the shared state, not a borrow.
+        let weak = app.as_weak();
+        let data = state.clone();
+        app.on_action(move |action, target| {
+            let app = weak.unwrap();
+            match action.as_str() {
+                "live-accept" => {
+                    app.set_modal("".into());
+                    backend::start_live(&app, &data);
+                }
+                "live-quit" => {
+                    let _ = slint::quit_event_loop();
+                }
+                _ => data.borrow_mut().act(&app, &action, target),
+            }
+        });
+    }
     on!(
         on_open_menu,
         |s, app, target, x, y, strip| if let Some(target) = id(target) {
@@ -103,8 +119,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     choose_renderer();
     let stress = std::env::args().any(|s| s == "--stress");
     let mock = std::env::args().any(|s| s == "--mock");
+    let live = std::env::args().any(|s| s == "--live");
     let app = App::new()?;
-    let state = if mock {
+    let state = if live {
+        // The owner's real account. Nothing connects until they accept the
+        // warning screen.
+        app.set_mode("WhatsApp (test)".into());
+        app.set_connection("WhatsApp · not linked".into());
+        let state = bind(&app, Inbox::with_chats(backend::live_chats()));
+        state.borrow_mut().set_live(&app);
+        app.set_modal("live-warning".into());
+        state
+    } else if mock {
         app.set_mode("Mock server".into());
         app.set_connection("Mock server · starting".into());
         let state = bind(&app, Inbox::with_chats(backend::mock_chats()));

@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+# `cargo run --release --features live -- --live` links a real account.
+live = ["sup-ui/live"]
+
 [dependencies]
 sup-ui.workspace = true
 
