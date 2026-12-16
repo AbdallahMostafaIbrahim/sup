@@ -10,6 +10,7 @@ mod audio;
 mod backend;
 mod background;
 mod commands;
+mod emoji;
 mod gesture;
 mod history;
 mod inbox;
@@ -142,10 +143,56 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_open_starred, |s, app, row| s
         .open_starred(&app, row as usize));
     media_hooks(app, &state);
+    {
+        let weak = app.as_weak();
+        let data = state.clone();
+        app.global::<EmojiPane>().on_changed(move || {
+            if let (Some(app), Ok(s)) = (weak.upgrade(), data.try_borrow()) {
+                s.emoji_changed(&app);
+            }
+        });
+    }
+    about(app, &state);
     app.on_emoji_backspace(|text, cursor| {
         text::emoji_cluster_start(&text, cursor.max(0) as usize).map_or(-1, |s| s as i32)
     });
     state
+}
+
+/// "Offline demo build" or "Live test build", for the About screen.
+pub fn flavor() -> &'static str {
+    if cfg!(feature = "live") {
+        "Live test build"
+    } else {
+        "Offline demo build"
+    }
+}
+
+/// THIRD_PARTY_NOTICES.html beside sup.exe, as the installer puts it, or
+/// in the repository for a development build.
+pub fn notices_path() -> Option<std::path::PathBuf> {
+    let installed = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("THIRD_PARTY_NOTICES.html")));
+    let repo =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../THIRD_PARTY_NOTICES.html");
+    installed.into_iter().chain([repo]).find(|p| p.is_file())
+}
+
+/// The About screen: version, flavor and the notices link.
+fn about(app: &App, state: &Rc<RefCell<Inbox>>) {
+    let info = app.global::<AboutInfo>();
+    info.set_version(env!("CARGO_PKG_VERSION").into());
+    info.set_flavor(flavor().into());
+    let weak = app.as_weak();
+    let data = state.clone();
+    info.on_notices(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let opened = notices_path().is_some_and(|p| media::open_path(&p).is_ok());
+        if !opened && let Ok(s) = data.try_borrow() {
+            s.notify(&app, "Could not open the third-party notices");
+        }
+    });
 }
 
 /// Attachments and media: the tray, paste, dropped files and files

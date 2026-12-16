@@ -1,5 +1,6 @@
 //! Pointer gestures over the message history: press and hold to select a
-//! message, and middle-button autoscroll.
+//! message, middle-button autoscroll, and right-clicks that replace an open
+//! menu.
 //!
 //! Message text takes ordinary presses for text selection, so Slint items
 //! never see a press that lands on it. These gestures watch the window's raw
@@ -21,9 +22,11 @@ pub const HOLD: Duration = Duration::from_millis(450);
 const SLOP: f32 = 6.0;
 /// Distance around the autoscroll anchor that does not scroll.
 const DEAD: f32 = 12.0;
-/// Scroll speed per pixel past the dead zone, in pixels per second.
-const GAIN: f32 = 7.0;
-const MAX_SPEED: f32 = 4500.0;
+/// Scroll speed per pixel past the dead zone, in pixels per second. It
+/// grows by `CURVE` per pixel squared, so far points scroll much faster.
+const GAIN: f32 = 10.0;
+const CURVE: f32 = 0.06;
+pub const MAX_SPEED: f32 = 9000.0;
 /// A middle press released sooner than this, without moving, keeps
 /// scrolling until the next click. A longer press stops on release.
 const TAP: Duration = Duration::from_millis(350);
@@ -33,6 +36,7 @@ const FRAME: Duration = Duration::from_millis(16);
 pub enum Button {
     Left,
     Middle,
+    Right,
     Other,
 }
 
@@ -43,7 +47,7 @@ pub fn speed(offset: f32) -> f32 {
     if past <= 0.0 {
         return 0.0;
     }
-    offset.signum() * (past * GAIN).min(MAX_SPEED)
+    offset.signum() * (past * GAIN + past * past * CURVE).min(MAX_SPEED)
 }
 
 struct Scroll {
@@ -124,6 +128,17 @@ impl Gestures {
                 self.start_scroll(&app, x, y);
                 self.state.borrow_mut().swallow = Some(Button::Middle);
                 true
+            }
+            Button::Right => {
+                self.cancel_hold();
+                // A right-click closes the open menu or picker and still
+                // reaches Slint, so the item under it opens its own menu
+                // at once. The menu's full-window backdrop never sees it.
+                let modal = app.get_modal();
+                if modal == "menu" || modal == "emoji" {
+                    app.invoke_dismiss();
+                }
+                false
             }
             Button::Other => {
                 self.cancel_hold();
@@ -301,6 +316,7 @@ pub fn install(app: &App, gestures: Rc<Gestures>, on_focus: impl Fn(bool) + 'sta
                 let button = match button {
                     MouseButton::Left => Button::Left,
                     MouseButton::Middle => Button::Middle,
+                    MouseButton::Right => Button::Right,
                     _ => Button::Other,
                 };
                 match state {

@@ -26,7 +26,7 @@ Rules, in [notify.rs](../crates/sup-ui/src/notify.rs):
 - Opening a chat, or the engine reporting it has nothing unread, withdraws its notification.
 - **Show message text** off or privacy mode on: chat name and count only. Turning privacy mode on withdraws notifications already shown.
 - Locked: one notification for all chats that says "New message" or "N new messages", with no actions. Locking withdraws earlier notifications.
-- **Mark as read** goes through `Request::MarkRead`, like opening the chat. **Reply** goes through `Request::Send`, so it queues and paces like any send. Reply appears only while sending is on.
+- **Mark as read** goes through `Request::MarkRead`, like opening the chat. **Reply** goes through `Request::Send`, so it queues and paces like any send. Reply appears whenever Sup is connected.
 
 ## Privacy mode
 
@@ -68,7 +68,7 @@ All values live in the archive through `Request::SaveState`.
 ## Tests
 
 - Unit tests with a controllable clock: coalescing, suppression, backlog, privacy and lock content in `notify.rs`; lock timing, backoff and the passcode hash in `lock.rs`; settings round trips in `settings.rs`; the picture veil in `privacy.rs`; toast XML in `sup-platform`.
-- UI tests in `background_tests.rs` use the Slint testing backend, mock chats, a recording engine and a recording toaster. They cover notifications per chat, mute, quiet hours, privacy mode, the lock screen hiding chats, passcode tries, idle lock, startup lock, notification actions, sending off and the settings panel by keyboard.
+- UI tests in `background_tests.rs` use the Slint testing backend, mock chats, a recording engine and a recording toaster. They cover notifications per chat, mute, quiet hours, privacy mode, the lock screen hiding chats, passcode tries, idle lock, startup lock, notification actions, quick replies in the live test and the settings panel by keyboard.
 
 ## Check on a real desktop
 

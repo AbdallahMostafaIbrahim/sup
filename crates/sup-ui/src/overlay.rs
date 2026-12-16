@@ -213,6 +213,7 @@ impl Inbox {
         match id {
             "palette" => self.open_palette(app),
             "shortcuts" => self.open_guide(app),
+            "about" => app.set_modal("about".into()),
             "search-all" => self.open_search(app),
             "search-chat" => app.invoke_show_search(),
             "details" => app.invoke_toggle_info(),

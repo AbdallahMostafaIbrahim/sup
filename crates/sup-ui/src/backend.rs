@@ -61,7 +61,7 @@ pub fn live_chats() -> Vec<Chat> {
     let mut about = Chat::new("About this test", "", &[]);
     for line in [
         "This is a test build linked to your own WhatsApp account.",
-        "Sending starts off. Use Turn on sending above the composer when you are ready. Sup remembers that choice.",
+        "Sending is on. Send your first message to yourself or a trusted contact.",
         "Sup sends read receipts only for new messages in the open chat while this window is in front, and spaces sends a second apart.",
         "Sup never shows you as online, so your phone keeps its notifications.",
         "If WhatsApp blocks or replaces the session, Sup stops and does not retry on its own.",
@@ -184,8 +184,9 @@ pub fn start_live(app: &App, state: &Rc<RefCell<Inbox>>) {
     let connector = sup_wa::WhatsApp::new(dir.join("whatsapp.db"), &key);
     let mut config = Config::new(root, "whatsapp", Arc::new(sup_store::WindowsUser));
     config.send_gap = Duration::from_secs(1);
-    // The engine refuses outbound actions until the owner turns sending on.
-    config.locked = true;
+    // Sending is on. The engine still spaces sends a second apart and stops
+    // without retrying when WhatsApp blocks or replaces the session.
+    config.locked = false;
     let engine = Engine::start(config, Arc::new(connector), deliver);
     state.borrow_mut().set_backend(Box::new(engine));
 }

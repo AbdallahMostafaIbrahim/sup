@@ -6,7 +6,9 @@ Keep the chat list on the left and the conversation in the center. Open search o
 
 Start in compact mode. Offer comfortable and dense layouts, independent text size, light and dark themes, system appearance, accents and per-chat wallpapers.
 
-Open menus at the pointer or focused control. Aim for 100 ms for menus, 160 ms for sidebars and 180 ms for the media viewer. Things that appear or change size, such as menus, the emoji picker, reaction chips and selection checks, settle over 240 ms with a small overshoot. Accept input on the first frame. Reverse or interrupt transitions when the user changes direction. Reduced motion turns every animation off.
+Open menus at the pointer or focused control. Aim for 100 ms for menus, 160 ms for sidebars and 180 ms for the media viewer. Menus and the emoji picker fade in and scale from where they open over 240 ms, with no overshoot. They never animate their size. Reaction chips and selection checks settle over 240 ms with a small overshoot. Hover feedback uses transforms and color only, never layout. Accept input on the first frame. Reverse or interrupt transitions when the user changes direction. Reduced motion turns every animation off.
+
+A right-click always opens a menu for what is under the pointer. If a menu is already open, it closes and the new one opens in the same click. A left click outside a menu only closes it.
 
 A faint doodle pattern sits behind the conversation. It never competes with message text.
 
@@ -16,9 +18,11 @@ Support pinning, archiving, muting, marking chats read or unread and applying ac
 
 Keep the reader's place when history loads or images change size. Follow incoming messages only at the bottom. Otherwise show unread and mention counts. Group consecutive messages by sender and keep the date visible while scrolling.
 
-Right-clicking a selected message acts on the selection. Right-clicking another message acts on that message alone. Keep text selection separate from message selection. Support dragging across text and selecting messages in the gutter. Pressing a message for 450 ms without moving adds it to the selection. Moving or releasing sooner keeps the press a click or a text drag.
+Right-clicking a selected message acts on the selection. Right-clicking another message acts on that message alone. Keep text selection separate from message selection. Support dragging across text and selecting messages in the gutter. A gutter drag that starts on a selected message unselects the messages it covers. Pressing a message for 450 ms without moving adds it to the selection. Moving or releasing sooner keeps the press a click or a text drag.
 
-Clicking the middle button in history starts autoscroll at the pointer. Scroll speed grows with the pointer's distance from that point. Any click or Esc stops it. Holding the middle button and releasing after a drag also stops it.
+While messages are selected, a click anywhere on a message's row, including its text and the empty space beside it, toggles that message. Selected rows take a faint mint tint that lets the doodle show through, and each row shows a check in the margin.
+
+Clicking the middle button in history starts autoscroll at the pointer. Scroll speed grows with the square of the pointer's distance from that point, up to 9,000 px per second. Any click or Esc stops it. Holding the middle button and releasing after a drag also stops it.
 
 For three photos, one PDF and two text messages, offer "Save 4 files", "Copy text (2)" and "Forward 6" when all six allow forwarding. Keep the selection after saving. Name any files that failed and offer to retry them.
 
@@ -51,6 +55,8 @@ Support undo, redo, formatting, plain-text paste, mentions, emoji names and mixe
 Accept files through paste, drag and drop or a file picker. Preview, reorder, caption and remove items before sending. Offer original files or compressed media when supported. Show progress, cancellation and retry per file. The downloads manager links each transfer to the message and saved file.
 
 Keep searchable emoji, GIFs and stickers together. Include recent items, skin tones, favorites, imported packs and sticker creation. Verify which sticker changes sync with the phone.
+
+The emoji picker serves reactions and the composer. Typing searches English names, GitHub shortcodes and common Arabic words. Tabs show Recent, then smileys, people, nature, food, activities, travel, objects, symbols and flags. Arrows move, Enter picks, Tab and Shift+Tab change the tab, and Esc clears the search before it closes the picker. Recent lists your last picks, then common reactions. It shows emoji up to Unicode 15.0, which Windows 11 draws.
 
 Record voice notes by holding or clicking. Support pause, preview, microphone choice and cancellation. Show a seekable waveform and playback speeds between 0.5x and 2x. Keep playback controls available across chats.
 

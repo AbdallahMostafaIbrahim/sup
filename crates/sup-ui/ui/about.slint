@@ -1,0 +1,59 @@
+// About Sup: version, build flavor, third-party notices and Slint's
+// attribution. Slint's royalty-free license asks for AboutSlint here.
+import { AboutSlint, Palette as StdPalette } from "std-widgets.slint";
+import { Label, Theme, IconBtn, MenuItem } from "controls.slint";
+
+export global AboutInfo {
+    in property <string> version;
+    // "Offline demo build" or "Live test build".
+    in property <string> flavor;
+    callback notices();
+}
+
+export component AboutPanel inherits Rectangle {
+    callback close();
+    width: 400px;
+    height: layout.preferred-height;
+    border-radius: 16px; background: Theme.surface;
+    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
+    accessible-role: groupbox; accessible-label: "About Sup";
+    // Sup is dark, so Slint's logo and text use the dark variant.
+    init => { StdPalette.color-scheme = ColorScheme.dark; keys.focus(); }
+    TouchArea {}
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.close(); return accept; }
+            if e.text == Key.Return || e.text == " " { AboutInfo.notices(); return accept; }
+            return reject;
+        }
+    }
+    layout := VerticalLayout {
+        padding: 24px; padding-bottom: 16px; spacing: 14px;
+        HorizontalLayout {
+            spacing: 14px;
+            Image { width: 48px; height: 48px; source: @image-url("../../../assets/icon.svg"); accessible-role: none; }
+            VerticalLayout {
+                alignment: center; spacing: 2px;
+                Text { text: "Sup"; font-size: 22px; font-weight: 700; color: Theme.text; }
+                Text { text: "Version " + AboutInfo.version + "  ·  " + AboutInfo.flavor; font-size: 13px; color: Theme.muted; }
+            }
+        }
+        Text {
+            wrap: word-wrap; font-size: 13px; color: Theme.muted;
+            text: "An independent WhatsApp client for Windows. Sup is not made by or affiliated with WhatsApp or Meta.";
+        }
+        MenuItem {
+            label: "Third-party notices"; icon: @image-url("../../../assets/icons/file-text.svg");
+            hint: "Opens in your browser";
+            current: keys.has-focus;
+            fired => { AboutInfo.notices(); }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        AboutSlint { height: 104px; }
+    }
+    IconBtn {
+        x: parent.width - self.width - 12px; y: 12px;
+        icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)";
+        fired => { root.close(); }
+    }
+}

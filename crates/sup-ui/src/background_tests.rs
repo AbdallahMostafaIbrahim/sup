@@ -495,27 +495,26 @@ fn notification_actions_open_mark_read_and_reply() {
 }
 
 #[test]
-fn quick_reply_respects_sending_off() {
+fn quick_reply_sends_in_the_live_test() {
     let r = rig();
     r.state.borrow_mut().set_live(&r.app);
     r.app.set_window_active(false);
     deliver(&r, Update::Message(message(1, GROUP, "Sam", "hi", NOW)));
     let shown = toasts(&r);
     assert!(
-        !shown[0].ends_with("| reply"),
-        "no reply box while sending is off"
+        shown[0].ends_with("| reply"),
+        "sending is on, so the toast offers a reply box"
     );
     r.bg.activated(Activation {
         arguments: format!("reply:{GROUP}"),
         reply: Some("hello".into()),
     });
     assert!(
-        !r.requests
+        r.requests
             .borrow()
             .iter()
             .any(|q| matches!(q, Request::Send { .. }))
     );
-    assert!(toasts(&r)[0].contains("Reply not sent"));
 }
 
 #[test]

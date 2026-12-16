@@ -261,6 +261,17 @@ pub static ACTIONS: &[Action] = &[
     ),
     alias(
         act(
+            "about",
+            "About Sup",
+            Group::General,
+            "",
+            Scope::Global,
+            always,
+        ),
+        "version license notices slint",
+    ),
+    alias(
+        act(
             "search-all",
             "Search all chats",
             Group::General,

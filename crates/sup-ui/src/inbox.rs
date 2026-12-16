@@ -44,6 +44,8 @@ pub struct Anchor {
 struct Drag {
     origin: Option<MessageId>,
     base: BTreeSet<MessageId>,
+    /// The drag started on a selected row, so it removes rows.
+    unselect: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -88,8 +90,8 @@ pub struct Inbox {
     network: String,
     /// Linked to the owner's real account.
     live: bool,
-    /// Live tests start with sending off.
-    send_enabled: bool,
+    /// The emoji picker's recent picks.
+    emoji: crate::emoji::Picker,
     /// The oldest archive ID already requested for older history, so one
     /// scroll asks once.
     loading_before: Option<i64>,
@@ -235,7 +237,7 @@ impl Inbox {
             held: Default::default(),
             network: "Mock server".into(),
             live: false,
-            send_enabled: true,
+            emoji: Default::default(),
             loading_before: None,
             read_pending: false,
             chip_timer: Timer::default(),
@@ -276,28 +278,11 @@ impl Inbox {
         self.save_draft(self.current);
     }
 
-    /// Switch to the live test: real account, sending off until the user
-    /// turns it on.
-    pub fn set_live(&mut self, app: &App) {
+    /// Switch to the live test with the owner's real account. Sending is
+    /// on. The engine paces sends and stops when WhatsApp blocks it.
+    pub fn set_live(&mut self, _app: &App) {
         self.live = true;
         self.network = "WhatsApp".into();
-        self.send_enabled = false;
-        app.set_send_locked(true);
-    }
-
-    pub fn unlock_send(&mut self, app: &App) {
-        self.send_enabled = true;
-        app.set_send_locked(false);
-        self.ask(app, Request::Unlock);
-        self.ask(
-            app,
-            Request::SaveState {
-                key: "live.send".into(),
-                value: Some("on".into()),
-            },
-        );
-        self.notify(app, "Sending is on. Sup spaces sends a second apart");
-        app.invoke_type_here();
     }
 
     /// Reactions, edits and deletes for everyone wait until the adapter
@@ -305,14 +290,6 @@ impl Inbox {
     fn live_blocked(&self, app: &App) -> bool {
         if self.live && !LIVE_ACTIONS {
             self.notify(app, "Not available in the live test yet");
-            return true;
-        }
-        // Reactions, edits and deletes for everyone send to WhatsApp too.
-        if !self.send_enabled {
-            self.notify(
-                app,
-                "Sending is off for this test. Turn it on above the composer",
-            );
             return true;
         }
         false
@@ -643,10 +620,8 @@ impl Inbox {
             }
             Update::State(values) => {
                 self.load_keys(&values);
-                if self.live && values.iter().any(|(k, v)| k == "live.send" && v == "on") {
-                    self.send_enabled = true;
-                    app.set_send_locked(false);
-                    self.ask(app, Request::Unlock);
+                if let Some((_, recent)) = values.iter().find(|(k, _)| k == "emoji.recent") {
+                    self.emoji.load(recent);
                 }
                 if let Some((_, jid)) = values.iter().find(|(k, _)| k == "selected")
                     && let Some(i) = self.chats.iter().position(|c| c.borrow().jid == *jid)
@@ -990,13 +965,6 @@ impl Inbox {
     /// Send through the engine. It stores the message as pending and
     /// publishes it back, so the row appears from the archive.
     fn send_synced(&mut self, app: &App) {
-        if !self.send_enabled {
-            self.notify(
-                app,
-                "Sending is off for this test. Turn it on above the composer",
-            );
-            return;
-        }
         let (jid, quote, editing, has_photo) = {
             let c = self.chat();
             let quote = c
@@ -1267,8 +1235,24 @@ impl Inbox {
         );
     }
 
+    /// The picker's search or tab changed.
+    pub fn emoji_changed(&self, app: &App) {
+        self.emoji.show(app);
+    }
+
     pub fn pick_emoji(&mut self, app: &App, emoji: &str) {
         app.set_modal("".into());
+        self.emoji.used(emoji);
+        if self.backend.is_some() {
+            let saved = self.emoji.saved();
+            self.ask(
+                app,
+                Request::SaveState {
+                    key: "emoji.recent".into(),
+                    value: Some(saved),
+                },
+            );
+        }
         match self.picker {
             Picker::Composer => {
                 app.set_draft(format!("{}{emoji}", app.get_draft()).into());
@@ -1375,16 +1359,23 @@ impl Inbox {
         }
     }
 
+    /// Drag selection in the margin. A drag that starts on a selected row
+    /// unselects the rows it covers. Any other drag adds them.
     pub fn drag_over(&mut self, app: &App, id: MessageId, start: bool) {
         if start || self.drag.origin.is_none() {
             self.drag.origin = Some(id);
             let base = self.chat().selected.clone();
+            self.drag.unselect = base.contains(&id);
             self.drag.base = base;
         }
         let origin = self.drag.origin.unwrap();
         let visible = self.visible();
         let base = self.drag.base.clone();
-        self.set_selection(|c| c.select_span(&base, origin, id, visible.as_deref()));
+        if self.drag.unselect {
+            self.set_selection(|c| c.unselect_span(&base, origin, id, visible.as_deref()));
+        } else {
+            self.set_selection(|c| c.select_span(&base, origin, id, visible.as_deref()));
+        }
         self.counts(app);
     }
 
@@ -1757,6 +1748,7 @@ impl Inbox {
                     .and_then(|m| m.reaction_of(YOU).map(String::from));
                 app.set_menu_reaction(current.unwrap_or_default().into());
                 app.set_picker_title("React".into());
+                self.emoji.open(app);
                 self.open_modal(app, "emoji");
                 return;
             }
@@ -1764,6 +1756,8 @@ impl Inbox {
                 self.picker = Picker::Composer;
                 app.set_menu_reaction("".into());
                 app.set_picker_title("Insert emoji".into());
+                app.invoke_picker_for_composer();
+                self.emoji.open(app);
                 self.open_modal(app, "emoji");
                 return;
             }
@@ -1919,10 +1913,6 @@ impl Inbox {
                     self.render(app);
                 }
                 self.refocus(app);
-                return;
-            }
-            "unlock-send" => {
-                self.unlock_send(app);
                 return;
             }
             "withdraw" | "send-held" | "discard-held" => {
