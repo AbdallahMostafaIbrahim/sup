@@ -72,6 +72,13 @@ pub fn icon(name: &str) -> Image {
         "forward" => svg!("forward"),
         "smile-plus" => svg!("smile-plus"),
         "search" => svg!("search"),
+        "star" => svg!("star"),
+        "pin" => svg!("pin"),
+        "bell" => svg!("bell"),
+        "bell-off" => svg!("bell-off"),
+        "archive" => svg!("archive"),
+        "trash" => svg!("trash-2"),
+        "mail" => svg!("mail"),
         _ => svg!("x"),
     };
     Image::load_from_svg_data(bytes).unwrap_or_default()

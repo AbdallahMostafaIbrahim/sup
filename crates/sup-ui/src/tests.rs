@@ -238,7 +238,10 @@ fn reactions_add_replace_remove_from_menu() {
                 .to_string()
         })
         .collect();
-    assert_eq!(labels, ["Reply", "Copy", "Forward", "Delete", "Select"]);
+    assert_eq!(
+        labels,
+        ["Reply", "Copy", "Forward", "Delete", "Star", "Select"]
+    );
     app.global::<Motion>().set_reduce(false);
     let chips = |app: &App| -> Vec<(String, bool, bool)> {
         row(app, index)
@@ -1158,6 +1161,7 @@ fn day_pills_and_unread_divider() {
             is_group: false,
             unread: 2,
             updated_at: now,
+            ..Default::default()
         }]),
     );
     let mira = (0..app.get_chats().row_count())
@@ -1217,4 +1221,423 @@ fn read_receipts_wait_for_the_window() {
     assert_eq!(reads(&log), 1);
     state.borrow_mut().window_focused(&app);
     assert_eq!(reads(&log), 1, "only once");
+}
+
+fn entries(app: &App) -> Vec<Entry> {
+    let list = app.get_chats();
+    (0..list.row_count())
+        .map(|i| list.row_data(i).unwrap())
+        .collect()
+}
+
+fn names(app: &App) -> Vec<String> {
+    entries(app).iter().map(|e| e.name.to_string()).collect()
+}
+
+fn record(jid: &str, name: &str, updated_at: i64) -> sup_store::ChatRecord {
+    sup_store::ChatRecord {
+        jid: jid.into(),
+        name: name.into(),
+        is_group: sup_protocol::is_group(jid),
+        updated_at,
+        ..Default::default()
+    }
+}
+
+/// Mock chats plus three synthetic ones, with a recorder for requests.
+type RequestLog = Rc<RefCell<Vec<sup_engine::Request>>>;
+
+fn synced_list() -> (App, Rc<RefCell<Inbox>>, RequestLog) {
+    use backend::{GROUP, MIRA};
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    let log = Rc::new(RefCell::new(vec![]));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(log.clone())));
+    app.show().unwrap();
+    let mut archived = record("a@s.whatsapp.net", "Archived one", 50);
+    archived.archived = true;
+    let mut pinned = record("p@s.whatsapp.net", "Pinned one", 10);
+    pinned.pinned_at = 99;
+    let mut muted = record("m@s.whatsapp.net", "Muted one", 40);
+    muted.muted_until = -1;
+    muted.unread = 3;
+    state.borrow_mut().apply(
+        &app,
+        sup_engine::Update::Chats(vec![
+            pinned,
+            archived,
+            muted,
+            record(MIRA, "Mira (mock)", 30),
+            record(GROUP, "Mock group", 20),
+        ]),
+    );
+    (app, state, log)
+}
+
+fn index_of(app: &App, name: &str) -> i32 {
+    entries(app)
+        .iter()
+        .find(|e| e.name == name)
+        .unwrap_or_else(|| panic!("{name} listed"))
+        .id
+}
+
+#[test]
+fn archived_chats_leave_the_list_and_pins_stay_on_top() {
+    use sup_engine::Update;
+    let (app, state, _) = synced_list();
+    assert_eq!(
+        names(&app),
+        ["Pinned one", "Muted one", "Mira (mock)", "Mock group"],
+        "archived chats leave the list; pinned first"
+    );
+    assert_eq!(app.get_archived_count(), 1);
+    let list = entries(&app);
+    assert!(list[0].pinned);
+    assert!(
+        list[1].muted && list[1].unread == 3,
+        "muted keeps its count"
+    );
+
+    // A new message moves a chat up, but never above the pinned chat.
+    state.borrow_mut().apply(
+        &app,
+        Update::Message(stored(
+            9,
+            backend::GROUP,
+            "g9",
+            false,
+            "hello",
+            sup_core::Delivery::None,
+            None,
+        )),
+    );
+    assert_eq!(names(&app)[..2], ["Pinned one", "Mock group"]);
+
+    app.invoke_action("show-archived".into(), 0);
+    assert_eq!(names(&app), ["Archived one"]);
+    // A search covers archived chats too.
+    app.invoke_action("side-main".into(), 0);
+    app.set_filter_query("archived".into());
+    app.invoke_refresh();
+    assert_eq!(names(&app), ["Archived one"]);
+    app.set_filter_query("".into());
+    app.invoke_refresh();
+    assert_eq!(names(&app).len(), 4);
+}
+
+#[test]
+fn the_chat_menu_acts_on_one_chat_or_the_selection() {
+    use sup_engine::Request;
+    use sup_protocol::ChatChange;
+    let (app, _state, log) = synced_list();
+    let mira = index_of(&app, "Mira (mock)");
+    let group = index_of(&app, "Mock group");
+    let pinned = index_of(&app, "Pinned one");
+    app.invoke_chat_click(mira, true, false);
+    app.invoke_chat_click(group, true, false);
+    assert_eq!(entries(&app).iter().filter(|e| e.selected).count(), 2);
+
+    // Right-clicking another chat acts on that chat alone.
+    app.invoke_chat_menu(pinned, 20.0, 200.0);
+    assert_eq!(app.get_modal(), "menu");
+    let labels: Vec<String> = (0..app.get_menu_entries().row_count())
+        .map(|i| {
+            app.get_menu_entries()
+                .row_data(i)
+                .unwrap()
+                .label
+                .to_string()
+        })
+        .collect();
+    assert_eq!(labels[0], "Unpin chat");
+    app.set_modal("".into());
+
+    app.invoke_chat_menu(mira, 20.0, 200.0);
+    let labels: Vec<String> = (0..app.get_menu_entries().row_count())
+        .map(|i| {
+            app.get_menu_entries()
+                .row_data(i)
+                .unwrap()
+                .label
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Pin 2 chats",
+            "Mute 2 chats for 8 hours",
+            "Mute 2 chats for 1 week",
+            "Mute 2 chats always",
+            "Archive 2 chats",
+            "Mark 2 chats as unread",
+            "Delete 2 chats"
+        ],
+        "the labels say how many chats the action affects"
+    );
+    app.invoke_action("chat-archive".into(), -2);
+    let last = log.borrow().last().cloned();
+    assert_eq!(
+        last,
+        Some(Request::ChangeChats {
+            chats: vec![backend::MIRA.into(), backend::GROUP.into()],
+            change: ChatChange::Archive(true)
+        })
+    );
+    assert_eq!(names(&app), ["Pinned one", "Muted one"]);
+    assert_eq!(app.get_archived_count(), 3);
+    assert!(
+        entries(&app).iter().all(|e| !e.selected),
+        "the selection clears"
+    );
+
+    // Pinning a fourth chat is refused, as in WhatsApp.
+    let muted = index_of(&app, "Muted one");
+    for _ in 0..2 {
+        app.invoke_action("show-archived".into(), 0);
+        let first = entries(&app).iter().find(|e| !e.pinned).unwrap().id;
+        app.invoke_chat_menu(first, 0.0, 0.0);
+        app.invoke_action("chat-pin".into(), -2);
+        app.invoke_action("side-main".into(), 0);
+    }
+    app.invoke_chat_menu(muted, 0.0, 0.0);
+    app.invoke_action("chat-pin".into(), -2);
+    assert_eq!(app.get_notice(), "You can pin up to 3 chats");
+
+    // Marking read uses the receipt path.
+    let before = log.borrow().len();
+    app.invoke_chat_menu(muted, 0.0, 0.0);
+    app.invoke_action("chat-read".into(), -2);
+    assert_eq!(
+        log.borrow()[before..],
+        [Request::MarkRead("m@s.whatsapp.net".into())]
+    );
+    assert_eq!(entries(&app)[index_of_pos(&app, "Muted one")].unread, 0);
+
+    // Deleting asks first.
+    app.invoke_chat_menu(muted, 0.0, 0.0);
+    app.invoke_action("chat-delete".into(), -2);
+    assert_eq!(app.get_modal(), "confirm");
+    assert_eq!(app.get_confirm_title(), "Delete “Muted one”?");
+    app.invoke_action("confirm".into(), 0);
+    assert_eq!(app.get_modal(), "");
+    assert!(!names(&app).contains(&"Muted one".to_string()));
+    assert_eq!(
+        log.borrow().last().cloned(),
+        Some(Request::ChangeChats {
+            chats: vec!["m@s.whatsapp.net".into()],
+            change: ChatChange::Delete { until: None }
+        })
+    );
+}
+
+fn index_of_pos(app: &App, name: &str) -> usize {
+    entries(app).iter().position(|e| e.name == name).unwrap()
+}
+
+#[test]
+fn keyboard_moves_selects_and_opens_the_chat_menu() {
+    let (app, _state, _) = synced_list();
+    app.invoke_focus_chats();
+    let focused = |app: &App| {
+        entries(app)
+            .iter()
+            .find(|e| e.focused)
+            .map(|e| e.name.to_string())
+    };
+    // Up from the top reaches the Archived row.
+    for _ in 0..6 {
+        key(&app, Key::UpArrow);
+    }
+    assert!(app.get_archived_focus());
+    key(&app, Key::DownArrow);
+    assert_eq!(focused(&app).as_deref(), Some("Pinned one"));
+    with(&app, Key::Shift, Key::DownArrow);
+    assert_eq!(entries(&app).iter().filter(|e| e.selected).count(), 2);
+    key(&app, Key::Escape);
+    assert_eq!(entries(&app).iter().filter(|e| e.selected).count(), 0);
+    key(&app, " ");
+    assert_eq!(entries(&app).iter().filter(|e| e.selected).count(), 1);
+    with(&app, Key::Shift, Key::F10);
+    assert_eq!(
+        app.get_modal(),
+        "menu",
+        "Shift+F10 opens the focused chat's menu"
+    );
+    key(&app, Key::Escape);
+    assert_eq!(app.get_modal(), "");
+    // Enter on the Archived row opens the archived view; Esc returns.
+    app.invoke_focus_chats();
+    for _ in 0..6 {
+        key(&app, Key::UpArrow);
+    }
+    key(&app, Key::Return);
+    assert_eq!(app.get_side_view(), "archived");
+    assert_eq!(names(&app), ["Archived one"]);
+    app.invoke_dismiss();
+    assert_eq!(app.get_side_view(), "");
+}
+
+#[test]
+fn renamed_senders_update_rows_quotes_and_reactions() {
+    use sup_engine::{Rename, Update};
+    use sup_store::names::UNKNOWN;
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(Default::default())));
+    app.show().unwrap();
+    let lid = "100000000000001@lid";
+    let carried = "100000000000002@lid";
+    let mut from_lid = stored(
+        1,
+        backend::GROUP,
+        "g1",
+        false,
+        "hi",
+        sup_core::Delivery::None,
+        None,
+    );
+    from_lid.sender = lid.into();
+    from_lid.sender_name = UNKNOWN.into();
+    from_lid.reactions = vec![sup_store::StoredReaction {
+        sender: lid.into(),
+        sender_name: UNKNOWN.into(),
+        emoji: "👍".into(),
+    }];
+    let mut named = stored(
+        2,
+        backend::GROUP,
+        "g2",
+        false,
+        "yo",
+        sup_core::Delivery::None,
+        None,
+    );
+    named.sender = carried.into();
+    named.sender_name = "~ Carried".into();
+    let mut reply = stored(
+        3,
+        backend::GROUP,
+        "g3",
+        true,
+        "re",
+        sup_core::Delivery::Read,
+        Some("g1"),
+    );
+    reply.sender_name = "You".into();
+    let apply = |u: Update| state.borrow_mut().apply(&app, u);
+    apply(Update::History {
+        chat: backend::GROUP.into(),
+        messages: vec![from_lid, named, reply],
+        older: false,
+    });
+    app.invoke_open_chat(1);
+    let sender_of = |remote: &str| {
+        let thread = state.borrow().chats[1].clone();
+        let c = thread.borrow();
+        c.messages()
+            .iter()
+            .find(|m| m.remote_id.as_deref() == Some(remote))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(sender_of("g1").sender, UNKNOWN);
+    apply(Update::Renamed(vec![
+        Rename {
+            jid: lid.into(),
+            name: "+20 100 123 4567".into(),
+            weak: true,
+        },
+        Rename {
+            jid: carried.into(),
+            name: "+20 100 765 4321".into(),
+            weak: true,
+        },
+    ]));
+    assert_eq!(sender_of("g1").sender, "+20 100 123 4567");
+    assert_eq!(
+        sender_of("g2").sender,
+        "~ Carried",
+        "a number never replaces a name the message carried"
+    );
+    apply(Update::Renamed(vec![Rename {
+        jid: lid.into(),
+        name: "Sam Mock".into(),
+        weak: false,
+    }]));
+    let first = sender_of("g1");
+    assert_eq!(first.sender, "Sam Mock");
+    assert_eq!(first.reactions[0].sender, "Sam Mock");
+    assert_eq!(sender_of("g3").quote.unwrap().sender, "Sam Mock");
+    assert_eq!(row(&app, 0).sender, "Sam Mock", "the open chat redraws");
+}
+
+#[test]
+fn starred_messages_open_in_their_chat_even_when_not_loaded() {
+    use sup_engine::{Request, Update};
+    let (app, state, log) = synced_list();
+    let apply = |u: Update| state.borrow_mut().apply(&app, u);
+    let near = stored(
+        20,
+        backend::MIRA,
+        "r20",
+        false,
+        "loaded",
+        sup_core::Delivery::None,
+        None,
+    );
+    apply(Update::History {
+        chat: backend::MIRA.into(),
+        messages: vec![near.clone()],
+        older: false,
+    });
+    let mut far = stored(
+        5,
+        backend::MIRA,
+        "r5",
+        false,
+        "far back",
+        sup_core::Delivery::None,
+        None,
+    );
+    far.starred = true;
+    let mut close = near.clone();
+    close.starred = true;
+    app.invoke_action("show-starred".into(), 0);
+    assert_eq!(log.borrow().last(), Some(&Request::Starred { limit: 500 }));
+    apply(Update::Starred(vec![close, far.clone()]));
+    assert_eq!(app.get_starred().row_count(), 2);
+    let first = app.get_starred().row_data(0).unwrap();
+    assert_eq!(first.name, "Mira (mock)");
+    assert_eq!(first.preview, "Mira: loaded");
+
+    app.invoke_open_starred(0);
+    assert_eq!(app.get_person().name, "Mira (mock)");
+    assert!(app.get_flash_id() >= 0, "the loaded message flashes");
+
+    app.invoke_open_starred(1);
+    assert_eq!(
+        log.borrow().last(),
+        Some(&Request::LoadRange {
+            chat: backend::MIRA.into(),
+            from: 5,
+            before: Some(20)
+        })
+    );
+    app.set_flash_id(-1);
+    apply(Update::History {
+        chat: backend::MIRA.into(),
+        messages: vec![far],
+        older: true,
+    });
+    let flashed = app.get_flash_id();
+    assert!(flashed >= 0, "the jump finishes when the page arrives");
+    assert_eq!(row(&app, 0).body, "far back");
 }

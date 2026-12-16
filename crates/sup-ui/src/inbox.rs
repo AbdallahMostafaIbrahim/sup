@@ -20,6 +20,8 @@ use sup_core::{Delivery, Message, Quote};
 use sup_engine::{Request, Status, Update};
 use sup_store::StoredMessage;
 
+mod chats;
+
 /// A reading position: the message at the top of the history and how far it
 /// sits from the top edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,6 +79,20 @@ pub struct Inbox {
     chip_timer: Timer,
     chip_grow: Timer,
     menu_timer: Timer,
+    /// Chats selected in the list with Ctrl or Shift, and where a Shift
+    /// range starts.
+    chat_selection: BTreeSet<usize>,
+    chat_anchor: Option<usize>,
+    /// The keyboard position in the side list. See [`chats::ARCHIVED_ROW`].
+    chat_focus: Option<usize>,
+    /// The chats the open chat menu acts on.
+    chat_menu: Vec<usize>,
+    /// Chats waiting for the delete confirmation.
+    confirm: Vec<usize>,
+    /// Starred messages, newest first.
+    starred: Vec<chats::Starred>,
+    /// A starred message to show once its page arrives: chat and archive ID.
+    pending_jump: Option<(usize, i64)>,
 }
 
 const DELETED: &str = "This message was deleted";
@@ -91,8 +107,15 @@ fn reactions(m: &StoredMessage) -> Vec<sup_core::Reaction> {
             emoji: r.emoji.clone(),
             sender: if r.sender == sup_store::ME {
                 YOU.into()
+            } else if r.sender_name.is_empty() {
+                sup_store::names::fallback(&r.sender)
             } else {
                 r.sender_name.clone()
+            },
+            sender_jid: if r.sender == sup_store::ME {
+                String::new()
+            } else {
+                r.sender.clone()
             },
         })
         .collect()
@@ -167,6 +190,13 @@ impl Inbox {
             chip_timer: Timer::default(),
             chip_grow: Timer::default(),
             menu_timer: Timer::default(),
+            chat_selection: BTreeSet::new(),
+            chat_anchor: None,
+            chat_focus: None,
+            chat_menu: vec![],
+            confirm: vec![],
+            starred: vec![],
+            pending_jump: None,
         }
     }
 
@@ -302,9 +332,14 @@ impl Inbox {
             if !name.is_empty() {
                 self.chats[i].borrow_mut().name = name.into();
             }
+            // A deleted chat comes back when a message arrives.
+            if !self.order.contains(&i) {
+                self.order.push(i);
+            }
             return i;
         }
-        let mut chat = Chat::new(if name.is_empty() { jid } else { name }, "", &[]);
+        let fallback = sup_store::names::fallback(jid);
+        let mut chat = Chat::new(if name.is_empty() { &fallback } else { name }, "", &[]);
         chat.jid = jid.into();
         chat.group = group;
         self.chats.push(Rc::new(RefCell::new(chat)));
@@ -317,12 +352,17 @@ impl Inbox {
         let time = chrono::DateTime::from_timestamp_millis(m.ts)
             .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
             .unwrap_or_default();
+        // The archive resolves names. A raw address never shows.
+        let fallback;
         let sender = if m.sender_name.is_empty() {
-            &m.sender
+            fallback = sup_store::names::fallback(&m.sender);
+            &fallback
         } else {
             &m.sender_name
         };
         let mut message = Message::new(id, sender, &m.text, m.from_me, &time);
+        message.sender_jid = m.sender.clone();
+        message.starred = m.starred;
         message.delivery = m.delivery;
         message.remote_id = Some(m.remote_id.clone());
         message.store_id = Some(m.id);
@@ -346,9 +386,15 @@ impl Inbox {
                 let mut rank = std::collections::HashMap::new();
                 for (n, c) in list.iter().enumerate() {
                     let i = self.chat_index(&c.jid, &c.name, c.is_group);
+                    let mut chat = self.chats[i].borrow_mut();
                     if i != self.current {
-                        self.chats[i].borrow_mut().unread = c.unread as usize;
+                        chat.unread = c.unread as usize;
                     }
+                    chat.archived = c.archived;
+                    chat.pinned_at = c.pinned_at;
+                    chat.muted_until = c.muted_until;
+                    chat.marked_unread = c.marked_unread && i != self.current;
+                    drop(chat);
                     rank.insert(i, n);
                 }
                 // The archive lists chats by latest activity. Local chats
@@ -408,6 +454,7 @@ impl Inbox {
                         }
                     }
                 }
+                self.finish_jump(app, i);
             }
             Update::Message(m) => {
                 let i = self.chat_index(&m.chat, "", sup_protocol::is_group(&m.chat));
@@ -427,6 +474,7 @@ impl Inbox {
                 };
                 self.order.retain(|&c| c != i);
                 self.order.insert(0, i);
+                self.keep_pins_on_top();
                 if i == self.current {
                     let follow = app.get_following() || m.from_me;
                     self.history.inserted(inserted_at);
@@ -466,6 +514,7 @@ impl Inbox {
                         };
                         msg.deleted = m.deleted;
                         msg.edited = m.edited;
+                        msg.starred = m.starred;
                         msg.reactions = reactions(&m);
                         if m.deleted {
                             msg.quote = None;
@@ -582,6 +631,10 @@ impl Inbox {
             }
             // Global search arrives with the search panel.
             Update::Results { .. } => {}
+            Update::Renamed(renames) => self.renamed(renames),
+            Update::Starred(list) => self.set_starred(list),
+            Update::Cleared { chat } => self.cleared(app, &chat, false),
+            Update::ChatRemoved { chat } => self.cleared(app, &chat, true),
             Update::Error(e) => self.notify(app, &e),
         }
         self.render(app);
@@ -619,11 +672,7 @@ impl Inbox {
             preview: last
                 .map(|m| {
                     if chat.is_group() && !m.mine {
-                        format!(
-                            "{}: {}",
-                            m.sender.split(' ').next().unwrap_or(""),
-                            m.preview()
-                        )
+                        format!("{}: {}", chats::first_name(&m.sender), m.preview())
                     } else {
                         m.preview()
                     }
@@ -643,24 +692,23 @@ impl Inbox {
             tint: sender_color(&chat.name),
             time: last.map(|m| m.time.as_str()).unwrap_or_default().into(),
             unread: chat.unread as i32,
+            pinned: chat.pinned_at > 0,
+            muted: chat.muted(sup_protocol::now_ms()),
+            marked: chat.marked_unread && chat.unread == 0,
+            selected: self.chat_selection.contains(&id),
+            focused: self.chat_focus == Some(id),
         }
     }
 
     /// Refresh everything except the history rows, which update on their own.
     pub fn render(&self, app: &App) {
-        let key = search_key(&app.get_filter_query());
         let entries = self
-            .order
-            .iter()
-            .copied()
-            .filter(|&i| {
-                self.chats[i]
-                    .borrow()
-                    .matches(app.get_filter() as usize, &key)
-            })
+            .listed(app)
+            .into_iter()
             .map(|i| self.entry(i))
             .collect();
         app.set_chats(list(entries));
+        self.render_side(app);
         app.set_person(self.entry(self.current));
         let chat = self.chats[self.current].borrow();
         app.set_members(list(
@@ -899,6 +947,7 @@ impl Inbox {
             (c.unread > 0 && c.unread <= c.len()).then(|| c.messages()[c.len() - c.unread].id)
         };
         self.chat().unread = 0;
+        self.chat().marked_unread = false;
         app.set_new_count(0);
         if self.synced(id) {
             let jid = self.chat().jid.clone();
@@ -1061,6 +1110,13 @@ impl Inbox {
                 if m.mine && !m.deleted && recent {
                     entries.push(entry("Delete for everyone", "", "delete-all", "x"));
                 }
+            }
+            if m.store_id.is_some() || !synced {
+                entries.push(if m.starred {
+                    entry("Unstar", "", "unstar", "star")
+                } else {
+                    entry("Star", "", "star", "star")
+                });
             }
             entries.push(entry(
                 if chat.selected.contains(&id) {
@@ -1437,8 +1493,39 @@ impl Inbox {
         if in_modal == "menu" || in_modal == "emoji" {
             app.set_modal("".into());
         }
+        if self.chat_action(app, action) {
+            return;
+        }
         let id = target.filter(|&id| self.chat().get(id).is_some());
         match action {
+            "star" | "unstar" => {
+                let Some(m) = id.and_then(|id| self.chat().get(id).cloned()) else {
+                    return;
+                };
+                match m.store_id.filter(|_| self.synced(self.current)) {
+                    Some(store_id) => self.ask(
+                        app,
+                        Request::Star {
+                            id: store_id,
+                            starred: action == "star",
+                        },
+                    ),
+                    None => {
+                        if let Some(msg) = self.chat().get_mut(m.id) {
+                            msg.starred = action == "star";
+                        }
+                    }
+                }
+                self.notify(
+                    app,
+                    if action == "star" {
+                        "Starred on this PC"
+                    } else {
+                        "Unstarred on this PC"
+                    },
+                );
+                return;
+            }
             "open" => {
                 if let Some(id) =
                     id.filter(|&id| self.chat().get(id).is_some_and(|m| m.photo().is_some()))

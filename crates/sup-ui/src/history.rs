@@ -364,7 +364,9 @@ impl History {
 }
 
 fn initials(name: &str) -> String {
+    // Skip the "~" before push names and the "+" of phone numbers.
     name.split_whitespace()
+        .filter(|w| w.chars().next().is_some_and(char::is_alphanumeric))
         .filter_map(|w| w.chars().next())
         .take(2)
         .collect::<String>()
