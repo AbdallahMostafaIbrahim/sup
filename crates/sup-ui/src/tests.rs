@@ -993,13 +993,10 @@ fn live_test_starts_locked_and_unlocks_on_request() {
     let r = row(&app, 0);
     app.invoke_react(r.id, "👍".into());
     assert!(
-        app.get_notice().contains("live test"),
-        "unmapped actions stay off in live mode"
-    );
-    assert!(
-        !log.borrow()
+        log.borrow()
             .iter()
-            .any(|q| matches!(q, Request::React { .. }))
+            .any(|q| matches!(q, Request::React { .. })),
+        "the adapter maps reactions"
     );
 
     apply(Update::Status(Status::Blocked("Temporary ban".into())));

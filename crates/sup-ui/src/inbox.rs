@@ -82,7 +82,7 @@ pub struct Inbox {
 const DELETED: &str = "This message was deleted";
 
 /// Whether the live adapter maps reactions, edits and deletes for everyone.
-const LIVE_ACTIONS: bool = false;
+const LIVE_ACTIONS: bool = true;
 
 fn reactions(m: &StoredMessage) -> Vec<sup_core::Reaction> {
     m.reactions

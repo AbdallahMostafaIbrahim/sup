@@ -11,7 +11,7 @@ whatsapp = ["dep:sup-protocol", "dep:tokio", "dep:whatsapp-rust", "dep:whatsapp-
 
 [dependencies]
 sup-protocol = { workspace = true, optional = true }
-tokio = { version = "1.54", features = ["rt", "sync", "macros"], optional = true }
+tokio = { version = "1.54", features = ["rt", "sync", "macros", "time"], optional = true }
 # Linking sup-store selects the SQLCipher build of libsqlite3-sys 0.40, which
 # whatsapp-rust's Diesel store then shares.
 sup-store = { workspace = true, optional = true }

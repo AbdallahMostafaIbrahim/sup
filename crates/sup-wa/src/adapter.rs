@@ -1,27 +1,62 @@
+use crate::map::{self, End, Origin};
 use diesel::RunQueryDsl;
-use std::{path::PathBuf, sync::Arc};
-use sup_protocol::{Command, Connector, Event, Incoming, Link, Receipt};
-use tokio::sync::mpsc;
-use wacore::proto_helpers::{MessageBuilderExt, MessageExt};
-use wacore::types::events::{Event as WaEvent, EventKind};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use sup_protocol::{Command, Connector, Contact, Event, Link, Receipt};
+use tokio::sync::{Notify, mpsc};
+use wacore::iq::groups::GroupParticipatingIq;
+use wacore::proto_helpers::{MessageBuilderExt, MessageExt, build_quote_context_with_info};
+use wacore::types::events::{
+    Event as WaEvent, EventHandler, EventInterest, EventKind, InboundMessage,
+};
 use wacore::types::presence::ReceiptType;
-use whatsapp_rust::prelude::*;
-use whatsapp_rust::{Jid, MessageId};
+use whatsapp_rust::bot::Bot;
+use whatsapp_rust::waproto::whatsapp as wa;
+use whatsapp_rust::{
+    Client, ConnectAdmission, EditRequest, GroupMetadata, Jid, MessageId, MessageRef, SendOptions,
+    SendRequest,
+};
 use whatsapp_rust_sqlite_storage::{SqliteDatabase, SqliteDatabaseConfig};
+
+/// A group refreshes at most this often after a change notification.
+const GROUP_REFRESH: Duration = Duration::from_secs(60);
+/// Contacts wait this long to batch into one event.
+const CONTACT_BATCH: Duration = Duration::from_millis(300);
+const CONTACT_BATCH_MAX: usize = 500;
+/// Recent messages kept so a reply can quote them like WhatsApp Web does.
+const QUOTE_CACHE: usize = 4000;
+/// How long a graceful shutdown may take before the task is aborted.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
 /// Connects through whatsapp-rust. The library keeps its session in the
 /// account's session database, keyed with Sup's session key on every pooled
 /// connection before its migrations run.
 pub struct WhatsApp {
-    session: PathBuf,
+    session: std::path::PathBuf,
     key_hex: String,
+    shared: Arc<Shared>,
+}
+
+/// State that outlives one connection, so a reconnect does not repeat the
+/// group query or forget quotable messages.
+#[derive(Default)]
+struct Shared {
+    groups_fetched: AtomicBool,
+    group_refreshed: Mutex<HashMap<String, Instant>>,
+    group_pending: Mutex<HashSet<String>>,
+    /// JIDs with an address-book name, so a push name never replaces one.
+    named: Mutex<HashSet<String>>,
+    quotes: Mutex<Quotes>,
 }
 
 impl WhatsApp {
-    pub fn new(session: PathBuf, key: &sup_store::Key) -> Self {
+    pub fn new(session: std::path::PathBuf, key: &sup_store::Key) -> Self {
         Self {
             session,
             key_hex: key.hex(),
+            shared: Arc::default(),
         }
     }
 }
@@ -32,7 +67,7 @@ impl Connector for WhatsApp {
         let (ev_tx, ev_rx) = mpsc::channel(256);
         let session = self.session.to_string_lossy().into_owned();
         let key = self.key_hex.clone();
-        tokio::spawn(run(session, key, cmd_rx, ev_tx));
+        tokio::spawn(run(session, key, self.shared.clone(), cmd_rx, ev_tx));
         Link {
             commands: cmd_tx,
             events: ev_rx,
@@ -40,10 +75,140 @@ impl Connector for WhatsApp {
     }
 }
 
+/// A recent message as WhatsApp addressed it: its original chat and author
+/// (phone number or LID) and a short text copy for quoting. Receipts,
+/// reactions and quotes reuse this addressing instead of Sup's normalized
+/// JIDs.
+struct Quoted {
+    chat: String,
+    sender: String,
+    text: String,
+}
+
+#[derive(Default)]
+struct Quotes {
+    map: HashMap<String, Quoted>,
+    order: VecDeque<String>,
+}
+
+impl Quotes {
+    fn insert(&mut self, id: String, quoted: Quoted) {
+        if self.map.insert(id.clone(), quoted).is_none() {
+            self.order.push_back(id);
+        }
+        while self.order.len() > QUOTE_CACHE {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+    }
+}
+
+/// Gates the library's own reconnect loop. Sup's engine owns reconnects,
+/// so the library may dial once, plus once more right after pairing (the
+/// server restarts the stream with a 515). Any other dial is refused and
+/// the connection ends.
+#[derive(Default)]
+struct Gate {
+    dials: AtomicU32,
+    paired: AtomicBool,
+    connected: AtomicBool,
+    refused: AtomicBool,
+    stop: Notify,
+}
+
+struct GateRef(Arc<Gate>);
+
+impl ConnectAdmission for GateRef {
+    fn delay(&self) -> Duration {
+        let gate = &self.0;
+        let n = gate.dials.fetch_add(1, Ordering::SeqCst) + 1;
+        let allowed = n == 1
+            || (n == 2
+                && gate.paired.load(Ordering::SeqCst)
+                && !gate.connected.load(Ordering::SeqCst));
+        if allowed {
+            Duration::ZERO
+        } else {
+            gate.refused.store(true, Ordering::SeqCst);
+            gate.stop.notify_one();
+            // The adapter shuts the client down, which abandons this wait.
+            Duration::from_secs(3600)
+        }
+    }
+
+    fn recheck(&self) -> Duration {
+        if self.0.refused.load(Ordering::SeqCst) {
+            Duration::from_secs(3600)
+        } else {
+            Duration::ZERO
+        }
+    }
+}
+
+/// Runs inline on the library's dispatch path: records pairing state for
+/// the gate, then hands the event to the adapter task without blocking.
+struct Forwarder {
+    tx: mpsc::UnboundedSender<Arc<WaEvent>>,
+    gate: Arc<Gate>,
+}
+
+const KINDS: &[EventKind] = &[
+    EventKind::Connected,
+    EventKind::Disconnected,
+    EventKind::PairSuccess,
+    EventKind::PairError,
+    EventKind::LoggedOut,
+    EventKind::PairingQrCode,
+    EventKind::PairingQrCodesExhausted,
+    EventKind::QrScannedWithoutMultidevice,
+    EventKind::ClientOutdated,
+    EventKind::Messages,
+    EventKind::Receipt,
+    EventKind::ServerAck,
+    EventKind::ContactUpdate,
+    EventKind::GroupUpdate,
+    EventKind::HistorySync,
+    EventKind::StreamReplaced,
+    EventKind::TemporaryBan,
+    EventKind::ConnectFailure,
+    EventKind::StreamError,
+];
+
+impl EventHandler for Forwarder {
+    fn handle_event(&self, event: Arc<WaEvent>) {
+        match &*event {
+            WaEvent::PairSuccess(_) => self.gate.paired.store(true, Ordering::SeqCst),
+            WaEvent::Connected(_) => self.gate.connected.store(true, Ordering::SeqCst),
+            _ => {}
+        }
+        let _ = self.tx.send(event);
+    }
+
+    fn interest(&self) -> EventInterest {
+        EventInterest::of(KINDS)
+    }
+}
+
+/// Work finished off the adapter loop.
+enum Internal {
+    Emit(Vec<Event>),
+    Refresh(String),
+}
+
+/// Why the adapter loop stops.
+enum Stop {
+    /// Send this event, then end the link.
+    With(Event),
+    /// End the link quietly. The engine reconnects.
+    Quiet,
+}
+
 async fn run(
     session: String,
     key: String,
-    mut commands: mpsc::Receiver<Command>,
+    shared: Arc<Shared>,
+    commands: mpsc::Receiver<Command>,
     events: mpsc::Sender<Event>,
 ) {
     let config = SqliteDatabaseConfig::default().with_connection_init(move |conn| {
@@ -55,143 +220,739 @@ async fn run(
         // Closing the event channel reports the connection as dropped.
         return;
     };
-    let tx = events.clone();
-    let on_qr = move |code: String, _| {
-        let tx = tx.clone();
-        async move {
-            let _ = tx.send(Event::Pairing { code }).await;
-        }
-    };
-    let tx = events.clone();
-    let on_connected = move |client: Arc<Client>| {
-        let tx = tx.clone();
-        async move {
-            let account = client.pn().map(|j| j.to_string()).unwrap_or_default();
-            let name = client.push_name();
-            // whatsapp-rust resumes from its own store, so the token is a marker.
-            let _ = tx
-                .send(Event::Connected {
-                    account,
-                    name,
-                    token: "whatsapp-rust".into(),
-                })
-                .await;
-        }
-    };
-    let tx = events.clone();
-    let on_logged_out = move |_| {
-        let tx = tx.clone();
-        async move {
-            let _ = tx.send(Event::LoggedOut).await;
-        }
-    };
-    let tx = events.clone();
-    let on_message = move |ctx: MessageContext| {
-        let tx = tx.clone();
-        let text = ctx.message.text_content().map(str::to_owned);
-        let source = &ctx.info.source;
-        let incoming = text.map(|text| Incoming {
-            id: ctx.info.id.as_str().to_owned(),
-            chat: source.chat.to_string(),
-            chat_name: if source.is_group {
-                String::new()
-            } else {
-                ctx.info.push_name.to_string()
-            },
-            sender: source.sender.to_string(),
-            sender_name: ctx.info.push_name.to_string(),
-            from_me: source.is_from_me,
-            text,
-            ts: ctx.info.timestamp.as_millis(),
-            quote: None,
-            ..Default::default()
-        });
-        async move {
-            if let Some(m) = incoming {
-                let _ = tx.send(Event::Message(m)).await;
-            }
-        }
-    };
-    let tx = events.clone();
-    let on_receipt = move |event: Arc<WaEvent>, _client: Arc<Client>| {
-        let tx = tx.clone();
-        let mapped: Vec<Event> = match &*event {
-            WaEvent::Receipt(r) => {
-                let status = match r.r#type {
-                    ReceiptType::Delivered => Some(Receipt::Delivered),
-                    ReceiptType::Read | ReceiptType::ReadSelf => Some(Receipt::Read),
-                    _ => None,
-                };
-                status
-                    .map(|status| {
-                        r.message_ids
-                            .iter()
-                            .map(|id| Event::Receipt {
-                                id: id.as_str().to_owned(),
-                                status,
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            }
-            _ => vec![],
-        };
-        async move {
-            for e in mapped {
-                let _ = tx.send(e).await;
-            }
-        }
-    };
+    let gate = Arc::new(Gate::default());
+    let (wa_tx, wa_rx) = mpsc::unbounded_channel();
     let built = Bot::builder()
         .with_backend(database.store(1))
-        .on_qr_code(on_qr)
-        .on_connected(on_connected)
-        .on_logged_out(on_logged_out)
-        .on_message(on_message)
-        .on_event_for(&[EventKind::Receipt], on_receipt)
+        .with_event_handler(Forwarder {
+            tx: wa_tx,
+            gate: gate.clone(),
+        })
+        .with_connect_admission(GateRef(gate.clone()))
         .build()
         .await;
     let Ok(bot) = built else { return };
     let client = bot.client();
-    let mut handle = bot.spawn();
-    loop {
-        tokio::select! {
-            _ = &mut handle => break,
-            command = commands.recv() => match command {
-                None => {
-                    let _ = handle.shutdown().await;
-                    break;
-                }
-                Some(Command::Send { id, to, text, quote: _ }) => {
-                    let result = async {
-                        let jid: Jid = to.parse().map_err(|e| format!("{e}"))?;
-                        let message_id = MessageId::new(id.as_str()).map_err(|e| format!("{e}"))?;
-                        let request = SendRequest::new(&jid, wa::Message::text(text))
-                            .with_options(SendOptions::default().with_message_id(message_id));
-                        client.send(request).await.map_err(|e| format!("{e}"))
+    let handle = bot.spawn();
+    let mut adapter = Adapter {
+        client,
+        shared,
+        events,
+        pending_acks: HashSet::new(),
+        contacts: Vec::new(),
+        contacts_due: None,
+        connected: false,
+        logged_out: false,
+        internal: mpsc::unbounded_channel(),
+        gate,
+    };
+    adapter.drive(handle, commands, wa_rx).await;
+}
+
+struct Adapter {
+    client: Arc<Client>,
+    shared: Arc<Shared>,
+    events: mpsc::Sender<Event>,
+    /// Message IDs sent and not yet acknowledged by the server.
+    pending_acks: HashSet<String>,
+    contacts: Vec<Contact>,
+    contacts_due: Option<tokio::time::Instant>,
+    connected: bool,
+    logged_out: bool,
+    internal: (
+        mpsc::UnboundedSender<Internal>,
+        mpsc::UnboundedReceiver<Internal>,
+    ),
+    gate: Arc<Gate>,
+}
+
+impl Adapter {
+    async fn drive(
+        &mut self,
+        mut handle: whatsapp_rust::bot::BotHandle,
+        mut commands: mpsc::Receiver<Command>,
+        mut library: mpsc::UnboundedReceiver<Arc<WaEvent>>,
+    ) {
+        let gate = self.gate.clone();
+        let stop = loop {
+            let due = self.contacts_due;
+            tokio::select! {
+                _ = &mut handle => {
+                    // The library stopped by itself, after a terminal event
+                    // it already dispatched. Deliver what is queued.
+                    while let Ok(event) = library.try_recv() {
+                        if let Some(stop) = self.library(&event).await {
+                            self.flush_contacts().await;
+                            self.finish(stop).await;
+                            return;
+                        }
                     }
-                    .await;
-                    let event = match result {
-                        Ok(_) => Event::Ack { id },
-                        Err(reason) => Event::SendFailed { id, reason },
-                    };
-                    let _ = events.send(event).await;
+                    self.flush_contacts().await;
+                    return;
                 }
-                Some(Command::Read { chat, ids }) => {
-                    let Ok(chat) = chat.parse::<Jid>() else { continue };
-                    let group = sup_protocol::is_group(chat.to_string().as_str());
-                    for (id, sender) in ids {
-                        let sender = if group { sender.parse::<Jid>().ok() } else { None };
-                        let _ = client.mark_as_read(&chat, sender.as_ref(), &[id.as_str()]).await;
+                _ = gate.stop.notified() => break Stop::Quiet,
+                Some(event) = library.recv() => {
+                    if let Some(stop) = self.library(&event).await {
+                        break stop;
                     }
                 }
-                // Not mapped yet: whatsapp-rust has the calls, but they are
-                // unverified without a server.
-                Some(Command::React { .. } | Command::Edit { .. } | Command::Revoke { .. }) => {}
-                Some(Command::Logout) => {
-                    let _ = client.logout().await;
+                command = commands.recv() => match command {
+                    None => break Stop::Quiet,
+                    Some(command) => {
+                        if let Some(stop) = self.command(command).await {
+                            break stop;
+                        }
+                    }
+                },
+                Some(work) = self.internal.1.recv() => match work {
+                    Internal::Emit(list) => {
+                        for event in list {
+                            self.emit(event).await;
+                        }
+                    }
+                    Internal::Refresh(jid) => self.refresh_group(jid),
+                },
+                _ = sleep_until(due), if due.is_some() => self.flush_contacts().await,
+            }
+        };
+        self.flush_contacts().await;
+        // Report the end first, so a ban reaches the engine before the
+        // graceful shutdown runs.
+        self.finish(stop).await;
+        // A shutdown that hangs past the grace period drops the handle,
+        // which aborts the library task.
+        let _ = tokio::time::timeout(SHUTDOWN_GRACE, handle.shutdown()).await;
+    }
+
+    async fn finish(&mut self, stop: Stop) {
+        if let Stop::With(event) = stop {
+            self.emit(event).await;
+        }
+        // Returning drops the event sender, which tells the engine the
+        // connection is gone.
+    }
+
+    async fn emit(&self, event: Event) {
+        let _ = self.events.send(event).await;
+    }
+
+    /// Handles one library event. Returns how to stop, when it ends the
+    /// connection.
+    async fn library(&mut self, event: &Arc<WaEvent>) -> Option<Stop> {
+        if let Some(end) = map::terminal(event) {
+            return Some(match end {
+                End::Blocked(reason) => Stop::With(Event::Blocked { reason }),
+                End::LoggedOut => {
+                    if self.logged_out {
+                        Stop::Quiet
+                    } else {
+                        self.logged_out = true;
+                        Stop::With(Event::LoggedOut)
+                    }
+                }
+                End::Dropped => Stop::Quiet,
+            });
+        }
+        match &**event {
+            WaEvent::PairingQrCode(qr) => {
+                self.emit(Event::Pairing {
+                    code: qr.code.clone(),
+                })
+                .await;
+            }
+            WaEvent::Connected(_) => {
+                self.connected = true;
+                let account = self
+                    .client
+                    .pn()
+                    .map(|j| j.to_non_ad_string())
+                    .unwrap_or_default();
+                self.emit(Event::Connected {
+                    account,
+                    name: self.client.push_name(),
+                    // whatsapp-rust resumes from its own store, so the token
+                    // is a marker.
+                    token: "whatsapp-rust".into(),
+                })
+                .await;
+                self.fetch_groups_once();
+            }
+            // Before `Connected`, the only expected drop is the stream
+            // restart right after pairing. Every other drop ends the link and
+            // the engine reconnects. The gate refuses any redial that slips
+            // past this.
+            WaEvent::Disconnected(_)
+                if self.connected || !self.gate.paired.load(Ordering::SeqCst) =>
+            {
+                return Some(Stop::Quiet);
+            }
+            WaEvent::Messages(batch) => {
+                for inbound in batch.iter() {
+                    if let Some(event) = self.inbound(inbound) {
+                        self.emit(event).await;
+                    }
                 }
             }
+            WaEvent::Receipt(r) => {
+                let status = match r.r#type {
+                    ReceiptType::Delivered => Some(Receipt::Delivered),
+                    ReceiptType::Read => Some(Receipt::Read),
+                    _ => None,
+                };
+                if let Some(status) = status {
+                    for id in &r.message_ids {
+                        self.emit(Event::Receipt {
+                            id: id.as_str().to_owned(),
+                            status,
+                        })
+                        .await;
+                    }
+                }
+            }
+            WaEvent::ServerAck(ack) => {
+                if self.pending_acks.remove(&ack.id) {
+                    let event = match &ack.error {
+                        None => Event::Ack { id: ack.id.clone() },
+                        Some(code) => Event::SendFailed {
+                            id: ack.id.clone(),
+                            reason: format!("WhatsApp refused the message ({code})"),
+                        },
+                    };
+                    self.emit(event).await;
+                }
+            }
+            WaEvent::ContactUpdate(update) => {
+                let jid = update.jid.to_non_ad_string();
+                if let Some(contact) = map::contact(&jid, &update.action) {
+                    if let Ok(mut named) = self.shared.named.lock() {
+                        named.insert(contact.jid.clone());
+                    }
+                    self.queue_contacts(vec![contact]).await;
+                }
+            }
+            WaEvent::GroupUpdate(update) => {
+                self.refresh_group(update.group_jid.to_non_ad_string());
+            }
+            WaEvent::HistorySync(sync) => self.history(sync.clone()).await,
+            _ => {}
         }
+        None
+    }
+
+    /// Maps a live message and remembers it for quoting.
+    fn inbound(&self, inbound: &InboundMessage) -> Option<Event> {
+        let info = &inbound.info;
+        let source = &info.source;
+        let raw_chat = source.chat.to_non_ad_string();
+        if map::skipped_chat(&raw_chat) {
+            return None;
+        }
+        let chat_alt = if source.is_group {
+            None
+        } else if source.is_from_me {
+            source.recipient_alt.as_ref()
+        } else {
+            source.sender_alt.as_ref()
+        };
+        let chat = map::prefer_pn(&raw_chat, chat_alt.map(|j| j.to_string()).as_deref());
+        let raw_sender = source.sender.to_non_ad_string();
+        let sender = map::prefer_pn(
+            &raw_sender,
+            source.sender_alt.as_ref().map(|j| j.to_string()).as_deref(),
+        );
+        let origin = Origin {
+            id: info.id.as_str().to_owned(),
+            chat: chat.clone(),
+            // Push names never name a chat: they would replace the
+            // address-book name the engine keeps.
+            chat_name: String::new(),
+            sender,
+            sender_name: if source.is_from_me {
+                String::new()
+            } else {
+                info.push_name.to_string()
+            },
+            from_me: source.is_from_me,
+            ts: info.timestamp.as_millis(),
+            expiration: inbound.ephemeral_expiration,
+        };
+        let event = map::classify(origin, &inbound.message)?;
+        if let Event::Message(m) = &event
+            && let Ok(mut quotes) = self.shared.quotes.lock()
+        {
+            quotes.insert(
+                m.id.clone(),
+                Quoted {
+                    chat: raw_chat,
+                    sender: raw_sender,
+                    // View-once content never stays in memory.
+                    text: m.text.clone(),
+                },
+            );
+        }
+        Some(event)
+    }
+
+    async fn history(&mut self, sync: Box<wacore::types::events::LazyHistorySync>) {
+        let own = self
+            .client
+            .pn()
+            .map(|j| j.to_non_ad_string())
+            .unwrap_or_default();
+        let final_chunk = sync.progress() == Some(100);
+        // Inflating and decoding a chunk can take a while; keep it off the
+        // async workers.
+        let mapped = tokio::task::spawn_blocking(move || {
+            let decoded = sync.get()?;
+            let history = map::history(decoded, &own);
+            let wanted: HashMap<&str, &sup_protocol::Incoming> = history
+                .messages
+                .iter()
+                .rev()
+                .take(QUOTE_CACHE / 4)
+                .map(|m| (m.id.as_str(), m))
+                .collect();
+            let quotes = history_quotes(decoded, &wanted);
+            Some((history, quotes))
+        })
+        .await;
+        let Ok(Some((history, quotes))) = mapped else {
+            return;
+        };
+        if let Ok(mut cache) = self.shared.quotes.lock() {
+            for (id, quoted) in quotes {
+                cache.insert(id, quoted);
+            }
+        }
+        let push_names: Vec<Contact> = match self.shared.named.lock() {
+            Ok(named) => history
+                .push_names
+                .into_iter()
+                .filter(|c| !named.contains(&c.jid))
+                .collect(),
+            Err(_) => vec![],
+        };
+        self.queue_contacts(push_names).await;
+        for page in map::pages(history.messages, final_chunk) {
+            self.emit(page).await;
+        }
+    }
+
+    async fn queue_contacts(&mut self, contacts: Vec<Contact>) {
+        if contacts.is_empty() {
+            return;
+        }
+        self.contacts.extend(contacts);
+        if self.contacts.len() >= CONTACT_BATCH_MAX {
+            self.flush_contacts().await;
+        } else if self.contacts_due.is_none() {
+            self.contacts_due = Some(tokio::time::Instant::now() + CONTACT_BATCH);
+        }
+    }
+
+    async fn flush_contacts(&mut self) {
+        self.contacts_due = None;
+        if self.contacts.is_empty() {
+            return;
+        }
+        let batch = std::mem::take(&mut self.contacts);
+        self.emit(Event::Contacts(batch)).await;
+    }
+
+    /// Queries every joined group once per app session, in one request.
+    fn fetch_groups_once(&self) {
+        if self.shared.groups_fetched.load(Ordering::SeqCst) {
+            return;
+        }
+        let client = self.client.clone();
+        let shared = self.shared.clone();
+        let tx = self.internal.0.clone();
+        tokio::spawn(async move {
+            let Ok(response) = client.execute(GroupParticipatingIq::new()).await else {
+                // Not marked as fetched: the next connection tries again.
+                return;
+            };
+            shared.groups_fetched.store(true, Ordering::SeqCst);
+            let now = Instant::now();
+            let events: Vec<Event> = response
+                .groups
+                .into_iter()
+                .map(GroupMetadata::from)
+                .map(|meta| {
+                    if let Ok(mut seen) = shared.group_refreshed.lock() {
+                        seen.insert(meta.id.to_non_ad_string(), now);
+                    }
+                    group_event(&meta)
+                })
+                .collect();
+            let _ = tx.send(Internal::Emit(events));
+        });
+    }
+
+    /// Refreshes one group after a change, at most once a minute. A change
+    /// inside the window schedules one refresh at its end.
+    fn refresh_group(&self, jid: String) {
+        let last = self
+            .shared
+            .group_refreshed
+            .lock()
+            .ok()
+            .and_then(|seen| seen.get(&jid).copied());
+        if let Some(last) = last {
+            let wait = GROUP_REFRESH.saturating_sub(last.elapsed());
+            if !wait.is_zero() {
+                let fresh = self
+                    .shared
+                    .group_pending
+                    .lock()
+                    .is_ok_and(|mut pending| pending.insert(jid.clone()));
+                if fresh {
+                    let tx = self.internal.0.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(wait).await;
+                        let _ = tx.send(Internal::Refresh(jid));
+                    });
+                }
+                return;
+            }
+        }
+        if let Ok(mut pending) = self.shared.group_pending.lock() {
+            pending.remove(&jid);
+        }
+        if let Ok(mut seen) = self.shared.group_refreshed.lock() {
+            seen.insert(jid.clone(), Instant::now());
+        }
+        let Ok(group) = jid.parse::<Jid>() else {
+            return;
+        };
+        let client = self.client.clone();
+        let tx = self.internal.0.clone();
+        tokio::spawn(async move {
+            if let Ok(meta) = client.groups().fetch_metadata(&group).await {
+                let _ = tx.send(Internal::Emit(vec![group_event(&meta)]));
+            }
+        });
+    }
+
+    async fn command(&mut self, command: Command) -> Option<Stop> {
+        match command {
+            Command::Send {
+                id,
+                to,
+                text,
+                quote,
+            } => {
+                self.pending_acks.insert(id.clone());
+                if let Err(reason) = self.send(&id, &to, text, quote).await {
+                    self.pending_acks.remove(&id);
+                    self.emit(Event::SendFailed { id, reason }).await;
+                }
+            }
+            Command::Read { chat, ids } => self.read(&chat, ids).await,
+            Command::React {
+                chat,
+                id,
+                author,
+                emoji,
+            } => {
+                let _ = self.react(&chat, &id, &author, &emoji).await;
+            }
+            Command::Edit { chat, id, text } => {
+                let _ = self.edit(&chat, &id, text).await;
+            }
+            Command::Revoke { chat, id } => {
+                let _ = self.revoke(&chat, &id).await;
+            }
+            Command::Logout => {
+                let _ = self.client.logout().await;
+                if !self.logged_out {
+                    self.logged_out = true;
+                    return Some(Stop::With(Event::LoggedOut));
+                }
+                return Some(Stop::Quiet);
+            }
+        }
+        None
+    }
+
+    async fn send(
+        &self,
+        id: &str,
+        to: &str,
+        text: String,
+        quote: Option<String>,
+    ) -> Result<(), String> {
+        let jid: Jid = to.parse().map_err(|e| format!("{e}"))?;
+        let message_id = MessageId::new(id).map_err(|e| format!("{e}"))?;
+        let message = match quote {
+            Some(quoted) => wa::Message::text_with_context(text, self.quote_context(&jid, quoted)),
+            None => wa::Message::text(text),
+        };
+        let own = self.client.pn().map(|j| j.to_non_ad_string());
+        let copy = message.text_content().unwrap_or_default().to_owned();
+        let request = SendRequest::new(&jid, message)
+            .with_options(SendOptions::default().with_message_id(message_id));
+        self.client
+            .send(request)
+            .await
+            .map_err(|e| format!("{e}"))?;
+        if let (Some(own), Ok(mut quotes)) = (own, self.shared.quotes.lock()) {
+            quotes.insert(
+                id.to_owned(),
+                Quoted {
+                    chat: jid.to_non_ad_string(),
+                    sender: own,
+                    text: copy,
+                },
+            );
+        }
+        Ok(())
+    }
+
+    /// The context WhatsApp Web attaches to a reply. With the quoted message
+    /// cached, it carries the author and a text copy of the content. Without
+    /// it, only the quoted ID: the recipient's app then shows the quote only
+    /// if it finds that message itself.
+    fn quote_context(&self, target: &Jid, quoted: String) -> wa::ContextInfo {
+        let cached = self.shared.quotes.lock().ok().and_then(|quotes| {
+            let q = quotes.map.get(&quoted)?;
+            let chat = q.chat.parse::<Jid>().ok()?;
+            let sender = q.sender.parse::<Jid>().ok()?;
+            Some(build_quote_context_with_info(
+                quoted.clone(),
+                &sender,
+                &chat,
+                target,
+                &wa::Message::text(q.text.clone()),
+            ))
+        });
+        cached.unwrap_or_else(|| {
+            let mut context = wa::ContextInfo::default();
+            context.stanza_id = Some(quoted);
+            context
+        })
+    }
+
+    /// The chat and author as WhatsApp addressed message `id`, when it is
+    /// still cached. Otherwise Sup's own JIDs.
+    fn addressing(&self, id: &str, chat: &str, sender: &str) -> (String, String) {
+        self.shared
+            .quotes
+            .lock()
+            .ok()
+            .and_then(|quotes| {
+                let q = quotes.map.get(id)?;
+                Some((q.chat.clone(), q.sender.clone()))
+            })
+            .unwrap_or_else(|| (chat.to_owned(), sender.to_owned()))
+    }
+
+    /// Sends read receipts the way WhatsApp Web does: one receipt per chat
+    /// and author, listing that author's messages.
+    async fn read(&self, chat: &str, ids: Vec<(String, String)>) {
+        let group = sup_protocol::is_group(chat);
+        let mut batches: HashMap<(String, Option<String>), Vec<String>> = HashMap::new();
+        for (id, sender) in ids {
+            let (raw_chat, raw_sender) = self.addressing(&id, chat, &sender);
+            let author = group.then_some(raw_sender);
+            batches.entry((raw_chat, author)).or_default().push(id);
+        }
+        for ((raw_chat, author), ids) in batches {
+            let Ok(raw_chat) = raw_chat.parse::<Jid>() else {
+                continue;
+            };
+            let author = match author.map(|a| a.parse::<Jid>()) {
+                Some(Ok(author)) => Some(author),
+                Some(Err(_)) => continue,
+                None => None,
+            };
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            let _ = self
+                .client
+                .mark_as_read(&raw_chat, author.as_ref(), &ids)
+                .await;
+        }
+    }
+
+    /// Whether `author` is this account, by phone number or LID.
+    fn is_own(&self, author: &str) -> bool {
+        if author.is_empty() {
+            return true;
+        }
+        let author = map::user(author);
+        let pn = self.client.pn();
+        let lid = self.client.lid();
+        [pn, lid]
+            .iter()
+            .flatten()
+            .any(|j| j.user.as_str() == author)
+    }
+
+    async fn react(&self, chat: &str, id: &str, author: &str, emoji: &str) -> Result<(), String> {
+        let from_me = self.is_own(author);
+        let (chat, author) = self.addressing(id, chat, author);
+        let chat: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+        let message_id = MessageId::new(id).map_err(|e| format!("{e}"))?;
+        // Our own group messages leave the author out, so the library picks
+        // the identity the group uses (phone number or LID).
+        let sender: Option<Jid> = if from_me {
+            None
+        } else {
+            Some(author.parse().map_err(|e| format!("{e}"))?)
+        };
+        let target = MessageRef::new(&chat, message_id, sender.as_ref(), from_me)
+            .map_err(|e| format!("{e}"))?;
+        self.client
+            .send_reaction(&target, emoji)
+            .await
+            .map(drop)
+            .map_err(|e| format!("{e}"))
+    }
+
+    async fn edit(&self, chat: &str, id: &str, text: String) -> Result<(), String> {
+        let chat: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+        let message_id = MessageId::new(id).map_err(|e| format!("{e}"))?;
+        let target = MessageRef::new(&chat, message_id, None, true).map_err(|e| format!("{e}"))?;
+        self.client
+            .edit_message(EditRequest::new(target, wa::Message::text(text)))
+            .await
+            .map(drop)
+            .map_err(|e| format!("{e}"))
+    }
+
+    async fn revoke(&self, chat: &str, id: &str) -> Result<(), String> {
+        let chat: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+        let message_id = MessageId::new(id).map_err(|e| format!("{e}"))?;
+        let target = MessageRef::new(&chat, message_id, None, true).map_err(|e| format!("{e}"))?;
+        self.client
+            .revoke_message(&target)
+            .await
+            .map(drop)
+            .map_err(|e| format!("{e}"))
+    }
+}
+
+/// Records how WhatsApp addressed the given history messages. One pass
+/// over the chunk.
+fn history_quotes(
+    sync: &wa::HistorySync,
+    wanted: &HashMap<&str, &sup_protocol::Incoming>,
+) -> Vec<(String, Quoted)> {
+    let mut out = Vec::with_capacity(wanted.len());
+    for conversation in &sync.conversations {
+        let chat = map::bare(&conversation.id);
+        for item in &conversation.messages {
+            let Some(info) = item.message.as_option() else {
+                continue;
+            };
+            let Some(key) = info.key.as_option() else {
+                continue;
+            };
+            let Some(m) = key.id.as_deref().and_then(|id| wanted.get(id)) else {
+                continue;
+            };
+            let sender = if m.from_me {
+                m.sender.clone()
+            } else {
+                info.participant
+                    .as_deref()
+                    .or(key.participant.as_deref())
+                    .map_or_else(|| chat.clone(), map::bare)
+            };
+            out.push((
+                m.id.clone(),
+                Quoted {
+                    chat: chat.clone(),
+                    sender,
+                    text: m.text.clone(),
+                },
+            ));
+        }
+    }
+    out
+}
+
+/// Maps group metadata. A member keyed by LID uses its phone number when
+/// the server sent one.
+fn group_event(meta: &GroupMetadata) -> Event {
+    Event::Group {
+        jid: meta.id.to_non_ad_string(),
+        name: meta.subject.clone().unwrap_or_default(),
+        members: meta
+            .participants
+            .iter()
+            .map(|p| {
+                let jid = p.phone_number.as_ref().unwrap_or(&p.jid);
+                (
+                    jid.to_non_ad_string(),
+                    map::role(p.participant_type.is_admin()).to_owned(),
+                )
+            })
+            .collect(),
+    }
+}
+
+async fn sleep_until(due: Option<tokio::time::Instant>) {
+    match due {
+        Some(due) => tokio::time::sleep_until(due).await,
+        None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn allowed(gate: &GateRef) -> bool {
+        gate.delay().is_zero()
+    }
+
+    #[test]
+    fn a_resumed_session_dials_once() {
+        let gate = GateRef(Arc::default());
+        assert!(allowed(&gate));
+        gate.0.connected.store(true, Ordering::SeqCst);
+        assert!(
+            !allowed(&gate),
+            "a reconnect after a drop is the engine's call"
+        );
+        assert!(gate.0.refused.load(Ordering::SeqCst));
+        assert!(!gate.recheck().is_zero());
+    }
+
+    #[test]
+    fn pairing_allows_the_stream_restart_only() {
+        let gate = GateRef(Arc::default());
+        assert!(allowed(&gate));
+        gate.0.paired.store(true, Ordering::SeqCst);
+        assert!(allowed(&gate), "the 515 restart after pairing");
+        gate.0.connected.store(true, Ordering::SeqCst);
+        assert!(!allowed(&gate));
+    }
+
+    #[test]
+    fn a_failed_first_dial_is_not_retried() {
+        let gate = GateRef(Arc::default());
+        assert!(allowed(&gate));
+        assert!(!allowed(&gate));
+    }
+
+    #[test]
+    fn the_quote_cache_stays_bounded() {
+        let mut quotes = Quotes::default();
+        for i in 0..QUOTE_CACHE + 10 {
+            quotes.insert(
+                i.to_string(),
+                Quoted {
+                    chat: "15550001111@s.whatsapp.net".into(),
+                    sender: "15550001111@s.whatsapp.net".into(),
+                    text: "hi".into(),
+                },
+            );
+        }
+        assert_eq!(quotes.map.len(), QUOTE_CACHE);
+        assert_eq!(quotes.order.len(), QUOTE_CACHE);
+        assert!(!quotes.map.contains_key("0"));
+        assert!(quotes.map.contains_key(&(QUOTE_CACHE + 9).to_string()));
     }
 }

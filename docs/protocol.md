@@ -88,10 +88,24 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 
 ## whatsapp-rust adapter
 
-`sup-wa` maps Sup's commands and events to whatsapp-rust at revision `8d17998`. Calling stays off because the `voip` features are disabled. whatsapp-rust keeps its session in Sup's `session.db` and keys every pooled connection through `with_connection_init`. Both libraries link one libsqlite3-sys 0.40 built with SQLCipher. `library_store_opens_keyed_and_stays_encrypted` checks this offline.
+`sup-wa` maps Sup's commands and events to whatsapp-rust at revision `8d17998`. Calling stays off because the `voip` features are disabled. whatsapp-rust keeps its own tables in `whatsapp.db` next to the archive and keys every pooled connection with the session key through `with_connection_init`. Both libraries link one libsqlite3-sys 0.40 built with SQLCipher. `library_store_opens_keyed_and_stays_encrypted` checks this offline.
 
-Not mapped yet: quoted replies, reactions, edits, deletes, media and contact names. A wrong-key open takes about 30 s before it fails, likely while the pool retries. Check that before shipping.
+What it maps, checked by 22 offline unit tests on hand-built messages:
+
+- Text and quoted replies. Media arrives as a placeholder such as "Photo: caption". View-once content is never kept.
+- Reactions, edits and deletes, both ways. An edit counts only when the original author sent it.
+- History pages of up to 500 messages, address book names in batches, and joined groups with roles, fetched once per session. A group change refreshes that group at most once a minute.
+- Acks from the server's acknowledgment, refusals as send failures, and read receipts only on Sup's request, grouped by chat and author.
+- Bans, replaced sessions, outdated clients, expired pairing codes, refused connects and rate limits end the connection as blocked. The library's own endless reconnect loop is cut off; Sup's engine owns reconnects.
+- A phone number address wins over an anonymous LID address when a message carries both, so a contact keeps one chat.
+
+Known gaps:
+
+- A quote carries the quoted text only while that message is among the last 4,000 in memory. Older quotes carry just the ID.
+- Edits and deletes report no failure.
+- The library announces "available" on connect, as WhatsApp Web does, so the phone may hold back notifications while Sup is open.
+- A wrong-key open of the library store takes about 30 s before it fails, likely while the pool retries.
 
 ### Blocked
 
-whatsapp-rust's end-to-end tests use the `bartender` mock server image from `ghcr.io/whiskeysockets-devtools`. The image requires credentials. Until the owner gets access, the adapter is compiled and its store is tested, but it has not exchanged a message with any server. Sup never tests against the owner's account.
+whatsapp-rust's end-to-end tests use the `bartender` mock server image from `ghcr.io/whiskeysockets-devtools`. The image requires credentials. Until the owner gets access, the adapter is compiled and unit tested, but it has not exchanged a message with any server. The first live run is the owner's manual test. Sup never tests against the owner's account.
