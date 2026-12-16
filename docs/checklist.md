@@ -14,7 +14,7 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Offline queue | Verified (mock) | Pending sends survive restarts and resend with the same IDs. Queued messages change or withdraw, day-old ones wait for confirmation, sends are paced and failures retry. [Engine tests](../crates/sup-engine/tests/alpha.rs) |
 | Chat actions | In progress | Replies, reactions, edits within 15 minutes and delete for me or everyone go through the engine and mock server. Add stars, forwards, mentions and link previews |
 | Rich content | Pending | Verify each [message type](../PRODUCT.md#v1-scope), including events and restricted media |
-| Media and downloads | Prototype | Open, zoom, pan and save photos. The viewer browses its source list. Add recording, transfers and retries |
+| Media and downloads | Mock tested | Encrypted 5 GB cache, thumbnails, on-demand downloads with retry, prefetch near the viewport, voice playback with seek and speed, document save and open, paste, drop and picker attachments. Add recording, progress, cancel and a downloads manager |
 | Selection | Prototype | Mixed counts and per-file save failures pass. Drag in the margin selects a live range and Esc cancels. Check the drag with a real mouse |
 | Group details | Prototype | Show members. Add member search and filter shared content by sender |
 | Commands | Prototype | Show shortcuts. Add rebinding and context filters |
@@ -42,7 +42,7 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 
 - Evidence: 21 tests pass with nextest. Screenshots at 100%, 125% and 150% scale show the chat list scrollbar in its own gutter. The [measurement script](prototype.md#day-1-measurements) produced the timing tables.
 - Built: stable message IDs, document, voice note, sticker and busy group fixtures, sender names in groups, grouped reactions with a quick strip and full picker, reply previews with thumbnails, quote jumps with a way back, drag selection in the margin, keyboard focus in history and a photo viewer.
-- Open: ZapFast and WhatsApp Desktop comparisons need the owner. Drag selection, hover and text selection need a real mouse check. Voice playback is a placeholder.
+- Open: ZapFast and WhatsApp Desktop comparisons need the owner. Drag selection, hover and text selection need a real mouse check. Voice playback works in synced chats; the demo's voice note stays a placeholder.
 - Next: Day 3 motion checks, Arabic editing checks and the framework decision.
 
 ### December 16, 2026. Day 3

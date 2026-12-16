@@ -18,12 +18,22 @@ The UI thread never touches disk or network. The engine runs a Tokio runtime on 
 
 ## Storage
 
-Each account lives in `%LOCALAPPDATA%\Sup\accounts\<id>\` with `history.db`, `session.db` and one key file per database. Windows protects each key with the user's credentials (DPAPI). `SUP_DATA_DIR` moves the folder.
+Each account lives in `%LOCALAPPDATA%\Sup\accounts\<id>\` with `history.db`, `session.db`, `media.db` and one key file per database. Windows protects each key with the user's credentials (DPAPI). `SUP_DATA_DIR` moves the folder.
 
 - Every connection applies its key first and checks it by reading `sqlite_master`. A wrong key fails before migrations run.
 - Migrations run one transaction per step with the version bump. An interrupted step rolls back and runs again on the next open.
 - SQLCipher encrypts the pages, the write-ahead log and the FTS5 index. Tests search the files for a plaintext marker and the SQLite header.
 - The archive deduplicates messages by chat and message ID. Receipts only move a message forward.
+- Media details live on the message row: kind, MIME type, size, file name, length, dimensions, the inline thumbnail and the adapter's download handle. File names are searchable. A revoke clears them with the text. View-once media is never stored.
+
+### Media cache
+
+Files live in `media.db`, a SQLCipher database with its own key (`media.key`). They are split into 1 MiB chunks.
+
+- **Why SQLCipher and not encrypted files.** It reuses the keyed open, migrations and encryption the archive already has, with no new crypto code. Eviction and deletion are transactions, so a crash never leaves half a file or an orphan. A separate database keeps the archive small and fast. The cost: freed pages stay in the file until `PRAGMA incremental_vacuum` returns them, which the cache runs after each eviction or delete.
+- The budget is 5 GB. When a new file pushes the cache over, the least recently used files go first. Reading a file counts as a use.
+- Kept files are never evicted: files the user saved or opened in another app, and files the user sent. They still count toward the total.
+- A deleted, revoked, withdrawn or expired message takes its file with it, kept or not.
 
 Building SQLCipher compiles OpenSSL from source. On Windows that needs a full Perl, such as Strawberry Perl. Git's Perl lacks `Locale::Maketext::Simple`. The GitHub Windows runner includes Strawberry Perl.
 
@@ -53,12 +63,16 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 13. Keep drafts and the selected chat in the encrypted archive.
 14. Keep one reaction per sender. Reacting with the same emoji removes it.
 15. Allow edits to our own messages for 15 minutes and delete for everyone for about two and a half days. Delete for me works on any message. Reactions, edits and deletes need a connection.
+16. Download files on request, at most two at a time. Thumbnails come with the message, so they show at once.
+17. Prefetch only what the UI reports near the viewport: photos, stickers and voice notes up to 4 MB. A new list replaces the old one. Videos and documents wait for a tap.
+18. Report a failed download once. Prefetch never retries it; only the user's tap does. A file the server deleted is marked as gone.
+19. Store a media send with its file in the cache first, then send it like text: paced, held while sending is locked, retried after a restart from the cache.
 
 ## Mock server
 
-`sup_protocol::mock::MockServer` links devices with pairing codes, resumes sessions from tokens and handles logout. It routes direct and group messages, acknowledges sends, returns delivery and read receipts and queues messages for offline accounts. Faults reproduce lost acknowledgments, refused sends, duplicate deliveries, dropped connections and unreachable networks.
+`sup_protocol::mock::MockServer` links devices with pairing codes, resumes sessions from tokens and handles logout. It routes direct and group messages, acknowledges sends, returns delivery and read receipts and queues messages for offline accounts. It stores sent files and serves downloads. Faults reproduce lost acknowledgments, refused sends, duplicate deliveries, dropped connections, unreachable networks, expired files and interrupted downloads. A switch parks downloads so tests can count how many run at once.
 
-`sup --mock` runs the app against it with two scripted contacts. The archive is real and encrypted.
+`sup --mock` runs the app against it with two scripted contacts. The archive and media cache are real and encrypted. Mira's chat starts with a synthetic photo, document, voice note, sticker and a photo the server no longer has.
 
 ### Checked against the mock
 
@@ -77,6 +91,12 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 | Drafts and selected chat survive a restart | `saved_state_returns_after_restart` |
 | Reactions, edits and deletes travel both ways, with time windows | `reactions_edits_and_deletes_travel_both_ways` |
 | Search runs in the engine | `search_runs_in_the_engine` |
+| Media sends arrive with thumbnails, download once and stay cached across restarts | `media_sends_download_once_and_stay_cached` |
+| A failed download is reported once and never retried by prefetch | `failed_downloads_report_once_and_never_loop` |
+| Two downloads run at once | `downloads_run_two_at_a_time` |
+| Prefetch skips documents and large files | `prefetch_skips_documents_and_large_files` |
+| Media sends wait for unlock and survive a restart | `media_sends_wait_for_unlock_and_survive_a_restart` |
+| Deleted, revoked and expired files leave the cache | `deleted_revoked_and_expired_files_leave_the_cache` |
 
 ### What the mock cannot exercise
 
@@ -84,15 +104,18 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 - Real pairing: QR rendering, pair codes and the phone's confirmation.
 - Multi-device fan-out, history sync, app state sync and contact names.
 - Server rate limits, nack codes, stream errors and ban signals.
-- Media upload and download, and the real wire format of edits, reactions and deletes.
+- Media encryption, CDN hosts, upload resumption, re-upload requests for expired files, and the real wire format of media messages, edits, reactions and deletes.
 
 ## whatsapp-rust adapter
 
 `sup-wa` maps Sup's commands and events to whatsapp-rust at revision `8d17998`. Calling stays off because the `voip` features are disabled. whatsapp-rust keeps its own tables in `whatsapp.db` next to the archive and keys every pooled connection with the session key through `with_connection_init`. Both libraries link one libsqlite3-sys 0.40 built with SQLCipher. `library_store_opens_keyed_and_stays_encrypted` checks this offline.
 
-What it maps, checked by 22 offline unit tests on hand-built messages:
+What it maps, checked by offline unit tests on hand-built messages:
 
-- Text and quoted replies. Media arrives as a placeholder such as "Photo: caption". View-once content is never kept.
+- Text and quoted replies. View-once content is never kept.
+- Photos, videos, round videos, voice notes, audio, documents and stickers become media details: kind, MIME type, size, name, length, dimensions and the inline thumbnail. The caption becomes the text. Locations, contacts, polls and events keep a placeholder such as "Location".
+- A download handle holds the direct path, media key, both hashes and length as text, so a file can be fetched later through `DownloadParams` without the original message. It lives only in the encrypted archive and never appears in logs.
+- Downloads and uploads run on their own tasks. A CDN rejection reports the file as gone. Sends upload through `Client::upload`, then send the media message with Sup's ID, caption, thumbnail and quote.
 - Reactions, edits and deletes, both ways. An edit counts only when the original author sent it.
 - History pages of up to 500 messages, address book names in batches, and joined groups with roles, fetched once per session. A group change refreshes that group at most once a minute.
 - Acks from the server's acknowledgment, refusals as send failures, and read receipts only on Sup's request, grouped by chat and author.
@@ -105,6 +128,8 @@ Known gaps:
 - Edits and deletes report no failure.
 - The library announces "available" on connect, as WhatsApp Web does, so the phone may hold back notifications while Sup is open.
 - A wrong-key open of the library store takes about 30 s before it fails, likely while the pool retries.
+- Expired media is reported as gone. The library can ask the phone to upload it again (`media_reupload`); Sup does not use that yet.
+- Downloads and uploads hold the whole file in memory. Sup refuses attachments over 100 MB.
 
 ### Blocked
 

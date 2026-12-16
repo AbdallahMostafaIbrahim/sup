@@ -20,7 +20,8 @@ Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804
 - Sends read receipts only for new messages in the open chat while the Sup window is in front. History never triggers receipts.
 - Supports replies, reactions, edits within 15 minutes, and delete for me or for everyone.
 - Stops on a ban, rate limit, replaced session or outdated client, and does not retry on its own. Group details refresh one group at a time, at most once a minute each.
-- Shows photos, voice notes and other media as text placeholders. Sup cannot open media yet.
+- Shows photos and stickers from their thumbnails and loads them as they scroll into view, two at a time. Voice notes, videos and documents download when opened. The adapter's media mapping is unit tested only; this is its first run against WhatsApp.
+- Sends photos and files from the paperclip, a paste or a drop, once sending is on.
 
 ## Steps
 
