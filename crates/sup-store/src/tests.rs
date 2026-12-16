@@ -1,0 +1,252 @@
+use super::*;
+use sup_core::Delivery;
+
+const MARKER: &str = "ZEBRA-MARKER-7731 موعدنا في Cairo";
+
+fn note<'a>(chat: &'a str, id: &'a str, text: &'a str) -> NewMessage<'a> {
+    NewMessage {
+        chat,
+        remote_id: id,
+        sender: "mock-2@s.whatsapp.net",
+        sender_name: "Mock two",
+        from_me: false,
+        text,
+        ts: 1_000,
+        delivery: Delivery::None,
+        quote: None,
+    }
+}
+
+fn files_containing(dir: &Path, needle: &[u8]) -> Vec<String> {
+    let mut hits = vec![];
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let bytes = std::fs::read(&path).unwrap();
+        if bytes.windows(needle.len()).any(|w| w == needle) {
+            hits.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    hits
+}
+
+#[test]
+fn history_and_journal_stay_encrypted() {
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    store
+        .archive
+        .upsert_chat("c1", "Synthetic chat", false)
+        .unwrap();
+    store.archive.insert(&note("c1", "m1", MARKER)).unwrap();
+    store.session.set("token", b"SESSION-SECRET-4411").unwrap();
+    // Keep the connections open so the write-ahead log still holds the rows.
+    let dir = store.dir.clone();
+    assert!(
+        dir.join("history.db-wal").exists(),
+        "WAL file exists while open"
+    );
+    for needle in [
+        MARKER.as_bytes(),
+        "zebra-marker".as_bytes(),
+        b"SESSION-SECRET-4411",
+        b"SQLite format 3",
+    ] {
+        assert_eq!(
+            files_containing(&dir, needle),
+            Vec::<String>::new(),
+            "{}",
+            String::from_utf8_lossy(needle)
+        );
+    }
+    // The FTS5 index answers queries, so it exists, and its pages are encrypted too.
+    assert_eq!(store.archive.search("zebra", 10).unwrap().len(), 1);
+    assert_eq!(store.archive.search("موعدنا", 10).unwrap().len(), 1);
+}
+
+#[test]
+fn wrong_key_fails_before_migrations() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("h.db");
+    let right = Key::random().unwrap();
+    {
+        let a = Archive::open(&path, &right, 1).unwrap();
+        a.upsert_chat("c1", "x", false).unwrap();
+    }
+    let wrong = Key::random().unwrap();
+    assert!(matches!(
+        Archive::open(&path, &wrong, 1),
+        Err(StoreError::WrongKey)
+    ));
+    // A plain SQLite open without any key cannot read it either.
+    let plain = rusqlite::Connection::open(&path).unwrap();
+    assert!(
+        plain
+            .query_row("SELECT count(*) FROM sqlite_master", [], |r| r
+                .get::<_, i64>(0))
+            .is_err()
+    );
+    // The right key still works, so the failed attempts changed nothing.
+    let a = Archive::open(&path, &right, 1).unwrap();
+    assert_eq!(a.chats().unwrap().len(), 1);
+}
+
+#[test]
+fn restart_restores_history_and_session() {
+    let root = tempfile::tempdir().unwrap();
+    {
+        let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+        s.archive
+            .upsert_chat("c1", "Synthetic chat", false)
+            .unwrap();
+        for i in 0..50 {
+            s.archive
+                .insert(&note("c1", &format!("m{i}"), &format!("line {i}")))
+                .unwrap();
+        }
+        s.session.set("token", b"t-1").unwrap();
+    }
+    let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    assert_eq!(s.archive.version().unwrap(), 2);
+    assert_eq!(s.archive.message_count().unwrap(), 50);
+    assert_eq!(s.archive.chats().unwrap()[0].unread, 50);
+    let page = s.archive.messages("c1", None, 20).unwrap();
+    assert_eq!(page.first().unwrap().text, "line 30");
+    let older = s.archive.messages("c1", Some(page[0].id), 20).unwrap();
+    assert_eq!(older.last().unwrap().text, "line 29");
+    assert_eq!(
+        s.session.get("token").unwrap().as_deref(),
+        Some(&b"t-1"[..])
+    );
+}
+
+#[test]
+fn interrupted_migration_rolls_back_and_retries() {
+    let root = tempfile::tempdir().unwrap();
+    let key = Key::random().unwrap();
+    let path = root.path().join("m.db");
+    let mut conn = open_keyed(&path, &key).unwrap();
+    let good = ["CREATE TABLE a (x INTEGER);", "CREATE TABLE b (y INTEGER);"];
+    let broken = [
+        "CREATE TABLE a (x INTEGER);",
+        "CREATE TABLE b (y INTEGER); SELECT no_such_function();",
+    ];
+    assert_eq!(migrate(&mut conn, &good[..1]).unwrap(), 1);
+    assert!(migrate(&mut conn, &broken).is_err());
+    let version: u32 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 1, "the failed step left the version alone");
+    let has_b: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE name = 'b'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(has_b, 0, "the failed step rolled back");
+    drop(conn);
+    let mut conn = open_keyed(&path, &key).unwrap();
+    assert_eq!(migrate(&mut conn, &good).unwrap(), 2);
+}
+
+#[test]
+fn accounts_are_isolated() {
+    let root = tempfile::tempdir().unwrap();
+    let a = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let b = AccountStore::open(root.path(), "beta", &Unprotected).unwrap();
+    a.archive.upsert_chat("c1", "Alpha chat", false).unwrap();
+    a.archive.insert(&note("c1", "m1", "alpha only")).unwrap();
+    assert!(b.archive.chats().unwrap().is_empty());
+    assert!(b.archive.search("alpha", 10).unwrap().is_empty());
+    assert_ne!(a.session_key(), b.session_key());
+    // Alpha's key cannot open beta's archive.
+    let alpha_key = KeyFiles::new(&a.dir, &Unprotected)
+        .load_or_create("history")
+        .unwrap();
+    assert!(matches!(
+        Archive::open(&b.dir.join("history.db"), &alpha_key, 0),
+        Err(StoreError::WrongKey)
+    ));
+    assert!(matches!(
+        AccountStore::open(root.path(), "../escape", &Unprotected),
+        Err(StoreError::BadAccount)
+    ));
+}
+
+#[test]
+fn pooled_readers_are_keyed_and_concurrent() {
+    let root = tempfile::tempdir().unwrap();
+    let key = Key::random().unwrap();
+    let archive = Archive::open(&root.path().join("p.db"), &key, 3).unwrap();
+    archive.upsert_chat("c1", "Pool", false).unwrap();
+    for i in 0..200 {
+        archive
+            .insert(&note("c1", &format!("m{i}"), &format!("row {i}")))
+            .unwrap();
+    }
+    std::thread::scope(|s| {
+        for _ in 0..6 {
+            s.spawn(|| {
+                for _ in 0..20 {
+                    assert_eq!(archive.messages("c1", None, 50).unwrap().len(), 50);
+                }
+            });
+        }
+    });
+}
+
+#[test]
+fn duplicates_and_delivery_order() {
+    let root = tempfile::tempdir().unwrap();
+    let key = Key::random().unwrap();
+    let a = Archive::open(&root.path().join("d.db"), &key, 1).unwrap();
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    let first = a.insert(&note("c1", "m1", "hi")).unwrap();
+    let Inserted::New(stored) = first else {
+        panic!()
+    };
+    assert_eq!(
+        a.insert(&note("c1", "m1", "hi")).unwrap(),
+        Inserted::Duplicate(stored.id)
+    );
+    let mut mine = note("c1", "out-1", "sent by me");
+    mine.from_me = true;
+    mine.delivery = Delivery::Pending;
+    a.insert(&mine).unwrap();
+    assert_eq!(a.pending().unwrap().len(), 1);
+    assert_eq!(
+        a.set_delivery("out-1", Delivery::Delivered)
+            .unwrap()
+            .unwrap()
+            .delivery,
+        Delivery::Delivered
+    );
+    assert!(
+        a.set_delivery("out-1", Delivery::Sent).unwrap().is_none(),
+        "late acks never move back"
+    );
+    assert!(a.set_delivery("out-1", Delivery::Failed).unwrap().is_none());
+    assert!(a.pending().unwrap().is_empty());
+    let unseen = a.mark_read("c1").unwrap();
+    assert_eq!(unseen.len(), 1);
+    assert!(a.mark_read("c1").unwrap().is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_protects_key_files() {
+    let root = tempfile::tempdir().unwrap();
+    {
+        let s = AccountStore::open(root.path(), "alpha", &WindowsUser).unwrap();
+        s.archive.upsert_chat("c1", "x", false).unwrap();
+    }
+    let blob = std::fs::read(root.path().join("accounts/alpha/history.key")).unwrap();
+    assert!(
+        blob.len() > 32,
+        "the key file holds a DPAPI blob, not raw bytes"
+    );
+    // Without DPAPI the blob is useless as a key.
+    assert!(AccountStore::open(root.path(), "alpha", &Unprotected).is_err());
+    let s = AccountStore::open(root.path(), "alpha", &WindowsUser).unwrap();
+    assert_eq!(s.archive.chats().unwrap().len(), 1);
+}

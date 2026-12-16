@@ -94,6 +94,22 @@ pub struct Reaction {
 
 pub const YOU: &str = "You";
 
+/// Where one of our messages is on its way to the recipient.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Delivery {
+    /// No state to show, as for incoming and demo messages.
+    #[default]
+    None,
+    /// Stored locally and waiting for the server.
+    Pending,
+    /// The server accepted it.
+    Sent,
+    Delivered,
+    Read,
+    /// The server refused it. The user can retry.
+    Failed,
+}
+
 #[derive(Clone, Debug)]
 pub struct Message {
     pub id: MessageId,
@@ -106,6 +122,12 @@ pub struct Message {
     pub reactions: Vec<Reaction>,
     pub edited: bool,
     pub forwardable: bool,
+    pub delivery: Delivery,
+    /// The protocol's message ID, when the message came from or went to
+    /// the network.
+    pub remote_id: Option<String>,
+    /// Row ID in the encrypted archive.
+    pub store_id: Option<i64>,
 }
 
 impl Message {
@@ -121,6 +143,9 @@ impl Message {
             reactions: vec![],
             edited: false,
             forwardable: true,
+            delivery: Delivery::None,
+            remote_id: None,
+            store_id: None,
         }
     }
 
@@ -208,6 +233,9 @@ pub struct SelectionCounts {
 
 #[derive(Debug, Default)]
 pub struct Chat {
+    /// The protocol address. Empty for demo chats.
+    pub jid: String,
+    pub group: bool,
     pub name: String,
     pub avatar: String,
     pub members: Vec<String>,
@@ -235,7 +263,23 @@ impl Chat {
     }
 
     pub fn is_group(&self) -> bool {
-        !self.members.is_empty()
+        self.group || !self.members.is_empty()
+    }
+
+    pub fn by_store_id(&self, store_id: i64) -> Option<MessageId> {
+        self.messages
+            .iter()
+            .rev()
+            .find(|m| m.store_id == Some(store_id))
+            .map(|m| m.id)
+    }
+
+    pub fn by_remote_id(&self, remote_id: &str) -> Option<MessageId> {
+        self.messages
+            .iter()
+            .rev()
+            .find(|m| m.remote_id.as_deref() == Some(remote_id))
+            .map(|m| m.id)
     }
 
     pub fn messages(&self) -> &[Message] {
