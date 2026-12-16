@@ -371,7 +371,9 @@ mod process {
 
 /// `SUP_STAGE=<name>` sets up a state for screenshots: `menu`, `picker`,
 /// `viewer`, `select`, `reply`, `search`, `search-arabic`, `search-jump`,
-/// `search-filters`, `search-narrow`, `palette`, `guide` or `guide-capture`.
+/// `search-filters`, `search-narrow`, `palette`, `guide`, `guide-capture`,
+/// `chats`, `archived`, `starred`, `chat-menu`, `chat-select`, `confirm`
+/// or `header-narrow`.
 pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
     use slint::Model;
     let rows = app.get_messages();
@@ -459,6 +461,52 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             s.palette_changed(app);
         }
         "guide" => s.open_guide(app),
+        // The chat list: pinned, muted and archived chats, the side views,
+        // the chat menu and the delete confirmation.
+        "chats" | "archived" | "chat-menu" | "chat-select" | "confirm" => {
+            for (chat, action) in [
+                (1, "chat-pin"),
+                (2, "chat-mute-always"),
+                (3, "chat-archive"),
+            ] {
+                s.open_chat_menu(app, chat, 0.0, 0.0);
+                s.act(app, action, -1);
+            }
+            app.set_modal("".into());
+            match name {
+                "archived" => {
+                    s.act(app, "show-archived", -1);
+                }
+                "chat-menu" => s.open_chat_menu(app, 1, 180.0, 230.0),
+                "chat-select" => {
+                    s.chat_click(app, 0, true, false);
+                    s.chat_click(app, 2, true, false);
+                    s.open_chat_menu(app, 2, 180.0, 300.0);
+                }
+                "confirm" => {
+                    s.open_chat_menu(app, 1, 180.0, 230.0);
+                    s.act(app, "chat-delete", -1);
+                }
+                _ => {}
+            }
+        }
+        "starred" => {
+            let text: Vec<i32> = (0..rows.row_count())
+                .rev()
+                .filter_map(|i| rows.row_data(i))
+                .filter(|r| r.kind == "text")
+                .map(|r| r.id)
+                .take(2)
+                .collect();
+            for id in text {
+                s.act(app, "star", id);
+            }
+            s.act(app, "show-starred", -1);
+        }
+        "header-narrow" => {
+            // The background turns privacy mode on for this stage.
+            app.window().set_size(slint::LogicalSize::new(740.0, 540.0));
+        }
         "guide-capture" => {
             s.open_guide(app);
             s.guide_capture(app, "search-all");

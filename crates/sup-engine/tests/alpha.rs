@@ -660,10 +660,10 @@ fn search_runs_in_the_engine() {
     }
     a.message("second");
     let third = a.message("third");
-    a.request(Request::LoadThrough {
+    a.request(Request::LoadRange {
         chat: B.into(),
+        from: first.id,
         before: Some(third.id),
-        target: first.id,
     });
     let page = a.wait("history through the hit", |u| match u {
         Update::History {

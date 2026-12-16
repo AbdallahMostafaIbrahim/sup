@@ -20,8 +20,13 @@ use std::{
     time::{Duration, Instant},
 };
 use sup_core::{Delivery, query::SearchFilter};
-use sup_protocol::{Command, Connector, Event, Incoming, Link, Receipt, new_message_id, now_ms};
-use sup_store::{AccountStore, ChatRecord, Inserted, Member, NewMessage, Protector, StoredMessage};
+use sup_protocol::{
+    ChatChange, Command, Connector, Event, Incoming, Link, Receipt, new_message_id, now_ms,
+};
+use sup_store::{
+    AccountStore, ChatRecord, Inserted, MAX_PINNED, Member, NewMessage, Protector, StoredMessage,
+    names::Names,
+};
 use tokio::sync::mpsc;
 
 /// Give up on a message after this many send attempts.
@@ -139,18 +144,37 @@ pub enum Request {
         before: Option<i64>,
         limit: usize,
     },
-    /// Load older history from `before` back to and including `target`, so
-    /// a search result can open in place. Without `before` it starts at the
-    /// newest message. Arrives as one older page.
-    LoadThrough {
-        chat: String,
-        before: Option<i64>,
-        target: i64,
-    },
     /// Save or clear a UI value, such as a draft or reading position.
     SaveState {
         key: String,
         value: Option<String>,
+    },
+    /// Change chats on this device: archive, pin, mute, mark read or
+    /// unread, clear or delete. Marking read goes through the same path as
+    /// [`Request::MarkRead`], so receipts cover only new messages. Nothing
+    /// else reaches WhatsApp.
+    ChangeChats {
+        chats: Vec<String>,
+        change: ChatChange,
+    },
+    /// Star or unstar a stored message on this device.
+    Star {
+        id: i64,
+        starred: bool,
+    },
+    /// List starred messages across chats, newest first.
+    Starred {
+        limit: usize,
+    },
+    /// Load a chat from message `from` up to `before`, the oldest message
+    /// the UI holds, so a jump far back keeps the history continuous. A
+    /// search result or a starred message opens in place this way. Without
+    /// `before` it runs to the newest message. Arrives as one older page
+    /// when `before` is set.
+    LoadRange {
+        chat: String,
+        from: i64,
+        before: Option<i64>,
     },
     /// Drop the connection, as a network failure would. It reconnects.
     Disconnect,
@@ -207,9 +231,37 @@ pub enum Update {
     },
     /// Queued messages older than a day wait for [`Request::ConfirmStale`].
     Stale(Vec<StoredMessage>),
+    /// People whose display name changed. Loaded messages, quotes and
+    /// reactions from these senders take the new name.
+    Renamed(Vec<Rename>),
+    /// Starred messages, newest first, for [`Request::Starred`].
+    Starred(Vec<StoredMessage>),
+    /// A chat's messages left the archive. Remaining ones follow in a
+    /// `History` update.
+    Cleared {
+        chat: String,
+    },
+    /// A chat left the archive.
+    ChatRemoved {
+        chat: String,
+    },
     Status(Status),
     Error(String),
 }
+
+/// A sender's new display name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Rename {
+    pub jid: String,
+    pub name: String,
+    /// The name is only a phone number or placeholder. Apply it where the
+    /// sender has no name yet, so a name carried by a message stays.
+    pub weak: bool,
+}
+
+/// Messages loaded around a jump target, and the most a jump may load.
+const JUMP_MARGIN: usize = 20;
+const JUMP_CAP: usize = 3000;
 
 pub struct Engine {
     tx: mpsc::Sender<Request>,
@@ -559,48 +611,36 @@ impl<P: Fn(Update)> Worker<P> {
     fn history(&self, messages: Vec<Incoming>) {
         use std::collections::{BTreeMap, HashMap};
         let archive = &self.store.archive;
-        let mut names: HashMap<String, String> = HashMap::new();
         let mut chats: BTreeMap<String, String> = BTreeMap::new();
+        // Push names carried by the messages, newest last.
+        let mut pushed: HashMap<&str, &str> = HashMap::new();
         for m in &messages {
             let group = sup_protocol::is_group(&m.chat);
-            let name = if group {
-                String::new()
-            } else {
-                m.chat_name.clone()
-            };
             let entry = chats.entry(m.chat.clone()).or_default();
-            if entry.is_empty() {
-                *entry = name;
+            if entry.is_empty() && !group {
+                *entry = m.chat_name.clone();
             }
-            if !names.contains_key(&m.sender) {
-                let known = self
-                    .report(archive.contact_name(&m.sender))
-                    .flatten()
-                    .filter(|n| !n.is_empty());
-                names.insert(
-                    m.sender.clone(),
-                    known.unwrap_or_else(|| m.sender_name.clone()),
-                );
+            if !m.from_me && !m.sender_name.trim().is_empty() {
+                pushed.insert(&m.sender, &m.sender_name);
             }
         }
         for (jid, name) in &chats {
-            let group = sup_protocol::is_group(jid);
-            let name = if name.is_empty() && !group {
-                self.report(archive.contact_name(jid))
-                    .flatten()
-                    .unwrap_or_default()
-            } else {
-                name.clone()
-            };
-            self.report(archive.upsert_chat(jid, &name, group));
+            self.report(archive.upsert_chat(jid, name, sup_protocol::is_group(jid)));
         }
+        let pushed: Vec<(String, String)> = pushed
+            .into_iter()
+            .map(|(j, n)| (j.to_owned(), n.to_owned()))
+            .collect();
+        self.learn_push_names(&pushed, false);
+        // Rows keep the name the message carried. Display names resolve
+        // when read, so later contacts and aliases apply to old rows too.
         let rows: Vec<NewMessage> = messages
             .iter()
             .map(|m| NewMessage {
                 chat: &m.chat,
                 remote_id: &m.id,
                 sender: &m.sender,
-                sender_name: names.get(&m.sender).map(String::as_str).unwrap_or(""),
+                sender_name: &m.sender_name,
                 from_me: m.from_me,
                 text: &m.text,
                 ts: m.ts,
@@ -628,26 +668,13 @@ impl<P: Fn(Update)> Worker<P> {
     fn store_incoming(&self, m: &Incoming) -> Option<StoredMessage> {
         let archive = &self.store.archive;
         let group = sup_protocol::is_group(&m.chat);
-        let chat_name = if group {
-            String::new()
-        } else if m.chat_name.is_empty() {
-            self.report(archive.contact_name(&m.chat))
-                .flatten()
-                .unwrap_or_default()
-        } else {
-            m.chat_name.clone()
-        };
-        self.report(archive.upsert_chat(&m.chat, &chat_name, group));
-        let known = self
-            .report(archive.contact_name(&m.sender))
-            .flatten()
-            .filter(|n| !n.is_empty());
-        let sender_name = known.unwrap_or_else(|| m.sender_name.clone());
+        let chat_name = if group { "" } else { m.chat_name.as_str() };
+        self.report(archive.upsert_chat(&m.chat, chat_name, group));
         let stored = self.report(archive.insert(&NewMessage {
             chat: &m.chat,
             remote_id: &m.id,
             sender: &m.sender,
-            sender_name: &sender_name,
+            sender_name: &m.sender_name,
             from_me: m.from_me,
             text: &m.text,
             ts: m.ts,
@@ -693,21 +720,81 @@ impl<P: Fn(Update)> Worker<P> {
                 (self.publish)(Update::Status(Status::LoggedOut));
             }
             Event::Message(m) => {
+                let pushed = !m.from_me
+                    && !m.sender_name.trim().is_empty()
+                    && self
+                        .report(self.store.archive.names())
+                        .is_some_and(|n| n.push(&m.sender) != Some(m.sender_name.trim()));
+                // A chat known only from synced state, such as an archived
+                // one, appears now. The list goes first, so the UI knows
+                // its state before the message lands.
+                let hidden = self
+                    .report(self.store.archive.chat_hidden(&m.chat))
+                    .unwrap_or(false);
                 if let Some(stored) = self.store_incoming(&m) {
+                    if hidden {
+                        self.publish_chats();
+                    }
                     (self.publish)(Update::Message(stored));
+                }
+                if pushed {
+                    self.learn_push_names(&[(m.sender.clone(), m.sender_name.clone())], true);
+                }
+            }
+            Event::Aliases(pairs) => {
+                let Some(before) = self.report(self.store.archive.names()) else {
+                    return;
+                };
+                if let Some(changed) = self.report(self.store.archive.add_aliases(&pairs))
+                    && !changed.is_empty()
+                {
+                    let jids = changed.into_iter().flat_map(|(l, p)| [l, p]).collect();
+                    self.renamed(&before, jids, true);
+                }
+            }
+            Event::PushNames(list) => {
+                let pairs: Vec<(String, String)> =
+                    list.into_iter().map(|c| (c.jid, c.name)).collect();
+                self.learn_push_names(&pairs, true);
+            }
+            Event::ChatState { chat, change, ts } => {
+                let Some(chat) = self.report(self.store.archive.existing_chat(&chat)) else {
+                    return;
+                };
+                self.change_chat(&chat, change, ts, true);
+                self.publish_chats();
+            }
+            Event::Starred { chat, id, starred } => {
+                let Some(chat) = self.report(self.store.archive.existing_chat(&chat)) else {
+                    return;
+                };
+                if let Some(Some(m)) =
+                    self.report(self.store.archive.set_starred(&chat, &id, starred))
+                {
+                    (self.publish)(Update::Changed(m));
+                }
+            }
+            Event::DeletedForMe { chat, id } => {
+                let archive = &self.store.archive;
+                let Some(chat) = self.report(archive.existing_chat(&chat)) else {
+                    return;
+                };
+                if let Some(Some(m)) = self.report(archive.find(&chat, &id))
+                    && self.report(archive.delete_local(m.id)).flatten().is_some()
+                {
+                    (self.publish)(Update::Removed { chat, id: m.id });
                 }
             }
             Event::History { messages, .. } => self.history(messages),
             Event::Contacts(contacts) => {
+                let Some(before) = self.report(self.store.archive.names()) else {
+                    return;
+                };
                 for c in &contacts {
                     self.report(self.store.archive.upsert_contact(&c.jid, &c.name));
-                    if let Some(chats) = self.report(self.store.archive.chats())
-                        && chats.iter().any(|chat| chat.jid == c.jid)
-                    {
-                        self.report(self.store.archive.upsert_chat(&c.jid, &c.name, false));
-                    }
                 }
-                self.publish_chats();
+                let jids = contacts.into_iter().map(|c| c.jid).collect();
+                self.renamed(&before, jids, true);
             }
             Event::Group { jid, name, members } => {
                 self.report(self.store.archive.upsert_chat(&jid, &name, true));
@@ -729,16 +816,16 @@ impl<P: Fn(Update)> Worker<P> {
                 sender_name,
                 emoji,
             } => {
-                let name = self
-                    .report(self.store.archive.contact_name(&sender))
-                    .flatten()
-                    .unwrap_or(sender_name);
+                // The archive names the reaction when it is read.
                 let ts = self.now();
-                if let Some(Some(m)) = self.report(
-                    self.store
-                        .archive
-                        .set_reaction(&chat, &id, &sender, &name, &emoji, ts),
-                ) {
+                if let Some(Some(m)) = self.report(self.store.archive.set_reaction(
+                    &chat,
+                    &id,
+                    &sender,
+                    &sender_name,
+                    &emoji,
+                    ts,
+                )) {
                     (self.publish)(Update::Changed(m));
                 }
             }
@@ -756,6 +843,131 @@ impl<P: Fn(Update)> Worker<P> {
                 },
             ),
             Event::SendFailed { id, .. } => self.advance(&id, Delivery::Failed),
+        }
+    }
+
+    /// Store push names and tell the UI about senders they rename.
+    /// `publish` also refreshes the chat list.
+    fn learn_push_names(&self, pairs: &[(String, String)], publish: bool) {
+        if pairs.is_empty() {
+            return;
+        }
+        let Some(before) = self.report(self.store.archive.names()) else {
+            return;
+        };
+        if let Some(changed) = self.report(self.store.archive.set_push_names(pairs))
+            && !changed.is_empty()
+        {
+            self.renamed(&before, changed, publish);
+        }
+    }
+
+    /// Compare display names before and after a change to contacts, push
+    /// names or aliases, and publish what changed: renamed senders, the
+    /// member lists that show them and the chat list. Rows are never
+    /// rewritten; names resolve when read.
+    fn renamed(&self, before: &Names, jids: Vec<String>, chats: bool) {
+        let archive = &self.store.archive;
+        let Some(after) = self.report(archive.names()) else {
+            return;
+        };
+        let mut all: std::collections::BTreeSet<String> = jids.into_iter().collect();
+        let others: Vec<String> = all
+            .iter()
+            .filter_map(|j| after.counterpart(j).map(str::to_owned))
+            .collect();
+        all.extend(others);
+        let renames: Vec<Rename> = all
+            .iter()
+            .filter_map(|jid| {
+                let name = after.person(jid, "");
+                (name != before.person(jid, "")).then(|| Rename {
+                    jid: jid.clone(),
+                    weak: after.book(jid).or(after.push(jid)).is_none(),
+                    name,
+                })
+            })
+            .collect();
+        if renames.is_empty() {
+            return;
+        }
+        (self.publish)(Update::Renamed(renames));
+        let members: Vec<String> = all.into_iter().collect();
+        for chat in self
+            .report(archive.groups_with(&members))
+            .unwrap_or_default()
+        {
+            if let Some(members) = self.report(archive.members(&chat)) {
+                (self.publish)(Update::Members { chat, members });
+            }
+        }
+        if chats {
+            self.publish_chats();
+        }
+    }
+
+    /// Apply a chat change. `remote` changes came from another device;
+    /// local ones come from the user and never reach WhatsApp, except
+    /// marking read, which sends receipts for new messages only.
+    fn change_chat(&mut self, chat: &str, change: ChatChange, ts: i64, remote: bool) {
+        let archive = &self.store.archive;
+        let group = sup_protocol::is_group(chat);
+        let lasting = matches!(
+            change,
+            ChatChange::Archive(true) | ChatChange::Pin(true) | ChatChange::Read(false)
+        ) || matches!(change, ChatChange::Mute(until) if until != 0);
+        if remote && lasting {
+            self.report(archive.ensure_chat(chat, group));
+        }
+        match change {
+            ChatChange::Archive(on) => {
+                self.report(archive.set_archived(chat, on));
+            }
+            ChatChange::Pin(on) => {
+                self.report(archive.set_pinned(chat, if on { ts.max(1) } else { 0 }));
+            }
+            ChatChange::Mute(until) => {
+                self.report(archive.set_muted(chat, until));
+            }
+            ChatChange::Read(false) => {
+                self.report(archive.set_marked_unread(chat, true));
+            }
+            // Another device read the chat and sent the receipts itself.
+            ChatChange::Read(true) if remote => {
+                self.report(archive.read_elsewhere(chat));
+            }
+            ChatChange::Read(true) => {
+                self.report(archive.set_marked_unread(chat, false));
+                self.pending_reads.insert(chat.to_owned());
+                if self.read_due.is_none() {
+                    self.read_due = Some(Instant::now() + self.config.read_delay);
+                }
+            }
+            ChatChange::Clear { until } => {
+                if self.report(archive.clear_chat(chat, until)).unwrap_or(0) > 0 {
+                    self.republish(chat);
+                }
+            }
+            ChatChange::Delete { until } => match self.report(archive.delete_chat(chat, until)) {
+                Some(true) => (self.publish)(Update::ChatRemoved { chat: chat.into() }),
+                Some(false) => self.republish(chat),
+                None => {}
+            },
+        }
+    }
+
+    /// A chat lost messages: the UI drops what it holds and takes the
+    /// newest page again.
+    fn republish(&self, chat: &str) {
+        (self.publish)(Update::Cleared { chat: chat.into() });
+        if let Some(messages) =
+            self.report(self.store.archive.messages(chat, None, self.config.page))
+        {
+            (self.publish)(Update::History {
+                chat: chat.into(),
+                messages,
+                older: false,
+            });
         }
     }
 
@@ -984,42 +1196,53 @@ impl<P: Fn(Update)> Worker<P> {
                     });
                 }
             }
-            Request::LoadThrough {
-                chat,
-                before,
-                target,
-            } => {
-                let Some(Some(goal)) = self.report(self.store.archive.get(target)) else {
-                    return;
-                };
-                if goal.chat != chat {
-                    return;
-                }
-                // Page back until the target is in hand. Each page is in
-                // time order, and older pages go in front.
-                let mut loaded: Vec<StoredMessage> = vec![];
-                let mut cursor = before;
-                loop {
-                    let Some(page) = self.report(self.store.archive.messages(
-                        &chat,
-                        cursor,
-                        self.config.page.max(200),
-                    )) else {
-                        return;
-                    };
-                    let Some(first) = page.first() else { break };
-                    cursor = Some(first.id);
-                    let found = page.iter().any(|m| m.id == target);
-                    loaded.splice(..0, page);
-                    if found {
-                        break;
+            Request::ChangeChats { chats, change } => {
+                if change == ChatChange::Pin(true) {
+                    let pinned = self.report(self.store.archive.pinned_count()).unwrap_or(0);
+                    let adding = chats
+                        .iter()
+                        .filter(|c| {
+                            self.report(self.store.archive.chat(c))
+                                .flatten()
+                                .is_some_and(|r| r.pinned_at == 0)
+                        })
+                        .count();
+                    if pinned + adding > MAX_PINNED {
+                        return (self.publish)(Update::Error(format!(
+                            "You can pin up to {MAX_PINNED} chats"
+                        )));
                     }
                 }
-                (self.publish)(Update::History {
-                    chat,
-                    messages: loaded,
-                    older: true,
-                });
+                let ts = self.now();
+                for chat in chats {
+                    self.change_chat(&chat, change, ts, false);
+                }
+                self.publish_chats();
+            }
+            Request::Star { id, starred } => {
+                if let Some(Some(m)) = self.report(self.store.archive.star(id, starred)) {
+                    (self.publish)(Update::Changed(m));
+                }
+            }
+            Request::Starred { limit } => {
+                if let Some(list) = self.report(self.store.archive.starred(limit)) {
+                    (self.publish)(Update::Starred(list));
+                }
+            }
+            Request::LoadRange { chat, from, before } => {
+                if let Some(messages) = self.report(self.store.archive.messages_range(
+                    &chat,
+                    from,
+                    before,
+                    JUMP_MARGIN,
+                    JUMP_CAP,
+                )) {
+                    (self.publish)(Update::History {
+                        chat,
+                        older: before.is_some(),
+                        messages,
+                    });
+                }
             }
             Request::SaveState { key, value } => {
                 self.report(self.store.archive.set_state(&key, value.as_deref()));

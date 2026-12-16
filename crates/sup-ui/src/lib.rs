@@ -6,8 +6,8 @@ slint::include_modules!();
 
 mod assets;
 mod backend;
-mod commands;
 mod background;
+mod commands;
 mod gesture;
 mod history;
 mod inbox;
@@ -121,6 +121,21 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
         .guide_key(&app, &text, ctrl, alt, shift));
     on!(on_guide_reset, |s, app| s.guide_reset(&app));
     on!(on_history_key, |s, app, key| s.history_key(&app, &key));
+    on!(on_chat_click, |s, app, chat, ctrl, shift| s.chat_click(
+        &app,
+        chat as usize,
+        ctrl,
+        shift
+    ));
+    on!(on_chat_menu, |s, app, chat, x, y| s.open_chat_menu(
+        &app,
+        chat as usize,
+        x,
+        y
+    ));
+    on!(on_chat_key, |s, app, key| s.chat_key(&app, &key));
+    on!(on_open_starred, |s, app, row| s
+        .open_starred(&app, row as usize));
     app.on_emoji_backspace(|text, cursor| {
         text::emoji_cluster_start(&text, cursor.max(0) as usize).map_or(-1, |s| s as i32)
     });

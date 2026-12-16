@@ -1,0 +1,130 @@
+// The chat list: rows, the Archived row, view headers and the delete
+// confirmation. See docs/interactions.md, Navigation and selection.
+import {Label, Avatar, Theme, Motion, IconBtn, MenuItem} from "controls.slint";
+
+// One chat or one starred message in the side panel. `marked` means marked
+// unread with no count.
+export struct Entry {
+    id:int, name:string, preview:string, photo:image, initials:string, tint:color, time:string, unread:int,
+    pinned:bool, muted:bool, marked:bool, selected:bool, focused:bool,
+}
+
+export component ChatRow inherits Rectangle {
+    in property <Entry> c;
+    in property <bool> current;
+    in property <bool> focus-ring;
+    // Ctrl and Shift held at the click.
+    callback click(bool, bool);
+    callback menu(length, length);
+    private property <bool> ctrl;
+    private property <bool> shift;
+    height: 68px;
+    Rectangle {
+        width: parent.width; height: 64px; border-radius: 11px;
+        background: c.selected ? #284650 : root.current ? #223b37 : hot.has-hover ? #22292f : transparent;
+        border-width: root.focus-ring ? 2px : 0px; border-color: Theme.mint;
+        animate background { duration: Motion.hover; }
+        accessible-role: list-item;
+        accessible-label: c.name + (c.selected ? ", selected" : "") + (c.pinned ? ", pinned" : "") + (c.muted ? ", muted" : "")
+            + (c.unread > 0 ? ", " + c.unread + " unread" : c.marked ? ", marked unread" : "");
+        hot := TouchArea {
+            mouse-cursor: pointer;
+            pointer-event(e) => {
+                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    root.ctrl = e.modifiers.control; root.shift = e.modifiers.shift;
+                }
+                if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+            clicked => { root.click(root.ctrl, root.shift); }
+        }
+        Avatar { x: 10px; width: 44px; height: 44px; photo: c.photo; initials: c.initials; tint: c.tint; }
+        if c.selected: Rectangle {
+            x: 38px; y: 38px; width: 18px; height: 18px; border-radius: 9px; background: Theme.mint;
+            border-width: 2px; border-color: Theme.panel;
+            Image { width: 11px; height: 11px; source: @image-url("../../../assets/icons/check.svg"); colorize: #13372d; }
+        }
+        Label { x: 66px; y: 10px; text: c.name; font-size: 15px; font-weight: 600; width: parent.width - 124px; }
+        Label { x: parent.width - self.preferred-width - 12px; y: 14px; text: c.time; font-size: 11px; color: c.unread > 0 && !c.muted ? Theme.mint : Theme.muted; }
+        property <bool> has-badge: c.unread > 0 || c.marked;
+        property <length> badge-w: c.unread > 0 ? max(19px, count.preferred-width + 10px) : c.marked ? 12px : 0px;
+        property <length> right: 12px + badge-w + (has-badge ? 6px : 0px);
+        property <length> icons-w: (c.pinned ? 20px : 0px) + (c.muted ? 20px : 0px);
+        Label { x: 66px; y: 34px; height: 20px; text: c.preview; font-size: 13px; width: parent.width - self.x - right - icons-w; color: #aebbc2; }
+        if c.pinned: Image {
+            x: parent.width - right - 16px; y: 36px; width: 15px; height: 15px;
+            source: @image-url("../../../assets/icons/pin.svg"); colorize: Theme.muted;
+            accessible-role: none;
+        }
+        if c.muted: Image {
+            x: parent.width - right - (c.pinned ? 20px : 0px) - 16px; y: 36px; width: 15px; height: 15px;
+            source: @image-url("../../../assets/icons/bell-off.svg"); colorize: Theme.muted;
+            accessible-role: none;
+        }
+        // Muted chats keep their count but drop the accent.
+        if has-badge: Rectangle {
+            x: parent.width - self.width - 12px; y: c.unread > 0 ? 34px : 38px;
+            width: badge-w; height: c.unread > 0 ? 19px : 12px; border-radius: self.height / 2;
+            background: c.muted ? #5d6970 : Theme.mint;
+        }
+        count := Label {
+            x: parent.width - badge-w - 12px; y: 34px; width: badge-w; height: 19px;
+            visible: c.unread > 0; text: c.unread; color: c.muted ? #10161a : #13372d; font-weight: 700; font-size: 11px; horizontal-alignment: center;
+        }
+    }
+}
+
+// Opens the archived chats, WhatsApp style. The count is how many chats are archived.
+export component ArchivedRow inherits Rectangle {
+    in property <int> count;
+    in property <int> unread;
+    in property <bool> focus-ring;
+    callback open();
+    height: 52px;
+    Rectangle {
+        height: 48px; border-radius: 11px;
+        background: hit.has-hover ? #22292f : transparent;
+        border-width: root.focus-ring ? 2px : 0px; border-color: Theme.mint;
+        accessible-role: button;
+        accessible-label: "Archived, " + root.count + (root.count == 1 ? " chat" : " chats");
+        Image { x: 22px; width: 20px; height: 20px; source: @image-url("../../../assets/icons/archive.svg"); colorize: Theme.mint; }
+        Label { x: 66px; text: "Archived"; font-size: 15px; font-weight: 600; }
+        Label { x: parent.width - self.preferred-width - 14px; text: root.count; font-size: 12px; color: root.unread > 0 ? Theme.mint : Theme.muted; }
+        hit := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+    }
+}
+
+// The title of the archived or starred view, with a way back.
+export component ListHeader inherits Rectangle {
+    in property <string> title;
+    callback back();
+    height: 52px;
+    IconBtn { x: 6px; icon: @image-url("../../../assets/icons/arrow-left.svg"); label: "Back to chats (Esc)"; fired => { root.back(); } }
+    Label { x: 52px; text: root.title; font-size: 15px; font-weight: 600; }
+}
+
+// Asks before a destructive action. Enter confirms, Esc cancels.
+export component ConfirmDialog inherits Rectangle {
+    in property <string> title;
+    in property <string> text;
+    in property <string> confirm-label;
+    callback confirm();
+    callback cancel();
+    width: 420px; height: 190px; border-radius: 16px; background: Theme.surface;
+    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
+    accessible-role: groupbox; accessible-label: root.title;
+    TouchArea {}
+    keys := FocusScope {
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if e.text == Key.Return { root.confirm(); return accept; }
+            if e.text == Key.Escape { root.cancel(); return accept; }
+            return accept;
+        }
+    }
+    Text { x: 26px; y: 24px; width: parent.width - 52px; text: root.title; font-size: 18px; font-weight: 700; color: Theme.text; overflow: elide; }
+    Text { x: 26px; y: 60px; width: parent.width - 52px; text: root.text; font-size: 14px; color: Theme.muted; wrap: word-wrap; }
+    MenuItem { x: parent.width - 286px; y: parent.height - 58px; width: 120px; label: "Cancel"; icon: @image-url("../../../assets/icons/x.svg"); fired => { root.cancel(); } }
+    MenuItem { x: parent.width - 156px; y: parent.height - 58px; width: 130px; label: root.confirm-label; icon: @image-url("../../../assets/icons/trash-2.svg"); fired => { root.confirm(); } }
+}

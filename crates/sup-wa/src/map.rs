@@ -3,7 +3,7 @@
 //! with hand-built protobuf messages.
 
 use std::time::Duration;
-use sup_protocol::{Contact, Event, Incoming};
+use sup_protocol::{ChatChange, Contact, Event, Incoming};
 use wacore::proto_helpers::MessageExt;
 use wacore::types::events::{ConnectFailureReason, Event as WaEvent};
 use whatsapp_rust::waproto::whatsapp as wa;
@@ -217,9 +217,11 @@ pub(crate) fn classify(origin: Origin, message: &wa::Message) -> Option<Event> {
 pub(crate) struct History {
     pub messages: Vec<Incoming>,
     pub push_names: Vec<Contact>,
+    /// `(lid, pn)` pairs.
+    pub aliases: Vec<(String, String)>,
 }
 
-/// Maps a history sync chunk to text messages and push names. `own` is our
+/// Maps a history sync chunk to text messages, push names and aliases. `own` is our
 /// phone-number JID, the sender of our own messages.
 pub(crate) fn history(sync: &wa::HistorySync, own: &str) -> History {
     let mut out = History::default();
@@ -287,17 +289,8 @@ pub(crate) fn history(sync: &wa::HistorySync, own: &str) -> History {
             }
         }
     }
-    for push in &sync.pushnames {
-        if let (Some(jid), Some(name)) = (push.id.as_deref(), push.pushname.as_deref())
-            && !name.trim().is_empty()
-            && !skipped_chat(jid)
-        {
-            out.push_names.push(Contact {
-                jid: bare(jid),
-                name: name.trim().to_owned(),
-            });
-        }
-    }
+    out.push_names = history_push_names(sync);
+    out.aliases = history_aliases(sync);
     out
 }
 
@@ -337,6 +330,167 @@ pub(crate) fn contact(jid: &str, action: &wa::sync_action_value::ContactAction) 
     (!skipped_chat(&jid)).then(|| Contact {
         jid,
         name: name.to_owned(),
+    })
+}
+
+/// An `(lid, pn)` pair when one address is an LID and the other a phone
+/// number, in either order. Devices and agents are dropped.
+pub(crate) fn alias(a: &str, b: &str) -> Option<(String, String)> {
+    let (a, b) = (bare(a), bare(b));
+    let pn = |j: &str| j.ends_with("@s.whatsapp.net") && !user(j).is_empty();
+    let lid = |j: &str| j.ends_with("@lid") && !user(j).is_empty();
+    if lid(&a) && pn(&b) {
+        Some((a, b))
+    } else if pn(&a) && lid(&b) {
+        Some((b, a))
+    } else {
+        None
+    }
+}
+
+/// Every LID and phone-number pair a history sync chunk names: the bulk
+/// mapping list and each conversation's two addresses.
+pub(crate) fn history_aliases(sync: &wa::HistorySync) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = sync
+        .phone_number_to_lid_mappings
+        .iter()
+        .filter_map(|m| alias(m.lid_jid.as_deref()?, m.pn_jid.as_deref()?))
+        .collect();
+    for c in &sync.conversations {
+        for other in [c.pn_jid.as_deref(), c.lid_jid.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(pair) = alias(&c.id, other) {
+                out.push(pair);
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Push names from a history sync chunk. They are kept apart from address
+/// book names, which they never replace.
+pub(crate) fn history_push_names(sync: &wa::HistorySync) -> Vec<Contact> {
+    sync.pushnames
+        .iter()
+        .filter_map(|push| {
+            let jid = push.id.as_deref()?;
+            let name = push.pushname.as_deref()?.trim();
+            (!name.is_empty() && !skipped_chat(jid)).then(|| Contact {
+                jid: bare(jid),
+                name: name.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// A chat address from app state, or `None` for chats Sup skips.
+fn state_chat(jid: &str) -> Option<String> {
+    let chat = bare(jid);
+    (!skipped_chat(&chat) && chat.contains('@')).then_some(chat)
+}
+
+/// Milliseconds from a timestamp that WhatsApp sends in seconds or
+/// milliseconds, depending on the field.
+fn millis(value: i64) -> i64 {
+    if value.abs() < 100_000_000_000 {
+        value * 1000
+    } else {
+        value
+    }
+}
+
+/// The end of a message range: messages up to this time are affected.
+fn range_end(range: Option<&wa::sync_action_value::SyncActionMessageRange>) -> Option<i64> {
+    range
+        .and_then(|r| r.last_message_timestamp)
+        .filter(|t| *t > 0)
+        .map(millis)
+}
+
+fn chat_state(jid: &str, change: ChatChange, ts: i64) -> Option<Event> {
+    Some(Event::ChatState {
+        chat: state_chat(jid)?,
+        change,
+        ts,
+    })
+}
+
+pub(crate) fn archived(
+    jid: &str,
+    action: &wa::sync_action_value::ArchiveChatAction,
+    ts: i64,
+) -> Option<Event> {
+    chat_state(jid, ChatChange::Archive(action.archived?), ts)
+}
+
+pub(crate) fn pinned(
+    jid: &str,
+    action: &wa::sync_action_value::PinAction,
+    ts: i64,
+) -> Option<Event> {
+    chat_state(jid, ChatChange::Pin(action.pinned?), ts)
+}
+
+/// Muted until a time, until changed (-1), or unmuted (0).
+pub(crate) fn muted(
+    jid: &str,
+    action: &wa::sync_action_value::MuteAction,
+    ts: i64,
+) -> Option<Event> {
+    let until = match (action.muted?, action.mute_end_timestamp) {
+        (false, _) => 0,
+        (true, Some(end)) if end > 0 => millis(end),
+        (true, _) => -1,
+    };
+    chat_state(jid, ChatChange::Mute(until), ts)
+}
+
+pub(crate) fn marked_read(
+    jid: &str,
+    action: &wa::sync_action_value::MarkChatAsReadAction,
+    ts: i64,
+) -> Option<Event> {
+    chat_state(jid, ChatChange::Read(action.read?), ts)
+}
+
+pub(crate) fn cleared(
+    jid: &str,
+    action: &wa::sync_action_value::ClearChatAction,
+    ts: i64,
+) -> Option<Event> {
+    let until = range_end(action.message_range.as_option());
+    chat_state(jid, ChatChange::Clear { until }, ts)
+}
+
+pub(crate) fn deleted(
+    jid: &str,
+    action: &wa::sync_action_value::DeleteChatAction,
+    ts: i64,
+) -> Option<Event> {
+    let until = range_end(action.message_range.as_option());
+    chat_state(jid, ChatChange::Delete { until }, ts)
+}
+
+pub(crate) fn starred(
+    chat: &str,
+    id: &str,
+    action: &wa::sync_action_value::StarAction,
+) -> Option<Event> {
+    Some(Event::Starred {
+        chat: state_chat(chat)?,
+        id: Some(id).filter(|i| !i.is_empty())?.to_owned(),
+        starred: action.starred?,
+    })
+}
+
+pub(crate) fn deleted_for_me(chat: &str, id: &str) -> Option<Event> {
+    Some(Event::DeletedForMe {
+        chat: state_chat(chat)?,
+        id: Some(id).filter(|i| !i.is_empty())?.to_owned(),
     })
 }
 
@@ -756,8 +910,23 @@ mod tests {
         push.id = Some(BOB.into());
         push.pushname = Some(" Bob ".into());
         sync.pushnames.push(push);
+        let mut mapping = wa::PhoneNumberToLIDMapping::default();
+        mapping.pn_jid = Some(BOB.into());
+        mapping.lid_jid = Some("55443322:3@lid".into());
+        sync.phone_number_to_lid_mappings.push(mapping);
+        let mut broken = wa::PhoneNumberToLIDMapping::default();
+        broken.pn_jid = Some(BOB.into());
+        sync.phone_number_to_lid_mappings.push(broken);
 
         let out = history(&sync, ME);
+        assert_eq!(
+            out.aliases,
+            [
+                ("55443322@lid".to_string(), BOB.to_string()),
+                ("99887766@lid".to_string(), ALICE.to_string()),
+            ],
+            "the mapping list and each conversation's two addresses"
+        );
         let ids: Vec<_> = out.messages.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["3EB01", "3EB02", "3EB03", "3EB05"]);
         let first = &out.messages[0];
@@ -825,6 +994,97 @@ mod tests {
         );
         assert_eq!(role(true), "admin");
         assert_eq!(role(false), "member");
+    }
+
+    #[test]
+    fn aliases_pair_an_lid_with_a_phone_number_in_either_order() {
+        let pair = Some(("99887766@lid".to_string(), ALICE.to_string()));
+        assert_eq!(alias("99887766:2@lid", ALICE), pair);
+        assert_eq!(alias("15550001111:4@s.whatsapp.net", "99887766@lid"), pair);
+        assert_eq!(alias(ALICE, BOB), None);
+        assert_eq!(alias("99887766@lid", GROUP), None);
+        assert_eq!(alias("@lid", ALICE), None);
+    }
+
+    #[test]
+    fn app_state_becomes_chat_state() {
+        use wa::sync_action_value as sa;
+        let state = |e: Option<Event>| match e {
+            Some(Event::ChatState { chat, change, ts }) => (chat, change, ts),
+            other => panic!("expected chat state, got {other:?}"),
+        };
+        let mut archive = sa::ArchiveChatAction::default();
+        archive.archived = Some(true);
+        assert_eq!(
+            state(archived("120363000000000001:3@g.us", &archive, 7)),
+            (GROUP.to_string(), ChatChange::Archive(true), 7)
+        );
+        assert!(archived("status@broadcast", &archive, 7).is_none());
+        assert!(archived(ALICE, &sa::ArchiveChatAction::default(), 7).is_none());
+
+        let mut pin = sa::PinAction::default();
+        pin.pinned = Some(false);
+        assert_eq!(state(pinned(ALICE, &pin, 1)).1, ChatChange::Pin(false));
+
+        let mut mute = sa::MuteAction::default();
+        mute.muted = Some(true);
+        mute.mute_end_timestamp = Some(-1);
+        assert_eq!(state(muted(ALICE, &mute, 1)).1, ChatChange::Mute(-1));
+        mute.mute_end_timestamp = Some(1_800_000_000_000);
+        assert_eq!(
+            state(muted(ALICE, &mute, 1)).1,
+            ChatChange::Mute(1_800_000_000_000)
+        );
+        mute.mute_end_timestamp = Some(1_800_000_000);
+        assert_eq!(
+            state(muted(ALICE, &mute, 1)).1,
+            ChatChange::Mute(1_800_000_000_000),
+            "seconds become milliseconds"
+        );
+        mute.muted = Some(false);
+        assert_eq!(state(muted(ALICE, &mute, 1)).1, ChatChange::Mute(0));
+
+        let mut read = sa::MarkChatAsReadAction::default();
+        read.read = Some(false);
+        assert_eq!(
+            state(marked_read(ALICE, &read, 1)).1,
+            ChatChange::Read(false)
+        );
+
+        let mut range = sa::SyncActionMessageRange::default();
+        range.last_message_timestamp = Some(1_700_000_000);
+        let mut clear = sa::ClearChatAction::default();
+        clear.message_range = MessageField::some(range.clone());
+        assert_eq!(
+            state(cleared(ALICE, &clear, 1)).1,
+            ChatChange::Clear {
+                until: Some(1_700_000_000_000)
+            }
+        );
+        let delete = sa::DeleteChatAction::default();
+        assert_eq!(
+            state(deleted(ALICE, &delete, 1)).1,
+            ChatChange::Delete { until: None }
+        );
+
+        let mut star = sa::StarAction::default();
+        star.starred = Some(true);
+        assert_eq!(
+            starred(ALICE, "3EB0AA", &star),
+            Some(Event::Starred {
+                chat: ALICE.into(),
+                id: "3EB0AA".into(),
+                starred: true
+            })
+        );
+        assert!(starred(ALICE, "", &star).is_none());
+        assert_eq!(
+            deleted_for_me(ALICE, "3EB0AA"),
+            Some(Event::DeletedForMe {
+                chat: ALICE.into(),
+                id: "3EB0AA".into()
+            })
+        );
     }
 
     #[test]

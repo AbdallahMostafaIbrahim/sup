@@ -52,8 +52,8 @@ struct Shared {
     /// Groups waiting for a refresh, served by one worker in order.
     group_queue: Mutex<std::collections::VecDeque<String>>,
     group_worker: AtomicBool,
-    /// JIDs with an address-book name, so a push name never replaces one.
-    named: Mutex<HashSet<String>>,
+    /// LID to phone-number pairs already sent to the engine.
+    aliases: Mutex<HashMap<String, String>>,
     quotes: Mutex<Quotes>,
 }
 
@@ -179,6 +179,14 @@ const KINDS: &[EventKind] = &[
     EventKind::TemporaryBan,
     EventKind::ConnectFailure,
     EventKind::StreamError,
+    EventKind::PinUpdate,
+    EventKind::MuteUpdate,
+    EventKind::ArchiveUpdate,
+    EventKind::StarUpdate,
+    EventKind::MarkChatAsReadUpdate,
+    EventKind::DeleteChatUpdate,
+    EventKind::ClearChatUpdate,
+    EventKind::DeleteMessageForMeUpdate,
 ];
 
 impl EventHandler for Forwarder {
@@ -324,7 +332,10 @@ impl Adapter {
                 Some(work) = self.internal.1.recv() => match work {
                     Internal::Emit(list) => {
                         for event in list {
-                            self.emit(event).await;
+                            match event {
+                                Event::Aliases(pairs) => self.emit_aliases(pairs).await,
+                                event => self.emit(event).await,
+                            }
                         }
                     }
                     Internal::Refresh(jid) => self.refresh_group(jid),
@@ -392,6 +403,7 @@ impl Adapter {
                     token: "whatsapp-rust".into(),
                 })
                 .await;
+                self.load_aliases();
                 self.fetch_groups_once();
             }
             // Before `Connected`, the only expected drop is the stream
@@ -404,11 +416,14 @@ impl Adapter {
                 return Some(Stop::Quiet);
             }
             WaEvent::Messages(batch) => {
+                let mut aliases = vec![];
                 for inbound in batch.iter() {
+                    aliases.extend(source_aliases(&inbound.info.source));
                     if let Some(event) = self.inbound(inbound) {
                         self.emit(event).await;
                     }
                 }
+                self.emit_aliases(aliases).await;
             }
             WaEvent::Receipt(r) => {
                 let status = match r.r#type {
@@ -440,15 +455,82 @@ impl Adapter {
             }
             WaEvent::ContactUpdate(update) => {
                 let jid = update.jid.to_non_ad_string();
+                let pairs = [
+                    update.action.pn_jid.as_deref(),
+                    update.action.lid_jid.as_deref(),
+                ]
+                .into_iter()
+                .flatten()
+                .filter_map(|other| map::alias(&jid, other))
+                .collect();
+                self.emit_aliases(pairs).await;
                 if let Some(contact) = map::contact(&jid, &update.action) {
-                    if let Ok(mut named) = self.shared.named.lock() {
-                        named.insert(contact.jid.clone());
-                    }
                     self.queue_contacts(vec![contact]).await;
                 }
             }
             WaEvent::GroupUpdate(update) => {
+                if let (Some(lid), Some(pn)) = (&update.participant, &update.participant_pn)
+                    && let Some(pair) = map::alias(&lid.to_string(), &pn.to_string())
+                {
+                    self.emit_aliases(vec![pair]).await;
+                }
                 self.refresh_group(update.group_jid.to_non_ad_string());
+            }
+            WaEvent::ArchiveUpdate(u) => {
+                let event = map::archived(
+                    &u.jid.to_string(),
+                    &u.action,
+                    state_ts(u.action_timestamp, u.timestamp),
+                );
+                self.emit_some(event).await;
+            }
+            WaEvent::PinUpdate(u) => {
+                let event = map::pinned(
+                    &u.jid.to_string(),
+                    &u.action,
+                    state_ts(u.action_timestamp, u.timestamp),
+                );
+                self.emit_some(event).await;
+            }
+            WaEvent::MuteUpdate(u) => {
+                let event = map::muted(
+                    &u.jid.to_string(),
+                    &u.action,
+                    state_ts(u.action_timestamp, u.timestamp),
+                );
+                self.emit_some(event).await;
+            }
+            WaEvent::MarkChatAsReadUpdate(u) => {
+                let event = map::marked_read(
+                    &u.jid.to_string(),
+                    &u.action,
+                    state_ts(u.action_timestamp, u.timestamp),
+                );
+                self.emit_some(event).await;
+            }
+            WaEvent::ClearChatUpdate(u) => {
+                let event = map::cleared(
+                    &u.jid.to_string(),
+                    &u.action,
+                    state_ts(u.action_timestamp, u.timestamp),
+                );
+                self.emit_some(event).await;
+            }
+            WaEvent::DeleteChatUpdate(u) => {
+                let event = map::deleted(
+                    &u.jid.to_string(),
+                    &u.action,
+                    state_ts(u.action_timestamp, u.timestamp),
+                );
+                self.emit_some(event).await;
+            }
+            WaEvent::StarUpdate(u) => {
+                let event = map::starred(&u.chat_jid.to_string(), &u.message_id, &u.action);
+                self.emit_some(event).await;
+            }
+            WaEvent::DeleteMessageForMeUpdate(u) => {
+                let event = map::deleted_for_me(&u.chat_jid.to_string(), &u.message_id);
+                self.emit_some(event).await;
             }
             WaEvent::HistorySync(sync) => self.history(sync.clone()).await,
             _ => {}
@@ -541,18 +623,58 @@ impl Adapter {
                 cache.insert(id, quoted);
             }
         }
-        let push_names: Vec<Contact> = match self.shared.named.lock() {
-            Ok(named) => history
-                .push_names
-                .into_iter()
-                .filter(|c| !named.contains(&c.jid))
-                .collect(),
-            Err(_) => vec![],
-        };
-        self.queue_contacts(push_names).await;
+        // Aliases and push names first, so the pages that follow show names.
+        self.emit_aliases(history.aliases).await;
+        if !history.push_names.is_empty() {
+            self.emit(Event::PushNames(history.push_names)).await;
+        }
         for page in map::pages(history.messages, final_chunk) {
             self.emit(page).await;
         }
+    }
+
+    async fn emit_some(&self, event: Option<Event>) {
+        if let Some(event) = event {
+            self.emit(event).await;
+        }
+    }
+
+    /// Sends LID and phone-number pairs the engine has not heard yet.
+    async fn emit_aliases(&self, pairs: Vec<(String, String)>) {
+        let fresh: Vec<(String, String)> = match self.shared.aliases.lock() {
+            Ok(mut known) => pairs
+                .into_iter()
+                .filter(|(lid, pn)| known.insert(lid.clone(), pn.clone()).as_ref() != Some(pn))
+                .collect(),
+            Err(_) => return,
+        };
+        if !fresh.is_empty() {
+            self.emit(Event::Aliases(fresh)).await;
+        }
+    }
+
+    /// Reads the LID and phone-number pairs the library already learned
+    /// and stored. A local read: nothing goes to the network.
+    fn load_aliases(&self) {
+        let backend = self.client.persistence_manager().backend();
+        let tx = self.internal.0.clone();
+        tokio::spawn(async move {
+            let Ok(entries) = backend.get_all_lid_mappings().await else {
+                return;
+            };
+            let pairs: Vec<(String, String)> = entries
+                .iter()
+                .filter_map(|e| {
+                    map::alias(
+                        &format!("{}@lid", e.lid),
+                        &format!("{}@s.whatsapp.net", e.phone_number),
+                    )
+                })
+                .collect();
+            if !pairs.is_empty() {
+                let _ = tx.send(Internal::Emit(vec![Event::Aliases(pairs)]));
+            }
+        });
     }
 
     async fn queue_contacts(&mut self, contacts: Vec<Contact>) {
@@ -595,11 +717,11 @@ impl Adapter {
                 .groups
                 .into_iter()
                 .map(GroupMetadata::from)
-                .map(|meta| {
+                .flat_map(|meta| {
                     if let Ok(mut seen) = shared.group_refreshed.lock() {
                         seen.insert(meta.id.to_non_ad_string(), now);
                     }
-                    group_event(&meta)
+                    [group_aliases(&meta), group_event(&meta)]
                 })
                 .collect();
             let _ = tx.send(Internal::Emit(events));
@@ -665,7 +787,10 @@ impl Adapter {
                 if let Ok(group) = jid.parse::<Jid>()
                     && let Ok(meta) = client.groups().fetch_metadata(&group).await
                 {
-                    let _ = tx.send(Internal::Emit(vec![group_event(&meta)]));
+                    let _ = tx.send(Internal::Emit(vec![
+                        group_aliases(&meta),
+                        group_event(&meta),
+                    ]));
                 }
                 tokio::time::sleep(GROUP_GAP).await;
             }
@@ -929,6 +1054,44 @@ fn group_event(meta: &GroupMetadata) -> Event {
             })
             .collect(),
     }
+}
+
+/// LID and phone-number pairs from a group's participants.
+fn group_aliases(meta: &GroupMetadata) -> Event {
+    let pairs = meta
+        .participants
+        .iter()
+        .flat_map(|p| {
+            let jid = p.jid.to_string();
+            [p.phone_number.as_ref(), p.lid.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter_map(move |other| map::alias(&jid, &other.to_string()))
+        })
+        .collect();
+    Event::Aliases(pairs)
+}
+
+/// LID and phone-number pairs a message's addressing carries.
+fn source_aliases(source: &wacore::types::message::MessageSource) -> Vec<(String, String)> {
+    let mut out = vec![];
+    if let Some(alt) = &source.sender_alt
+        && let Some(pair) = map::alias(&source.sender.to_string(), &alt.to_string())
+    {
+        out.push(pair);
+    }
+    if !source.is_group
+        && let Some(alt) = &source.recipient_alt
+        && let Some(pair) = map::alias(&source.chat.to_string(), &alt.to_string())
+    {
+        out.push(pair);
+    }
+    out
+}
+
+/// When an app state change happened, in Unix milliseconds.
+fn state_ts(action: Option<wacore::time::Timestamp>, fallback: wacore::time::Timestamp) -> i64 {
+    action.unwrap_or(fallback).as_millis()
 }
 
 async fn sleep_until(due: Option<tokio::time::Instant>) {

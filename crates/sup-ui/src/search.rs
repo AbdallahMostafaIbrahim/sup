@@ -432,13 +432,13 @@ impl Inbox {
                     let c = self.chats[hit.chat].borrow();
                     (c.jid.clone(), c.messages().first().and_then(|m| m.store_id))
                 };
-                self.pending_jump = Some((hit.chat, store_id));
+                self.pending_jump = Some((hit.chat, store_id, super::Jump::Search));
                 self.ask(
                     app,
-                    Request::LoadThrough {
+                    Request::LoadRange {
                         chat: jid,
+                        from: store_id,
                         before: oldest,
-                        target: store_id,
                     },
                 );
                 self.render(app);
@@ -451,9 +451,10 @@ impl Inbox {
         }
     }
 
-    /// History arrived: finish a jump that waited for it.
+    /// History arrived: finish a jump from search or the starred list that
+    /// waited for it.
     pub(super) fn finish_jump(&mut self, app: &App) {
-        let Some((chat, store_id)) = self.pending_jump else {
+        let Some((chat, store_id, from)) = self.pending_jump else {
             return;
         };
         if chat != self.current {
@@ -463,7 +464,12 @@ impl Inbox {
         let found = self.chats[chat].borrow().by_store_id(store_id);
         if let Some(id) = found {
             self.pending_jump = None;
-            self.reveal(app, id, app.get_search_overlays() || !app.get_search_open());
+            match from {
+                super::Jump::Search => {
+                    self.reveal(app, id, app.get_search_overlays() || !app.get_search_open())
+                }
+                super::Jump::Starred => self.jump(app, id),
+            }
         }
     }
 }
