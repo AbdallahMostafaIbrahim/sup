@@ -5,7 +5,8 @@
 //! Status: compiles against the pinned revision and its mapping is tested
 //! offline with hand-built protobuf messages. Not run against a server: the
 //! library's mock server image is private, and tests never link a real
-//! account. Media is shown as a short placeholder, not downloaded.
+//! account. Media maps to details and a download handle; downloads and
+//! uploads go through the library and are unit tested only.
 
 #[cfg(feature = "whatsapp")]
 mod adapter;
