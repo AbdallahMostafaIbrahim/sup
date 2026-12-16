@@ -37,6 +37,7 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     }
     let id = MessageId::from_ui;
     on!(on_refresh, |s, app| s.refresh(&app));
+    on!(on_top_changed, |s, app, top| s.near_top(&app, top));
     on!(on_open_chat, |s, app, chat| s.open(&app, chat as usize));
     on!(on_send, |s, app| s.send(&app));
     {

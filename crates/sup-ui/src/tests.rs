@@ -1005,3 +1005,84 @@ fn live_test_starts_locked_and_unlocks_on_request() {
     apply(Update::Status(Status::Blocked("Temporary ban".into())));
     assert!(app.get_connection().contains("Temporary ban"));
 }
+
+#[test]
+fn scrolling_near_the_top_loads_older_history_once() {
+    use backend::MIRA;
+    use sup_engine::{Request, Update};
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    let log = Rc::new(RefCell::new(vec![]));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(log.clone())));
+    app.show().unwrap();
+    let page: Vec<_> = (100..160)
+        .map(|i| {
+            let mut m = stored(
+                i,
+                MIRA,
+                &format!("r{i}"),
+                false,
+                "line",
+                sup_core::Delivery::None,
+                None,
+            );
+            m.ts = i;
+            m
+        })
+        .collect();
+    state.borrow_mut().apply(
+        &app,
+        Update::History {
+            chat: MIRA.into(),
+            messages: page,
+            older: false,
+        },
+    );
+    let older = |log: &Rc<RefCell<Vec<Request>>>| {
+        log.borrow()
+            .iter()
+            .filter(|r| matches!(r, Request::LoadOlder { .. }))
+            .count()
+    };
+    app.invoke_top_changed(row(&app, 50).id);
+    assert_eq!(older(&log), 0, "far from the top, nothing loads");
+    app.invoke_top_changed(row(&app, 10).id);
+    app.invoke_top_changed(row(&app, 5).id);
+    assert_eq!(older(&log), 1, "one request per oldest message");
+    assert!(log.borrow().contains(&Request::LoadOlder {
+        chat: MIRA.into(),
+        before: 100
+    }));
+    let earlier: Vec<_> = (40..100)
+        .map(|i| {
+            let mut m = stored(
+                i,
+                MIRA,
+                &format!("r{i}"),
+                false,
+                "earlier",
+                sup_core::Delivery::None,
+                None,
+            );
+            m.ts = i;
+            m
+        })
+        .collect();
+    state.borrow_mut().apply(
+        &app,
+        Update::History {
+            chat: MIRA.into(),
+            messages: earlier,
+            older: true,
+        },
+    );
+    assert_eq!(app.get_messages().row_count(), 120);
+    app.invoke_top_changed(row(&app, 3).id);
+    assert!(log.borrow().contains(&Request::LoadOlder {
+        chat: MIRA.into(),
+        before: 40
+    }));
+}

@@ -93,6 +93,10 @@ export component App inherits Window {
     private property <bool> at-bottom: history.content-y <= history.visible-height - history.content-height + 4px;
 
     callback refresh();
+    // The top visible message changed: load older history when it nears
+    // the start of what is loaded.
+    callback top-changed(int);
+    changed top-id => { root.top-changed(self.top-id); }
     callback open-chat(int);
     callback action(string, int);
     callback send();

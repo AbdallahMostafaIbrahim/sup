@@ -68,6 +68,9 @@ pub struct Inbox {
     live: bool,
     /// Live tests start with sending off.
     send_enabled: bool,
+    /// The oldest archive ID already requested for older history, so one
+    /// scroll asks once.
+    loading_before: Option<i64>,
     chip_timer: Timer,
     chip_grow: Timer,
     menu_timer: Timer,
@@ -156,6 +159,7 @@ impl Inbox {
             network: "Mock server".into(),
             live: false,
             send_enabled: true,
+            loading_before: None,
             chip_timer: Timer::default(),
             chip_grow: Timer::default(),
             menu_timer: Timer::default(),
@@ -219,6 +223,36 @@ impl Inbox {
             return true;
         }
         false
+    }
+
+    /// Ask for older history when the top visible row is within 30 rows of
+    /// the oldest loaded message.
+    pub fn near_top(&mut self, app: &App, top: i32) {
+        if !self.synced(self.current) || self.history.is_filtered() {
+            return;
+        }
+        let Some(row) = MessageId::from_ui(top).and_then(|id| self.history.row_of(id)) else {
+            return;
+        };
+        if row >= 30 {
+            return;
+        }
+        let (jid, oldest) = {
+            let c = self.chat();
+            (c.jid.clone(), c.messages().first().and_then(|m| m.store_id))
+        };
+        let Some(oldest) = oldest else { return };
+        if self.loading_before == Some(oldest) {
+            return;
+        }
+        self.loading_before = Some(oldest);
+        self.ask(
+            app,
+            Request::LoadOlder {
+                chat: jid,
+                before: oldest,
+            },
+        );
     }
 
     pub fn set_backend(&mut self, backend: Box<dyn Backend>) {
