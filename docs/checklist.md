@@ -34,6 +34,31 @@ The owner asked for these on December 16, 2026, after the protocol work. All fiv
 - Done: single reaction chips have equal padding on both sides.
 - Done: spring animations for the context menu, emoji picker, selection checks, icon buttons, the hover reaction button and adding or removing reactions. Reduced motion turns them off.
 
+## Owner feedback from the first live test, December 16, 2026
+
+Assigned to the names, archive and chat menu agent:
+
+- Group senders show `@lid` addresses instead of names. Resolve LIDs to phone numbers and names.
+- Hide archived chats behind an "Archived" row. Show starred messages.
+- Right-click menu on chats: pin, mute, archive, mark read or unread, delete.
+
+Queued for the polish agent, after the media, search and tray work merges:
+
+- A custom title bar in Sup's style, like Discord's: back and forward, search, tabs with a "+" button, and window controls.
+- Tabs: middle-click or Ctrl+click a chat opens a tab. Separate windows and a split view.
+- A clear way to open a chat's or group's profile.
+- Remove the blinking caret in read-only message text.
+- Right-click anywhere repeatedly: a new right-click replaces the open menu without a dismiss click.
+- Context menu spacing: hover fills touch the edges and Select touches the bottom edge.
+- Remove the divider under the reaction strip and the "React" label in the picker.
+- Smooth the picker's expansion and reaction hovers. Make the emoji picker fast, searchable and tabbed by category.
+- Faster middle-button autoscroll.
+- Redesign the chat details sidebar.
+- Shortcut guide with key icons for Ctrl, Alt and arrows.
+- Onboarding as a full screen with the QR code and a short explanation, no chat list behind it.
+- Turn sending on by default. Remove the send lock banner. Keep pacing and stop-on-block.
+- Selection: clicking anywhere on a message's row toggles it, dragging over selected rows unselects them, and a better selection color.
+
 ## Session log
 
 Each entry records the commit, evidence, open failures and the next task. Mock and synthetic results are labeled as such. No entry describes a live WhatsApp result.
