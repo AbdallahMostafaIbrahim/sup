@@ -5190,6 +5190,7 @@ dependencies = [
  "arboard",
  "chrono",
  "i-slint-backend-testing",
+ "log",
  "png 0.18.1",
  "qrcode",
  "rfd",

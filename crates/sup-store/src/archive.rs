@@ -659,7 +659,8 @@ impl Archive {
     }
 
     /// Store many messages in one transaction, as history sync and imports
-    /// do. Duplicates are skipped.
+    /// do. Duplicates are skipped. They count as already seen, so opening a
+    /// chat never sends read receipts for old history.
     pub fn insert_many(&self, messages: &[NewMessage]) -> Result<usize> {
         let mut conn = self.write();
         let tx = conn.transaction()?;
@@ -667,8 +668,11 @@ impl Archive {
         {
             let mut insert = tx.prepare_cached(
                 "INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery, quote, seen, expires_at, view_once)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?5, ?11, ?12)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12)
                  ON CONFLICT (chat, remote_id) DO NOTHING",
+            )?;
+            let mut touch = tx.prepare_cached(
+                "UPDATE chats SET updated_at = max(updated_at, ?2) WHERE jid = ?1",
             )?;
             for m in messages {
                 added += insert.execute(params![
@@ -689,6 +693,7 @@ impl Archive {
                     m.expires_at,
                     m.view_once
                 ])?;
+                touch.execute(params![m.chat, m.ts])?;
             }
         }
         tx.commit()?;

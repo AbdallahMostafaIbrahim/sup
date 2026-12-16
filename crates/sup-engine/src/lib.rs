@@ -449,6 +449,78 @@ impl<P: Fn(Update)> Worker<P> {
         }
     }
 
+    /// Store a history page in one transaction, then send the UI only the
+    /// newest page of each chat it touched. A first sync can bring tens of
+    /// thousands of messages; older ones load when the user scrolls.
+    fn history(&self, messages: Vec<Incoming>) {
+        use std::collections::{BTreeMap, HashMap};
+        let archive = &self.store.archive;
+        let mut names: HashMap<String, String> = HashMap::new();
+        let mut chats: BTreeMap<String, String> = BTreeMap::new();
+        for m in &messages {
+            let group = sup_protocol::is_group(&m.chat);
+            let name = if group {
+                String::new()
+            } else {
+                m.chat_name.clone()
+            };
+            let entry = chats.entry(m.chat.clone()).or_default();
+            if entry.is_empty() {
+                *entry = name;
+            }
+            if !names.contains_key(&m.sender) {
+                let known = self
+                    .report(archive.contact_name(&m.sender))
+                    .flatten()
+                    .filter(|n| !n.is_empty());
+                names.insert(
+                    m.sender.clone(),
+                    known.unwrap_or_else(|| m.sender_name.clone()),
+                );
+            }
+        }
+        for (jid, name) in &chats {
+            let group = sup_protocol::is_group(jid);
+            let name = if name.is_empty() && !group {
+                self.report(archive.contact_name(jid))
+                    .flatten()
+                    .unwrap_or_default()
+            } else {
+                name.clone()
+            };
+            self.report(archive.upsert_chat(jid, &name, group));
+        }
+        let rows: Vec<NewMessage> = messages
+            .iter()
+            .map(|m| NewMessage {
+                chat: &m.chat,
+                remote_id: &m.id,
+                sender: &m.sender,
+                sender_name: names.get(&m.sender).map(String::as_str).unwrap_or(""),
+                from_me: m.from_me,
+                text: &m.text,
+                ts: m.ts,
+                delivery: Delivery::None,
+                quote: m.quote.as_deref(),
+                expires_at: m.expires_at,
+                view_once: m.view_once,
+            })
+            .collect();
+        if self.report(archive.insert_many(&rows)).unwrap_or(0) == 0 {
+            return;
+        }
+        for jid in chats.keys() {
+            if let Some(page) = self.report(archive.messages(jid, None, self.config.page)) {
+                (self.publish)(Update::History {
+                    chat: jid.clone(),
+                    messages: page,
+                    older: false,
+                });
+            }
+        }
+        self.publish_chats();
+    }
+
     fn store_incoming(&self, m: &Incoming) -> Option<StoredMessage> {
         let archive = &self.store.archive;
         let group = sup_protocol::is_group(&m.chat);
@@ -521,26 +593,7 @@ impl<P: Fn(Update)> Worker<P> {
                     (self.publish)(Update::Message(stored));
                 }
             }
-            Event::History { messages, .. } => {
-                let mut fresh: Vec<StoredMessage> = messages
-                    .iter()
-                    .filter_map(|m| self.store_incoming(m))
-                    .collect();
-                fresh.sort_by(|a, b| {
-                    a.chat
-                        .cmp(&b.chat)
-                        .then(a.ts.cmp(&b.ts))
-                        .then(a.id.cmp(&b.id))
-                });
-                for chunk in fresh.chunk_by(|a, b| a.chat == b.chat) {
-                    (self.publish)(Update::History {
-                        chat: chunk[0].chat.clone(),
-                        messages: chunk.to_vec(),
-                        older: false,
-                    });
-                }
-                self.publish_chats();
-            }
+            Event::History { messages, .. } => self.history(messages),
             Event::Contacts(contacts) => {
                 for c in &contacts {
                     self.report(self.store.archive.upsert_contact(&c.jid, &c.name));

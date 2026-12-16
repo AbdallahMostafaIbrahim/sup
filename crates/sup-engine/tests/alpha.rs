@@ -390,7 +390,11 @@ fn history_contacts_and_groups_sync_once_in_time_order() {
         })
         .flatten()
         .collect();
-    let mut texts: Vec<_> = synced.iter().map(|m| m.text.clone()).collect();
+    // Each page re-sends the chat's newest page; the UI keeps one row per
+    // archive ID, so count unique IDs.
+    let unique: std::collections::BTreeMap<i64, &StoredMessage> =
+        synced.iter().map(|m| (m.id, m)).collect();
+    let mut texts: Vec<_> = unique.values().map(|m| m.text.clone()).collect();
     texts.sort();
     assert_eq!(
         texts,

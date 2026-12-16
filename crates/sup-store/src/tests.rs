@@ -491,3 +491,25 @@ fn reactions_edits_and_local_deletes() {
             .is_none()
     );
 }
+
+#[test]
+fn history_never_triggers_read_receipts() {
+    let root = tempfile::tempdir().unwrap();
+    let a = Archive::open(&root.path().join("h.db"), &Key::random().unwrap(), 1).unwrap();
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    let mut old = note("c1", "h1", "old history");
+    old.ts = 7_000;
+    a.insert_many(&[old]).unwrap();
+    assert!(
+        a.mark_read("c1").unwrap().is_empty(),
+        "history counts as seen"
+    );
+    assert_eq!(
+        a.chats().unwrap()[0].updated_at,
+        7_000,
+        "bulk inserts move the chat up"
+    );
+    a.insert(&note("c1", "live1", "arrived while linked"))
+        .unwrap();
+    assert_eq!(a.mark_read("c1").unwrap().len(), 1);
+}

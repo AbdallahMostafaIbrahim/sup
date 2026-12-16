@@ -105,6 +105,56 @@ pub fn qr_image(_code: &str) -> slint::Image {
     slint::Image::default()
 }
 
+/// A local diagnostics log for the live test: `<data>/live/sup.log`.
+/// whatsapp-rust redacts phone numbers in its log lines. Sup logs no
+/// message text. The file restarts when it passes 5 MB.
+#[cfg(feature = "live")]
+mod diagnostics {
+    use std::{
+        fs::{File, OpenOptions},
+        io::Write,
+        path::Path,
+        sync::Mutex,
+    };
+
+    struct FileLog(Mutex<File>);
+
+    impl log::Log for FileLog {
+        fn enabled(&self, m: &log::Metadata) -> bool {
+            m.level() <= log::Level::Info
+        }
+        fn log(&self, r: &log::Record) {
+            if self.enabled(r.metadata()) {
+                let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+                if let Ok(mut f) = self.0.lock() {
+                    let _ = writeln!(f, "{now} {:<5} {} {}", r.level(), r.target(), r.args());
+                }
+            }
+        }
+        fn flush(&self) {
+            if let Ok(mut f) = self.0.lock() {
+                let _ = f.flush();
+            }
+        }
+    }
+
+    pub fn start(path: &Path) {
+        let big = std::fs::metadata(path).is_ok_and(|m| m.len() > 5 << 20);
+        let file = OpenOptions::new()
+            .create(true)
+            .append(!big)
+            .write(true)
+            .truncate(big)
+            .open(path);
+        if let Ok(file) = file
+            && log::set_boxed_logger(Box::new(FileLog(Mutex::new(file)))).is_ok()
+        {
+            log::set_max_level(log::LevelFilter::Info);
+            log::info!(target: "sup", "Live test started, Sup {}", env!("CARGO_PKG_VERSION"));
+        }
+    }
+}
+
 /// Link the owner's WhatsApp account through whatsapp-rust. Data lives in
 /// its own folder, apart from mock mode. Sends are paced a second apart.
 #[cfg(feature = "live")]
@@ -126,6 +176,7 @@ pub fn start_live(app: &App, state: &Rc<RefCell<Inbox>>) {
             return;
         }
     };
+    diagnostics::start(&root.join("sup.log"));
     // whatsapp-rust keeps its own tables in a separate file under the same key.
     let connector = sup_wa::WhatsApp::new(dir.join("whatsapp.db"), &key);
     let mut config = Config::new(root, "whatsapp", Arc::new(sup_store::WindowsUser));
