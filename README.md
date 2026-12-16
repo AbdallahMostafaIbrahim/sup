@@ -17,7 +17,7 @@ The second command loads 100,000 messages into the first chat. Both builds embed
 
 Press Ctrl+K to find a chat or Ctrl+F to search the open conversation. Right-click a message to reply, react, copy or select it. Hover a message and click the smile to react. Ctrl+click selects individual messages and Shift+click extends a range. Drag in the margin beside messages to select several. Press Esc in an empty composer to move through history with the arrow keys. Click a photo to open the viewer. Use the paperclip to add a local JPEG or PNG. Saving photos exports PNG copies to a folder you choose.
 
-`SUP_MEASURE=<file>` runs a scripted timing session and writes Markdown. `SUP_SNAPSHOT=<file>` saves a screenshot and quits. `SUP_REDUCE_MOTION=1` turns animations off.
+Sup renders with Skia. `SUP_RENDERER=skia-software` keeps Skia on the CPU and `SUP_RENDERER=software` uses Slint's software renderer. `SUP_MEASURE=<file>` runs a scripted timing session and writes Markdown. `SUP_SNAPSHOT=<file>` saves a screenshot and quits. `SUP_REDUCE_MOTION=1` turns animations off.
 
 ## Checks
 

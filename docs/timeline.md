@@ -44,10 +44,10 @@ Keep the user's [logo](../assets/icon.svg). Use Impeccable and Design Taste for 
 
 ### Day 3. Viewer and framework decision
 
-- [ ] Animate the thumbnail into the viewer and back. Add a backdrop, caption, sender, timestamp, close button, zoom, pan and arrow navigation. Stay within the originating search or gallery. Esc restores focus and scroll position.
-- [ ] Test interruptible menus around 100 ms, sidebars around 160 ms and photo transitions around 180 ms. Honor Windows reduced motion. Accept input during transitions and stop rendering when idle.
-- [ ] Exercise Arabic and English in one line, cursor movement across direction changes, selection, copy, emoji deletion and input method composition. Prepend history and decode photos during scrolling. Test keyboard-only navigation and narrow windows.
-- [ ] Record results and decide whether Slint passes. Keep it if the checks pass. If it fails, isolate the failing case and compare alternatives on that case before rewriting the UI. The egui probe previously reversed the letters in "Cairo".
+- [x] Animate the thumbnail into the viewer and back. Add a backdrop, caption, sender, timestamp, close button, zoom, pan and arrow navigation. Stay within the originating search or gallery. Esc restores focus and scroll position.
+- [x] Test interruptible menus around 100 ms, sidebars around 160 ms and photo transitions around 180 ms. Honor Windows reduced motion. Accept input during transitions and stop rendering when idle.
+- [x] Exercise Arabic and English in one line, cursor movement across direction changes, selection, copy, emoji deletion and input method composition. Prepend history and decode photos during scrolling. Test keyboard-only navigation and narrow windows.
+- [x] Record results and decide whether Slint passes. Keep it if the checks pass. If it fails, isolate the failing case and compare alternatives on that case before rewriting the UI. The egui probe previously reversed the letters in "Cairo".
 
 ### Days 4 and 5. Storage and protocol
 

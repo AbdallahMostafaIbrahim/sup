@@ -52,6 +52,49 @@ Results against [the targets](engineering.md#performance-targets):
 
 ZapFast and WhatsApp Desktop were not measured. Both hold the owner's linked session, and Sup's tests never open it. To compare manually, open each app and run `.\scripts\sample-process.ps1 -Name <process>` for memory and idle CPU.
 
+## Day 3 checks and framework decision
+
+Measured December 16, 2026 on the same machine. Snapshot frames render the whole 1120 by 760 window.
+
+### Renderers
+
+| Renderer | Idle working set, regular | Idle working set, stress | Full frame, median and 95th, ms | Chat switch frame, median, ms |
+| --- | --- | --- | --- | --- |
+| Slint software | 31.8 MB | 64.0 MB | 14.3 / 15.3 | 15.8 |
+| Skia, default surface | 86.7 MB | 120.0 MB | 5.9 / 7.4 | 11.0 |
+| Skia software | 45.0 MB | Not measured | 6.1 / 7.9 | Not measured |
+| Skia OpenGL | 157.9 MB | Not measured | 5.7 / 7.5 | Not measured |
+| FemtoVG OpenGL | Not measured | 188.1 MB | 10.1 / 11.6 | 33.9 |
+
+- Skia's default surface first tries WGPU, which fails on this machine with "Invalid surface". It then falls back to another surface. Memory suggests Direct3D.
+- All Skia variants post the same snapshot times. The snapshot path likely rasterizes on the CPU, so these figures do not show GPU frame cost.
+- Live frame timing needs a visible desktop. This session's window never presented frames, so `SUP_MEASURE` reports near 0% CPU during continuous scrolling. Run it on a visible desktop for a real figure.
+- The executable grows from about 8 MB to 27 MB with Skia.
+
+### Editing and layout
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Arabic and English in one line | Pass | Glyph order matches in screenshots with both renderers |
+| Cursor across a direction change | Logical order, one character per arrow press | `mixed_direction_cursor_and_selection` |
+| Selection and replace | Pass | Same test |
+| Backspace on an Arabic letter or diacritic | Removes one code point | Same test |
+| Backspace on a family emoji, flag or skin tone | Slint splits it. Sup selects the whole cluster first, then Slint deletes it | `multiline_emoji_and_shortcuts`, `text.rs` |
+| Prepend 1,000 rows mid-conversation or at the oldest row | 0 history pixels change, 5 to 11 ms | `SUP_MEASURE` stress run |
+| Keyboard-only history, replies and menus | Pass | `keyboard_reaches_the_menu` |
+| 740 by 540 window, 125% and 150% scale | No clipping or overlap | Screenshots |
+| Reduced motion | Menus, sidebar, viewer and highlights drop to 0 ms | `SUP_REDUCE_MOTION=1` and the Windows animation setting |
+| Input method composition | Not checked | Needs a real keyboard and input method |
+| Visual cursor movement in right-to-left runs | Not checked | Slint moves logically. Decide whether that is acceptable on a real keyboard |
+
+### Decision
+
+Keep Slint. It shapes Arabic correctly, keeps the reader's line on prepend, handles input in under 1 ms and idles near 0% CPU. The emoji Backspace gap has a tested workaround.
+
+Switch the default renderer to Skia. Its full frames take 6 to 7 ms against 14 to 16 ms in Slint's software renderer, inside the 120 Hz budget of 8.3 ms. It costs about 55 MB more memory in the regular demo, which stays under the 100 MB target. `SUP_RENDERER=skia-software` keeps Skia speed at 45 MB without the GPU. `SUP_RENDERER=software` restores the old renderer.
+
+Proposal, not yet measured: compare GPU Skia with Skia software on a visible 150% display before Week 7. Pick the default from live frame times and memory.
+
 ## What remains
 
 The demo uses local data. It has no WhatsApp transport, persistent account, database or background service. The next storage test must cover SQLCipher keys, a packaged restart and Arabic queries against a million messages. Keep account linking manual.

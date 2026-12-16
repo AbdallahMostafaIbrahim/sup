@@ -104,6 +104,41 @@ fn multiline_emoji_and_shortcuts() {
 }
 
 #[test]
+fn mixed_direction_cursor_and_selection() {
+    let (app, _) = window(false);
+    let text = "abc مرحبا def";
+    key(&app, text);
+    assert_eq!(app.get_composer_cursor() as usize, text.len());
+    key(&app, Key::Home);
+    assert_eq!(app.get_composer_cursor(), 0);
+    for _ in 0..5 {
+        key(&app, Key::RightArrow);
+    }
+    // Arrow keys move through the text in logical order, one character at
+    // a time, across the change of direction.
+    assert_eq!(app.get_composer_cursor() as usize, "abc م".len());
+    with(&app, Key::Shift, Key::End);
+    key(&app, "ر");
+    assert_eq!(app.get_draft(), "abc مر", "typing replaces the selection");
+    key(&app, Key::Backspace);
+    assert_eq!(
+        app.get_draft(),
+        "abc م",
+        "Backspace removes one Arabic letter"
+    );
+    key(&app, "ُ");
+    key(&app, Key::Backspace);
+    assert_eq!(
+        app.get_draft(),
+        "abc م",
+        "Backspace removes a diacritic alone"
+    );
+    with(&app, Key::Control, "a");
+    key(&app, Key::Backspace);
+    assert_eq!(app.get_draft(), "");
+}
+
+#[test]
 fn search_selects_only_visible_rows() {
     let (app, _) = window(false);
     app.set_filter_query("cairo".into());

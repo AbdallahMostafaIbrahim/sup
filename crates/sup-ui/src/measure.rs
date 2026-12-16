@@ -113,11 +113,48 @@ pub fn schedule(app: &App, state: Rc<RefCell<Inbox>>, start: Instant, stress: bo
                     idle_cpu,
                     idle_memory,
                 );
-                std::fs::write(&file, report).unwrap();
-                slint::quit_event_loop().unwrap();
+                live(&app, report, file);
             });
         });
     });
+}
+
+/// Scroll continuously through real event loop frames for two seconds and
+/// report the process CPU this costs. It works with every renderer, but only
+/// on a visible desktop. Near 0% means Windows skipped rendering.
+fn live(app: &App, mut report: String, file: PathBuf) {
+    let weak = app.as_weak();
+    let ticker = Rc::new(Timer::default());
+    let begin = Instant::now();
+    let cpu0 = process::cpu();
+    let ticks = Rc::new(std::cell::Cell::new(0u32));
+    let keep = ticker.clone();
+    ticker.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(4),
+        move || {
+            let app = weak.unwrap();
+            if begin.elapsed() < Duration::from_secs(2) {
+                let range = app.get_history_height() - app.get_history_visible();
+                let y = app.get_history_y() + 30.0;
+                app.set_history_y(if y > 0.0 { -range } else { y });
+                ticks.set(ticks.get() + 1);
+                return;
+            }
+            keep.stop();
+            let wall = begin.elapsed().as_secs_f64();
+            let cpu = (process::cpu() - cpu0).as_secs_f64() / wall * 100.0;
+            let _ = writeln!(
+                report,
+                "
+Continuous scrolling for 2 s, {} scroll steps: {cpu:.0}% of one core.",
+                ticks.get()
+            );
+            std::fs::write(&file, &report).unwrap();
+            slint::quit_event_loop().unwrap();
+        },
+    );
+    std::mem::forget(ticker);
 }
 
 fn script(
@@ -378,7 +415,6 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         }
         "narrow" => {
             app.window().set_size(slint::LogicalSize::new(740.0, 540.0));
-            app.invoke_action("details".into(), 0);
         }
         _ => {}
     }

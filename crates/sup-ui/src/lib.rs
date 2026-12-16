@@ -77,8 +77,29 @@ fn bind(app: &App, stress: bool) -> Rc<RefCell<Inbox>> {
     state
 }
 
+/// Render with Skia. It draws through the GPU when a surface is available
+/// and falls back to its own software rasterizer. `SUP_RENDERER=software`
+/// picks Slint's software renderer and `skia-software` forces Skia on the
+/// CPU. `SLINT_BACKEND` still overrides everything.
+fn choose_renderer() {
+    if std::env::var_os("SLINT_BACKEND").is_some() {
+        return;
+    }
+    let renderer = std::env::var("SUP_RENDERER").unwrap_or_else(|_| "skia".into());
+    let select = |name: &str| {
+        slint::BackendSelector::new()
+            .backend_name("winit".into())
+            .renderer_name(name.into())
+            .select()
+    };
+    if select(&renderer).is_err() {
+        let _ = select("software");
+    }
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let start = std::time::Instant::now();
+    choose_renderer();
     let stress = std::env::args().any(|s| s == "--stress");
     let app = App::new()?;
     let state = bind(&app, stress);

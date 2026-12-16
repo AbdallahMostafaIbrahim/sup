@@ -34,6 +34,8 @@ export component App inherits Window {
     in property <length> from-w;
     in property <length> from-h;
     in-out property <string> draft <=> composer.text;
+    // Byte offset of the composer cursor, read by tests.
+    out property <int> composer-cursor: composer.cursor-position-byte-offset;
     in-out property <string> filter-query <=> find.query;
     in-out property <string> query <=> local.query;
     in-out property <int> filter;

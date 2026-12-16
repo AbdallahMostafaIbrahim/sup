@@ -11,7 +11,7 @@ publish = false
 [workspace.dependencies]
 sup-core = { path = "crates/sup-core" }
 sup-ui = { path = "crates/sup-ui" }
-slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "renderer-skia"] }
 
 [profile.dev]
 debug = 0
