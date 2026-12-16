@@ -9,7 +9,7 @@ export struct Row {
     selected:bool, focused:bool,
     quote-id:int, quote-sender:string, quote-text:string, quote-thumb:image, has-quote-thumb:bool,
     picture:image, file-name:string, file-meta:string, wave:[float],
-    reactions:[Chip],
+    reactions:[Chip], delivery:string,
 }
 
 export component Bubble inherits Rectangle {
@@ -194,9 +194,18 @@ export component Bubble inherits Rectangle {
             text: (msg.edited ? "Edited  " : "") + root.msg.time; font-size: 11px;
             color: sticker ? Theme.muted : root.msg.mine ? #add2c8 : Theme.muted;
         }
+        // Delivery: clock while pending, one check when sent, two when
+        // delivered, blue when read and a red alert that retries on click.
         if root.msg.mine: Image {
             x: parent.width - 25px; y: stamp.y; width: 15px; height: 15px;
-            source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.mint;
+            source: msg.delivery == "pending" ? @image-url("../../../assets/icons/clock.svg")
+                : msg.delivery == "failed" ? @image-url("../../../assets/icons/circle-alert.svg")
+                : msg.delivery == "delivered" || msg.delivery == "read" ? @image-url("../../../assets/icons/check-check.svg")
+                : @image-url("../../../assets/icons/check.svg");
+            colorize: msg.delivery == "read" ? #53bdeb : msg.delivery == "failed" ? #ff6b6b : msg.delivery == "pending" ? #add2c8 : Theme.mint;
+            accessible-role: image;
+            accessible-label: msg.delivery == "failed" ? "Not sent. Retry" : msg.delivery;
+            if msg.delivery == "failed": TouchArea { mouse-cursor: pointer; clicked => { root.action("retry"); } }
         }
     }
 

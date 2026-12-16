@@ -4,7 +4,8 @@
 use crate::{
     App, Context, Counts, Entry, MenuEntry, Shown,
     assets::{Photos, icon},
-    history::{History, Thread},
+    backend::Backend,
+    history::{History, Thread, sender_color},
 };
 use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::{
@@ -15,6 +16,9 @@ use std::{
     time::Duration,
 };
 use sup_core::{Chat, Media, MessageId, YOU, demo, search_key};
+use sup_core::{Delivery, Message, Quote};
+use sup_engine::{Request, Status, Update};
+use sup_store::StoredMessage;
 
 /// A reading position: the message at the top of the history and how far it
 /// sits from the top edge.
@@ -55,6 +59,7 @@ pub struct Inbox {
     positions: HashMap<usize, Anchor>,
     viewer: Vec<MessageId>,
     viewer_at: usize,
+    backend: Option<Box<dyn Backend>>,
 }
 
 fn list<T: 'static + Clone>(v: Vec<T>) -> ModelRc<T> {
@@ -81,6 +86,10 @@ impl Inbox {
             let missing = 100_000 - chats[0].len();
             chats[0].prepend(missing, |i, id| demo::history_row(id, i));
         }
+        Self::with_chats(chats)
+    }
+
+    pub fn with_chats(chats: Vec<Chat>) -> Self {
         let chats: Vec<Thread> = chats
             .into_iter()
             .map(|c| Rc::new(RefCell::new(c)))
@@ -103,7 +112,180 @@ impl Inbox {
             positions: HashMap::new(),
             viewer: vec![],
             viewer_at: 0,
+            backend: None,
         }
+    }
+
+    pub fn set_backend(&mut self, backend: Box<dyn Backend>) {
+        self.backend = Some(backend);
+    }
+
+    /// The engine owns this chat, so actions go through it.
+    fn synced(&self, chat: usize) -> bool {
+        self.backend.is_some() && !self.chats[chat].borrow().jid.is_empty()
+    }
+
+    fn ask(&self, app: &App, request: Request) {
+        if !self.backend.as_ref().is_some_and(|b| b.request(request)) {
+            self.notify(app, "Sup is busy. Try again in a moment");
+        }
+    }
+
+    fn chat_index(&mut self, jid: &str, name: &str, group: bool) -> usize {
+        if let Some(i) = self.chats.iter().position(|c| c.borrow().jid == jid) {
+            if !name.is_empty() {
+                self.chats[i].borrow_mut().name = name.into();
+            }
+            return i;
+        }
+        let mut chat = Chat::new(if name.is_empty() { jid } else { name }, "", &[]);
+        chat.jid = jid.into();
+        chat.group = group;
+        self.chats.push(Rc::new(RefCell::new(chat)));
+        let i = self.chats.len() - 1;
+        self.order.push(i);
+        i
+    }
+
+    fn to_message(id: MessageId, m: &StoredMessage, quote: Option<Quote>) -> Message {
+        let time = chrono::DateTime::from_timestamp_millis(m.ts)
+            .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
+            .unwrap_or_default();
+        let sender = if m.sender_name.is_empty() {
+            &m.sender
+        } else {
+            &m.sender_name
+        };
+        let mut message = Message::new(id, sender, &m.text, m.from_me, &time);
+        message.delivery = m.delivery;
+        message.remote_id = Some(m.remote_id.clone());
+        message.store_id = Some(m.id);
+        message.quote = quote;
+        message
+    }
+
+    /// Apply an engine update. Message identities stay stable: a stored
+    /// message maps to the same UI message for the session.
+    pub fn apply(&mut self, app: &App, update: Update) {
+        match update {
+            Update::Chats(list) => {
+                for c in list {
+                    let i = self.chat_index(&c.jid, &c.name, c.is_group);
+                    if i != self.current {
+                        self.chats[i].borrow_mut().unread = c.unread as usize;
+                    }
+                }
+            }
+            Update::History {
+                chat,
+                messages,
+                older,
+            } => {
+                let i = self.chat_index(&chat, "", sup_protocol::is_group(&chat));
+                let thread = self.chats[i].clone();
+                let fresh: Vec<_> = messages
+                    .iter()
+                    .filter(|m| thread.borrow().by_store_id(m.id).is_none())
+                    .collect();
+                if fresh.is_empty() {
+                    return;
+                }
+                let count = fresh.len();
+                let snapshot: Vec<StoredMessage> = fresh.into_iter().cloned().collect();
+                let mut c = thread.borrow_mut();
+                if older {
+                    // Older pages arrive before the messages they quote, so
+                    // quotes resolve against what is already loaded.
+                    let quotes: Vec<_> = snapshot.iter().map(|m| Self::quote_for(&c, m)).collect();
+                    c.prepend(count, |k, id| {
+                        Self::to_message(id, &snapshot[k], quotes[k].clone())
+                    });
+                } else {
+                    for m in &snapshot {
+                        let quote = Self::quote_for(&c, m);
+                        c.push(|id| Self::to_message(id, m, quote));
+                    }
+                }
+                drop(c);
+                if i == self.current {
+                    if older {
+                        self.history.prepended(count);
+                    } else {
+                        self.history.show(thread.clone());
+                        scroll_bottom(app);
+                    }
+                }
+            }
+            Update::Message(m) => {
+                let i = self.chat_index(&m.chat, "", sup_protocol::is_group(&m.chat));
+                let thread = self.chats[i].clone();
+                if thread.borrow().by_store_id(m.id).is_some() {
+                    return self.apply(app, Update::Changed(m));
+                }
+                {
+                    let mut c = thread.borrow_mut();
+                    let quote = Self::quote_for(&c, &m);
+                    c.push(|id| Self::to_message(id, &m, quote));
+                    if i != self.current && !m.from_me {
+                        c.unread += 1;
+                    }
+                }
+                self.order.retain(|&c| c != i);
+                self.order.insert(0, i);
+                if i == self.current {
+                    let follow = app.get_following() || m.from_me;
+                    self.history.appended();
+                    if follow {
+                        scroll_bottom(app);
+                    }
+                    if !m.from_me {
+                        self.ask(app, Request::MarkRead(m.chat.clone()));
+                    }
+                }
+            }
+            Update::Changed(m) => {
+                let Some(i) = self.chats.iter().position(|c| c.borrow().jid == m.chat) else {
+                    return;
+                };
+                let id = {
+                    let mut c = self.chats[i].borrow_mut();
+                    let Some(id) = c.by_store_id(m.id) else {
+                        return;
+                    };
+                    if let Some(msg) = c.get_mut(id) {
+                        msg.delivery = m.delivery;
+                        msg.text = m.text.clone();
+                    }
+                    id
+                };
+                if i == self.current {
+                    self.history.changed(id);
+                }
+            }
+            Update::Status(status) => app.set_connection(match status {
+                Status::Connecting => "Mock server · connecting".into(),
+                Status::Pairing(_) => "Mock server · linking".into(),
+                Status::Online { .. } => "Mock server · online".into(),
+                Status::Offline => "Mock server · offline".into(),
+                Status::LoggedOut => "Mock server · signed out".into(),
+            }),
+            Update::Error(e) => self.notify(app, &e),
+        }
+        self.render(app);
+    }
+
+    fn quote_for(chat: &Chat, m: &StoredMessage) -> Option<Quote> {
+        m.quote.as_deref().map(|q| {
+            chat.by_remote_id(q)
+                .and_then(|id| chat.get(id))
+                .map(Message::quote_of)
+                .unwrap_or(Quote {
+                    id: MessageId(0),
+                    sender: String::new(),
+                    excerpt: "Original message not loaded".into(),
+                    thumb: None,
+                })
+        })
     }
 
     pub fn attach(&self, app: &App) {
@@ -136,6 +318,16 @@ impl Inbox {
                 .unwrap_or_default()
                 .into(),
             photo: self.photos.get(&chat.avatar),
+            initials: chat
+                .name
+                .split_whitespace()
+                .filter(|w| w.chars().next().is_some_and(char::is_alphanumeric))
+                .filter_map(|w| w.chars().next())
+                .take(2)
+                .collect::<String>()
+                .to_uppercase()
+                .into(),
+            tint: sender_color(&chat.name),
             time: last.map(|m| m.time.as_str()).unwrap_or_default().into(),
             unread: chat.unread as i32,
         }
@@ -278,6 +470,58 @@ impl Inbox {
         );
     }
 
+    /// Send through the engine. It stores the message as pending and
+    /// publishes it back, so the row appears from the archive.
+    fn send_synced(&mut self, app: &App) {
+        let (jid, quote, editing, has_photo) = {
+            let c = self.chat();
+            let quote = c
+                .reply
+                .and_then(|id| c.get(id))
+                .and_then(|m| m.remote_id.clone());
+            (
+                c.jid.clone(),
+                quote,
+                c.editing.is_some(),
+                c.attachment.is_some(),
+            )
+        };
+        if editing {
+            self.notify(app, "Edits are not sent to WhatsApp yet");
+            return;
+        }
+        if has_photo {
+            self.notify(app, "Photos are not sent yet. Remove it to send text");
+            return;
+        }
+        let text = app.get_draft().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.ask(
+            app,
+            Request::Send {
+                chat: jid,
+                text,
+                quote,
+            },
+        );
+        {
+            let mut c = self.chat();
+            c.reply = None;
+            c.draft.clear();
+        }
+        app.set_draft("".into());
+        if self.history.is_filtered() {
+            app.set_query("".into());
+            app.set_is_search(false);
+            self.before_search = None;
+            self.history.set_filter(None);
+        }
+        self.render(app);
+        app.invoke_type_here();
+    }
+
     pub fn open(&mut self, app: &App, id: usize) {
         if id == self.current {
             app.invoke_type_here();
@@ -297,6 +541,10 @@ impl Inbox {
         self.back.clear();
         self.before_search = None;
         self.chat().unread = 0;
+        if self.synced(id) {
+            let jid = self.chat().jid.clone();
+            self.ask(app, Request::MarkRead(jid));
+        }
         app.set_draft(self.chat().draft.as_str().into());
         app.set_query("".into());
         app.set_is_search(false);
@@ -331,6 +579,9 @@ impl Inbox {
     pub fn send(&mut self, app: &App) {
         if self.chat().counts().total > 0 || !app.get_modal().is_empty() {
             return;
+        }
+        if self.synced(self.current) {
+            return self.send_synced(app);
         }
         let editing = self.chat().editing;
         let time = chrono::Local::now().format("%H:%M").to_string();
@@ -822,6 +1073,18 @@ impl Inbox {
                 );
                 return;
             }
+            "retry" => {
+                let store_id = id.and_then(|id| {
+                    self.chat()
+                        .get(id)
+                        .filter(|m| m.delivery == Delivery::Failed)
+                        .and_then(|m| m.store_id)
+                });
+                if let Some(store_id) = store_id {
+                    self.ask(app, Request::Retry(store_id));
+                }
+                return;
+            }
             "play" => {
                 self.notify(app, "Voice playback is not available yet");
                 return;
@@ -867,6 +1130,10 @@ impl Inbox {
                 if let Some(last) = last {
                     self.act(app, "edit", last.ui());
                 }
+                return;
+            }
+            "edit" if self.synced(self.current) => {
+                self.notify(app, "Edits are not sent to WhatsApp yet");
                 return;
             }
             "edit" => {

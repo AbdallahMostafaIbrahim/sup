@@ -5,10 +5,10 @@ use sup_core::MessageId;
 slint::include_modules!();
 
 mod assets;
+mod backend;
 mod history;
 mod inbox;
 pub mod measure;
-mod platform;
 mod text;
 
 use inbox::Inbox;
@@ -16,10 +16,10 @@ use inbox::Inbox;
 #[cfg(test)]
 mod tests;
 
-fn bind(app: &App, stress: bool) -> Rc<RefCell<Inbox>> {
+fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     app.global::<Motion>()
-        .set_reduce(platform::reduced_motion());
-    let state = Rc::new(RefCell::new(Inbox::new(stress)));
+        .set_reduce(sup_platform::reduced_motion());
+    let state = Rc::new(RefCell::new(inbox));
     state.borrow().attach(app);
 
     macro_rules! on {
@@ -101,8 +101,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let start = std::time::Instant::now();
     choose_renderer();
     let stress = std::env::args().any(|s| s == "--stress");
+    let mock = std::env::args().any(|s| s == "--mock");
     let app = App::new()?;
-    let state = bind(&app, stress);
+    let state = if mock {
+        app.set_mode("Mock server".into());
+        app.set_connection("Mock server · starting".into());
+        let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+        backend::start_mock(&app, &state);
+        state
+    } else {
+        bind(&app, Inbox::new(stress))
+    };
     app.show()?;
     // SUP_OPEN=<chat index> opens a chat at launch, for screenshots.
     if let Some(chat) = std::env::var("SUP_OPEN").ok().and_then(|v| v.parse().ok()) {
@@ -118,7 +127,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(file) = std::env::var_os("SUP_SNAPSHOT") {
         let weak = app.as_weak();
-        Timer::single_shot(Duration::from_millis(750), move || {
+        let delay = std::env::var("SUP_SNAPSHOT_DELAY")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(750);
+        Timer::single_shot(Duration::from_millis(delay), move || {
             let app = weak.unwrap();
             measure::write_png(&app, std::path::Path::new(&file)).unwrap();
             slint::quit_event_loop().unwrap();

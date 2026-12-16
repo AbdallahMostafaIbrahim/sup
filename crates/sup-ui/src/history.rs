@@ -5,7 +5,7 @@
 use crate::{Chip, Row, assets::Photos};
 use slint::{Color, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use std::{cell::RefCell, rc::Rc};
-use sup_core::{Chat, Media, Message, MessageId, duration, file_size};
+use sup_core::{Chat, Delivery, Media, Message, MessageId, duration, file_size};
 
 pub type Thread = Rc<RefCell<Chat>>;
 
@@ -240,6 +240,16 @@ impl History {
                 ModelRc::default()
             },
             reactions: chips(m),
+            delivery: match m.delivery {
+                Delivery::None if m.mine => "sent",
+                Delivery::None => "",
+                Delivery::Pending => "pending",
+                Delivery::Sent => "sent",
+                Delivery::Delivered => "delivered",
+                Delivery::Read => "read",
+                Delivery::Failed => "failed",
+            }
+            .into(),
         })
     }
 }

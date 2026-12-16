@@ -4475,6 +4475,11 @@ dependencies = [
  "slint",
  "slint-build",
  "sup-core",
+ "sup-engine",
+ "sup-platform",
+ "sup-protocol",
+ "sup-store",
+ "tokio",
  "unicode-segmentation",
  "windows-sys 0.61.2",
 ]

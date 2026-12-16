@@ -6,7 +6,12 @@ publish.workspace = true
 
 [dependencies]
 sup-core.workspace = true
+sup-engine.workspace = true
+sup-platform.workspace = true
+sup-protocol.workspace = true
+sup-store.workspace = true
 slint.workspace = true
+tokio = { version = "1.54", features = ["rt", "time"] }
 arboard = { version = "3.7", default-features = false }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rfd = "0.17"

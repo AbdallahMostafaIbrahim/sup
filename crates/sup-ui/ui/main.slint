@@ -5,12 +5,14 @@ import {ContextMenu, EmojiPicker, MenuEntry, Quick} from "menu.slint";
 import {Viewer, Shown} from "viewer.slint";
 export { Row, Chip, MenuEntry, Shown, Motion }
 
-export struct Entry { id:int, name:string, preview:string, photo:image, time:string, unread:int }
+export struct Entry { id:int, name:string, preview:string, photo:image, initials:string, tint:color, time:string, unread:int }
 export struct Context { kind:string, title:string, text:string, thumb:image, has-thumb:bool }
 export struct Counts { total:int, files:int, text:int, forward:int }
 
 export component App inherits Window {
-    title: "Sup · Offline demo";
+    in property <string> mode: "Offline demo";
+    in property <string> connection: "Offline demo";
+    title: "Sup · " + mode;
     icon: @image-url("../../../assets/icon.svg");
     min-width: 740px; min-height: 540px;
     preferred-width: 1120px; preferred-height: 760px;
@@ -67,6 +69,7 @@ export component App inherits Window {
     // True while the reader stays at the newest message. The history then
     // follows the bottom when the composer grows or shrinks.
     private property <bool> pinned: true;
+    out property <bool> following: pinned;
     private property <bool> at-bottom: history.content-y <= history.visible-height - history.content-height + 4px;
 
     callback refresh();
@@ -164,7 +167,7 @@ export component App inherits Window {
                     accessible-role: list-item;
                     accessible-label: c.name + (c.unread > 0 ? ", " + c.unread + " unread" : "");
                     hot := TouchArea { mouse-cursor: pointer; clicked => { root.open-chat(c.id); } }
-                    Avatar { x: 10px; width: 44px; height: 44px; photo: c.photo; }
+                    Avatar { x: 10px; width: 44px; height: 44px; photo: c.photo; initials: c.initials; tint: c.tint; }
                     Label { x: 66px; y: 10px; text: c.name; font-size: 15px; font-weight: 600; width: parent.width - 124px; }
                     Label { x: 66px; y: 34px; height: 20px; text: c.preview; font-size: 13px; width: parent.width - self.x - (c.unread > 0 ? badge-w + 18px : 12px); color: #aebbc2; }
                     Label { x: parent.width - self.preferred-width - 12px; y: 14px; text: c.time; font-size: 11px; color: c.unread > 0 ? Theme.mint : Theme.muted; }
@@ -184,7 +187,7 @@ export component App inherits Window {
             y: parent.height - 48px; height: 48px; width: parent.width;
             Rectangle { y: 0; height: 1px; width: parent.width; background: Theme.line; }
             Label { x: 17px; text: "Sup"; font-weight: 700; }
-            Label { x: parent.width - self.preferred-width - 16px; text: "Offline demo"; font-size: 12px; color: Theme.muted; }
+            Label { x: parent.width - self.preferred-width - 16px; text: root.connection; font-size: 12px; color: Theme.muted; }
         }
     }
 
@@ -192,7 +195,7 @@ export component App inherits Window {
         x: root.side; width: root.width - self.x - (root.width >= 1000px ? 260px * root.info-t : 0px); height: root.height;
         Rectangle {
             y: 0; width: parent.width; height: 68px; background: Theme.panel;
-            Avatar { x: 21px; width: 40px; height: 40px; photo: root.person.photo; }
+            Avatar { x: 21px; width: 40px; height: 40px; photo: root.person.photo; initials: root.person.initials; tint: root.person.tint; }
             TouchArea { x: 21px; width: 40px; height: 40px; mouse-cursor: pointer; clicked => { root.action("chat-photo", -1); } }
             Label { x: 74px; y: 12px; text: root.person.name; font-weight: 600; font-size: 16px; }
             Label { x: 74px; y: 36px; text: root.detail; color: Theme.muted; font-size: 12px; }
@@ -242,7 +245,8 @@ export component App inherits Window {
             property <length> spare;
             changed content-height => { self.spare = max(0px, self.room - self.content-height); }
             changed room => { self.spare = max(0px, self.room - self.content-height); }
-            x: 0; y: top + spare; width: parent.width; height: room - spare;
+            // Never collapse to zero: an empty list would stop measuring rows.
+            x: 0; height: max(64px, room - spare); y: top + room - self.height; width: parent.width;
             horizontal-scrollbar-policy: always-off;
             scrolled => { root.pinned = root.at-bottom; }
             changed visible-height => { if root.pinned { root.bottom(); } }
@@ -344,7 +348,7 @@ export component App inherits Window {
                     }
                 }
                 IconBtn { x: parent.width - 90px; icon: @image-url("../../../assets/icons/smile.svg"); label: "Emoji"; fired => { root.picker-for-composer(); } }
-                IconBtn { x: parent.width - 45px; primary: true; icon: @image-url("../../../assets/icons/send-horizontal.svg"); label: "Send locally"; fired => { root.send(); } }
+                IconBtn { x: parent.width - 45px; primary: true; icon: @image-url("../../../assets/icons/send-horizontal.svg"); label: root.mode == "Offline demo" ? "Send locally" : "Send"; fired => { root.send(); } }
             }
             if root.counts.total > 0: Rectangle {
                 width: parent.width; height: parent.height; background: Theme.mint-deep; border-radius: 15px;
@@ -376,7 +380,7 @@ export component App inherits Window {
         Rectangle { x: 0; width: 1px; height: parent.height; background: Theme.line; }
         Label { x: 18px; y: 22px; text: "Chat details"; font-size: 16px; font-weight: 600; }
         IconBtn { x: parent.width - 48px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close details"; fired => { root.info = false; } }
-        Avatar { y: 80px; width: 110px; height: 110px; photo: root.person.photo;
+        Avatar { y: 80px; width: 110px; height: 110px; photo: root.person.photo; initials: root.person.initials; tint: root.person.tint;
             TouchArea { mouse-cursor: pointer; clicked => { root.action("chat-photo", -1); } }
         }
         Label { y: 210px; text: root.person.name; font-size: 19px; font-weight: 600; }

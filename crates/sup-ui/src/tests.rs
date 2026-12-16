@@ -7,7 +7,7 @@ use slint::{
 fn window(stress: bool) -> (App, Rc<RefCell<Inbox>>) {
     i_slint_backend_testing::init_no_event_loop();
     let app = App::new().unwrap();
-    let state = bind(&app, stress);
+    let state = bind(&app, Inbox::new(stress));
     app.show().unwrap();
     app.invoke_type_here();
     (app, state)
@@ -383,4 +383,191 @@ fn saves_never_overwrite_files() {
         assert_eq!(std::fs::read_to_string(dir.join(name)).unwrap(), value);
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+struct Recorder(Rc<RefCell<Vec<sup_engine::Request>>>);
+
+impl backend::Backend for Recorder {
+    fn request(&self, r: sup_engine::Request) -> bool {
+        self.0.borrow_mut().push(r);
+        true
+    }
+}
+
+fn stored(
+    id: i64,
+    chat: &str,
+    remote: &str,
+    from_me: bool,
+    text: &str,
+    delivery: sup_core::Delivery,
+    quote: Option<&str>,
+) -> sup_store::StoredMessage {
+    sup_store::StoredMessage {
+        id,
+        chat: chat.into(),
+        remote_id: remote.into(),
+        sender: if from_me { String::new() } else { chat.into() },
+        sender_name: if from_me {
+            "You".into()
+        } else {
+            "Mira (mock)".into()
+        },
+        from_me,
+        text: text.into(),
+        ts: 1_765_000_000_000 + id,
+        delivery,
+        quote: quote.map(Into::into),
+        attempts: 0,
+    }
+}
+
+#[test]
+fn engine_updates_drive_a_synced_chat() {
+    use backend::{GROUP, MIRA};
+    use sup_core::Delivery;
+    use sup_engine::{Request, Status, Update};
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    let log = Rc::new(RefCell::new(vec![]));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(log.clone())));
+    app.show().unwrap();
+    let apply = |u: Update| state.borrow_mut().apply(&app, u);
+
+    apply(Update::History {
+        chat: MIRA.into(),
+        messages: vec![stored(
+            1,
+            MIRA,
+            "r1",
+            false,
+            "Hi from Mira",
+            Delivery::None,
+            None,
+        )],
+        older: false,
+    });
+    assert_eq!(app.get_messages().row_count(), 1);
+    let first = row(&app, 0);
+    assert_eq!(first.body, "Hi from Mira");
+
+    apply(Update::Message(stored(
+        2,
+        MIRA,
+        "r2",
+        true,
+        "Reply",
+        Delivery::Pending,
+        Some("r1"),
+    )));
+    let mine = row(&app, 1);
+    assert_eq!(
+        (mine.delivery.as_str(), mine.quote_text.as_str()),
+        ("pending", "Hi from Mira")
+    );
+    assert_eq!(mine.quote_id, first.id);
+    apply(Update::Changed(stored(
+        2,
+        MIRA,
+        "r2",
+        true,
+        "Reply",
+        Delivery::Read,
+        Some("r1"),
+    )));
+    assert_eq!(row(&app, 1).delivery, "read");
+    assert_eq!(row(&app, 1).id, mine.id, "the row keeps its identity");
+    apply(Update::Message(stored(
+        2,
+        MIRA,
+        "r2",
+        true,
+        "Reply",
+        Delivery::Read,
+        Some("r1"),
+    )));
+    assert_eq!(
+        app.get_messages().row_count(),
+        2,
+        "a repeated update adds no row"
+    );
+
+    app.set_draft("New text".into());
+    app.invoke_send();
+    assert_eq!(
+        log.borrow().last(),
+        Some(&Request::Send {
+            chat: MIRA.into(),
+            text: "New text".into(),
+            quote: None
+        })
+    );
+    assert!(app.get_draft().is_empty());
+    assert_eq!(
+        app.get_messages().row_count(),
+        2,
+        "the row appears when the engine stores it"
+    );
+
+    app.invoke_action("reply".into(), first.id);
+    app.set_draft("About that".into());
+    app.invoke_send();
+    assert!(matches!(log.borrow().last(), Some(Request::Send { quote: Some(q), .. }) if q == "r1"));
+
+    apply(Update::Changed(stored(
+        2,
+        MIRA,
+        "r2",
+        true,
+        "Reply",
+        Delivery::Failed,
+        None,
+    )));
+    app.invoke_action("retry".into(), mine.id);
+    assert_eq!(log.borrow().last(), Some(&Request::Retry(2)));
+    app.invoke_action("edit".into(), mine.id);
+    assert!(app.get_notice().contains("Edits"));
+
+    apply(Update::History {
+        chat: MIRA.into(),
+        messages: vec![stored(
+            -5,
+            MIRA,
+            "old",
+            false,
+            "Older line",
+            Delivery::None,
+            None,
+        )],
+        older: true,
+    });
+    assert_eq!(row(&app, 0).body, "Older line");
+    assert_eq!(row(&app, 1).id, first.id);
+
+    apply(Update::Message(stored(
+        9,
+        GROUP,
+        "g1",
+        false,
+        "Group hello",
+        Delivery::None,
+        None,
+    )));
+    let group = (0..app.get_chats().row_count())
+        .map(|i| app.get_chats().row_data(i).unwrap())
+        .find(|e| e.name == "Mock group")
+        .unwrap();
+    assert_eq!(group.unread, 1);
+    assert_eq!(group.initials, "MG");
+    app.invoke_open_chat(group.id);
+    assert_eq!(log.borrow().last(), Some(&Request::MarkRead(GROUP.into())));
+
+    apply(Update::Status(Status::Online {
+        account: "x".into(),
+        name: "You".into(),
+    }));
+    assert_eq!(app.get_connection(), "Mock server · online");
 }

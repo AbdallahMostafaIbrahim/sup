@@ -31,9 +31,14 @@ export component Label inherits Text {
 
 export component Avatar inherits Rectangle {
     in property <image> photo;
+    // Shown on a tinted circle when there is no photo.
+    in property <string> initials;
+    in property <color> tint: Theme.muted;
     border-radius: self.height/2;
     clip: true;
-    Image { width: parent.width; height: parent.height; source: root.photo; image-fit: cover; }
+    background: photo.width > 0 ? transparent : tint.darker(55%);
+    if photo.width > 0: Image { width: parent.width; height: parent.height; source: root.photo; image-fit: cover; }
+    if photo.width == 0: Label { text: root.initials; color: root.tint; font-weight: 700; font-size: root.height * 0.36; horizontal-alignment: center; }
 }
 
 export component IconBtn inherits Rectangle {

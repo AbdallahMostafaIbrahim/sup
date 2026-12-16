@@ -413,6 +413,11 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             s.act(app, "reply", find("photo"));
             app.set_draft("Looks great — نشوفك بكرة".into());
         }
+        "mock-send" => {
+            drop(s);
+            app.set_draft("Hello from Sup — مرحبا".into());
+            app.invoke_send();
+        }
         "narrow" => {
             app.window().set_size(slint::LogicalSize::new(740.0, 540.0));
         }
