@@ -1,9 +1,10 @@
+use crate::names::Names;
 use crate::{Key, Result, migrate, open_keyed};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::{
     path::Path,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -87,7 +88,21 @@ const STEPS: &[&str] = &[
         ts INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (message, sender)
      ) STRICT;",
+    // Names, aliases and chat state that WhatsApp syncs between devices.
+    "CREATE TABLE aliases (lid TEXT PRIMARY KEY, pn TEXT NOT NULL) STRICT;
+     CREATE INDEX aliases_by_pn ON aliases (pn);
+     ALTER TABLE contacts ADD COLUMN push_name TEXT NOT NULL DEFAULT '';
+     ALTER TABLE chats ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE chats ADD COLUMN pinned_at INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE chats ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE chats ADD COLUMN marked_unread INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE messages ADD COLUMN starred INTEGER NOT NULL DEFAULT 0;
+     CREATE INDEX messages_starred ON messages (ts) WHERE starred = 1;
+     CREATE INDEX members_by_jid ON members (jid);",
 ];
+
+/// WhatsApp allows three pinned chats.
+pub const MAX_PINNED: usize = 3;
 
 /// The sender key for our own reactions.
 pub const ME: &str = "me";
@@ -95,13 +110,27 @@ pub const ME: &str = "me";
 /// Text kept for content Sup must not store, such as view-once media.
 pub const VIEW_ONCE_TEXT: &str = "View-once message. Open it on your phone.";
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ChatRecord {
     pub jid: String,
+    /// The display name, resolved when read. See [`crate::names`].
     pub name: String,
     pub is_group: bool,
     pub unread: u32,
     pub updated_at: i64,
+    pub archived: bool,
+    /// When the chat was pinned, in Unix milliseconds. 0 when not pinned.
+    pub pinned_at: i64,
+    /// 0 when not muted, -1 until changed, otherwise the end in Unix
+    /// milliseconds.
+    pub muted_until: i64,
+    pub marked_unread: bool,
+}
+
+impl ChatRecord {
+    pub fn muted(&self, now: i64) -> bool {
+        self.muted_until == -1 || self.muted_until > now
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -145,6 +174,7 @@ pub struct StoredMessage {
     pub deleted: bool,
     pub view_once: bool,
     pub expires_at: Option<i64>,
+    pub starred: bool,
     /// One reaction per sender, oldest first.
     pub reactions: Vec<StoredReaction>,
 }
@@ -188,7 +218,7 @@ fn delivery(rank: i64) -> Delivery {
     }
 }
 
-const COLUMNS: &str = "id, chat, remote_id, sender, sender_name, from_me, text, ts, delivery, quote, attempts, edited, deleted, view_once, expires_at";
+const COLUMNS: &str = "id, chat, remote_id, sender, sender_name, from_me, text, ts, delivery, quote, attempts, edited, deleted, view_once, expires_at, starred";
 
 fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
     Ok(StoredMessage {
@@ -207,7 +237,25 @@ fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
         deleted: r.get(12)?,
         view_once: r.get(13)?,
         expires_at: r.get(14)?,
+        starred: r.get(15)?,
         reactions: vec![],
+    })
+}
+
+const CHAT_COLUMNS: &str =
+    "jid, name, is_group, unread, updated_at, archived, pinned_at, muted_until, marked_unread";
+
+fn chat_record(r: &Row) -> rusqlite::Result<ChatRecord> {
+    Ok(ChatRecord {
+        jid: r.get(0)?,
+        name: r.get(1)?,
+        is_group: r.get(2)?,
+        unread: r.get(3)?,
+        updated_at: r.get(4)?,
+        archived: r.get(5)?,
+        pinned_at: r.get(6)?,
+        muted_until: r.get(7)?,
+        marked_unread: r.get(8)?,
     })
 }
 
@@ -235,6 +283,8 @@ pub struct Archive {
     writer: Mutex<Connection>,
     readers: Vec<Mutex<Connection>>,
     next: AtomicUsize,
+    /// Names and aliases in memory. Cleared when either changes.
+    names: Mutex<Option<Arc<Names>>>,
 }
 
 impl Archive {
@@ -252,6 +302,7 @@ impl Archive {
             writer: Mutex::new(writer),
             readers,
             next: AtomicUsize::new(0),
+            names: Mutex::new(None),
         })
     }
 
@@ -285,22 +336,37 @@ impl Archive {
         Ok(())
     }
 
+    /// Chats with display names, pinned first, then by latest activity.
     pub fn chats(&self) -> Result<Vec<ChatRecord>> {
-        self.read(|c| {
-            c.prepare_cached(
-                "SELECT jid, name, is_group, unread, updated_at FROM chats ORDER BY updated_at DESC, jid",
-            )?
-            .query_map([], |r| {
-                Ok(ChatRecord {
-                    jid: r.get(0)?,
-                    name: r.get(1)?,
-                    is_group: r.get(2)?,
-                    unread: r.get(3)?,
-                    updated_at: r.get(4)?,
-                })
-            })?
+        let names = self.names()?;
+        let mut chats: Vec<ChatRecord> = self.read(|c| {
+            c.prepare_cached(&format!(
+                "SELECT {CHAT_COLUMNS} FROM chats WHERE updated_at >= 0
+                 ORDER BY pinned_at DESC, updated_at DESC, jid"
+            ))?
+            .query_map([], chat_record)?
             .collect()
-        })
+        })?;
+        for chat in &mut chats {
+            chat.name = names.chat(&chat.jid, &chat.name);
+        }
+        Ok(chats)
+    }
+
+    pub fn chat(&self, jid: &str) -> Result<Option<ChatRecord>> {
+        let found = self.read(|c| {
+            c.query_row(
+                &format!("SELECT {CHAT_COLUMNS} FROM chats WHERE jid = ?1"),
+                [jid],
+                chat_record,
+            )
+            .optional()
+        })?;
+        let names = self.names()?;
+        Ok(found.map(|mut chat| {
+            chat.name = names.chat(&chat.jid, &chat.name);
+            chat
+        }))
     }
 
     /// Store a message once. The chat must exist.
@@ -346,6 +412,10 @@ impl Archive {
             message,
         )?;
         tx.commit()?;
+        drop(conn);
+        let mut rows = [stored];
+        self.name_rows(&mut rows)?;
+        let [stored] = rows;
         Ok(Inserted::New(stored))
     }
 
@@ -369,7 +439,59 @@ impl Archive {
         })?;
         rows.reverse();
         self.attach_reactions(&mut rows)?;
+        self.name_rows(&mut rows)?;
         Ok(rows)
+    }
+
+    /// Replace stored sender names with display names: the address book
+    /// first, then push names, then phone numbers.
+    fn name_rows(&self, rows: &mut [StoredMessage]) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let names = self.names()?;
+        for m in rows {
+            if !m.from_me {
+                m.sender_name = names.person(&m.sender, &m.sender_name);
+            }
+            for r in &mut m.reactions {
+                if r.sender != ME {
+                    r.sender_name = names.person(&r.sender, &r.sender_name);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Names and aliases, loaded once and kept until either changes.
+    pub fn names(&self) -> Result<Arc<Names>> {
+        let mut cached = self.names.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(names) = &*cached {
+            return Ok(names.clone());
+        }
+        let mut names = Names::default();
+        self.read(|c| {
+            let mut contacts = c.prepare_cached("SELECT jid, name, push_name FROM contacts")?;
+            let mut rows = contacts.query([])?;
+            while let Some(r) = rows.next()? {
+                let jid: String = r.get(0)?;
+                names.set_book(&jid, &r.get::<_, String>(1)?);
+                names.set_push(&jid, &r.get::<_, String>(2)?);
+            }
+            let mut aliases = c.prepare_cached("SELECT lid, pn FROM aliases")?;
+            let mut rows = aliases.query([])?;
+            while let Some(r) = rows.next()? {
+                names.alias(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?);
+            }
+            Ok(())
+        })?;
+        let names = Arc::new(names);
+        *cached = Some(names.clone());
+        Ok(names)
+    }
+
+    fn forget_names(&self) {
+        *self.names.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn attach_reactions(&self, rows: &mut [StoredMessage]) -> Result<()> {
@@ -415,6 +537,7 @@ impl Archive {
         })?;
         let mut rows: Vec<_> = found.into_iter().collect();
         self.attach_reactions(&mut rows)?;
+        self.name_rows(&mut rows)?;
         Ok(rows.pop())
     }
 
@@ -570,7 +693,10 @@ impl Archive {
             "UPDATE messages SET seen = 1 WHERE chat = ?1 AND seen = 0",
             [chat],
         )?;
-        tx.execute("UPDATE chats SET unread = 0 WHERE jid = ?1", [chat])?;
+        tx.execute(
+            "UPDATE chats SET unread = 0, marked_unread = 0 WHERE jid = ?1",
+            [chat],
+        )?;
         tx.commit()?;
         Ok(unseen)
     }
@@ -647,11 +773,13 @@ impl Archive {
             sql.push_str(" ORDER BY t.rowid DESC");
         }
         sql.push_str(&format!(" LIMIT {limit}"));
-        self.read(|c| {
+        let mut rows: Vec<StoredMessage> = self.read(|c| {
             c.prepare_cached(&sql)?
                 .query_map(rusqlite::params_from_iter(args.iter()), message)?
                 .collect()
-        })
+        })?;
+        self.name_rows(&mut rows)?;
+        Ok(rows)
     }
 
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<StoredMessage>> {
@@ -700,13 +828,111 @@ impl Archive {
         Ok(added)
     }
 
+    /// Store an address book name. Push names stay as they are.
     pub fn upsert_contact(&self, jid: &str, name: &str) -> Result<()> {
         self.write().execute(
             "INSERT INTO contacts (jid, name) VALUES (?1, ?2)
              ON CONFLICT(jid) DO UPDATE SET name = excluded.name",
             params![jid, name],
         )?;
+        self.forget_names();
         Ok(())
+    }
+
+    /// Store names people chose for themselves, in one transaction. They
+    /// never replace address book names. Returns the JIDs whose push name
+    /// changed.
+    pub fn set_push_names(&self, names: &[(String, String)]) -> Result<Vec<String>> {
+        let mut changed = vec![];
+        {
+            let mut conn = self.write();
+            let tx = conn.transaction()?;
+            {
+                let mut set = tx.prepare_cached(
+                    "INSERT INTO contacts (jid, push_name) VALUES (?1, ?2)
+                     ON CONFLICT(jid) DO UPDATE SET push_name = excluded.push_name
+                     WHERE contacts.push_name != excluded.push_name",
+                )?;
+                for (jid, name) in names {
+                    let name = name.trim();
+                    if jid.is_empty() || name.is_empty() {
+                        continue;
+                    }
+                    if set.execute(params![jid, name])? > 0 {
+                        changed.push(jid.clone());
+                    }
+                }
+            }
+            tx.commit()?;
+        }
+        if !changed.is_empty() {
+            self.forget_names();
+        }
+        Ok(changed)
+    }
+
+    /// Link LIDs to phone-number JIDs, as `(lid, pn)` pairs. Pairs in any
+    /// other shape are skipped. Returns the pairs that were new or changed.
+    pub fn add_aliases(&self, pairs: &[(String, String)]) -> Result<Vec<(String, String)>> {
+        let mut changed = vec![];
+        {
+            let mut conn = self.write();
+            let tx = conn.transaction()?;
+            {
+                let mut set = tx.prepare_cached(
+                    "INSERT INTO aliases (lid, pn) VALUES (?1, ?2)
+                     ON CONFLICT(lid) DO UPDATE SET pn = excluded.pn WHERE aliases.pn != excluded.pn",
+                )?;
+                for (lid, pn) in pairs {
+                    if !lid.ends_with("@lid") || !pn.ends_with("@s.whatsapp.net") {
+                        continue;
+                    }
+                    if set.execute(params![lid, pn])? > 0 {
+                        changed.push((lid.clone(), pn.clone()));
+                    }
+                }
+            }
+            tx.commit()?;
+        }
+        if !changed.is_empty() {
+            self.forget_names();
+        }
+        Ok(changed)
+    }
+
+    /// Groups that list any of these members.
+    pub fn groups_with(&self, members: &[String]) -> Result<Vec<String>> {
+        let mut out = std::collections::BTreeSet::new();
+        self.read(|c| {
+            let mut find = c.prepare_cached("SELECT DISTINCT chat FROM members WHERE jid = ?1")?;
+            for jid in members {
+                for chat in find.query_map([jid], |r| r.get::<_, String>(0))? {
+                    out.insert(chat?);
+                }
+            }
+            Ok(())
+        })?;
+        Ok(out.into_iter().collect())
+    }
+
+    /// The stored chat for `jid`. A chat kept under the other form of the
+    /// same person (LID or phone number) wins over a new one.
+    pub fn existing_chat(&self, jid: &str) -> Result<String> {
+        let exists = |j: &str| -> Result<bool> {
+            self.read(|c| {
+                c.query_row("SELECT 1 FROM chats WHERE jid = ?1", [j], |_| Ok(()))
+                    .optional()
+            })
+            .map(|r| r.is_some())
+        };
+        if exists(jid)? {
+            return Ok(jid.into());
+        }
+        let names = self.names()?;
+        match names.counterpart(jid) {
+            Some(other) if exists(other)? => Ok(other.into()),
+            _ => Ok(jid.into()),
+        }
     }
 
     pub fn contact_name(&self, jid: &str) -> Result<Option<String>> {
@@ -733,23 +959,33 @@ impl Archive {
         Ok(())
     }
 
-    /// Members with names from contacts, admins first.
+    /// Members with display names, admins first, then by name.
     pub fn members(&self, chat: &str) -> Result<Vec<Member>> {
-        self.read(|c| {
-            c.prepare_cached(
-                "SELECT m.jid, coalesce(nullif(ct.name, ''), m.jid), m.role FROM members m
-                 LEFT JOIN contacts ct ON ct.jid = m.jid
-                 WHERE m.chat = ?1 ORDER BY m.role != 'admin', 2",
-            )?
-            .query_map([chat], |r| {
-                Ok(Member {
-                    jid: r.get(0)?,
-                    name: r.get(1)?,
-                    role: r.get(2)?,
-                })
-            })?
-            .collect()
-        })
+        let names = self.names()?;
+        let mut members: Vec<Member> = self.read(|c| {
+            c.prepare_cached("SELECT jid, role FROM members WHERE chat = ?1")?
+                .query_map([chat], |r| {
+                    let jid: String = r.get(0)?;
+                    Ok(Member {
+                        name: names.person(&jid, ""),
+                        jid,
+                        role: r.get(1)?,
+                    })
+                })?
+                .collect()
+        })?;
+        members.sort_by(|a, b| {
+            (
+                a.role != "admin",
+                a.name.starts_with('~') || a.name.starts_with('+'),
+            )
+                .cmp(&(
+                    b.role != "admin",
+                    b.name.starts_with('~') || b.name.starts_with('+'),
+                ))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(members)
     }
 
     pub fn set_state(&self, key: &str, value: Option<&str>) -> Result<()> {
@@ -785,13 +1021,8 @@ impl Archive {
         if changed == 0 {
             return Ok(None);
         }
-        Ok(conn
-            .query_row(
-                &format!("SELECT {COLUMNS} FROM messages WHERE chat = ?1 AND remote_id = ?2"),
-                params![chat, remote_id],
-                message,
-            )
-            .optional()?)
+        drop(conn);
+        self.find(chat, remote_id)
     }
 
     /// Delete disappearing messages whose time has come, with their search
@@ -842,6 +1073,185 @@ impl Archive {
             return Ok(None);
         }
         self.get(id)
+    }
+
+    /// Archive or unarchive a chat. Returns false when the chat is unknown.
+    pub fn set_archived(&self, jid: &str, archived: bool) -> Result<bool> {
+        Ok(self.write().execute(
+            "UPDATE chats SET archived = ?2 WHERE jid = ?1",
+            params![jid, archived],
+        )? > 0)
+    }
+
+    /// Pin a chat at `at` (Unix milliseconds), or unpin it with 0.
+    pub fn set_pinned(&self, jid: &str, at: i64) -> Result<bool> {
+        Ok(self.write().execute(
+            "UPDATE chats SET pinned_at = ?2 WHERE jid = ?1",
+            params![jid, at.max(0)],
+        )? > 0)
+    }
+
+    /// Pinned chats in the list. Chats known only from synced state do
+    /// not count.
+    pub fn pinned_count(&self) -> Result<usize> {
+        self.read(|c| {
+            c.query_row(
+                "SELECT count(*) FROM chats WHERE pinned_at > 0 AND updated_at >= 0",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .map(|n| n as usize)
+    }
+
+    /// Whether the chat is kept only for synced state. See
+    /// [`Archive::ensure_chat`].
+    pub fn chat_hidden(&self, jid: &str) -> Result<bool> {
+        self.read(|c| {
+            c.query_row(
+                "SELECT updated_at < 0 FROM chats WHERE jid = ?1",
+                [jid],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()
+        })
+        .map(|h| h.unwrap_or(false))
+    }
+
+    /// Keep state for a chat that has no messages here yet, such as an
+    /// archived chat that synced before its history. It stays out of
+    /// [`Archive::chats`] until a message arrives.
+    pub fn ensure_chat(&self, jid: &str, is_group: bool) -> Result<()> {
+        self.write().execute(
+            "INSERT INTO chats (jid, name, is_group, updated_at) VALUES (?1, '', ?2, -1)
+             ON CONFLICT(jid) DO NOTHING",
+            params![jid, is_group],
+        )?;
+        Ok(())
+    }
+
+    /// See [`ChatRecord::muted_until`].
+    pub fn set_muted(&self, jid: &str, until: i64) -> Result<bool> {
+        Ok(self.write().execute(
+            "UPDATE chats SET muted_until = ?2 WHERE jid = ?1",
+            params![jid, until.max(-1)],
+        )? > 0)
+    }
+
+    pub fn set_marked_unread(&self, jid: &str, unread: bool) -> Result<bool> {
+        Ok(self.write().execute(
+            "UPDATE chats SET marked_unread = ?2 WHERE jid = ?1",
+            params![jid, unread],
+        )? > 0)
+    }
+
+    /// Mark a chat read because another device read it. Nothing is
+    /// returned for receipts: that device already sent them.
+    pub fn read_elsewhere(&self, jid: &str) -> Result<()> {
+        self.mark_read(jid).map(drop)
+    }
+
+    /// Star or unstar a message by its protocol ID.
+    pub fn set_starred(
+        &self,
+        chat: &str,
+        remote_id: &str,
+        starred: bool,
+    ) -> Result<Option<StoredMessage>> {
+        let changed = self.write().execute(
+            "UPDATE messages SET starred = ?3 WHERE chat = ?1 AND remote_id = ?2 AND starred != ?3",
+            params![chat, remote_id, starred],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.find(chat, remote_id)
+    }
+
+    /// Star or unstar a stored message.
+    pub fn star(&self, id: i64, starred: bool) -> Result<Option<StoredMessage>> {
+        let changed = self.write().execute(
+            "UPDATE messages SET starred = ?2 WHERE id = ?1 AND starred != ?2",
+            params![id, starred],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.get(id)
+    }
+
+    /// Starred messages across chats, newest first.
+    pub fn starred(&self, limit: usize) -> Result<Vec<StoredMessage>> {
+        let mut rows: Vec<StoredMessage> = self.read(|c| {
+            c.prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM messages WHERE starred = 1 ORDER BY ts DESC, id DESC LIMIT ?1"
+            ))?
+            .query_map([limit as i64], message)?
+            .collect()
+        })?;
+        self.name_rows(&mut rows)?;
+        Ok(rows)
+    }
+
+    /// Messages from `from` up to, but not including, `before`, in time
+    /// order, with `margin` older messages above `from`. At most `cap`
+    /// rows, so a jump far back stays bounded.
+    pub fn messages_range(
+        &self,
+        chat: &str,
+        from: i64,
+        before: Option<i64>,
+        margin: usize,
+        cap: usize,
+    ) -> Result<Vec<StoredMessage>> {
+        let mut rows = self.messages(chat, Some(from), margin)?;
+        let mut tail: Vec<StoredMessage> = self.read(|c| {
+            c.prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM messages WHERE chat = ?1
+                     AND (ts, id) >= (SELECT ts, id FROM messages WHERE id = ?2)
+                     AND (?3 IS NULL OR (ts, id) < (SELECT ts, id FROM messages WHERE id = ?3))
+                 ORDER BY ts, id LIMIT ?4"
+            ))?
+            .query_map(params![chat, from, before, cap as i64], message)?
+            .collect()
+        })?;
+        self.attach_reactions(&mut tail)?;
+        self.name_rows(&mut tail)?;
+        rows.extend(tail);
+        Ok(rows)
+    }
+
+    /// Delete a chat's messages, up to `until` (Unix milliseconds) when
+    /// given. Returns how many left.
+    pub fn clear_chat(&self, jid: &str, until: Option<i64>) -> Result<usize> {
+        Ok(self.write().execute(
+            "DELETE FROM messages WHERE chat = ?1 AND (?2 IS NULL OR ts <= ?2)",
+            params![jid, until],
+        )?)
+    }
+
+    /// Delete a chat from this device: its messages up to `until`, and the
+    /// chat itself when nothing newer is left. Returns true when the chat
+    /// row went.
+    pub fn delete_chat(&self, jid: &str, until: Option<i64>) -> Result<bool> {
+        let mut conn = self.write();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "DELETE FROM messages WHERE chat = ?1 AND (?2 IS NULL OR ts <= ?2)",
+            params![jid, until],
+        )?;
+        let left: i64 = tx.query_row(
+            "SELECT count(*) FROM messages WHERE chat = ?1",
+            [jid],
+            |r| r.get(0),
+        )?;
+        let gone = left == 0;
+        if gone {
+            tx.execute("DELETE FROM members WHERE chat = ?1", [jid])?;
+            tx.execute("DELETE FROM chats WHERE jid = ?1", [jid])?;
+        }
+        tx.commit()?;
+        Ok(gone)
     }
 
     pub fn message_count(&self) -> Result<i64> {

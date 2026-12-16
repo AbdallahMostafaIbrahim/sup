@@ -106,7 +106,7 @@ fn restart_restores_history_and_session() {
         s.session.set("token", b"t-1").unwrap();
     }
     let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
-    assert_eq!(s.archive.version().unwrap(), 5);
+    assert_eq!(s.archive.version().unwrap(), 6);
     assert_eq!(s.archive.message_count().unwrap(), 50);
     assert_eq!(s.archive.chats().unwrap()[0].unread, 50);
     let page = s.archive.messages("c1", None, 20).unwrap();
@@ -349,8 +349,9 @@ fn contacts_members_state_and_queue_changes() {
         ("Xena", "admin")
     );
     assert_eq!(
-        members[1].name, "y@s",
-        "unknown contacts show their address"
+        members[1].name,
+        names::UNKNOWN,
+        "unknown contacts never show their address"
     );
     a.set_state("draft:g@g.us", Some("half a thought")).unwrap();
     assert_eq!(
@@ -512,4 +513,182 @@ fn history_never_triggers_read_receipts() {
     a.insert(&note("c1", "live1", "arrived while linked"))
         .unwrap();
     assert_eq!(a.mark_read("c1").unwrap().len(), 1);
+}
+
+const LID: &str = "100000000000007@lid";
+const PHONE: &str = "201001234567@s.whatsapp.net";
+
+fn archive() -> (tempfile::TempDir, Archive) {
+    let root = tempfile::tempdir().unwrap();
+    let a = Archive::open(&root.path().join("n.db"), &Key::random().unwrap(), 1).unwrap();
+    (root, a)
+}
+
+#[test]
+fn lid_senders_resolve_through_aliases_without_rewriting_rows() {
+    let (_root, a) = archive();
+    a.upsert_chat("g@g.us", "Synthetic group", true).unwrap();
+    let mut m = note("g@g.us", "l1", "hello from a lid");
+    m.sender = LID;
+    m.sender_name = "";
+    a.insert(&m).unwrap();
+    a.set_members("g@g.us", &[(LID.into(), "member".into())])
+        .unwrap();
+    a.set_reaction("g@g.us", "l1", LID, "", "👍", 1).unwrap();
+    let page = a.messages("g@g.us", None, 10).unwrap();
+    assert_eq!(page[0].sender_name, names::UNKNOWN, "never the raw address");
+
+    assert_eq!(
+        a.add_aliases(&[(LID.into(), PHONE.into()), ("bad".into(), PHONE.into())])
+            .unwrap(),
+        [(LID.to_string(), PHONE.to_string())],
+        "malformed pairs are skipped"
+    );
+    assert!(
+        a.add_aliases(&[(LID.into(), PHONE.into())])
+            .unwrap()
+            .is_empty(),
+        "a known pair is not new"
+    );
+    let page = a.messages("g@g.us", None, 10).unwrap();
+    assert_eq!(page[0].sender_name, "+20 100 123 4567");
+
+    a.upsert_contact(PHONE, "Sam Mock").unwrap();
+    let page = a.messages("g@g.us", None, 10).unwrap();
+    assert_eq!(page[0].sender_name, "Sam Mock");
+    assert_eq!(page[0].sender, LID, "the stored address stays as it was");
+    assert_eq!(page[0].reactions[0].sender_name, "Sam Mock");
+    assert_eq!(a.members("g@g.us").unwrap()[0].name, "Sam Mock");
+    assert_eq!(a.groups_with(&[LID.into()]).unwrap(), ["g@g.us"]);
+    assert_eq!(
+        a.search("lid", 5).unwrap()[0].sender_name,
+        "Sam Mock",
+        "search results carry names too"
+    );
+}
+
+#[test]
+fn push_names_never_replace_address_book_names() {
+    let (_root, a) = archive();
+    a.upsert_chat(PHONE, "", false).unwrap();
+    let mut m = note(PHONE, "p1", "hi");
+    m.sender = PHONE;
+    m.sender_name = "Carried";
+    a.insert(&m).unwrap();
+    assert_eq!(
+        a.messages(PHONE, None, 1).unwrap()[0].sender_name,
+        "~ Carried"
+    );
+    assert_eq!(a.chats().unwrap()[0].name, "+20 100 123 4567");
+    let changed = a
+        .set_push_names(&[(PHONE.into(), "سام".into()), ("x@lid".into(), " ".into())])
+        .unwrap();
+    assert_eq!(changed, [PHONE.to_string()]);
+    assert!(
+        a.set_push_names(&[(PHONE.into(), "سام".into())])
+            .unwrap()
+            .is_empty(),
+        "an unchanged push name is not a change"
+    );
+    assert_eq!(a.messages(PHONE, None, 1).unwrap()[0].sender_name, "~ سام");
+    assert_eq!(a.chats().unwrap()[0].name, "~ سام");
+    a.upsert_contact(PHONE, "Sam Mock").unwrap();
+    a.set_push_names(&[(PHONE.into(), "Other".into())]).unwrap();
+    assert_eq!(
+        a.messages(PHONE, None, 1).unwrap()[0].sender_name,
+        "Sam Mock"
+    );
+    assert_eq!(a.chats().unwrap()[0].name, "Sam Mock");
+}
+
+#[test]
+fn chat_state_orders_and_persists() {
+    let root = tempfile::tempdir().unwrap();
+    let key = Key::random().unwrap();
+    let path = root.path().join("s.db");
+    {
+        let a = Archive::open(&path, &key, 1).unwrap();
+        for (i, jid) in ["a@s.whatsapp.net", "b@s.whatsapp.net", "c@s.whatsapp.net"]
+            .iter()
+            .enumerate()
+        {
+            a.upsert_chat(jid, "", false).unwrap();
+            let mut m = note(jid, "x", "hi");
+            m.sender = jid;
+            m.ts = 1_000 * (i as i64 + 1);
+            a.insert(&m).unwrap();
+        }
+        assert_eq!(a.chats().unwrap()[0].jid, "c@s.whatsapp.net");
+        assert!(a.set_pinned("a@s.whatsapp.net", 50).unwrap());
+        assert!(!a.set_pinned("nobody@s.whatsapp.net", 50).unwrap());
+        assert!(a.set_archived("b@s.whatsapp.net", true).unwrap());
+        assert!(a.set_muted("c@s.whatsapp.net", -1).unwrap());
+        assert!(a.set_marked_unread("c@s.whatsapp.net", true).unwrap());
+        assert_eq!(a.pinned_count().unwrap(), 1);
+    }
+    let a = Archive::open(&path, &key, 1).unwrap();
+    let chats = a.chats().unwrap();
+    assert_eq!(chats[0].jid, "a@s.whatsapp.net", "pinned chats come first");
+    let b = a.chat("b@s.whatsapp.net").unwrap().unwrap();
+    assert!(b.archived);
+    let c = a.chat("c@s.whatsapp.net").unwrap().unwrap();
+    assert!(c.muted(i64::MAX) && c.marked_unread);
+    a.set_muted("c@s.whatsapp.net", 5_000).unwrap();
+    let c = a.chat("c@s.whatsapp.net").unwrap().unwrap();
+    assert!(c.muted(4_999) && !c.muted(5_000));
+    a.mark_read("c@s.whatsapp.net").unwrap();
+    assert!(!a.chat("c@s.whatsapp.net").unwrap().unwrap().marked_unread);
+}
+
+#[test]
+fn stars_ranges_and_chat_deletion() {
+    let (_root, a) = archive();
+    a.upsert_chat(PHONE, "", false).unwrap();
+    let mut ids = vec![];
+    for i in 0..10 {
+        let id = format!("m{i}");
+        let mut m = note(PHONE, &id, "text");
+        m.ts = 1_000 + i;
+        let Inserted::New(s) = a.insert(&m).unwrap() else {
+            panic!()
+        };
+        ids.push(s.id);
+    }
+    assert!(a.set_starred(PHONE, "m2", true).unwrap().unwrap().starred);
+    assert!(
+        a.set_starred(PHONE, "m2", true).unwrap().is_none(),
+        "no change"
+    );
+    assert!(a.star(ids[7], true).unwrap().unwrap().starred);
+    let starred: Vec<_> = a
+        .starred(10)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.remote_id)
+        .collect();
+    assert_eq!(starred, ["m7", "m2"], "newest first");
+
+    let range = a
+        .messages_range(PHONE, ids[5], Some(ids[8]), 2, 100)
+        .unwrap();
+    let got: Vec<_> = range.iter().map(|m| m.remote_id.as_str()).collect();
+    assert_eq!(got, ["m3", "m4", "m5", "m6", "m7"]);
+
+    assert_eq!(a.existing_chat(LID).unwrap(), LID);
+    a.add_aliases(&[(LID.into(), PHONE.into())]).unwrap();
+    assert_eq!(a.existing_chat(LID).unwrap(), PHONE, "the stored form wins");
+
+    assert_eq!(a.clear_chat(PHONE, Some(1_001)).unwrap(), 2);
+    assert!(
+        !a.delete_chat(PHONE, Some(1_004)).unwrap(),
+        "newer messages keep it"
+    );
+    assert!(a.chat(PHONE).unwrap().is_some());
+    assert!(a.delete_chat(PHONE, None).unwrap());
+    assert!(a.chat(PHONE).unwrap().is_none());
+    assert_eq!(a.message_count().unwrap(), 0);
+    assert!(
+        a.search("text", 10).unwrap().is_empty(),
+        "the index forgets them"
+    );
 }
