@@ -67,7 +67,7 @@ Keep the user's [logo](../assets/icon.svg). Use Impeccable and Design Taste for 
 - [ ] Sync contacts, groups, avatars, roles, unread counts and history in pages. Handle partial history, duplicate events, out-of-order updates, device removal and unavailable media.
 - [ ] Replace the in-memory stress model with a bounded working set. Preserve anchors across pagination, resize, edits and deletions. Add sticky dates, sender grouping, unread dividers, mention jumps and a new-message count.
 - [ ] Persist drafts, cursor, quote, attachments and per-chat reading position. Restore the selected chat and window state. Make encrypted draft recovery optional.
-- [ ] Allow queued edits, cancellation and retry. Confirm sends older than 24 hours. Cap retries, back off after errors and respect rate limits. Test crashes with a controllable clock.
+- [x] Allow queued edits, cancellation and retry. Confirm sends older than 24 hours. Cap retries, back off after errors and respect rate limits. Test crashes with a controllable clock.
 - [ ] Apply deletion, expiry and view-once restrictions to storage, caches, search, exports, notifications and statistics. Fail closed when a protected type cannot be handled.
 
 **Exit check.** Restart offline, browse older history and reconnect during a burst. Verify order, deduplication, unread counts, expiry and scroll position.

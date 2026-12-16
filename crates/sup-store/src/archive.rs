@@ -47,7 +47,24 @@ const STEPS: &[&str] = &[
     "ALTER TABLE messages ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE messages ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
      CREATE INDEX messages_pending ON messages (delivery) WHERE from_me = 1;",
+    "CREATE TABLE contacts (jid TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT '') STRICT;
+     CREATE TABLE members (
+        chat TEXT NOT NULL,
+        jid TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'member',
+        PRIMARY KEY (chat, jid)
+     ) STRICT;
+     CREATE TABLE ui_state (key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+     ALTER TABLE messages ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE messages ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE messages ADD COLUMN view_once INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE messages ADD COLUMN expires_at INTEGER;
+     CREATE INDEX messages_by_time ON messages (chat, ts, id);
+     CREATE INDEX messages_expiring ON messages (expires_at) WHERE expires_at IS NOT NULL;",
 ];
+
+/// Text kept for content Sup must not store, such as view-once media.
+pub const VIEW_ONCE_TEXT: &str = "View-once message. Open it on your phone.";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatRecord {
@@ -58,7 +75,7 @@ pub struct ChatRecord {
     pub updated_at: i64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct NewMessage<'a> {
     pub chat: &'a str,
     pub remote_id: &'a str,
@@ -69,9 +86,20 @@ pub struct NewMessage<'a> {
     pub ts: i64,
     pub delivery: Delivery,
     pub quote: Option<&'a str>,
+    /// Disappearing messages: when to delete, in Unix milliseconds.
+    pub expires_at: Option<i64>,
+    /// View-once content is never stored. Only a notice is kept.
+    pub view_once: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct Member {
+    pub jid: String,
+    pub name: String,
+    pub role: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StoredMessage {
     pub id: i64,
     pub chat: String,
@@ -84,6 +112,10 @@ pub struct StoredMessage {
     pub delivery: Delivery,
     pub quote: Option<String>,
     pub attempts: u32,
+    pub edited: bool,
+    pub deleted: bool,
+    pub view_once: bool,
+    pub expires_at: Option<i64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -115,8 +147,7 @@ fn delivery(rank: i64) -> Delivery {
     }
 }
 
-const COLUMNS: &str =
-    "id, chat, remote_id, sender, sender_name, from_me, text, ts, delivery, quote, attempts";
+const COLUMNS: &str = "id, chat, remote_id, sender, sender_name, from_me, text, ts, delivery, quote, attempts, edited, deleted, view_once, expires_at";
 
 fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
     Ok(StoredMessage {
@@ -131,6 +162,10 @@ fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
         delivery: delivery(r.get(8)?),
         quote: r.get(9)?,
         attempts: r.get(10)?,
+        edited: r.get(11)?,
+        deleted: r.get(12)?,
+        view_once: r.get(13)?,
+        expires_at: r.get(14)?,
     })
 }
 
@@ -219,19 +254,21 @@ impl Archive {
             return Ok(Inserted::Duplicate(id));
         }
         tx.execute(
-            "INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery, quote, seen)
-             VALUES (?1, ?2, ?3, ?10, ?4, ?5, ?6, ?7, ?8, ?9, ?4)",
+            "INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery, quote, seen, expires_at, view_once)
+             VALUES (?1, ?2, ?3, ?10, ?4, ?5, ?6, ?7, ?8, ?9, ?4, ?11, ?12)",
             params![
                 m.chat,
                 m.remote_id,
                 m.sender,
                 m.from_me,
-                m.text,
-                search_key(m.text),
+                if m.view_once { VIEW_ONCE_TEXT } else { m.text },
+                if m.view_once { String::new() } else { search_key(m.text) },
                 m.ts,
                 rank(m.delivery),
                 m.quote,
-                m.sender_name
+                m.sender_name,
+                m.expires_at,
+                m.view_once
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -248,7 +285,9 @@ impl Archive {
         Ok(Inserted::New(stored))
     }
 
-    /// A page of a chat, oldest first, ending before `before` when given.
+    /// A page of a chat in time order, oldest first, ending before the
+    /// message `before` when given. History can arrive out of order, so
+    /// pages follow timestamps, not arrival.
     pub fn messages(
         &self,
         chat: &str,
@@ -257,9 +296,11 @@ impl Archive {
     ) -> Result<Vec<StoredMessage>> {
         let mut rows = self.read(|c| {
             c.prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM messages WHERE chat = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3"
+                "SELECT {COLUMNS} FROM messages WHERE chat = ?1 AND (?2 IS NULL OR (ts, id) <
+                     (SELECT ts, id FROM messages WHERE id = ?2))
+                 ORDER BY ts DESC, id DESC LIMIT ?3"
             ))?
-            .query_map(params![chat, before.unwrap_or(i64::MAX), limit as i64], message)?
+            .query_map(params![chat, before, limit as i64], message)?
             .collect::<rusqlite::Result<Vec<_>>>()
         })?;
         rows.reverse();
@@ -387,6 +428,150 @@ impl Archive {
             .query_map(params![fts, limit as i64], message)?
             .collect()
         })
+    }
+
+    pub fn upsert_contact(&self, jid: &str, name: &str) -> Result<()> {
+        self.write().execute(
+            "INSERT INTO contacts (jid, name) VALUES (?1, ?2)
+             ON CONFLICT(jid) DO UPDATE SET name = excluded.name",
+            params![jid, name],
+        )?;
+        Ok(())
+    }
+
+    pub fn contact_name(&self, jid: &str) -> Result<Option<String>> {
+        self.read(|c| {
+            c.query_row("SELECT name FROM contacts WHERE jid = ?1", [jid], |r| {
+                r.get(0)
+            })
+            .optional()
+        })
+    }
+
+    /// Replace a group's member list.
+    pub fn set_members(&self, chat: &str, members: &[(String, String)]) -> Result<()> {
+        let mut conn = self.write();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM members WHERE chat = ?1", [chat])?;
+        for (jid, role) in members {
+            tx.execute(
+                "INSERT INTO members (chat, jid, role) VALUES (?1, ?2, ?3)",
+                params![chat, jid, role],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Members with names from contacts, admins first.
+    pub fn members(&self, chat: &str) -> Result<Vec<Member>> {
+        self.read(|c| {
+            c.prepare_cached(
+                "SELECT m.jid, coalesce(nullif(ct.name, ''), m.jid), m.role FROM members m
+                 LEFT JOIN contacts ct ON ct.jid = m.jid
+                 WHERE m.chat = ?1 ORDER BY m.role != 'admin', 2",
+            )?
+            .query_map([chat], |r| {
+                Ok(Member {
+                    jid: r.get(0)?,
+                    name: r.get(1)?,
+                    role: r.get(2)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    pub fn set_state(&self, key: &str, value: Option<&str>) -> Result<()> {
+        let conn = self.write();
+        match value {
+            Some(v) => conn.execute(
+                "INSERT INTO ui_state (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![key, v],
+            )?,
+            None => conn.execute("DELETE FROM ui_state WHERE key = ?1", [key])?,
+        };
+        Ok(())
+    }
+
+    pub fn states(&self) -> Result<Vec<(String, String)>> {
+        self.read(|c| {
+            c.prepare_cached("SELECT key, value FROM ui_state ORDER BY key")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+    }
+
+    /// The sender deleted a message for everyone. Its text leaves the
+    /// archive and the search index; a placeholder row keeps its place.
+    pub fn revoke(&self, chat: &str, remote_id: &str) -> Result<Option<StoredMessage>> {
+        let conn = self.write();
+        let changed = conn.execute(
+            "UPDATE messages SET text = '', search = '', quote = NULL, deleted = 1
+             WHERE chat = ?1 AND remote_id = ?2 AND deleted = 0",
+            params![chat, remote_id],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        Ok(conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM messages WHERE chat = ?1 AND remote_id = ?2"),
+                params![chat, remote_id],
+                message,
+            )
+            .optional()?)
+    }
+
+    /// Delete disappearing messages whose time has come, with their search
+    /// entries. Returns what was removed.
+    pub fn expire(&self, now: i64) -> Result<Vec<StoredMessage>> {
+        let mut conn = self.write();
+        let tx = conn.transaction()?;
+        let gone = tx
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM messages WHERE expires_at <= ?1"
+            ))?
+            .query_map([now], message)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        tx.execute("DELETE FROM messages WHERE expires_at <= ?1", [now])?;
+        tx.commit()?;
+        Ok(gone)
+    }
+
+    /// Withdraw a queued message that was never handed to the network.
+    pub fn cancel(&self, id: i64) -> Result<Option<StoredMessage>> {
+        let mut conn = self.write();
+        let tx = conn.transaction()?;
+        let found = tx
+            .query_row(
+                &format!(
+                    "SELECT {COLUMNS} FROM messages WHERE id = ?1 AND from_me = 1
+                     AND delivery IN (1, 5) AND attempts = 0"
+                ),
+                [id],
+                message,
+            )
+            .optional()?;
+        if found.is_some() {
+            tx.execute("DELETE FROM messages WHERE id = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(found)
+    }
+
+    /// Change the text of a queued message that was never handed to the network.
+    pub fn edit_pending(&self, id: i64, text: &str) -> Result<Option<StoredMessage>> {
+        let changed = self.write().execute(
+            "UPDATE messages SET text = ?2, search = ?3
+             WHERE id = ?1 AND from_me = 1 AND delivery IN (1, 5) AND attempts = 0",
+            params![id, text, search_key(text)],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.get(id)
     }
 
     pub fn message_count(&self) -> Result<i64> {

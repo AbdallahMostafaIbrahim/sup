@@ -6,7 +6,7 @@
 //! networks. It is Sup's own mock and does not model the real protocol's
 //! encryption or framing.
 
-use crate::{Command, Connector, Event, Incoming, Jid, Link, Receipt, is_group, now_ms};
+use crate::{Command, Connector, Contact, Event, Incoming, Jid, Link, Receipt, is_group, now_ms};
 use std::{
     collections::{HashMap, HashSet},
     sync::{Arc, Mutex},
@@ -31,6 +31,9 @@ struct Account {
     sent: HashSet<String>,
     queue: Vec<Event>,
     reachable: bool,
+    /// Older messages sent as history pages on the first link.
+    history: Vec<Incoming>,
+    page: usize,
 }
 
 struct Client {
@@ -95,6 +98,39 @@ impl MockServer {
     /// if the phone scanned it.
     pub fn set_auto_pair(&self, jid: Option<&str>) {
         self.state().auto_pair = jid.map(Into::into);
+    }
+
+    /// History the account receives in pages when it first links, newest
+    /// page first, as phones send it.
+    pub fn seed_history(&self, jid: &str, messages: Vec<Incoming>, page: usize) {
+        if let Some(a) = self.state().accounts.get_mut(jid) {
+            a.history = messages;
+            a.page = page.max(1);
+        }
+    }
+
+    /// `sender` deletes message `id` for everyone in `chat`.
+    pub fn revoke_message(&self, sender: &str, chat: &str, id: &str) {
+        let mut s = self.state();
+        let (recipients, seen_as): (Vec<Jid>, Jid) = if is_group(chat) {
+            let members = s
+                .groups
+                .get(chat)
+                .map(|g| g.members.iter().filter(|m| *m != sender).cloned().collect())
+                .unwrap_or_default();
+            (members, chat.to_string())
+        } else {
+            (vec![chat.to_string()], sender.to_string())
+        };
+        for r in recipients {
+            s.deliver(
+                &r,
+                Event::Revoked {
+                    chat: seen_as.clone(),
+                    id: id.into(),
+                },
+            );
+        }
     }
 
     pub fn inject(&self, fault: Fault) {
@@ -243,6 +279,34 @@ impl State {
             .get(&jid)
             .map(|a| a.name.clone())
             .unwrap_or_default();
+        let contacts: Vec<Contact> = self
+            .accounts
+            .iter()
+            .filter(|(j, _)| **j != jid)
+            .map(|(j, a)| Contact {
+                jid: j.clone(),
+                name: a.name.clone(),
+            })
+            .collect();
+        let groups: Vec<Event> = self
+            .groups
+            .iter()
+            .filter(|(_, g)| g.members.contains(&jid))
+            .map(|(g_jid, g)| Event::Group {
+                jid: g_jid.clone(),
+                name: g.name.clone(),
+                members: g
+                    .members
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| (m.clone(), if i == 0 { "admin" } else { "member" }.into()))
+                    .collect(),
+            })
+            .collect();
+        let history = self
+            .accounts
+            .get_mut(&jid)
+            .map(|a| (std::mem::take(&mut a.history), a.page));
         let Some(c) = self.clients.get_mut(&client) else {
             return;
         };
@@ -252,6 +316,20 @@ impl State {
             name,
             token,
         });
+        let _ = c.tx.try_send(Event::Contacts(contacts));
+        for g in groups {
+            let _ = c.tx.try_send(g);
+        }
+        if let Some((messages, page)) = history.filter(|(m, _)| !m.is_empty()) {
+            let pages: Vec<_> = messages.rchunks(page).map(<[Incoming]>::to_vec).collect();
+            let count = pages.len();
+            for (i, messages) in pages.into_iter().enumerate() {
+                let _ = c.tx.try_send(Event::History {
+                    messages,
+                    last: i + 1 == count,
+                });
+            }
+        }
         let queued = self
             .accounts
             .get_mut(&jid)
@@ -408,6 +486,7 @@ impl State {
                         text,
                         ts: now_ms(),
                         quote,
+                        ..Default::default()
                     };
                     self.waiting
                         .insert(id.clone(), (me.clone(), recipients.len()));
@@ -522,11 +601,75 @@ pub fn spawn_bot(
 mod tests {
     use super::*;
 
+    /// The next event, skipping address book and group details.
     async fn next(link: &mut Link) -> Event {
-        tokio::time::timeout(Duration::from_secs(2), link.events.recv())
-            .await
-            .expect("event in time")
-            .expect("connection open")
+        loop {
+            let e = tokio::time::timeout(Duration::from_secs(2), link.events.recv())
+                .await
+                .expect("event in time")
+                .expect("connection open");
+            if !matches!(e, Event::Contacts(_) | Event::Group { .. }) {
+                return e;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn link_sends_contacts_groups_history_and_revokes() {
+        let s = server();
+        s.group(
+            "g@g.us",
+            "Mock group",
+            &["a@s.whatsapp.net", "b@s.whatsapp.net"],
+        );
+        let old = |i: i64| Incoming {
+            id: format!("h{i}"),
+            chat: "b@s.whatsapp.net".into(),
+            sender: "b@s.whatsapp.net".into(),
+            text: format!("old {i}"),
+            ts: 1_000 + i,
+            ..Default::default()
+        };
+        s.seed_history("a@s.whatsapp.net", (0..5).map(old).collect(), 2);
+        let mut link = s.open(None);
+        let Event::Pairing { code } = next(&mut link).await else {
+            panic!()
+        };
+        s.scan(&code, "a@s.whatsapp.net");
+        let mut seen = vec![];
+        while let Ok(Some(e)) =
+            tokio::time::timeout(Duration::from_millis(200), link.events.recv()).await
+        {
+            seen.push(e);
+        }
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, Event::Contacts(c) if c.len() == 1 && c[0].name == "Bo Mock"))
+        );
+        assert!(
+            seen.iter()
+                .any(|e| matches!(e, Event::Group { members, .. } if members[0].1 == "admin"))
+        );
+        let pages: Vec<_> = seen
+            .iter()
+            .filter_map(|e| match e {
+                Event::History { messages, last } => Some((messages.len(), *last)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            pages,
+            [(2, false), (2, false), (1, true)],
+            "newest page first"
+        );
+        s.revoke_message("b@s.whatsapp.net", "a@s.whatsapp.net", "h4");
+        assert_eq!(
+            next(&mut link).await,
+            Event::Revoked {
+                chat: "b@s.whatsapp.net".into(),
+                id: "h4".into()
+            }
+        );
     }
 
     fn server() -> MockServer {

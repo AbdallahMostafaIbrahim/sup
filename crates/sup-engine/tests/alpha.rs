@@ -29,10 +29,21 @@ fn server() -> MockServer {
 }
 
 fn start(root: &Path, account: &str, server: &MockServer) -> Client {
+    start_with(root, account, server, |_| {})
+}
+
+fn start_with(
+    root: &Path,
+    account: &str,
+    server: &MockServer,
+    tweak: impl FnOnce(&mut Config),
+) -> Client {
     let (tx, updates) = mpsc::channel();
     let mut config = Config::new(root.to_path_buf(), account, Arc::new(Unprotected));
     config.backoff = Duration::from_millis(30);
     config.max_backoff = Duration::from_millis(120);
+    config.send_gap = Duration::ZERO;
+    tweak(&mut config);
     let engine = Engine::start(config, Arc::new(server.clone()), move |u| {
         let _ = tx.send(u);
     });
@@ -335,4 +346,255 @@ fn logout_clears_the_session() {
     a.wait("pairing", |u| {
         matches!(u, Update::Status(Status::Pairing(_))).then_some(())
     });
+}
+
+use std::sync::atomic::{AtomicI64, Ordering};
+use sup_protocol::Incoming;
+
+fn clock(at: i64) -> (Arc<AtomicI64>, sup_engine::Clock) {
+    let now = Arc::new(AtomicI64::new(at));
+    let read = now.clone();
+    (now, Arc::new(move || read.load(Ordering::SeqCst)))
+}
+
+#[test]
+fn history_contacts_and_groups_sync_once_in_time_order() {
+    let s = server();
+    s.group("mock-g@g.us", "Mock group", &[B, A]);
+    let old = |i: i64, ts: i64| Incoming {
+        id: format!("h{i}"),
+        chat: B.into(),
+        sender: B.into(),
+        text: format!("history {i}"),
+        ts,
+        ..Default::default()
+    };
+    // Out of order, with one message repeated across pages.
+    let seeded = vec![
+        old(3, 3_000),
+        old(1, 1_000),
+        old(2, 2_000),
+        old(4, 4_000),
+        old(2, 2_000),
+    ];
+    s.seed_history(A, seeded, 2);
+    let da = tempfile::tempdir().unwrap();
+    let a = start(da.path(), "a", &s);
+    a.pair(&s, A);
+    let updates = a.drain(Duration::from_millis(400));
+    let synced: Vec<StoredMessage> = updates
+        .iter()
+        .filter_map(|u| match u {
+            Update::History { chat, messages, .. } if chat == B => Some(messages.clone()),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let mut texts: Vec<_> = synced.iter().map(|m| m.text.clone()).collect();
+    texts.sort();
+    assert_eq!(
+        texts,
+        ["history 1", "history 2", "history 3", "history 4"],
+        "stored once each"
+    );
+    assert!(
+        synced.iter().all(|m| m.sender_name == "Bo Mock"),
+        "names come from contacts"
+    );
+    let members = updates.iter().find_map(|u| match u {
+        Update::Members { chat, members } if chat == "mock-g@g.us" => Some(members.clone()),
+        _ => None,
+    });
+    let members = members.expect("group members");
+    assert_eq!(
+        (members[0].name.as_str(), members[0].role.as_str()),
+        ("Bo Mock", "admin")
+    );
+    let named = updates.iter().rev().find_map(|u| match u {
+        Update::Chats(c) => c.iter().find(|c| c.jid == B).map(|c| c.name.clone()),
+        _ => None,
+    });
+    assert_eq!(named.as_deref(), Some("Bo Mock"));
+
+    // After a restart the cached page comes back in time order.
+    let mut a = a;
+    a.stop();
+    let a = start(da.path(), "a", &s);
+    let page = a.wait("cached history", |u| match u {
+        Update::History { chat, messages, .. } if chat == B => Some(messages.clone()),
+        _ => None,
+    });
+    let order: Vec<_> = page.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(order, ["history 1", "history 2", "history 3", "history 4"]);
+}
+
+#[test]
+fn revokes_and_disappearing_messages_leave_the_archive() {
+    let s = server();
+    let (now, read) = clock(10_000);
+    s.seed_history(
+        A,
+        vec![Incoming {
+            id: "timed".into(),
+            chat: B.into(),
+            sender: B.into(),
+            text: "disappearing".into(),
+            ts: 9_000,
+            expires_at: Some(12_000),
+            ..Default::default()
+        }],
+        10,
+    );
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = start_with(da.path(), "a", &s, |c| {
+        c.clock = read;
+        c.sweep = Duration::from_millis(40);
+    });
+    let b = start(db.path(), "b", &s);
+    a.pair(&s, A);
+    b.pair(&s, B);
+    b.request(Request::Send {
+        chat: A.into(),
+        text: "take this back".into(),
+        quote: None,
+    });
+    let got = a.message("take this back");
+    s.revoke_message(B, A, &got.remote_id);
+    let gone = a.wait("revoked", |u| match u {
+        Update::Changed(m) if m.id == got.id && m.deleted => Some(m.clone()),
+        _ => None,
+    });
+    assert!(gone.text.is_empty());
+    now.store(12_000, Ordering::SeqCst);
+    a.wait("expired", |u| {
+        matches!(u, Update::Removed { chat, .. } if chat == B).then_some(())
+    });
+}
+
+#[test]
+fn day_old_queue_waits_for_confirmation() {
+    let s = server();
+    let (now, read) = clock(1_000_000);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = start_with(da.path(), "a", &s, |c| c.clock = read.clone());
+    let b = start(db.path(), "b", &s);
+    a.pair(&s, A);
+    b.pair(&s, B);
+    s.set_reachable(A, false);
+    a.wait("offline", |u| {
+        matches!(u, Update::Status(Status::Offline)).then_some(())
+    });
+    a.request(Request::Send {
+        chat: B.into(),
+        text: "old one".into(),
+        quote: None,
+    });
+    a.request(Request::Send {
+        chat: B.into(),
+        text: "old two".into(),
+        quote: None,
+    });
+    let one = a.message("old one");
+    let two = a.message("old two");
+    a.stop();
+
+    now.store(
+        1_000_000 + sup_engine::STALE_AFTER_MS + 60_000,
+        Ordering::SeqCst,
+    );
+    s.set_reachable(A, true);
+    let a = start_with(da.path(), "a", &s, |c| c.clock = read.clone());
+    let held = a.wait("held", |u| match u {
+        Update::Stale(list) => Some(list.clone()),
+        _ => None,
+    });
+    assert_eq!(held.len(), 2);
+    assert_eq!(
+        s.deliveries(&one.remote_id),
+        0,
+        "nothing goes out without confirmation"
+    );
+    a.request(Request::ConfirmStale {
+        ids: vec![one.id],
+        send: true,
+    });
+    a.delivery(&one.remote_id, Delivery::Sent);
+    b.message("old one");
+    a.request(Request::ConfirmStale {
+        ids: vec![two.id],
+        send: false,
+    });
+    a.wait("discarded", |u| {
+        matches!(u, Update::Removed { id, .. } if *id == two.id).then_some(())
+    });
+    assert_eq!(s.deliveries(&two.remote_id), 0);
+}
+
+#[test]
+fn queued_messages_can_change_or_be_withdrawn() {
+    let s = server();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let a = start(da.path(), "a", &s);
+    let b = start(db.path(), "b", &s);
+    a.pair(&s, A);
+    b.pair(&s, B);
+    s.set_reachable(A, false);
+    a.wait("offline", |u| {
+        matches!(u, Update::Status(Status::Offline)).then_some(())
+    });
+    a.request(Request::Send {
+        chat: B.into(),
+        text: "typo heer".into(),
+        quote: None,
+    });
+    a.request(Request::Send {
+        chat: B.into(),
+        text: "never mind".into(),
+        quote: None,
+    });
+    let typo = a.message("typo heer");
+    let gone = a.message("never mind");
+    a.request(Request::EditPending {
+        id: typo.id,
+        text: "typo here".into(),
+    });
+    a.wait("edited", |u| {
+        matches!(u, Update::Changed(m) if m.text == "typo here").then_some(())
+    });
+    a.request(Request::Cancel(gone.id));
+    a.wait("withdrawn", |u| {
+        matches!(u, Update::Removed { id, .. } if *id == gone.id).then_some(())
+    });
+    s.set_reachable(A, true);
+    a.delivery(&typo.remote_id, Delivery::Sent);
+    b.message("typo here");
+    assert_eq!(count(&b.drain(Duration::from_millis(200)), "never mind"), 0);
+    a.request(Request::Cancel(typo.id));
+    a.wait("refused", |u| {
+        matches!(u, Update::Error(e) if e.contains("already went")).then_some(())
+    });
+}
+
+#[test]
+fn saved_state_returns_after_restart() {
+    let s = server();
+    let da = tempfile::tempdir().unwrap();
+    let mut a = start(da.path(), "a", &s);
+    a.request(Request::SaveState {
+        key: "draft:x".into(),
+        value: Some("half a thought".into()),
+    });
+    a.request(Request::SaveState {
+        key: "selected".into(),
+        value: Some(B.into()),
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    a.stop();
+    let a = start(da.path(), "a", &s);
+    let state = a.wait("state", |u| match u {
+        Update::State(s) => Some(s.clone()),
+        _ => None,
+    });
+    assert!(state.contains(&("draft:x".to_string(), "half a thought".to_string())));
+    assert!(state.contains(&("selected".to_string(), B.to_string())));
 }

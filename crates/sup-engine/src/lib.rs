@@ -8,21 +8,29 @@
 //! - Sends are stored as pending first, then sent when online. After a
 //!   reconnect or restart the same IDs are sent again, and the server
 //!   recognizes ones it already has.
+//! - Messages that waited more than a day are held until the user confirms.
 //! - Receipts only move a message forward.
+//! - Deleted, expired and view-once content leaves the archive and index.
 
 use std::{
+    collections::HashSet,
     path::PathBuf,
     sync::Arc,
     thread::JoinHandle,
     time::{Duration, Instant},
 };
 use sup_core::Delivery;
-use sup_protocol::{Command, Connector, Event, Link, Receipt, new_message_id, now_ms};
-use sup_store::{AccountStore, ChatRecord, Inserted, NewMessage, Protector, StoredMessage};
+use sup_protocol::{Command, Connector, Event, Incoming, Link, Receipt, new_message_id, now_ms};
+use sup_store::{AccountStore, ChatRecord, Inserted, Member, NewMessage, Protector, StoredMessage};
 use tokio::sync::mpsc;
 
 /// Give up on a message after this many send attempts.
 pub const MAX_ATTEMPTS: u32 = 5;
+/// Ask before sending anything queued longer than this.
+pub const STALE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Wall-clock time in Unix milliseconds. Tests replace it.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 pub struct Config {
     pub root: PathBuf,
@@ -31,8 +39,13 @@ pub struct Config {
     /// First reconnect delay. It doubles up to [`Config::max_backoff`].
     pub backoff: Duration,
     pub max_backoff: Duration,
-    /// Messages loaded per chat at startup.
+    /// Messages loaded per chat at startup and per older page.
     pub page: usize,
+    /// Minimum gap between sends, so a long queue does not burst.
+    pub send_gap: Duration,
+    /// How often disappearing messages are swept.
+    pub sweep: Duration,
+    pub clock: Clock,
 }
 
 impl Config {
@@ -44,6 +57,9 @@ impl Config {
             backoff: Duration::from_millis(500),
             max_backoff: Duration::from_secs(30),
             page: 200,
+            send_gap: Duration::from_millis(150),
+            sweep: Duration::from_secs(30),
+            clock: Arc::new(now_ms),
         }
     }
 }
@@ -61,10 +77,27 @@ pub enum Request {
         quote: Option<String>,
     },
     Retry(i64),
+    /// Withdraw a queued message that never reached the network.
+    Cancel(i64),
+    /// Change a queued message that never reached the network.
+    EditPending {
+        id: i64,
+        text: String,
+    },
+    /// Send or discard messages held for being older than a day.
+    ConfirmStale {
+        ids: Vec<i64>,
+        send: bool,
+    },
     MarkRead(String),
     LoadOlder {
         chat: String,
         before: i64,
+    },
+    /// Save or clear a UI value, such as a draft or reading position.
+    SaveState {
+        key: String,
+        value: Option<String>,
     },
     /// Drop the connection, as a network failure would. It reconnects.
     Disconnect,
@@ -85,6 +118,8 @@ pub enum Status {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Update {
     Chats(Vec<ChatRecord>),
+    /// Messages for a chat. `older` pages go above what is loaded. Others
+    /// merge in time order, since history can arrive out of order.
     History {
         chat: String,
         messages: Vec<StoredMessage>,
@@ -92,8 +127,21 @@ pub enum Update {
     },
     /// A message stored for the first time.
     Message(StoredMessage),
-    /// A stored message changed, usually its delivery state.
+    /// A stored message changed: delivery, text or deletion.
     Changed(StoredMessage),
+    /// A message left the archive.
+    Removed {
+        chat: String,
+        id: i64,
+    },
+    Members {
+        chat: String,
+        members: Vec<Member>,
+    },
+    /// Saved UI values, sent once at startup.
+    State(Vec<(String, String)>),
+    /// Queued messages older than a day wait for [`Request::ConfirmStale`].
+    Stale(Vec<StoredMessage>),
     Status(Status),
     Error(String),
 }
@@ -171,6 +219,9 @@ struct Worker<P> {
     online: bool,
     backoff: Duration,
     reconnect_at: Option<Instant>,
+    /// Pending messages held for confirmation, never sent automatically.
+    held: HashSet<i64>,
+    last_send: Option<Instant>,
 }
 
 async fn next_event(link: &mut Option<Link>) -> Option<Event> {
@@ -199,7 +250,13 @@ impl<P: Fn(Update)> Worker<P> {
             online: false,
             backoff,
             reconnect_at: Some(Instant::now()),
+            held: HashSet::new(),
+            last_send: None,
         }
+    }
+
+    fn now(&self) -> i64 {
+        (self.config.clock)()
     }
 
     fn report<T>(&self, result: sup_store::Result<T>) -> Option<T> {
@@ -208,21 +265,37 @@ impl<P: Fn(Update)> Worker<P> {
             .ok()
     }
 
-    /// Cached chats go to the UI before any network work starts.
+    fn publish_chats(&self) {
+        if let Some(chats) = self.report(self.store.archive.chats()) {
+            (self.publish)(Update::Chats(chats));
+        }
+    }
+
+    /// Cached chats and saved UI state go out before any network work.
     fn publish_cache(&self) {
-        let Some(chats) = self.report(self.store.archive.chats()) else {
+        let archive = &self.store.archive;
+        if let Some(states) = self.report(archive.states()) {
+            (self.publish)(Update::State(states));
+        }
+        let Some(chats) = self.report(archive.chats()) else {
             return;
         };
         for chat in &chats {
-            if let Some(messages) = self.report(self.store.archive.messages(
-                &chat.jid,
-                None,
-                self.config.page,
-            )) {
+            if let Some(messages) = self.report(archive.messages(&chat.jid, None, self.config.page))
+            {
                 (self.publish)(Update::History {
                     chat: chat.jid.clone(),
                     messages,
                     older: false,
+                });
+            }
+            if chat.is_group
+                && let Some(members) = self.report(archive.members(&chat.jid))
+                && !members.is_empty()
+            {
+                (self.publish)(Update::Members {
+                    chat: chat.jid.clone(),
+                    members,
                 });
             }
         }
@@ -230,7 +303,10 @@ impl<P: Fn(Update)> Worker<P> {
     }
 
     async fn run(mut self, mut rx: mpsc::Receiver<Request>) {
+        self.sweep();
         self.publish_cache();
+        let mut sweep = tokio::time::interval(self.config.sweep);
+        sweep.tick().await;
         loop {
             if self.link.is_none() && self.reconnect_at.is_some_and(|t| t <= Instant::now()) {
                 self.reconnect_at = None;
@@ -254,6 +330,7 @@ impl<P: Fn(Update)> Worker<P> {
                     None => self.dropped(),
                 },
                 _ = wait_until(self.reconnect_at), if self.link.is_none() => {}
+                _ = sweep.tick() => self.sweep(),
             }
         }
     }
@@ -266,22 +343,35 @@ impl<P: Fn(Update)> Worker<P> {
         self.backoff = (self.backoff * 2).min(self.config.max_backoff);
     }
 
-    async fn send(&mut self, m: &StoredMessage) {
-        let Some(link) = &self.link else { return };
-        if !self.online {
+    /// Remove disappearing messages whose time has come.
+    fn sweep(&self) {
+        let Some(gone) = self.report(self.store.archive.expire(self.now())) else {
             return;
+        };
+        for m in gone {
+            (self.publish)(Update::Removed {
+                chat: m.chat,
+                id: m.id,
+            });
+        }
+    }
+
+    async fn send(&mut self, m: &StoredMessage) {
+        if !self.online || self.link.is_none() {
+            return;
+        }
+        // Pace sends so a long queue does not burst.
+        if let Some(last) = self.last_send {
+            let wait = self.config.send_gap.saturating_sub(last.elapsed());
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
         }
         let attempts = self
             .report(self.store.archive.count_attempt(m.id))
             .unwrap_or(0);
         if attempts > MAX_ATTEMPTS {
-            if let Some(Some(changed)) = self.report(
-                self.store
-                    .archive
-                    .set_delivery(&m.remote_id, Delivery::Failed),
-            ) {
-                (self.publish)(Update::Changed(changed));
-            }
+            self.advance(&m.remote_id, Delivery::Failed);
             return;
         }
         let command = Command::Send {
@@ -290,17 +380,72 @@ impl<P: Fn(Update)> Worker<P> {
             text: m.text.clone(),
             quote: m.quote.clone(),
         };
+        self.last_send = Some(Instant::now());
+        let Some(link) = &self.link else { return };
         if link.commands.send(command).await.is_err() {
             self.dropped();
         }
     }
 
+    /// Send queued messages. Anything older than a day waits for the user.
     async fn flush(&mut self) {
         let Some(pending) = self.report(self.store.archive.pending()) else {
             return;
         };
-        for m in pending {
-            self.send(&m).await;
+        let now = self.now();
+        let (stale, fresh): (Vec<_>, Vec<_>) = pending
+            .into_iter()
+            .partition(|m| now - m.ts > STALE_AFTER_MS);
+        let newly_held: Vec<_> = stale
+            .into_iter()
+            .filter(|m| self.held.insert(m.id))
+            .collect();
+        if !newly_held.is_empty() {
+            (self.publish)(Update::Stale(newly_held));
+        }
+        let ready: Vec<_> = fresh
+            .into_iter()
+            .filter(|m| !self.held.contains(&m.id))
+            .collect();
+        for m in &ready {
+            self.send(m).await;
+        }
+    }
+
+    fn store_incoming(&self, m: &Incoming) -> Option<StoredMessage> {
+        let archive = &self.store.archive;
+        let group = sup_protocol::is_group(&m.chat);
+        let chat_name = if group {
+            String::new()
+        } else if m.chat_name.is_empty() {
+            self.report(archive.contact_name(&m.chat))
+                .flatten()
+                .unwrap_or_default()
+        } else {
+            m.chat_name.clone()
+        };
+        self.report(archive.upsert_chat(&m.chat, &chat_name, group));
+        let known = self
+            .report(archive.contact_name(&m.sender))
+            .flatten()
+            .filter(|n| !n.is_empty());
+        let sender_name = known.unwrap_or_else(|| m.sender_name.clone());
+        let stored = self.report(archive.insert(&NewMessage {
+            chat: &m.chat,
+            remote_id: &m.id,
+            sender: &m.sender,
+            sender_name: &sender_name,
+            from_me: m.from_me,
+            text: &m.text,
+            ts: m.ts,
+            delivery: Delivery::None,
+            quote: m.quote.as_deref(),
+            expires_at: m.expires_at,
+            view_once: m.view_once,
+        }));
+        match stored {
+            Some(Inserted::New(stored)) => Some(stored),
+            _ => None,
         }
     }
 
@@ -327,21 +472,52 @@ impl<P: Fn(Update)> Worker<P> {
                 (self.publish)(Update::Status(Status::LoggedOut));
             }
             Event::Message(m) => {
-                let group = sup_protocol::is_group(&m.chat);
-                self.report(self.store.archive.upsert_chat(&m.chat, &m.chat_name, group));
-                let stored = self.report(self.store.archive.insert(&NewMessage {
-                    chat: &m.chat,
-                    remote_id: &m.id,
-                    sender: &m.sender,
-                    sender_name: &m.sender_name,
-                    from_me: m.from_me,
-                    text: &m.text,
-                    ts: m.ts,
-                    delivery: Delivery::None,
-                    quote: m.quote.as_deref(),
-                }));
-                if let Some(Inserted::New(stored)) = stored {
+                if let Some(stored) = self.store_incoming(&m) {
                     (self.publish)(Update::Message(stored));
+                }
+            }
+            Event::History { messages, .. } => {
+                let mut fresh: Vec<StoredMessage> = messages
+                    .iter()
+                    .filter_map(|m| self.store_incoming(m))
+                    .collect();
+                fresh.sort_by(|a, b| {
+                    a.chat
+                        .cmp(&b.chat)
+                        .then(a.ts.cmp(&b.ts))
+                        .then(a.id.cmp(&b.id))
+                });
+                for chunk in fresh.chunk_by(|a, b| a.chat == b.chat) {
+                    (self.publish)(Update::History {
+                        chat: chunk[0].chat.clone(),
+                        messages: chunk.to_vec(),
+                        older: false,
+                    });
+                }
+                self.publish_chats();
+            }
+            Event::Contacts(contacts) => {
+                for c in &contacts {
+                    self.report(self.store.archive.upsert_contact(&c.jid, &c.name));
+                    if let Some(chats) = self.report(self.store.archive.chats())
+                        && chats.iter().any(|chat| chat.jid == c.jid)
+                    {
+                        self.report(self.store.archive.upsert_chat(&c.jid, &c.name, false));
+                    }
+                }
+                self.publish_chats();
+            }
+            Event::Group { jid, name, members } => {
+                self.report(self.store.archive.upsert_chat(&jid, &name, true));
+                self.report(self.store.archive.set_members(&jid, &members));
+                if let Some(members) = self.report(self.store.archive.members(&jid)) {
+                    (self.publish)(Update::Members { chat: jid, members });
+                }
+                self.publish_chats();
+            }
+            Event::Revoked { chat, id } => {
+                if let Some(Some(m)) = self.report(self.store.archive.revoke(&chat, &id)) {
+                    (self.publish)(Update::Changed(m));
                 }
             }
             Event::Ack { id } => self.advance(&id, Delivery::Sent),
@@ -366,9 +542,7 @@ impl<P: Fn(Update)> Worker<P> {
         match request {
             Request::OpenChat { jid, name, group } => {
                 self.report(self.store.archive.upsert_chat(&jid, &name, group));
-                if let Some(chats) = self.report(self.store.archive.chats()) {
-                    (self.publish)(Update::Chats(chats));
-                }
+                self.publish_chats();
             }
             Request::Send { chat, text, quote } => {
                 let group = sup_protocol::is_group(&chat);
@@ -377,13 +551,13 @@ impl<P: Fn(Update)> Worker<P> {
                 let stored = self.report(self.store.archive.insert(&NewMessage {
                     chat: &chat,
                     remote_id: &id,
-                    sender: "",
                     sender_name: sup_core::YOU,
                     from_me: true,
                     text: &text,
-                    ts: now_ms(),
+                    ts: self.now(),
                     delivery: Delivery::Pending,
                     quote: quote.as_deref(),
+                    ..Default::default()
                 }));
                 if let Some(Inserted::New(m)) = stored {
                     (self.publish)(Update::Message(m.clone()));
@@ -394,6 +568,39 @@ impl<P: Fn(Update)> Worker<P> {
                 if let Some(Some(m)) = self.report(self.store.archive.retry(id)) {
                     (self.publish)(Update::Changed(m.clone()));
                     self.send(&m).await;
+                }
+            }
+            Request::Cancel(id) => match self.report(self.store.archive.cancel(id)) {
+                Some(Some(m)) => {
+                    self.held.remove(&id);
+                    (self.publish)(Update::Removed { chat: m.chat, id });
+                }
+                Some(None) => (self.publish)(Update::Error(
+                    "This message already went to WhatsApp, so it cannot be withdrawn".into(),
+                )),
+                None => {}
+            },
+            Request::EditPending { id, text } => {
+                match self.report(self.store.archive.edit_pending(id, &text)) {
+                    Some(Some(m)) => (self.publish)(Update::Changed(m)),
+                    Some(None) => (self.publish)(Update::Error(
+                        "This message already went to WhatsApp, so it cannot change here".into(),
+                    )),
+                    None => {}
+                }
+            }
+            Request::ConfirmStale { ids, send } => {
+                for id in ids {
+                    if !self.held.remove(&id) {
+                        continue;
+                    }
+                    if send {
+                        if let Some(Some(m)) = self.report(self.store.archive.get(id)) {
+                            self.send(&m).await;
+                        }
+                    } else if let Some(Some(m)) = self.report(self.store.archive.cancel(id)) {
+                        (self.publish)(Update::Removed { chat: m.chat, id });
+                    }
                 }
             }
             Request::MarkRead(chat) => {
@@ -420,6 +627,9 @@ impl<P: Fn(Update)> Worker<P> {
                         older: true,
                     });
                 }
+            }
+            Request::SaveState { key, value } => {
+                self.report(self.store.archive.set_state(&key, value.as_deref()));
             }
             Request::Disconnect => {
                 if self.link.is_some() {

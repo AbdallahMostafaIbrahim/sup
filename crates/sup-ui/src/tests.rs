@@ -394,6 +394,14 @@ impl backend::Backend for Recorder {
     }
 }
 
+fn last_send(log: &Rc<RefCell<Vec<sup_engine::Request>>>) -> Option<sup_engine::Request> {
+    log.borrow()
+        .iter()
+        .rev()
+        .find(|r| matches!(r, sup_engine::Request::Send { .. }))
+        .cloned()
+}
+
 fn stored(
     id: i64,
     chat: &str,
@@ -418,7 +426,7 @@ fn stored(
         ts: 1_765_000_000_000 + id,
         delivery,
         quote: quote.map(Into::into),
-        attempts: 0,
+        ..Default::default()
     }
 }
 
@@ -498,7 +506,7 @@ fn engine_updates_drive_a_synced_chat() {
     app.set_draft("New text".into());
     app.invoke_send();
     assert_eq!(
-        log.borrow().last(),
+        last_send(&log).as_ref(),
         Some(&Request::Send {
             chat: MIRA.into(),
             text: "New text".into(),
@@ -515,7 +523,9 @@ fn engine_updates_drive_a_synced_chat() {
     app.invoke_action("reply".into(), first.id);
     app.set_draft("About that".into());
     app.invoke_send();
-    assert!(matches!(log.borrow().last(), Some(Request::Send { quote: Some(q), .. }) if q == "r1"));
+    assert!(matches!(
+        last_send(&log).as_ref(),
+        Some(Request::Send { quote: Some(q), .. }) if q == "r1"));
 
     apply(Update::Changed(stored(
         2,
@@ -528,8 +538,20 @@ fn engine_updates_drive_a_synced_chat() {
     )));
     app.invoke_action("retry".into(), mine.id);
     assert_eq!(log.borrow().last(), Some(&Request::Retry(2)));
+    apply(Update::Changed(stored(
+        2,
+        MIRA,
+        "r2",
+        true,
+        "Reply",
+        Delivery::Read,
+        None,
+    )));
     app.invoke_action("edit".into(), mine.id);
-    assert!(app.get_notice().contains("Edits"));
+    assert!(
+        app.get_notice().contains("Edits"),
+        "sent messages cannot change yet"
+    );
 
     apply(Update::History {
         chat: MIRA.into(),
@@ -563,11 +585,120 @@ fn engine_updates_drive_a_synced_chat() {
     assert_eq!(group.unread, 1);
     assert_eq!(group.initials, "MG");
     app.invoke_open_chat(group.id);
-    assert_eq!(log.borrow().last(), Some(&Request::MarkRead(GROUP.into())));
+    assert!(log.borrow().contains(&Request::MarkRead(GROUP.into())));
 
     apply(Update::Status(Status::Online {
         account: "x".into(),
         name: "You".into(),
     }));
     assert_eq!(app.get_connection(), "Mock server · online");
+}
+
+#[test]
+fn synced_history_merges_in_time_and_queue_actions_work() {
+    use backend::MIRA;
+    use sup_core::Delivery;
+    use sup_engine::{Request, Update};
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    let log = Rc::new(RefCell::new(vec![]));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(log.clone())));
+    app.show().unwrap();
+    let apply = |u: Update| state.borrow_mut().apply(&app, u);
+    let at = |id: i64, ts: i64, text: &str| {
+        let mut m = stored(
+            id,
+            MIRA,
+            &format!("r{id}"),
+            false,
+            text,
+            Delivery::None,
+            None,
+        );
+        m.ts = ts;
+        m
+    };
+    apply(Update::History {
+        chat: MIRA.into(),
+        messages: vec![at(1, 100, "first"), at(3, 300, "third")],
+        older: false,
+    });
+    apply(Update::History {
+        chat: MIRA.into(),
+        messages: vec![at(2, 200, "second")],
+        older: false,
+    });
+    let texts: Vec<_> = (0..3).map(|i| row(&app, i).body.to_string()).collect();
+    assert_eq!(
+        texts,
+        ["first", "second", "third"],
+        "late history lands in place"
+    );
+
+    let mut deleted = at(2, 200, "");
+    deleted.deleted = true;
+    apply(Update::Changed(deleted));
+    assert_eq!(row(&app, 1).body, "This message was deleted");
+    apply(Update::Removed {
+        chat: MIRA.into(),
+        id: 1,
+    });
+    assert_eq!(app.get_messages().row_count(), 2);
+
+    let mut queued = stored(7, MIRA, "q7", true, "queued", Delivery::Pending, None);
+    queued.ts = 400;
+    apply(Update::Message(queued.clone()));
+    let q = row(&app, 2);
+    app.invoke_open_menu(q.id, 0.0, 0.0, false);
+    let labels: Vec<_> = (0..app.get_menu_entries().row_count())
+        .map(|i| {
+            app.get_menu_entries()
+                .row_data(i)
+                .unwrap()
+                .label
+                .to_string()
+        })
+        .collect();
+    assert!(labels.contains(&"Edit".to_string()) && labels.contains(&"Withdraw".to_string()));
+    app.invoke_action("edit".into(), q.id);
+    app.set_draft("queued, fixed".into());
+    app.invoke_send();
+    assert_eq!(
+        log.borrow().last(),
+        Some(&Request::EditPending {
+            id: 7,
+            text: "queued, fixed".into()
+        })
+    );
+    app.invoke_action("withdraw".into(), q.id);
+    assert_eq!(log.borrow().last(), Some(&Request::Cancel(7)));
+
+    apply(Update::Stale(vec![queued]));
+    assert!(app.get_notice().contains("over a day"));
+    app.invoke_action("send-held".into(), q.id);
+    assert_eq!(
+        log.borrow().last(),
+        Some(&Request::ConfirmStale {
+            ids: vec![7],
+            send: true
+        })
+    );
+
+    apply(Update::State(vec![(
+        format!("draft:{MIRA}"),
+        "saved words".into(),
+    )]));
+    assert_eq!(app.get_draft(), "saved words");
+    app.set_draft("keep this".into());
+    app.invoke_open_chat(1);
+    assert!(log.borrow().contains(&Request::SaveState {
+        key: format!("draft:{MIRA}"),
+        value: Some("keep this".into())
+    }));
+    assert!(
+        matches!(log.borrow().last(), Some(Request::SaveState { key, .. }) if key == "selected")
+    );
 }

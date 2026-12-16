@@ -138,9 +138,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     if let Some(file) = std::env::var_os("SUP_MEASURE") {
-        measure::schedule(&app, state, start, stress, file.into());
+        measure::schedule(&app, state.clone(), start, stress, file.into());
     }
     eprintln!("Window shown in {:?}", start.elapsed());
     slint::run_event_loop()?;
+    state.borrow_mut().save_open_draft(&app);
     Ok(())
 }

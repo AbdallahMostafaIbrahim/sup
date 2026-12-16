@@ -128,6 +128,10 @@ pub struct Message {
     pub remote_id: Option<String>,
     /// Row ID in the encrypted archive.
     pub store_id: Option<i64>,
+    /// Unix milliseconds. Zero for demo messages, which keep list order.
+    pub ts: i64,
+    /// The sender deleted it for everyone.
+    pub deleted: bool,
 }
 
 impl Message {
@@ -146,6 +150,8 @@ impl Message {
             delivery: Delivery::None,
             remote_id: None,
             store_id: None,
+            ts: 0,
+            deleted: false,
         }
     }
 
@@ -324,6 +330,39 @@ impl Chat {
         self.index.insert(id, self.messages.len());
         self.messages.push(message);
         id
+    }
+
+    /// Insert a message at its place in time, after any message with the
+    /// same timestamp. Returns its identity and position.
+    pub fn insert_by_time(
+        &mut self,
+        ts: i64,
+        build: impl FnOnce(MessageId) -> Message,
+    ) -> (MessageId, usize) {
+        let position = self.messages.partition_point(|m| m.ts <= ts);
+        if position == self.messages.len() {
+            let len = self.messages.len();
+            return (self.push(build), len);
+        }
+        let id = self.allocate();
+        self.messages.insert(position, build(id));
+        self.reindex();
+        (id, position)
+    }
+
+    /// Remove a message. Returns its former position.
+    pub fn remove(&mut self, id: MessageId) -> Option<usize> {
+        let position = self.position(id)?;
+        self.messages.remove(position);
+        self.selected.remove(&id);
+        if self.reply == Some(id) {
+            self.reply = None;
+        }
+        if self.editing == Some(id) {
+            self.editing = None;
+        }
+        self.reindex();
+        Some(position)
     }
 
     /// Insert older history above the loaded messages. Existing identities

@@ -13,7 +13,7 @@ fn note<'a>(chat: &'a str, id: &'a str, text: &'a str) -> NewMessage<'a> {
         text,
         ts: 1_000,
         delivery: Delivery::None,
-        quote: None,
+        ..Default::default()
     }
 }
 
@@ -106,7 +106,7 @@ fn restart_restores_history_and_session() {
         s.session.set("token", b"t-1").unwrap();
     }
     let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
-    assert_eq!(s.archive.version().unwrap(), 2);
+    assert_eq!(s.archive.version().unwrap(), 3);
     assert_eq!(s.archive.message_count().unwrap(), 50);
     assert_eq!(s.archive.chats().unwrap()[0].unread, 50);
     let page = s.archive.messages("c1", None, 20).unwrap();
@@ -249,4 +249,138 @@ fn windows_protects_key_files() {
     assert!(AccountStore::open(root.path(), "alpha", &Unprotected).is_err());
     let s = AccountStore::open(root.path(), "alpha", &WindowsUser).unwrap();
     assert_eq!(s.archive.chats().unwrap().len(), 1);
+}
+
+#[test]
+fn history_pages_follow_time_not_arrival() {
+    let root = tempfile::tempdir().unwrap();
+    let a = Archive::open(&root.path().join("t.db"), &Key::random().unwrap(), 1).unwrap();
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    for (id, ts) in [
+        ("new", 3_000),
+        ("old", 1_000),
+        ("mid", 2_000),
+        ("same", 2_000),
+    ] {
+        let mut m = note("c1", id, id);
+        m.ts = ts;
+        a.insert(&m).unwrap();
+    }
+    let order: Vec<_> = a
+        .messages("c1", None, 10)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert_eq!(order, ["old", "mid", "same", "new"]);
+    let newest_two = a.messages("c1", None, 2).unwrap();
+    let older = a.messages("c1", Some(newest_two[0].id), 10).unwrap();
+    assert_eq!(
+        older.iter().map(|m| m.text.as_str()).collect::<Vec<_>>(),
+        ["old", "mid"]
+    );
+}
+
+#[test]
+fn revoke_expiry_and_view_once_leave_no_text() {
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &store.archive;
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    a.insert(&note("c1", "gone", "REVOKED-SECRET")).unwrap();
+    let mut timed = note("c1", "timed", "EXPIRING-SECRET");
+    timed.expires_at = Some(5_000);
+    a.insert(&timed).unwrap();
+    let mut once = note("c1", "once", "VIEW-ONCE-SECRET");
+    once.view_once = true;
+    a.insert(&once).unwrap();
+
+    let revoked = a.revoke("c1", "gone").unwrap().unwrap();
+    assert!(revoked.deleted && revoked.text.is_empty());
+    assert!(
+        a.revoke("c1", "gone").unwrap().is_none(),
+        "revoking twice changes nothing"
+    );
+    assert!(a.expire(4_999).unwrap().is_empty());
+    assert_eq!(a.expire(5_000).unwrap().len(), 1);
+    for word in ["revoked", "expiring", "view-once-secret"] {
+        assert!(
+            a.search(word, 10).unwrap().is_empty(),
+            "{word} left the index"
+        );
+    }
+    let texts: Vec<_> = a
+        .messages("c1", None, 10)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.text)
+        .collect();
+    assert_eq!(texts, ["", VIEW_ONCE_TEXT]);
+    drop(store);
+    let dir = root.path().join("accounts/alpha");
+    // Freed pages may keep old bytes until SQLite reuses them, but SQLCipher
+    // encrypts them, so no plaintext appears on disk either way.
+    for needle in [
+        &b"REVOKED-SECRET"[..],
+        b"EXPIRING-SECRET",
+        b"VIEW-ONCE-SECRET",
+    ] {
+        assert!(files_containing(&dir, needle).is_empty());
+    }
+}
+
+#[test]
+fn contacts_members_state_and_queue_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let a = Archive::open(&root.path().join("q.db"), &Key::random().unwrap(), 1).unwrap();
+    a.upsert_chat("g@g.us", "Group", true).unwrap();
+    a.upsert_contact("x@s", "Xena").unwrap();
+    a.set_members(
+        "g@g.us",
+        &[
+            ("y@s".into(), "member".into()),
+            ("x@s".into(), "admin".into()),
+        ],
+    )
+    .unwrap();
+    let members = a.members("g@g.us").unwrap();
+    assert_eq!(
+        (members[0].name.as_str(), members[0].role.as_str()),
+        ("Xena", "admin")
+    );
+    assert_eq!(
+        members[1].name, "y@s",
+        "unknown contacts show their address"
+    );
+    a.set_state("draft:g@g.us", Some("half a thought")).unwrap();
+    assert_eq!(
+        a.states().unwrap(),
+        [("draft:g@g.us".to_string(), "half a thought".to_string())]
+    );
+    a.set_state("draft:g@g.us", None).unwrap();
+    assert!(a.states().unwrap().is_empty());
+
+    let mut out = note("g@g.us", "q1", "queued");
+    out.from_me = true;
+    out.delivery = Delivery::Pending;
+    let Inserted::New(q) = a.insert(&out).unwrap() else {
+        panic!()
+    };
+    assert_eq!(
+        a.edit_pending(q.id, "queued, fixed").unwrap().unwrap().text,
+        "queued, fixed"
+    );
+    assert_eq!(a.search("fixed", 10).unwrap().len(), 1);
+    a.count_attempt(q.id).unwrap();
+    assert!(
+        a.edit_pending(q.id, "too late").unwrap().is_none(),
+        "sent once, so no silent edits"
+    );
+    assert!(a.cancel(q.id).unwrap().is_none());
+    out.remote_id = "q2";
+    let Inserted::New(q2) = a.insert(&out).unwrap() else {
+        panic!()
+    };
+    assert!(a.cancel(q2.id).unwrap().is_some());
+    assert!(a.get(q2.id).unwrap().is_none());
 }

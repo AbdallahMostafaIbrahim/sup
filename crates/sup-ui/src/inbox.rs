@@ -60,7 +60,11 @@ pub struct Inbox {
     viewer: Vec<MessageId>,
     viewer_at: usize,
     backend: Option<Box<dyn Backend>>,
+    /// Archive IDs of day-old queued messages waiting for the user.
+    held: std::collections::HashSet<i64>,
 }
+
+const DELETED: &str = "This message was deleted";
 
 fn list<T: 'static + Clone>(v: Vec<T>) -> ModelRc<T> {
     Rc::new(VecModel::from(v)).into()
@@ -113,7 +117,34 @@ impl Inbox {
             viewer: vec![],
             viewer_at: 0,
             backend: None,
+            held: Default::default(),
         }
+    }
+
+    /// Keep a synced chat's draft in the encrypted archive.
+    pub fn save_draft(&self, chat: usize) {
+        if !self.synced(chat) {
+            return;
+        }
+        let (jid, draft) = {
+            let c = self.chats[chat].borrow();
+            (c.jid.clone(), c.draft.clone())
+        };
+        let value = (!draft.trim().is_empty()).then_some(draft);
+        if let Some(b) = &self.backend {
+            b.request(Request::SaveState {
+                key: format!("draft:{jid}"),
+                value,
+            });
+        }
+    }
+
+    /// Save the open chat's draft, as on quit.
+    pub fn save_open_draft(&mut self, app: &App) {
+        if self.chat().editing.is_none() {
+            self.chat().draft = app.get_draft().to_string();
+        }
+        self.save_draft(self.current);
     }
 
     pub fn set_backend(&mut self, backend: Box<dyn Backend>) {
@@ -160,7 +191,13 @@ impl Inbox {
         message.delivery = m.delivery;
         message.remote_id = Some(m.remote_id.clone());
         message.store_id = Some(m.id);
-        message.quote = quote;
+        message.ts = m.ts;
+        message.deleted = m.deleted;
+        if m.deleted {
+            message.text = DELETED.into();
+        } else {
+            message.quote = quote;
+        }
         message
     }
 
@@ -200,19 +237,32 @@ impl Inbox {
                     c.prepend(count, |k, id| {
                         Self::to_message(id, &snapshot[k], quotes[k].clone())
                     });
+                    drop(c);
+                    if i == self.current {
+                        self.history.prepended(count);
+                    }
                 } else {
+                    // History may arrive out of order, so each message
+                    // goes to its place in time.
+                    let first_load = c.is_empty();
+                    let mut positions = vec![];
                     for m in &snapshot {
                         let quote = Self::quote_for(&c, m);
-                        c.push(|id| Self::to_message(id, m, quote));
+                        positions.push(
+                            c.insert_by_time(m.ts, |id| Self::to_message(id, m, quote))
+                                .1,
+                        );
                     }
-                }
-                drop(c);
-                if i == self.current {
-                    if older {
-                        self.history.prepended(count);
-                    } else {
-                        self.history.show(thread.clone());
-                        scroll_bottom(app);
+                    drop(c);
+                    if i == self.current {
+                        if first_load {
+                            self.history.show(thread.clone());
+                            scroll_bottom(app);
+                        } else {
+                            for p in positions {
+                                self.history.inserted(p);
+                            }
+                        }
                     }
                 }
             }
@@ -222,19 +272,21 @@ impl Inbox {
                 if thread.borrow().by_store_id(m.id).is_some() {
                     return self.apply(app, Update::Changed(m));
                 }
-                {
+                let inserted_at = {
                     let mut c = thread.borrow_mut();
                     let quote = Self::quote_for(&c, &m);
-                    c.push(|id| Self::to_message(id, &m, quote));
+                    let (_, position) =
+                        c.insert_by_time(m.ts, |id| Self::to_message(id, &m, quote));
                     if i != self.current && !m.from_me {
                         c.unread += 1;
                     }
-                }
+                    position
+                };
                 self.order.retain(|&c| c != i);
                 self.order.insert(0, i);
                 if i == self.current {
                     let follow = app.get_following() || m.from_me;
-                    self.history.appended();
+                    self.history.inserted(inserted_at);
                     if follow {
                         scroll_bottom(app);
                     }
@@ -254,13 +306,80 @@ impl Inbox {
                     };
                     if let Some(msg) = c.get_mut(id) {
                         msg.delivery = m.delivery;
-                        msg.text = m.text.clone();
+                        msg.text = if m.deleted {
+                            DELETED.into()
+                        } else {
+                            m.text.clone()
+                        };
+                        msg.deleted = m.deleted;
+                        if m.deleted {
+                            msg.quote = None;
+                        }
                     }
                     id
                 };
                 if i == self.current {
                     self.history.changed(id);
                 }
+            }
+            Update::Removed { chat, id } => {
+                let Some(i) = self.chats.iter().position(|c| c.borrow().jid == chat) else {
+                    return;
+                };
+                let position = {
+                    let mut c = self.chats[i].borrow_mut();
+                    let Some(mid) = c.by_store_id(id) else { return };
+                    c.remove(mid)
+                };
+                self.held.remove(&id);
+                if let (true, Some(p)) = (i == self.current, position) {
+                    self.history.removed(p);
+                }
+            }
+            Update::Members { chat, members } => {
+                let i = self.chat_index(&chat, "", true);
+                let mut c = self.chats[i].borrow_mut();
+                c.group = true;
+                c.members = members
+                    .into_iter()
+                    .map(|m| {
+                        if m.role == "admin" {
+                            format!("{}  ·  admin", m.name)
+                        } else {
+                            m.name
+                        }
+                    })
+                    .collect();
+            }
+            Update::State(values) => {
+                if let Some((_, jid)) = values.iter().find(|(k, _)| k == "selected")
+                    && let Some(i) = self.chats.iter().position(|c| c.borrow().jid == *jid)
+                    && i != self.current
+                {
+                    self.open(app, i);
+                }
+                for (key, value) in values {
+                    let Some(jid) = key.strip_prefix("draft:") else {
+                        continue;
+                    };
+                    let Some(i) = self.chats.iter().position(|c| c.borrow().jid == jid) else {
+                        continue;
+                    };
+                    self.chats[i].borrow_mut().draft = value.clone();
+                    if i == self.current && app.get_draft().is_empty() {
+                        app.set_draft(value.into());
+                    }
+                }
+            }
+            Update::Stale(list) => {
+                self.held.extend(list.iter().map(|m| m.id));
+                self.notify(
+                    app,
+                    &format!(
+                        "{} queued over a day ago. Right-click to send or discard",
+                        plural(list.len(), "message", "messages")
+                    ),
+                );
             }
             Update::Status(status) => app.set_connection(match status {
                 Status::Connecting => "Mock server · connecting".into(),
@@ -487,7 +606,23 @@ impl Inbox {
             )
         };
         if editing {
-            self.notify(app, "Edits are not sent to WhatsApp yet");
+            // Only queued messages that never left can change here.
+            let target = {
+                let c = self.chat();
+                c.editing.and_then(|id| c.get(id)).and_then(|m| m.store_id)
+            };
+            let text = app.get_draft().trim().to_string();
+            if let (Some(id), false) = (target, text.is_empty()) {
+                self.ask(app, Request::EditPending { id, text });
+            }
+            let draft = {
+                let mut c = self.chat();
+                c.editing = None;
+                c.draft.clone()
+            };
+            app.set_draft(draft.into());
+            self.render(app);
+            app.invoke_type_here();
             return;
         }
         if has_photo {
@@ -511,6 +646,7 @@ impl Inbox {
             c.reply = None;
             c.draft.clear();
         }
+        self.save_draft(self.current);
         app.set_draft("".into());
         if self.history.is_filtered() {
             app.set_query("".into());
@@ -537,13 +673,21 @@ impl Inbox {
             }
             old.clear_selection();
         }
+        self.save_draft(self.current);
         self.current = id;
         self.back.clear();
         self.before_search = None;
         self.chat().unread = 0;
         if self.synced(id) {
             let jid = self.chat().jid.clone();
-            self.ask(app, Request::MarkRead(jid));
+            self.ask(app, Request::MarkRead(jid.clone()));
+            self.ask(
+                app,
+                Request::SaveState {
+                    key: "selected".into(),
+                    value: Some(jid),
+                },
+            );
         }
         app.set_draft(self.chat().draft.as_str().into());
         app.set_query("".into());
@@ -671,8 +815,19 @@ impl Inbox {
             if m.forwardable {
                 entries.push(entry("Forward", "F", "forward", "forward"));
             }
-            if m.mine && (m.has_text() || m.media.is_none()) {
+            let queued =
+                matches!(m.delivery, Delivery::Pending | Delivery::Failed) && m.store_id.is_some();
+            let held = m.store_id.is_some_and(|id| self.held.contains(&id));
+            if held {
+                entries.push(entry("Send now", "", "send-held", "forward"));
+                entries.push(entry("Discard", "", "discard-held", "x"));
+            }
+            let editable = if chat.jid.is_empty() { m.mine } else { queued };
+            if editable && (m.has_text() || m.media.is_none()) {
                 entries.push(entry("Edit", "E", "edit", "pencil"));
+            }
+            if queued && !held {
+                entries.push(entry("Withdraw", "", "withdraw", "x"));
             }
             entries.push(entry(
                 if chat.selected.contains(&id) {
@@ -1132,8 +1287,36 @@ impl Inbox {
                 }
                 return;
             }
-            "edit" if self.synced(self.current) => {
-                self.notify(app, "Edits are not sent to WhatsApp yet");
+            "edit"
+                if self.synced(self.current)
+                    && !id
+                        .and_then(|id| {
+                            self.chat()
+                                .get(id)
+                                .map(|m| matches!(m.delivery, Delivery::Pending | Delivery::Failed))
+                        })
+                        .unwrap_or(false) =>
+            {
+                self.notify(
+                    app,
+                    "Edits are not sent to WhatsApp yet. Queued messages can still change",
+                );
+                return;
+            }
+            "withdraw" | "send-held" | "discard-held" => {
+                let Some(store_id) = id.and_then(|id| self.chat().get(id).and_then(|m| m.store_id))
+                else {
+                    return;
+                };
+                let request = match action {
+                    "withdraw" => Request::Cancel(store_id),
+                    held => Request::ConfirmStale {
+                        ids: vec![store_id],
+                        send: held == "send-held",
+                    },
+                };
+                self.ask(app, request);
+                self.refocus(app);
                 return;
             }
             "edit" => {

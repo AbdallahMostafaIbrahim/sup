@@ -11,14 +11,14 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Encrypted storage | Verified | [Store tests](../crates/sup-store/src/tests.rs) cover encrypted pages, journal and FTS5 index, wrong keys, restarts, interrupted migrations, account isolation and DPAPI key files. Expiry waits for Week 2 |
 | Search | Prototype | In-memory filters work. Index a million messages and check short Arabic queries |
 | Protocol | In progress | [Engine tests](../crates/sup-engine/tests/alpha.rs) pass against Sup's mock server. The whatsapp-rust adapter compiles and shares the SQLCipher store. The library's mock server image is private, so no live protocol run yet. See [protocol notes](protocol.md) |
-| Offline queue | In progress | Pending sends survive restarts and resend with the same IDs. Failed sends retry. Add edits, cancellation, the 24-hour confirmation and rate limits |
+| Offline queue | Verified (mock) | Pending sends survive restarts and resend with the same IDs. Queued messages change or withdraw, day-old ones wait for confirmation, sends are paced and failures retry. [Engine tests](../crates/sup-engine/tests/alpha.rs) |
 | Chat actions | Prototype | Local edits, replies with previews and quote jumps, and grouped reactions work. Add deletion, stars, forwards and group mentions |
 | Rich content | Pending | Verify each [message type](../PRODUCT.md#v1-scope), including events and restricted media |
 | Media and downloads | Prototype | Open, zoom, pan and save photos. The viewer browses its source list. Add recording, transfers and retries |
 | Selection | Prototype | Mixed counts and per-file save failures pass. Drag in the margin selects a live range and Esc cancels. Check the drag with a real mouse |
 | Group details | Prototype | Show members. Add member search and filter shared content by sender |
 | Commands | Prototype | Show shortcuts. Add rebinding and context filters |
-| Personalization | Pending | Restore drafts, window state, density, theme and motion preferences |
+| Personalization | In progress | Drafts and the selected chat persist in the encrypted archive. Add cursor, quote, attachments, reading position, window state, density, theme and motion preferences |
 | Tray and notifications | Pending | Check quiet hours, read state, privacy mode, lock and quit |
 | Resource use | In progress | [Day 1](prototype.md#day-1-measurements) and [Day 3](prototype.md#renderers) figures meet startup, input, idle CPU and memory targets. Skia frames take 6 to 7 ms. Live frames need a visible desktop |
 | Alpha | In progress | Mock alpha passes: two clients exchange messages, a restart restores history and a reconnect creates no duplicate. `sup --mock` shows it in the app. Package and review before any manual link |
@@ -61,3 +61,10 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 - Blocked: whatsapp-rust's mock server image needs credentials the project does not have. No live or library-level message exchange has run.
 - Open: quoted replies and media in the adapter, edits and cancellation in the queue, the 24-hour confirmation and a packaged build.
 - Next: Week 2, history and delivery. Then the queued UI requests.
+
+### December 16, 2026. Week 2, engine side
+
+- Evidence: 52 tests pass. New engine scenarios cover history pages, contacts and group roles, revokes, disappearing messages, the 24-hour hold, queue edits and withdrawals, and saved state.
+- Built: archive schema 3 (contacts, members, UI state, deletion, expiry, view-once), time-ordered pages, send pacing, an injectable clock, UI handling for all new updates, queue actions in the message menu and draft saving.
+- Open: avatars, unavailable media, the bounded working set, sticky dates, unread dividers, mention jumps, reading position and window state.
+- In parallel: a subagent is building the queued UI requests in a separate worktree.

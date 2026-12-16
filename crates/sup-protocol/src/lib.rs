@@ -14,7 +14,7 @@ pub fn is_group(jid: &str) -> bool {
 }
 
 /// A message that arrived from the network.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Incoming {
     pub id: String,
     pub chat: Jid,
@@ -26,6 +26,16 @@ pub struct Incoming {
     /// Milliseconds since the Unix epoch.
     pub ts: i64,
     pub quote: Option<String>,
+    /// Disappearing messages: when to delete, in Unix milliseconds.
+    pub expires_at: Option<i64>,
+    /// View-once content. Sup keeps only a notice.
+    pub view_once: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Contact {
+    pub jid: Jid,
+    pub name: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +88,25 @@ pub enum Event {
     SendFailed {
         id: String,
         reason: String,
+    },
+    /// Address book names.
+    Contacts(Vec<Contact>),
+    /// Group name and members with roles, such as `admin` or `member`.
+    Group {
+        jid: Jid,
+        name: String,
+        members: Vec<(Jid, String)>,
+    },
+    /// A page of older messages. It may overlap what is stored and arrive
+    /// in any order. `last` marks the final page.
+    History {
+        messages: Vec<Incoming>,
+        last: bool,
+    },
+    /// The sender deleted a message for everyone.
+    Revoked {
+        chat: Jid,
+        id: String,
     },
 }
 

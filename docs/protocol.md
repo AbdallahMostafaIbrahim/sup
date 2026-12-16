@@ -35,6 +35,13 @@ Building SQLCipher compiles OpenSSL from source. On Windows that needs a full Pe
 4. After a reconnect or restart, send pending messages again with the same IDs. The server recognizes IDs it already has.
 5. Give up after five attempts and mark the message failed. The user can retry.
 6. Reconnect with exponential backoff from 500 ms to 30 s.
+7. Space sends at least 150 ms apart, so a long queue does not burst.
+8. Hold anything queued for more than 24 hours until the user sends or discards it. The clock is injectable for tests.
+9. A queued message that never reached the network can change or be withdrawn. After the first attempt it cannot.
+10. Store history pages in time order. Pages can overlap or arrive out of order; each message is stored once and the UI inserts it in place.
+11. Name chats and senders from contacts. Keep group members with their roles.
+12. A revoke removes the text and its search entry and keeps a placeholder. Disappearing messages leave the archive when they expire. View-once content is never stored; a notice takes its place.
+13. Keep drafts and the selected chat in the encrypted archive.
 
 ## Mock server
 
@@ -52,6 +59,11 @@ Building SQLCipher compiles OpenSSL from source. On Windows that needs a full Pe
 | Reconnect and duplicate delivery create no duplicates, order holds | `reconnect_and_duplicate_delivery_create_no_duplicates` |
 | Offline queue, restart mid-send, acknowledgment reconciliation | `offline_queue_and_restart_mid_send` |
 | Refused send and retry | `refused_send_can_be_retried` |
+| History pages, contacts and group roles, stored once in time order | `history_contacts_and_groups_sync_once_in_time_order` |
+| Revokes and disappearing messages leave the archive | `revokes_and_disappearing_messages_leave_the_archive` |
+| Day-old queue waits for confirmation | `day_old_queue_waits_for_confirmation` |
+| Queued messages change or are withdrawn | `queued_messages_can_change_or_be_withdrawn` |
+| Drafts and selected chat survive a restart | `saved_state_returns_after_restart` |
 
 ### What the mock cannot exercise
 

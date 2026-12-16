@@ -5,7 +5,9 @@
 mod archive;
 mod keys;
 
-pub use archive::{Archive, ChatRecord, Inserted, NewMessage, StoredMessage};
+pub use archive::{
+    Archive, ChatRecord, Inserted, Member, NewMessage, StoredMessage, VIEW_ONCE_TEXT,
+};
 pub use keys::{Key, KeyFiles, Protector, Unprotected, WindowsUser};
 
 use rusqlite::{Connection, OpenFlags};

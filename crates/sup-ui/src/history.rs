@@ -146,6 +146,28 @@ impl History {
         }
     }
 
+    /// A message was inserted at `position` in the chat.
+    pub fn inserted(&self, position: usize) {
+        if self.is_filtered() {
+            return self.notify.reset();
+        }
+        self.notify.row_added(position, 1);
+        if position + 1 < self.row_count() {
+            self.notify.row_changed(position + 1);
+        }
+    }
+
+    /// The message at `position` left the chat.
+    pub fn removed(&self, position: usize) {
+        if self.is_filtered() {
+            return self.notify.reset();
+        }
+        self.notify.row_removed(position, 1);
+        if position < self.row_count() {
+            self.notify.row_changed(position);
+        }
+    }
+
     pub fn prepended(&self, count: usize) {
         if self.is_filtered() {
             self.notify.reset();
