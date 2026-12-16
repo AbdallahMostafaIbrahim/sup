@@ -4,6 +4,10 @@
 
 Sup is a native Rust desktop prototype for Windows. It runs offline with nine sample chats. The demo keeps messages and drafts in memory. Mock mode stores them in an encrypted archive. Sup does not connect to WhatsApp yet.
 
+## Install
+
+Run `Sup-<version>-offline-setup.exe` for the demo or `Sup-<version>-live-setup.exe` for the live test. Both install per user to `%LOCALAPPDATA%\Programs\Sup` without administrator rights. Uninstalling keeps your data unless you tick the box to delete it. The installers are unsigned, so SmartScreen may warn you. [Release](docs/release.md) covers building, upgrading and signing.
+
 ## Run the demo
 
 Install stable Rust through rustup, the Visual Studio C++ desktop tools with the Windows SDK, and Strawberry Perl. The SQLCipher build compiles OpenSSL, which needs a full Perl. Run these commands in the repository root.
@@ -36,8 +40,7 @@ cargo bench -p sup-bench --bench inbox
 | [Interactions](docs/interactions.md) | Keyboard commands, selection, search and media |
 | [Engineering](docs/engineering.md) | Account isolation, local storage and performance targets |
 | [Protocol](docs/protocol.md) | Storage, the engine, the mock server and the whatsapp-rust adapter |
-| [Live test](docs/live-test.md) | How the owner links their own account for a manual test, and the risks |
-| [Roadmap](docs/roadmap.md) | First prototype, release scope and open decisions |
+| [Live test](docs/live-test.md) | How the owner links their own account for a manual test, and the risks || [Roadmap](docs/roadmap.md) | First prototype, release scope and open decisions |
 | [Checklist](docs/checklist.md) | Implementation status and verification |
 
 ## Account risk
