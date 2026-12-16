@@ -141,6 +141,12 @@ pub enum Event {
         id: String,
         text: String,
     },
+    /// The server will not serve this session now: a temporary ban, an
+    /// outdated client, or another session replaced this one. Reconnecting
+    /// automatically would look like abuse, so the engine stops.
+    Blocked {
+        reason: String,
+    },
 }
 
 /// One connection. When `events` closes, the connection is gone.

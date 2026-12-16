@@ -136,9 +136,14 @@ pub enum Request {
 pub enum Status {
     Connecting,
     Pairing(String),
-    Online { account: String, name: String },
+    Online {
+        account: String,
+        name: String,
+    },
     Offline,
     LoggedOut,
+    /// The server refused the session. Sup waits for the user.
+    Blocked(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -495,6 +500,14 @@ impl<P: Fn(Update)> Worker<P> {
                 self.backoff = self.config.backoff;
                 (self.publish)(Update::Status(Status::Online { account, name }));
                 self.flush().await;
+            }
+            Event::Blocked { reason } => {
+                // Never retry on our own: repeated reconnects after a ban or
+                // a replaced session look like abuse.
+                self.link = None;
+                self.online = false;
+                self.reconnect_at = None;
+                (self.publish)(Update::Status(Status::Blocked(reason)));
             }
             Event::LoggedOut => {
                 self.report(self.store.session.remove("token"));

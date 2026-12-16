@@ -705,3 +705,25 @@ fn reactions_edits_and_deletes_travel_both_ways() {
         matches!(u, Update::Removed { id, .. } if *id == theirs.id).then_some(())
     });
 }
+
+#[test]
+fn a_blocked_session_stops_reconnecting() {
+    let s = server();
+    let da = tempfile::tempdir().unwrap();
+    let a = start(da.path(), "a", &s);
+    a.pair(&s, A);
+    s.block(A, "Temporary ban");
+    a.wait("blocked", |u| {
+        matches!(u, Update::Status(Status::Blocked(r)) if r == "Temporary ban").then_some(())
+    });
+    let after = a.drain(Duration::from_millis(400));
+    assert!(
+        !after
+            .iter()
+            .any(|u| matches!(u, Update::Status(Status::Connecting))),
+        "no automatic reconnect after a block"
+    );
+    assert!(!s.is_online(A));
+    a.request(Request::Connect);
+    a.online();
+}

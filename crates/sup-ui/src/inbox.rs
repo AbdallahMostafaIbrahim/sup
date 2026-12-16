@@ -428,6 +428,7 @@ impl Inbox {
                 Status::Online { .. } => "Mock server · online".into(),
                 Status::Offline => "Mock server · offline".into(),
                 Status::LoggedOut => "Mock server · signed out".into(),
+                Status::Blocked(reason) => format!("Stopped: {reason}").into(),
             }),
             // Global search arrives with the search panel.
             Update::Results { .. } => {}

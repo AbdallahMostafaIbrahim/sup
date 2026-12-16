@@ -156,6 +156,22 @@ impl MockServer {
             .retain(|_, c| c.account.as_deref() != Some(jid));
     }
 
+    /// Tell every connection of `jid` that the server blocked it, then
+    /// drop them, as a temporary ban would.
+    pub fn block(&self, jid: &str, reason: &str) {
+        let mut s = self.state();
+        for c in s
+            .clients
+            .values()
+            .filter(|c| c.account.as_deref() == Some(jid))
+        {
+            let _ = c.tx.try_send(Event::Blocked {
+                reason: reason.into(),
+            });
+        }
+        s.clients.retain(|_, c| c.account.as_deref() != Some(jid));
+    }
+
     /// Make new connections for `jid` fail until it is reachable again.
     pub fn set_reachable(&self, jid: &str, reachable: bool) {
         let mut s = self.state();
