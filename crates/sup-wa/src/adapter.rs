@@ -433,6 +433,15 @@ impl Adapter {
             }
             WaEvent::Connected(_) => {
                 self.connected = true;
+                // Our own LID and number, so groups that list us by LID
+                // resolve to this account.
+                let own = (
+                    self.client.lid().map(|j| j.to_non_ad_string()),
+                    self.client.pn().map(|j| j.to_non_ad_string()),
+                );
+                if let (Some(lid), Some(pn)) = own {
+                    self.emit_aliases(vec![(lid, pn)]).await;
+                }
                 let account = self
                     .client
                     .pn()

@@ -860,7 +860,7 @@ impl<P: Fn(Update)> Worker<P> {
                 });
             }
             if chat.is_group
-                && let Some(members) = self.report(archive.members(&chat.jid))
+                && let Some(members) = self.members(&chat.jid)
                 && !members.is_empty()
             {
                 (self.publish)(Update::Members {
@@ -955,6 +955,27 @@ impl<P: Fn(Update)> Worker<P> {
         let jitter = self.backoff.mul_f64((nanos % 1000) as f64 / 4000.0);
         self.reconnect_at = Some(now + self.backoff + jitter);
         self.backoff = (self.backoff * 2).min(self.config.max_backoff);
+    }
+
+    /// A group's members. Groups often list this account by its LID; that
+    /// entry takes the account's phone-number address, so the UI knows it
+    /// is "You" and never marks it as unsaved.
+    fn members(&self, chat: &str) -> Option<Vec<Member>> {
+        let mut members = self.report(self.store.archive.members(chat))?;
+        let account = self
+            .report(self.store.session.get("account"))
+            .flatten()
+            .and_then(|a| String::from_utf8(a).ok())
+            .filter(|a| !a.is_empty());
+        if let (Some(account), Some(names)) = (account, self.report(self.store.archive.names())) {
+            for m in &mut members {
+                if m.jid != account && names.pn(&m.jid) == Some(account.as_str()) {
+                    m.jid = account.clone();
+                    m.saved = true;
+                }
+            }
+        }
+        Some(members)
     }
 
     /// A lookup waits only for its turn.
@@ -1377,7 +1398,7 @@ impl<P: Fn(Update)> Worker<P> {
             Event::Group { jid, name, members } => {
                 self.report(self.store.archive.upsert_chat(&jid, &name, true));
                 self.report(self.store.archive.set_members(&jid, &members));
-                if let Some(members) = self.report(self.store.archive.members(&jid)) {
+                if let Some(members) = self.members(&jid) {
                     (self.publish)(Update::Members { chat: jid, members });
                 }
                 self.publish_chats();
@@ -1553,7 +1574,7 @@ impl<P: Fn(Update)> Worker<P> {
             .report(archive.groups_with(&members))
             .unwrap_or_default()
         {
-            if let Some(members) = self.report(archive.members(&chat)) {
+            if let Some(members) = self.members(&chat) {
                 (self.publish)(Update::Members { chat, members });
             }
         }
