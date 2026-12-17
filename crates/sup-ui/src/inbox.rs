@@ -656,6 +656,14 @@ impl Inbox {
                         if m.deleted {
                             msg.quote = None;
                             msg.media = None;
+                            msg.extra = Default::default();
+                            msg.votes.clear();
+                            msg.pinned = false;
+                        } else {
+                            // Votes, pins and content that history filled in.
+                            msg.extra = m.extra.clone();
+                            msg.votes = m.votes.clone();
+                            msg.pinned = m.pinned_at > 0;
                         }
                         chips = Some((before, chip_list(msg)));
                     }
@@ -2356,10 +2364,14 @@ thread_local! {
 }
 
 pub fn scroll_bottom(app: &App) {
-    let weak = app.as_weak();
-    Timer::single_shot(Duration::ZERO, move || {
-        if let Some(app) = weak.upgrade() {
-            app.invoke_bottom();
-        }
-    });
+    // Rows settle their height over the first frames, as cards and photos
+    // lay out, so the first scroll may stop short. Repeat it briefly.
+    for ms in [0u64, 60, 180, 420] {
+        let weak = app.as_weak();
+        Timer::single_shot(Duration::from_millis(ms), move || {
+            if let Some(app) = weak.upgrade() {
+                app.invoke_bottom();
+            }
+        });
+    }
 }

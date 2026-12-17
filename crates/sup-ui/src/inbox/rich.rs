@@ -148,6 +148,71 @@ impl Inbox {
     }
 }
 
+impl Inbox {
+    /// Screenshot stages for structured messages: `rich-cards`,
+    /// `rich-business`, `rich-system`, `rich-media` and `rich-loading`.
+    pub fn stage_rich(&mut self, app: &App, name: &str) {
+        let chat = match name {
+            "rich-cards" => sup_core::demo::RICH_CHATS[0],
+            "rich-business" => sup_core::demo::RICH_CHATS[1],
+            "rich-system" => sup_core::demo::RICH_CHATS[2],
+            "rich-media" => sup_core::demo::RICH_CHATS[3],
+            "rich-loading" => "Weekend hikers",
+            _ => return,
+        };
+        let Some(i) = self.chats.iter().position(|c| c.borrow().name == chat) else {
+            return;
+        };
+        self.open(app, i);
+        match name {
+            "rich-media" => {
+                // Synthetic file states: a photo downloading at the user's
+                // request and a document whose download failed.
+                let rows: Vec<(MessageId, &'static str)> = self.chats[i]
+                    .borrow()
+                    .messages()
+                    .iter()
+                    .filter_map(|m| match &m.media {
+                        Some(sup_core::Media::Photo { key }) if key == "missing" => {
+                            Some((m.id, "photo"))
+                        }
+                        Some(sup_core::Media::Document { .. }) => Some((m.id, "document")),
+                        _ => None,
+                    })
+                    .collect();
+                for (n, (id, kind)) in rows.into_iter().enumerate() {
+                    let store_id = 900_000 + n as i64;
+                    let info = sup_core::MediaInfo {
+                        kind: if kind == "photo" {
+                            sup_core::MediaKind::Photo
+                        } else {
+                            sup_core::MediaKind::Document
+                        },
+                        width: 600,
+                        height: 800,
+                        size: 1_843_200,
+                        file_name: "Trail map.pdf".into(),
+                        pages: 12,
+                        ..Default::default()
+                    };
+                    if let Some(m) = self.chats[i].borrow_mut().get_mut(id) {
+                        m.store_id = Some(store_id);
+                    }
+                    self.media.stage(store_id, &info, kind == "photo");
+                }
+                self.history.changed_all();
+            }
+            "rich-loading" => {
+                self.sync_progress(app, 128, Some(42), false);
+                app.set_loading_older(true);
+            }
+            _ => {}
+        }
+        self.render(app);
+        crate::inbox::scroll_bottom(app);
+    }
+}
+
 /// "Syncing chats…" with how many arrived.
 pub fn sync_text(chats: usize) -> String {
     match chats {

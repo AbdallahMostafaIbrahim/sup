@@ -158,6 +158,9 @@ pub enum Picture {
     Slow { wait: Option<std::time::Duration> },
 }
 
+// Messages are most of the traffic; boxing them would add an allocation
+// to every one to shrink the rare small events.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     /// Show this code so a phone can link the device.

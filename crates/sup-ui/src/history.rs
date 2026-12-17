@@ -336,7 +336,11 @@ impl History {
             id: m.id.ui(),
             kind: kind.into(),
             body: m.text.as_str().into(),
-            time: m.time.as_str().into(),
+            // An album shows when its last item arrived.
+            time: match album {
+                Album::Lead(_, end) => chat.messages()[end - 1].time.as_str().into(),
+                _ => m.time.as_str().into(),
+            },
             mine: m.mine,
             edited: m.edited,
             sender: m.sender.as_str().into(),

@@ -375,7 +375,9 @@ mod process {
 /// `viewer`, `select`, `about`, `reply`, `search`, `search-arabic`,
 /// `search-jump`, `search-filters`, `search-narrow`, `palette`, `guide`,
 /// `guide-capture`, `chats`, `archived`, `starred`, `chat-menu`,
-/// `chat-select`, `confirm`, `attach`, `media` or `header-narrow`. `a+b`
+/// `chat-select`, `confirm`, `attach`, `media`, `header-narrow`,
+/// `rich-cards`, `rich-business`, `rich-system`, `rich-media` or
+/// `rich-loading`. `a+b`
 /// runs b two seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
 pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
@@ -638,6 +640,14 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             s.open_guide(app);
             app.set_guide_query("tab".into());
             s.guide_changed(app);
+        }
+        "rich-cards" | "rich-business" | "rich-system" | "rich-media" | "rich-loading" => {
+            s.stage_rich(app, name);
+        }
+        // Scroll the history to the newest message, as after `rich-cards`.
+        "bottom" => {
+            drop(s);
+            app.invoke_bottom();
         }
         "window" => {
             s.open_window(app, 1);

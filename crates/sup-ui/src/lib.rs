@@ -30,6 +30,8 @@ use inbox::Inbox;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]
+mod rich_tests;
+#[cfg(test)]
 mod shell_tests;
 #[cfg(test)]
 mod tests;

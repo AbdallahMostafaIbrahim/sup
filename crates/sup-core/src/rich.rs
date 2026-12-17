@@ -141,11 +141,7 @@ pub fn parse_vcards(text: &str, fallback: &str) -> Vec<ContactCard> {
                     let (name, val) = p.split_once('=').unwrap_or(("TYPE", p));
                     match name.to_ascii_uppercase().as_str() {
                         "WAID" => phone.wa = val.chars().filter(char::is_ascii_digit).collect(),
-                        "TYPE" => {
-                            if phone.label.is_empty() {
-                                phone.label = phone_label(val);
-                            }
-                        }
+                        "TYPE" if phone.label.is_empty() => phone.label = phone_label(val),
                         _ => {}
                     }
                 }

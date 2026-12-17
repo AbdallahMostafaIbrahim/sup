@@ -1138,7 +1138,7 @@ fn history_backfills_media_on_label_only_rows() {
 #[test]
 fn version_eight_archive_migrates_to_rich_content() {
     use sup_core::rich::{Forward, Location, Notice, NoticeKind, Poll};
-    use sup_core::{Extra, MediaKind, Rich, Vote};
+    use sup_core::{Extra, MediaInfo, MediaKind, Rich, Vote};
     const GROUP: &str = "g1@g.us";
     const BOB: &str = "15550002222@s.whatsapp.net";
     let root = tempfile::tempdir().unwrap();

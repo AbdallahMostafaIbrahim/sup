@@ -381,6 +381,23 @@ impl MediaStore {
         }
     }
 
+    /// A synthetic file state for screenshots: downloading at the user's
+    /// request, or failed. Nothing reaches the engine.
+    pub fn stage(&self, id: i64, info: &MediaInfo, loading: bool) {
+        self.register(id, info);
+        if let Some(e) = self.entries.borrow_mut().get_mut(&id) {
+            if loading {
+                e.state = State::Loading;
+                e.explicit = true;
+            } else {
+                e.state = State::Failed("Download failed".into());
+            }
+            e.asked = true;
+            e.thumb_done = true;
+        }
+        self.repaint(id);
+    }
+
     /// The engine stopped a download.
     pub fn cancelled(&self, id: i64) {
         if let Some(e) = self.entries.borrow_mut().get_mut(&id)

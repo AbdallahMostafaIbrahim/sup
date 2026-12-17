@@ -87,10 +87,16 @@ export component Bubble inherits Rectangle {
     private property <length> photo-w: ratio >= 1 ? 344px : max(220px, 380px * ratio);
     private property <bool> doc-preview: msg.kind == "document" && msg.picture.width > 0;
     private property <bool> carded: msg.card != "";
-    // Set by the card once it knows its height.
-    private property <length> card-h: 120px;
+    // Set by the card once it knows its height. Until then a close guess
+    // keeps the list from jumping when the card lays out.
+    private property <length> card-h: msg.card == "location" ? 204px + (msg.card-title != "" ? 22px : 0px) + (msg.card-body != "" ? 20px : 0px)
+        : msg.card == "contacts" ? msg.card-lines.length * 60px + 4px
+        : msg.card == "poll" ? 92px + msg.card-lines.length * 48px
+        : msg.card == "link" ? (msg.has-card-image ? 104px : 84px)
+        : 50px + (msg.card-title != "" ? 24px : 0px) + (msg.card-body != "" ? 40px : 0px)
+            + (msg.card-footer != "" ? 18px : 0px) + (msg.card-note != "" ? 26px : 0px) + msg.card-lines.length * 40px;
     private property <length> fwd-h: msg.forward != "" ? 20px : 0px;
-    private property <length> head-h: msg.header-title != "" ? 50px : 0px;
+    private property <length> head-h: msg.header-title == "" ? 0px : msg.header-text != "" ? 50px : 34px;
     // Incoming group messages leave room for the sender's photo.
     private property <length> lead: msg.indent ? 38px : 0px;
     // Messages in one sender's run sit 2 px apart. A new sender gets 8 px.
@@ -135,7 +141,8 @@ export component Bubble inherits Rectangle {
     height: msg.hidden ? 0px
         : msg.system ? gap + pill.height + (msg.reactions.length > 0 ? 22px : 0px)
         : gap + bubble.height + (msg.reactions.length > 0 ? 22px : 0px);
-    visible: !msg.hidden;
+    // A hidden album item keeps its row but draws nothing.
+    clip: msg.hidden;
 
     // The selection tint spans the row below any date pill, so a run of
     // selected rows reads as one band. While selecting, the row under the
@@ -259,18 +266,19 @@ export component Bubble inherits Rectangle {
 
         // A status reply or channel forward: a quote-style header.
         if msg.header-title != "": Rectangle {
-            x: 5px; y: name.y + name.height + (msg.show-sender ? 2px : 0px) + root.fwd-h; width: parent.width - 10px; height: 46px;
+            x: 5px; y: name.y + name.height + (msg.show-sender ? 2px : 0px) + root.fwd-h; width: parent.width - 10px;
+            height: msg.header-text != "" ? 46px : 30px;
             background: #00000024; border-radius: 8px;
             accessible-role: text;
             accessible-label: (msg.header-channel ? "Forwarded from " : "Reply to ") + msg.header-title + ". " + msg.header-text;
             Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: msg.header-channel ? #53bdeb : #f0b45b; }
             Image {
-                x: 13px; y: msg.header-text != "" ? 8px : 15px; width: 13px; height: 13px;
+                x: 13px; y: msg.header-text != "" ? 8px : 9px; width: 13px; height: 13px;
                 source: msg.header-channel ? @image-url("../../../assets/icons/radio.svg") : @image-url("../../../assets/icons/clock.svg");
                 colorize: msg.header-channel ? #53bdeb : #f0b45b;
             }
             Label {
-                x: 31px; y: msg.header-text != "" ? 6px : 13px; height: 17px; width: parent.width - self.x - 8px;
+                x: 31px; y: msg.header-text != "" ? 6px : 7px; height: 17px; width: parent.width - self.x - 8px;
                 text: msg.header-channel ? msg.header-title : "Status";
                 font-size: 12px; font-weight: 600; color: msg.header-channel ? #7fd0f2 : #f5c780;
             }
@@ -334,12 +342,12 @@ export component Bubble inherits Rectangle {
             }
 
             // A video plays in its default app once it is here.
-            if msg.kind == "video" && msg.media-state == "": Rectangle {
+            if photo-kind && msg.kind == "video" && msg.media-state == "": Rectangle {
                 width: 48px; height: 48px; border-radius: 24px; background: #0b0e10b0;
                 accessible-role: button; accessible-label: "Play video";
                 Image { x: 17px; width: 18px; height: 18px; source: @image-url("../../../assets/icons/play.svg"); colorize: Theme.text; }
             }
-            if msg.kind == "video": Rectangle {
+            if photo-kind && msg.kind == "video" && !msg.gif: Rectangle {
                 x: 8px; y: parent.height - 26px; height: 20px; width: video-time.preferred-width + 14px;
                 border-radius: 10px; background: #0b0e10a0;
                 video-time := Label { text: msg.file-meta; font-size: 11px; }

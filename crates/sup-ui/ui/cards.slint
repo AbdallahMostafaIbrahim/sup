@@ -124,7 +124,7 @@ export component LocationCard inherits Rectangle {
         }
     }
     info := VerticalLayout {
-        x: 12px; y: 144px; width: parent.width - 24px;
+        x: 12px; y: 144px; width: parent.width - 24px; height: self.preferred-height;
         spacing: 2px;
         if root.name != "": Label { text: root.name; font-size: 14px; font-weight: 600; wrap: word-wrap; }
         if root.address != "": Label { text: root.address; font-size: 13px; color: root.mine ? #b9dcd2 : Theme.muted; wrap: word-wrap; }
@@ -189,7 +189,7 @@ export component PollCard inherits Rectangle {
     out property <length> want: lay.preferred-height + 10px;
     height: want;
     lay := VerticalLayout {
-        x: 7px; y: 4px; width: parent.width - 14px;
+        x: 7px; y: 4px; width: parent.width - 14px; height: self.preferred-height;
         spacing: 4px;
         Label { text: root.question; font-size: 15px; font-weight: 600; wrap: word-wrap; }
         HorizontalLayout {
@@ -252,7 +252,7 @@ export component LinkCard inherits Rectangle {
     Rectangle { x: 0; width: 4px; background: Theme.mint; }
     if root.has-thumb: Image { x: 4px; width: 76px; height: parent.height; source: root.thumb; image-fit: cover; }
     lay := VerticalLayout {
-        x: root.lead + 4px; y: 8px; width: parent.width - self.x - 10px;
+        x: root.lead + 4px; y: 8px; width: parent.width - self.x - 10px; height: self.preferred-height;
         spacing: 2px;
         if root.title != "": Label { text: root.title; font-size: 14px; font-weight: 600; wrap: word-wrap; max-height: 40px; overflow: elide; }
         if root.description != "": Label { text: root.description; font-size: 13px; color: root.mine ? #b9dcd2 : Theme.muted; wrap: word-wrap; max-height: 36px; overflow: elide; }
@@ -282,7 +282,7 @@ export component InfoCard inherits Rectangle {
     border-radius: 10px;
     background: #00000026;
     lay := VerticalLayout {
-        x: 12px; y: 10px; width: parent.width - 24px;
+        x: 12px; y: 10px; width: parent.width - 24px; height: self.preferred-height;
         spacing: 4px;
         HorizontalLayout {
             spacing: 7px; alignment: start; height: 20px;
