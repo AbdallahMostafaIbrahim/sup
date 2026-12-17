@@ -94,6 +94,7 @@ impl Inbox {
             can_back: !self.nav.back.is_empty(),
             can_forward: !self.nav.forward.is_empty(),
             chats: self.chats.len(),
+            sender_filter: self.sender.is_some(),
             tabs: self.tabs.len(),
             split: self.split_chat().is_some(),
             ..Default::default()
@@ -172,6 +173,11 @@ impl Inbox {
             let c = self.chats[i].borrow();
             c.unread > 0 || c.marked_unread
         });
+        ctx.chats_favorite = !targets.is_empty()
+            && targets
+                .iter()
+                .all(|&i| self.folders.favorites.contains(&self.chat_tag(i)));
+        ctx.folders = self.folders.list.len();
     }
 
     /// The chat menu entries for `targets`.
@@ -272,6 +278,25 @@ impl Inbox {
             "forward" => self.go_forward(app),
             "next-chat" | "previous-chat" => self.step_chat(app, id == "next-chat"),
             "forward-message" => self.act(app, "forward", raw),
+            "zoom-in" => self.zoom(app, 1),
+            "zoom-out" => self.zoom(app, -1),
+            "zoom-reset" => self.zoom(app, 0),
+            "theme-toggle" => {
+                let light = self.look.is_light(self.system_light);
+                self.appearance_set(app, "mode", if light { "dark" } else { "light" });
+            }
+            "appearance" => {
+                app.set_settings_section(7);
+                app.set_modal("settings".into());
+            }
+            "compact-list" => {
+                app.set_compact_pref(!app.get_compact_list());
+                self.layout_changed(app, "compact", 0.0);
+            }
+            "folder-new" => self.open_folder(app, None, vec![]),
+            "filter-next" => self.step_chip(app, 1),
+            "filter-previous" => self.step_chip(app, -1),
+            "sender-clear" => self.clear_sender(app),
             id if id.starts_with("chat-") => {
                 // The chat menu sets its own targets before it runs.
                 self.chat_menu = self.chat_targets();

@@ -114,7 +114,7 @@ export component ContextMenu inherits Rectangle {
     width: 236px;
     height: items-y + entries.length * 36px + pad;
     border-radius: 12px; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
-    drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: #00000066;
+    drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow;
     opacity: ready ? 1 : 0;
     transform-scale: ready ? 1 : 0.9;
     transform-origin: { x: clamp(root.origin-x, 0px, root.width), y: clamp(root.origin-y, 0px, root.height) };
@@ -179,7 +179,7 @@ export component ContextMenu inherits Rectangle {
             accessible-role: button; accessible-label: "More reactions";
             Rectangle {
                 width: 28px; height: 28px; border-radius: 14px;
-                background: lit ? #45525a : Theme.hover;
+                background: lit ? Theme.menu-press : Theme.hover;
                 animate background { duration: Motion.hover; }
                 transform-scale: lit ? 1.08 : 1;
                 transform-origin: { x: self.width / 2, y: self.height / 2 };
@@ -246,7 +246,7 @@ export component EmojiPicker inherits Rectangle {
     width: pad * 2 + columns * cell + gutter;
     height: grid-y + 6 * cell + pad;
     border-radius: 12px; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
-    drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: #00000066;
+    drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow;
     opacity: ready ? 1 : 0;
     transform-scale: ready ? 1 : 0.92;
     transform-origin: { x: clamp(root.origin-x, 0px, root.width), y: clamp(root.origin-y, 0px, root.height) };
@@ -305,13 +305,13 @@ export component EmojiPicker inherits Rectangle {
     Rectangle {
         x: root.inset; y: root.pad; width: parent.width - root.inset * 2; height: 34px;
         border-radius: 8px; background: Theme.base;
-        border-width: 1px; border-color: input.has-focus ? #62dfb980 : transparent;
+        border-width: 1px; border-color: input.has-focus ? Theme.mint.transparentize(50%) : transparent;
         Image { x: 10px; width: 15px; height: 15px; source: @image-url("../../../assets/icons/search.svg"); colorize: Theme.muted; }
         if input.text == "": Label { x: 35px; width: parent.width - 43px; text: "Search emoji"; color: Theme.muted; font-size: 13px; }
         input := TextInput {
             x: 33px; width: parent.width - 41px; height: parent.height;
             font-size: 14px; color: Theme.text; vertical-alignment: center; single-line: true;
-            selection-background-color: #3a7d6b;
+            selection-background-color: Theme.selection;
             accessible-label: "Search emoji";
             text <=> EmojiPane.query;
             edited => { EmojiPane.changed(); grid.content-y = 0; }
@@ -413,7 +413,7 @@ export component EmojiPicker inherits Rectangle {
         tab-area := TouchArea { mouse-cursor: pointer; clicked => { root.show-tab(i); input.focus(); } }
         if tab-area.has-hover: Rectangle {
             y: parent.height + 4px; x: clamp((parent.width - self.width) / 2, -parent.x + 4px, root.width - parent.x - self.width - 4px);
-            width: tip.preferred-width + 16px; height: 24px; border-radius: 6px; background: #0b0e10;
+            width: tip.preferred-width + 16px; height: 24px; border-radius: 6px; background: Theme.tooltip;
             tip := Label { text: root.tab-names[i]; font-size: 12px; }
         }
     }

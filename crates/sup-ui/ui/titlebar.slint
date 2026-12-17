@@ -16,7 +16,7 @@ component NavBtn inherits Rectangle {
     in property <bool> enabled: true;
     callback fired();
     width: 32px; height: 28px; border-radius: 7px;
-    background: area.pressed && root.enabled ? #ffffff10 : area.has-hover && root.enabled ? #ffffff14 : transparent;
+    background: area.pressed && root.enabled ? Theme.wash : area.has-hover && root.enabled ? Theme.wash-strong : transparent;
     animate background { duration: Motion.quick; }
     transform-scale: area.pressed && root.enabled ? Motion.press-small : 1;
     transform-origin: { x: self.width / 2, y: self.height / 2 };
@@ -25,7 +25,7 @@ component NavBtn inherits Rectangle {
     accessible-action-default => { if root.enabled { root.fired(); } }
     Image {
         width: 16px; height: 16px; source: root.icon;
-        colorize: !root.enabled ? #5f6b72 : area.has-hover ? Theme.text : #b8c5cd;
+        colorize: !root.enabled ? Theme.muted.transparentize(45%) : area.has-hover ? Theme.text : Theme.icon;
     }
     area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.fired(); } } }
     if area.has-hover && !area.pressed && root.label != "": Tip { y: parent.height + 6px; x: 0; text: root.label; }
@@ -45,17 +45,17 @@ component CaptionBtn inherits Rectangle {
     width: 46px; height: 38px;
     background: root.kind == "close"
         ? (root.down ? #b22a1b : root.hot ? #c42b1c : transparent)
-        : (root.down ? #ffffff0c : root.hot ? #ffffff17 : transparent);
+        : (root.down ? Theme.wash : root.hot ? Theme.wash-strong : transparent);
     accessible-role: button;
     accessible-label: root.kind == "min" ? "Minimize" : root.kind == "close" ? "Close" : root.kind == "max" ? "Maximize" : "Restore";
     accessible-action-default => { root.fired(); }
-    private property <brush> ink: root.kind == "close" && root.hot ? white : root.dim ? #7d8a92 : #d3dbe0;
+    private property <brush> ink: root.kind == "close" && root.hot ? white : root.dim ? Theme.muted : Theme.text-soft;
     if root.kind == "min": Rectangle { width: 10px; height: 1px; background: root.ink; }
     if root.kind == "max": Rectangle { width: 10px; height: 10px; border-width: 1px; border-color: root.ink; border-radius: 1px; }
     if root.kind == "restore": Rectangle {
         width: 10px; height: 10px;
         Rectangle { x: 2px; y: 0; width: 8px; height: 8px; border-width: 1px; border-color: root.ink; border-radius: 1px; }
-        Rectangle { x: 0; y: 2px; width: 8px; height: 8px; border-width: 1px; border-color: root.ink; border-radius: 1px; background: root.kind == "close" && root.hot ? #c42b1c : root.hot ? #23292d : Theme.base; }
+        Rectangle { x: 0; y: 2px; width: 8px; height: 8px; border-width: 1px; border-color: root.ink; border-radius: 1px; background: root.kind == "close" && root.hot ? #c42b1c : root.hot ? Theme.hover : Theme.base; }
     }
     if root.kind == "close": Path {
         width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10;
@@ -73,9 +73,9 @@ component TabChip inherits Rectangle {
     in property <bool> hovered;
     callback close();
     height: 28px; border-radius: 8px;
-    background: root.active ? Theme.surface : root.hovered ? #ffffff0d : transparent;
-    border-width: root.lifted ? 1px : 0px; border-color: #4a565e;
-    drop-shadow-blur: root.lifted ? 12px : 0px; drop-shadow-offset-y: 3px; drop-shadow-color: #00000070;
+    background: root.active ? Theme.surface : root.hovered ? Theme.wash : transparent;
+    border-width: root.lifted ? 1px : 0px; border-color: Theme.edge;
+    drop-shadow-blur: root.lifted ? 12px : 0px; drop-shadow-offset-y: 3px; drop-shadow-color: Theme.shadow;
     animate background { duration: Motion.hover; }
     // The tab's icon: its chat, or both chats of a split tab.
     private property <bool> narrow: self.width < 76px;
@@ -89,7 +89,7 @@ component TabChip inherits Rectangle {
         x: 8px + icon-w + 8px; width: parent.width - self.x - (root.closable && (root.active || root.hovered) ? 30px : 10px);
         text: tab.split ? tab.title + "  ·  " + tab.other-title : tab.title;
         font-size: 13px; font-weight: root.active ? 600 : 400;
-        color: root.active ? Theme.text : tab.unread > 0 ? #dfe6ea : Theme.muted;
+        color: root.active ? Theme.text : tab.unread > 0 ? Theme.text : Theme.muted;
     }
     // Unread messages in a tab you are not looking at.
     if tab.unread > 0 && !root.active: Rectangle {
@@ -99,7 +99,7 @@ component TabChip inherits Rectangle {
     }
     if root.closable && (root.active || root.hovered) && !narrow: Rectangle {
         x: parent.width - 26px; y: 5px; width: 18px; height: 18px; border-radius: 5px;
-        background: x-area.has-hover ? #ffffff1f : transparent;
+        background: x-area.has-hover ? Theme.wash-strong : transparent;
         accessible-role: button; accessible-label: "Close tab (Ctrl+W)";
         Path {
             width: 8px; height: 8px; viewbox-width: 8; viewbox-height: 8;
@@ -185,8 +185,8 @@ export component TitleBar inherits Rectangle {
     // The command field opens the command menu.
     if !root.bare: Rectangle {
         x: 46px + 2 * 34px + 6px; width: root.search-w; height: 28px; border-radius: 8px;
-        background: field.has-hover ? #262e34 : #1d2328;
-        border-width: 1px; border-color: field.has-hover ? #3b464d : #2b3339;
+        background: field.has-hover ? Theme.hover : Theme.well;
+        border-width: 1px; border-color: field.has-hover ? Theme.edge : Theme.edge-soft;
         animate background, border-color { duration: Motion.hover; }
         accessible-role: button; accessible-label: "Find a chat or run a command (" + root.palette-keys + ")";
         accessible-action-default => { root.search(); }

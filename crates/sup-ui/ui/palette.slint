@@ -18,7 +18,7 @@ component QueryInput inherits Rectangle {
     input := TextInput {
         x: 48px; width: parent.width - 60px; height: parent.height;
         font-size: 15px; color: Theme.text; vertical-alignment: center; single-line: true;
-        selection-background-color: #3a7d6b;
+        selection-background-color: Theme.selection;
         edited => { root.edited(); }
         key-pressed(e) => { return root.key(e); }
     }
@@ -41,8 +41,8 @@ export component Palette inherits Rectangle {
     private property <int> shown: min(root.items.length, 8);
     width: 560px;
     height: 52px + max(1, shown) * 48px + 12px + 34px;
-    border-radius: 14px; background: Theme.raised; border-width: 1px; border-color: #455159;
-    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
+    border-radius: 14px; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
+    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
     opacity: ready ? 1 : 0;
     transform-scale: ready ? 1 : 0.96;
     animate opacity { duration: Motion.menu; easing: ease-out; }
@@ -82,12 +82,12 @@ export component Palette inherits Rectangle {
             height: 48px;
             Rectangle {
                 x: 6px; width: parent.width - 20px; height: 46px; y: 1px; border-radius: 9px;
-                background: i == root.index ? #37434b : hot.has-hover ? #313b42 : transparent;
+                background: i == root.index ? Theme.menu-hover : hot.has-hover ? Theme.wash : transparent;
                 accessible-role: list-item;
                 accessible-label: item.label + (item.hint != "" ? ", " + item.hint : "") + (item.enabled ? "" : ", not available here");
                 if item.kind == "chat": Avatar { x: 10px; width: 30px; height: 30px; photo: item.photo; initials: item.initials; tint: item.tint; }
                 if item.kind != "chat": Rectangle {
-                    x: 10px; width: 30px; height: 30px; border-radius: 8px; background: #1c2328;
+                    x: 10px; width: 30px; height: 30px; border-radius: 8px; background: Theme.well;
                     Image { width: 16px; height: 16px; source: @image-url("../../../assets/icons/keyboard.svg"); colorize: item.enabled ? Theme.mint : Theme.muted; }
                 }
                 Label {
@@ -113,7 +113,7 @@ export component Palette inherits Rectangle {
             border-radius: 12px;
             background: (i == 1) == root.all ? Theme.mint-deep : seg.has-hover ? Theme.hover : transparent;
             accessible-role: button; accessible-label: name; accessible-checked: (i == 1) == root.all;
-            Label { text: name; font-size: 12px; font-weight: 600; color: (i == 1) == root.all ? Theme.mint : #c3cdd3; horizontal-alignment: center; }
+            Label { text: name; font-size: 12px; font-weight: 600; color: (i == 1) == root.all ? Theme.mint : Theme.text-soft; horizontal-alignment: center; }
             seg := TouchArea { mouse-cursor: pointer; clicked => { root.all = i == 1; root.index = 0; root.changed-query(); field.focus(); } }
         }
     }
@@ -136,8 +136,8 @@ export component Guide inherits Rectangle {
     callback close();
     private property <bool> ready: open;
     width: 560px;
-    border-radius: 16px; background: Theme.surface; border-width: 1px; border-color: #3a454c;
-    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
+    border-radius: 16px; background: Theme.dialog; border-width: 1px; border-color: Theme.edge-soft;
+    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
     opacity: ready ? 1 : 0;
     transform-scale: ready ? 1 : 0.96;
     animate opacity { duration: Motion.menu; easing: ease-out; }
@@ -189,7 +189,7 @@ export component Guide inherits Rectangle {
             if row.header: Label { x: 22px; y: 12px; height: 22px; text: row.label; font-size: 12px; font-weight: 700; color: Theme.mint; }
             if !row.header: Rectangle {
                 x: 10px; width: parent.width - 34px; height: 32px; y: 1px; border-radius: 8px;
-                background: i == root.index ? #313b42 : hot.has-hover ? #2c353b : transparent;
+                background: i == root.index ? Theme.menu-hover : hot.has-hover ? Theme.wash : transparent;
                 accessible-role: list-item;
                 accessible-label: row.label + ", " + row.keys;
                 hot := TouchArea { clicked => { root.index = i; field.focus(); } }
@@ -197,7 +197,7 @@ export component Guide inherits Rectangle {
                 cap := Rectangle {
                     x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
                     width: combo.width + 8px; height: 26px; border-radius: 7px;
-                    background: !row.fixed && cap-area.has-hover ? #ffffff0d : transparent;
+                    background: !row.fixed && cap-area.has-hover ? Theme.wash : transparent;
                     combo := KeyCombo {
                         x: 4px; y: 2px;
                         caps: row.caps;

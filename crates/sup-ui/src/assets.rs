@@ -62,6 +62,12 @@ impl Photos {
     }
 }
 
+/// Whether `name` has its own icon. Unknown names draw an x.
+#[cfg(test)]
+pub fn has_icon(name: &str) -> bool {
+    icon_bytes(name).is_some()
+}
+
 pub fn icon(name: &str) -> Image {
     thread_local! {
         static ICONS: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
@@ -75,12 +81,17 @@ pub fn icon(name: &str) -> Image {
 }
 
 fn load_icon(name: &str) -> Image {
+    let x: &[u8] = include_bytes!("../../../assets/icons/x.svg");
+    Image::load_from_svg_data(icon_bytes(name).unwrap_or(x)).unwrap_or_default()
+}
+
+fn icon_bytes(name: &str) -> Option<&'static [u8]> {
     macro_rules! svg {
         ($name:literal) => {
             include_bytes!(concat!("../../../assets/icons/", $name, ".svg")).as_slice()
         };
     }
-    let bytes = match name {
+    Some(match name {
         "reply" => svg!("reply"),
         "copy" => svg!("copy"),
         "check" => svg!("check"),
@@ -130,9 +141,31 @@ fn load_icon(name: &str) -> Image {
         "image" => svg!("image"),
         "user" => svg!("user"),
         "microphone" => svg!("microphone"),
-        _ => svg!("x"),
-    };
-    Image::load_from_svg_data(bytes).unwrap_or_default()
+        "x" => svg!("x"),
+        "heart" => svg!("heart"),
+        "heart-off" => svg!("heart-off"),
+        "folder" => svg!("folder"),
+        "folder-plus" => svg!("folder-plus"),
+        "chevron-left" => svg!("chevron-left"),
+        "chevron-right" => svg!("chevron-right"),
+        "tab-new" => svg!("tab-new"),
+        "columns" => svg!("columns"),
+        "app-window" => svg!("app-window"),
+        "pin-off" => svg!("pin-off"),
+        "unarchive" => svg!("unarchive"),
+        "check-check" => svg!("check-check"),
+        "clock-countdown" => svg!("clock-countdown"),
+        "calendar-x" => svg!("calendar-x"),
+        "cloud-download" => svg!("cloud-download"),
+        "send" => svg!("send-horizontal"),
+        "x-circle" => svg!("x-circle"),
+        "eraser" => svg!("eraser"),
+        "star-half" => svg!("star-half"),
+        "check-circle" => svg!("check-circle"),
+        "selection-off" => svg!("selection-off"),
+        "palette" => svg!("palette"),
+        _ => return None,
+    })
 }
 
 /// A bundled demo photo's JPEG bytes, for editor screenshots.

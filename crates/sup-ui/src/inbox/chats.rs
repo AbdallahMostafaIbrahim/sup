@@ -34,6 +34,12 @@ impl Inbox {
     pub(super) fn listed(&self, app: &App) -> Vec<usize> {
         let key = search_key(&app.get_filter_query());
         let archived_view = app.get_side_view() == "archived";
+        // A search covers every chat, whatever the chip.
+        let chip = if key.is_empty() && !archived_view {
+            app.get_chip().to_string()
+        } else {
+            String::new()
+        };
         self.order
             .iter()
             .copied()
@@ -44,7 +50,10 @@ impl Inbox {
                 } else {
                     !c.archived || !key.is_empty()
                 };
-                in_view && c.matches(app.get_filter() as usize, &key)
+                in_view && c.matches(0, &key) && {
+                    drop(c);
+                    self.chip_matches(i, &chip)
+                }
             })
             .collect()
     }
@@ -318,6 +327,26 @@ impl Inbox {
                 self.delete_chats(app, targets);
                 return true;
             }
+            "chat-favorite" | "chat-unfavorite" => {
+                let targets = std::mem::take(&mut self.chat_menu);
+                self.set_favorite(app, targets, action == "chat-favorite");
+                self.focus_list(app);
+                return true;
+            }
+            "chat-folder" => {
+                let targets = std::mem::take(&mut self.chat_menu);
+                let (x, y) = (app.get_menu_x(), app.get_menu_y());
+                // From the command menu there is no pointer: use the middle.
+                let (x, y) = if x <= 0.0 && y <= 0.0 {
+                    let w = app.window();
+                    let size = w.size().to_logical(w.scale_factor());
+                    (size.width / 2.0 - 110.0, size.height / 3.0)
+                } else {
+                    (x, y)
+                };
+                self.open_folder_menu(app, targets, x, y);
+                return true;
+            }
             "chat-pin" => ChatChange::Pin(true),
             "chat-unpin" => ChatChange::Pin(false),
             "chat-mute-8h" => ChatChange::Mute(now + 8 * HOUR_MS),
@@ -384,6 +413,7 @@ impl Inbox {
                 return;
             }
         }
+        self.remember_chats(&targets);
         let mut synced = vec![];
         for &i in &targets {
             {
@@ -439,7 +469,7 @@ impl Inbox {
         self.keep_pins_on_top();
         self.render(app);
         if !notice.is_empty() {
-            self.notify(app, &notice);
+            self.notify_undo(app, &notice);
         }
     }
 
@@ -459,6 +489,17 @@ impl Inbox {
             );
         }
         let n = targets.len();
+        // A deleted chat leaves favorites and folders.
+        let old = self.folders.clone();
+        for &i in &targets {
+            let key = self.chat_tag(i);
+            self.folders.forget(&key);
+        }
+        if self.folders != old {
+            for (key, value) in self.folders.changes(&old) {
+                self.save_state(&key, Some(value));
+            }
+        }
         for i in targets {
             self.drop_chat(app, i, true);
         }

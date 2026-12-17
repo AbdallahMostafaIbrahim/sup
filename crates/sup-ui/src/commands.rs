@@ -122,6 +122,12 @@ pub struct Ctx {
     pub chats_archived: bool,
     /// Whether any target chat is unread or marked unread.
     pub chats_unread: bool,
+    /// Whether every target chat is a favorite.
+    pub chats_favorite: bool,
+    /// Custom folders exist.
+    pub folders: usize,
+    /// History shows one sender's messages.
+    pub sender_filter: bool,
     /// The side panel shows archived chats or starred messages.
     pub side_view: bool,
     /// Open tabs, and whether the active tab shows two chats.
@@ -183,6 +189,9 @@ impl Action {
                     "chat-read" => format!("Mark {n} chats as read"),
                     "chat-unread" => format!("Mark {n} chats as unread"),
                     "chat-delete" => format!("Delete {n} chats"),
+                    "chat-favorite" => format!("Add {n} chats to favorites"),
+                    "chat-unfavorite" => format!("Remove {n} chats from favorites"),
+                    "chat-folder" => format!("Add {n} chats to a folder"),
                     "chat-open-tab" => format!("Open {n} chats in new tabs"),
                     _ => self.label.into(),
                 }
@@ -348,6 +357,61 @@ pub static ACTIONS: &[Action] = &[
         Scope::Fixed,
         always,
     )),
+    alias(
+        act(
+            "zoom-in",
+            "Make text bigger",
+            Group::General,
+            "Ctrl+=",
+            Scope::Global,
+            always,
+        ),
+        "zoom font size larger scale",
+    ),
+    alias(
+        act(
+            "zoom-out",
+            "Make text smaller",
+            Group::General,
+            "Ctrl+-",
+            Scope::Global,
+            always,
+        ),
+        "zoom font size smaller scale",
+    ),
+    alias(
+        act(
+            "zoom-reset",
+            "Reset text size",
+            Group::General,
+            "Ctrl+0",
+            Scope::Global,
+            always,
+        ),
+        "zoom font size 100",
+    ),
+    alias(
+        act(
+            "theme-toggle",
+            "Switch between light and dark",
+            Group::General,
+            "",
+            Scope::Global,
+            always,
+        ),
+        "theme appearance dark mode light mode night",
+    ),
+    alias(
+        act(
+            "appearance",
+            "Appearance settings",
+            Group::General,
+            "",
+            Scope::Global,
+            always,
+        ),
+        "theme accent color wallpaper background density font",
+    ),
     // Navigation
     act(
         "back",
@@ -516,25 +580,25 @@ pub static ACTIONS: &[Action] = &[
     ),
     // Chats, in chat menu order. They act on the chat under the menu, the
     // selected chats or the open chat.
-    chat("chat-open-tab", "Open in new tab", "plus", |c| {
+    chat("chat-open-tab", "Open in new tab", "tab-new", |c| {
         c.chat_targets > 0
     }),
-    chat("chat-split", "Open in split view", "panel-right", |c| {
+    chat("chat-split", "Open in split view", "columns", |c| {
         c.chat_targets == 1 && c.chats > 1
     }),
-    chat("chat-window", "Open in new window", "external-link", |c| {
+    chat("chat-window", "Open in new window", "app-window", |c| {
         c.chat_targets == 1
     }),
     chat("chat-pin", "Pin chat", "pin", |c| {
         c.chat_targets > 0 && !c.chats_pinned
     }),
-    chat("chat-unpin", "Unpin chat", "pin", |c| {
+    chat("chat-unpin", "Unpin chat", "pin-off", |c| {
         c.chat_targets > 0 && c.chats_pinned
     }),
-    chat("chat-mute-8h", "Mute for 8 hours", "bell-off", |c| {
+    chat("chat-mute-8h", "Mute for 8 hours", "clock-countdown", |c| {
         c.chat_targets > 0 && !c.chats_muted
     }),
-    chat("chat-mute-week", "Mute for 1 week", "bell-off", |c| {
+    chat("chat-mute-week", "Mute for 1 week", "calendar-x", |c| {
         c.chat_targets > 0 && !c.chats_muted
     }),
     chat("chat-mute-always", "Mute always", "bell-off", |c| {
@@ -549,18 +613,85 @@ pub static ACTIONS: &[Action] = &[
     chat("chat-archive", "Archive chat", "archive", |c| {
         c.chat_targets > 0 && !c.chats_archived
     }),
-    chat("chat-unarchive", "Unarchive chat", "archive", |c| {
+    chat("chat-unarchive", "Unarchive chat", "unarchive", |c| {
         c.chat_targets > 0 && c.chats_archived
     }),
-    chat("chat-read", "Mark as read", "check", |c| {
+    chat("chat-read", "Mark as read", "check-check", |c| {
         c.chat_targets > 0 && c.chats_unread
     }),
     chat("chat-unread", "Mark as unread", "mail", |c| {
         c.chat_targets > 0 && !c.chats_unread
     }),
+    chat("chat-favorite", "Add to favorites", "heart", |c| {
+        c.chat_targets > 0 && !c.chats_favorite
+    }),
+    chat(
+        "chat-unfavorite",
+        "Remove from favorites",
+        "heart-off",
+        |c| c.chat_targets > 0 && c.chats_favorite,
+    ),
+    chat("chat-folder", "Add to folder", "folder-plus", |c| {
+        c.chat_targets > 0
+    }),
     chat("chat-delete", "Delete chat", "trash", |c| {
         c.chat_targets > 0
     }),
+    alias(
+        act(
+            "folder-new",
+            "New folder",
+            Group::Chats,
+            "",
+            Scope::Global,
+            always,
+        ),
+        "custom list filter group chats",
+    ),
+    alias(
+        act(
+            "filter-next",
+            "Next chat filter",
+            Group::Chats,
+            "Ctrl+]",
+            Scope::Global,
+            always,
+        ),
+        "folder chip unread favorites groups",
+    ),
+    alias(
+        act(
+            "filter-previous",
+            "Previous chat filter",
+            Group::Chats,
+            "Ctrl+[",
+            Scope::Global,
+            always,
+        ),
+        "folder chip unread favorites groups",
+    ),
+    alias(
+        act(
+            "compact-list",
+            "Show or hide chat names in the list",
+            Group::Chats,
+            "",
+            Scope::Global,
+            always,
+        ),
+        "compact collapse sidebar avatars narrow",
+    ),
+    alias(
+        act(
+            "sender-clear",
+            "Show messages from everyone",
+            Group::Chats,
+            "",
+            Scope::Global,
+            |c| c.sender_filter,
+        ),
+        "sender filter person",
+    ),
     // Messages, in context menu order.
     menu(
         act(
@@ -613,7 +744,7 @@ pub static ACTIONS: &[Action] = &[
             "fetch file media",
         ),
         Menu::Message,
-        "download",
+        "cloud-download",
     ),
     menu(
         alias(
@@ -662,7 +793,7 @@ pub static ACTIONS: &[Action] = &[
             |c| c.message && c.held,
         ),
         Menu::Message,
-        "forward",
+        "send",
     ),
     menu(
         act(
@@ -674,7 +805,7 @@ pub static ACTIONS: &[Action] = &[
             |c| c.message && c.held,
         ),
         Menu::Message,
-        "x",
+        "x-circle",
     ),
     menu(
         act("edit", "Edit", Group::Messages, "E", Scope::History, |c| {
@@ -693,7 +824,7 @@ pub static ACTIONS: &[Action] = &[
             |c| c.message && c.queued && !c.held,
         ),
         Menu::Message,
-        "x",
+        "undo",
     ),
     menu(
         act(
@@ -705,7 +836,7 @@ pub static ACTIONS: &[Action] = &[
             |c| c.message && !(c.synced && c.queued),
         ),
         Menu::Message,
-        "x",
+        "trash",
     ),
     menu(
         act(
@@ -717,7 +848,7 @@ pub static ACTIONS: &[Action] = &[
             |c| c.message && c.synced && c.revocable && !c.queued,
         ),
         Menu::Message,
-        "x",
+        "eraser",
     ),
     menu(
         alias(
@@ -739,7 +870,7 @@ pub static ACTIONS: &[Action] = &[
             |c| c.message && c.starrable && c.starred,
         ),
         Menu::Message,
-        "star",
+        "star-half",
     ),
     menu(
         act(
@@ -751,7 +882,7 @@ pub static ACTIONS: &[Action] = &[
             |c| c.message && c.sticker && !c.sticker_favorite,
         ),
         Menu::Message,
-        "sticker",
+        "heart",
     ),
     menu(
         act(
@@ -763,7 +894,7 @@ pub static ACTIONS: &[Action] = &[
             |c| c.message && c.sticker && c.sticker_favorite,
         ),
         Menu::Message,
-        "sticker",
+        "heart-off",
     ),
     menu(
         alias(
@@ -778,7 +909,7 @@ pub static ACTIONS: &[Action] = &[
             "mark",
         ),
         Menu::Message,
-        "check",
+        "check-circle",
     ),
     act(
         "open",
@@ -953,7 +1084,7 @@ pub static ACTIONS: &[Action] = &[
             |c| c.selection > 0,
         ),
         Menu::Selection,
-        "x",
+        "selection-off",
     ),
     shown(act(
         "toggle",
@@ -1537,6 +1668,8 @@ mod tests {
                 "Notification settings",
                 "Archive chat",
                 "Mark as unread",
+                "Add to favorites",
+                "Add to folder",
                 "Delete chat"
             ]
         );

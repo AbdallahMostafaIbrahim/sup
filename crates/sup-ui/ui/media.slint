@@ -20,7 +20,7 @@ export component AttachTray inherits Rectangle {
             width: item.has-thumb ? 64px : 196px;
             height: 64px;
             border-radius: 9px;
-            background: #1c2328;
+            background: Theme.well;
             clip: true;
             accessible-role: list-item;
             accessible-label: item.name + ", " + item.meta;
@@ -28,7 +28,7 @@ export component AttachTray inherits Rectangle {
             if item.has-thumb: TouchArea { mouse-cursor: pointer; clicked => { root.open(i); } }
             if !item.has-thumb: Rectangle {
                 Rectangle {
-                    x: 10px; width: 36px; height: 36px; border-radius: 8px; background: #ffffff1a;
+                    x: 10px; width: 36px; height: 36px; border-radius: 8px; background: Theme.wash-strong;
                     Image { width: 20px; height: 20px; source: @image-url("../../../assets/icons/file-text.svg"); colorize: Theme.text; }
                 }
                 Label { x: 54px; y: 12px; height: 20px; width: parent.width - 86px; text: item.name; font-weight: 600; font-size: 13px; }
@@ -65,7 +65,7 @@ export component MediaBadge inherits Rectangle {
                 : root.state == "loading" ? @image-url("../../../assets/icons/clock.svg")
                 : root.state == "gone" ? @image-url("../../../assets/icons/x.svg")
                 : @image-url("../../../assets/icons/rotate-cw.svg");
-            colorize: root.state == "failed" ? #ff8a8a : Theme.text;
+            colorize: root.state == "failed" ? Theme.danger-ink : Theme.text;
         }
         Label { text: root.note; font-size: 12px; font-weight: 600; }
     }

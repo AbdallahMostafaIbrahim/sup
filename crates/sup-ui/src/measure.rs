@@ -390,6 +390,37 @@ mod process {
 /// `video-poster`. `a+b`
 /// runs b two seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
+/// Appearance overrides from the environment, for screenshots.
+pub fn look_from_env(
+    base: &crate::appearance::Appearance,
+) -> Option<crate::appearance::Appearance> {
+    use crate::appearance::{ACCENTS, Mode, Wall};
+    let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let mut look = base.clone();
+    let mut any = false;
+    if let Some(m) = var("SUP_THEME").and_then(|v| Mode::parse(&v)) {
+        look.mode = m;
+        any = true;
+    }
+    if let Some(i) = var("SUP_ACCENT").and_then(|v| ACCENTS.iter().position(|a| a.id == v)) {
+        look.accent = i;
+        any = true;
+    }
+    if let Some(d) = var("SUP_DENSITY").and_then(|v| v.parse::<u8>().ok()) {
+        look.density = d.min(2);
+        any = true;
+    }
+    if let Some(sc) = var("SUP_SCALE").and_then(|v| v.parse::<u8>().ok()) {
+        look.scale = sc.clamp(90, 130);
+        any = true;
+    }
+    if let Some(w) = var("SUP_WALL").and_then(|v| Wall::decode(&v)) {
+        look.wall = w;
+        any = true;
+    }
+    any.then_some(look)
+}
+
 pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
     use slint::Model;
     let rows = app.get_messages();
@@ -417,6 +448,13 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         s.emoji_changed(app);
     };
     let mut s = state.borrow_mut();
+    // `SUP_THEME`, `SUP_ACCENT`, `SUP_DENSITY`, `SUP_SCALE` and `SUP_WALL`
+    // restyle any stage, for screenshots of the light theme and layouts.
+    if let Some(look) = look_from_env(&s.look).filter(|l| *l != s.look) {
+        s.look = look;
+        s.apply_look(app);
+        s.render(app);
+    }
     match name {
         "menu" => s.open_menu(app, id(find("text")), 560.0, 300.0, false),
         // Your own message: in a synced chat it offers delete for everyone.
@@ -699,6 +737,62 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
                 _ => {}
             }
         }
+        // Folders, favorites and bulk management.
+        "folders" | "folder-editor" | "bulk" | "bulk-menu" | "chip-menu" | "favorites" => {
+            s.chat_click(app, 1, true, false);
+            s.chat_click(app, 3, true, false);
+            s.run_action(app, "chat-favorite", None);
+            s.open_folder(app, None, vec![0, 2, 4]);
+            app.set_folder_name("Work".into());
+            s.folder_save(app);
+            s.open_folder(app, None, vec![1, 5]);
+            app.set_folder_name("عائلة".into());
+            s.folder_save(app);
+            app.set_notice("".into());
+            app.set_modal("".into());
+            match name {
+                "folders" => s.chip_pick(app, "f1"),
+                "favorites" => s.chip_pick(app, "favorites"),
+                "folder-editor" => {
+                    s.chip_pick(app, "all");
+                    s.open_folder(app, Some(1), vec![]);
+                }
+                "chip-menu" => {
+                    s.chip_pick(app, "all");
+                    s.chip_menu(app, "f1", 210.0, 190.0);
+                }
+                _ => {
+                    s.chip_pick(app, "all");
+                    for c in [0, 2, 4] {
+                        s.chat_click(app, c, true, false);
+                    }
+                    if name == "bulk-menu" {
+                        s.bulk_act(app, "chat-folder", 200.0, 190.0);
+                    }
+                }
+            }
+        }
+        "undo" => {
+            s.chat_click(app, 1, true, false);
+            s.chat_click(app, 2, true, false);
+            s.bulk_act(app, "chat-archive", 0.0, 0.0);
+        }
+        "sender" => {
+            let current = s.current;
+            let name = s.chats[current]
+                .borrow()
+                .messages()
+                .iter()
+                .rev()
+                .find(|m| !m.mine && !m.is_system())
+                .map(|m| (m.sender_jid.clone(), m.sender.clone()));
+            if let Some((jid, name)) = name {
+                s.filter_sender(app, &jid, &name);
+            }
+        }
+        "compact" => {
+            app.set_compact_pref(true);
+        }
         "starred" => {
             let text: Vec<i32> = (0..rows.row_count())
                 .rev()
@@ -856,6 +950,14 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             }
         }
         // The composer and settings from the polish pass.
+        "settings-appearance" | "settings-appearance-chat" => {
+            if name == "settings-appearance-chat" {
+                s.appearance_set(app, "per-chat", "on");
+            }
+            drop(s);
+            app.set_settings_section(7);
+            app.set_modal("settings".into());
+        }
         "settings"
         | "settings-privacy"
         | "settings-storage"

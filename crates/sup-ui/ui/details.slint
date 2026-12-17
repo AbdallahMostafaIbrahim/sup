@@ -1,7 +1,7 @@
 // Chat details on the right: the profile, chat state, members and what
 // was shared. Opens from the chat header or Ctrl+I.
 import {ListView} from "std-widgets.slint";
-import {Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox} from "controls.slint";
+import {Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, Copyable, CopyButton} from "controls.slint";
 import {Entry} from "chats.slint";
 import {UnsavedTag} from "profile.slint";
 
@@ -17,18 +17,18 @@ component Toggle inherits Rectangle {
     in property <bool> on;
     callback fired();
     height: 60px; border-radius: 12px;
-    background: area.pressed ? #2b343a : root.on ? #1f3a34 : area.has-hover ? #262f35 : Theme.surface;
-    border-width: 1px; border-color: root.on ? #2f5a4f : transparent;
+    background: area.pressed ? Theme.menu-press : root.on ? Theme.mint-deep : area.has-hover ? Theme.hover : Theme.surface;
+    border-width: 1px; border-color: root.on ? Theme.mint.transparentize(70%) : transparent;
     animate background, border-color { duration: Motion.hover; }
     accessible-role: switch; accessible-label: root.label; accessible-checked: root.on;
     accessible-action-default => { root.fired(); }
     Image {
         y: 11px; width: 18px; height: 18px; source: root.icon;
-        colorize: root.on ? Theme.mint : #c3cdd3;
+        colorize: root.on ? Theme.mint : Theme.text-soft;
         transform-scale: area.pressed ? 0.86 : 1;
         animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
     }
-    Label { y: 35px; height: 16px; width: parent.width - 8px; horizontal-alignment: center; text: root.label; font-size: 12px; color: root.on ? Theme.mint : #c3cdd3; }
+    Label { y: 35px; height: 16px; width: parent.width - 8px; horizontal-alignment: center; text: root.label; font-size: 12px; color: root.on ? Theme.mint : Theme.text-soft; }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
 }
 
@@ -79,15 +79,13 @@ export component Details inherits Rectangle {
         accessible-role: button; accessible-label: "Show profile photo";
         TouchArea { mouse-cursor: root.person.photo.width > 0 ? pointer : default; clicked => { root.photo(); } }
     }
-    Text {
-        x: 20px; y: 180px; width: parent.width - 40px; height: 26px;
-        text: root.person.name; font-size: 19px; font-weight: 700; color: Theme.text;
-        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    Copyable {
+        x: 20px; y: 178px; width: parent.width - 40px; height: 30px;
+        text: root.person.name; what: "Name"; size: 19px; weight: 700; center: true; single: true;
     }
-    Text {
-        x: 20px; y: 206px; width: parent.width - 40px; height: 20px;
-        text: root.line; font-size: 13px; color: Theme.muted;
-        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    Copyable {
+        x: 20px; y: 206px; width: parent.width - 40px; height: 22px;
+        text: root.line; what: root.group ? "Text" : "Phone number"; size: 13px; ink: Theme.muted; center: true; single: true;
     }
     // The description shows three lines; a click shows all of it.
     property <bool> desc-open;
@@ -97,10 +95,13 @@ export component Details inherits Rectangle {
     desc := Text {
         visible: root.group && root.description != "";
         x: 24px; y: 234px; width: parent.width - 48px; height: max(0px, root.desc-h - 10px);
-        text: root.description; font-size: 13px; color: #c9d3d8; wrap: word-wrap; overflow: elide;
+        text: root.description; font-size: 13px; color: Theme.text-soft; wrap: word-wrap; overflow: elide;
         horizontal-alignment: center;
         accessible-role: text; accessible-label: "Group description: " + root.description;
-        TouchArea { mouse-cursor: desc.preferred-height > 54px ? pointer : default; clicked => { root.desc-open = !root.desc-open; } }
+        desc-area := TouchArea { mouse-cursor: desc.preferred-height > 54px ? pointer : default; clicked => { root.desc-open = !root.desc-open; } }
+    }
+    if root.group && root.description != "" && desc-area.has-hover: CopyButton {
+        x: parent.width - self.width - 12px; y: 230px; what: "Group description"; text: root.description;
     }
     animate desc-h { duration: Motion.side; easing: Ease.settle; }
     if root.group && root.created != "": Text {
@@ -120,11 +121,11 @@ export component Details inherits Rectangle {
     // Members and shared items.
     property <[string]> tabs: root.group ? ["members", "media", "files", "links"] : ["media", "files", "links"];
     Rectangle {
-        x: 16px; y: 318px + root.extra; width: parent.width - 32px; height: 32px; border-radius: 9px; background: #12171a;
+        x: 16px; y: 318px + root.extra; width: parent.width - 32px; height: 32px; border-radius: 9px; background: Theme.well;
         for t[i] in root.tabs: Rectangle {
             x: 3px + i * (parent.width - 6px) / root.tabs.length; y: 3px;
             width: (parent.width - 6px) / root.tabs.length; height: 26px; border-radius: 7px;
-            background: root.shown == t ? Theme.surface : seg.has-hover ? #1c2328 : transparent;
+            background: root.shown == t ? Theme.surface : seg.has-hover ? Theme.wash : transparent;
             animate background { duration: Motion.hover; }
             accessible-role: AccessibleRole.tab; accessible-item-selected: root.shown == t;
             accessible-label: name.text;
@@ -145,7 +146,7 @@ export component Details inherits Rectangle {
         property <length> invite-h: root.admin ? 52px : 0px;
         if root.admin: Rectangle {
             x: 16px; y: 0; width: parent.width - 32px; height: 44px; border-radius: 10px;
-            background: invite-area.has-hover ? #22292f : Theme.surface;
+            background: invite-area.has-hover ? Theme.row-hover : Theme.surface;
             accessible-role: button;
             accessible-label: root.invite != "" ? "Copy invite link " + root.invite : "Show invite link";
             accessible-action-default => { root.act(root.invite != "" ? "copy-invite" : "invite", -1); }
@@ -174,7 +175,7 @@ export component Details inherits Rectangle {
                 accessible-role: button;
                 accessible-label: m.name + (m.role != "" ? ", " + m.role : "") + (m.saved ? "" : ", not in your contacts") + (m.you ? "" : ". Open profile");
                 accessible-action-default => { if !m.you { root.act("member", i); } }
-                Rectangle { border-radius: 9px; background: row.has-hover && !m.you ? #22292f : transparent; }
+                Rectangle { border-radius: 9px; background: row.has-hover && !m.you ? Theme.row-hover : transparent; }
                 Avatar { x: 10px; width: 36px; height: 36px; photo: m.photo; initials: m.initials; tint: m.tint; }
                 Label {
                     x: 58px; y: m.detail != "" || !m.saved ? 8px : 0px; height: m.detail != "" || !m.saved ? 20px : parent.height;
@@ -192,6 +193,10 @@ export component Details inherits Rectangle {
                     role-text := Text { text: m.role; font-size: 11px; font-weight: 600; color: Theme.mint; vertical-alignment: center; }
                 }
                 row := TouchArea { mouse-cursor: m.you ? default : pointer; clicked => { if !m.you { root.act("member", i); } } }
+                if row.has-hover: CopyButton {
+                    x: parent.width - role.width - self.width - (m.role != "" ? 16px : 10px); y: (parent.height - self.height) / 2;
+                    what: "Name"; text: m.name;
+                }
             }
         }
         if root.members.length == 0: Label { x: 24px; y: 60px; text: root.query != "" ? "No matching members" : "Members appear once WhatsApp sends them"; color: Theme.muted; font-size: 13px; }
@@ -239,17 +244,21 @@ export component Details inherits Rectangle {
             for f in lists.items: Rectangle {
                 height: 56px; width: item-list.visible-width - 12px;
                 accessible-role: button; accessible-label: f.title;
-                Rectangle { border-radius: 9px; background: hit.has-hover ? #22292f : transparent; }
+                Rectangle { border-radius: 9px; background: hit.has-hover ? Theme.row-hover : transparent; }
                 Rectangle {
-                    x: 10px; width: 36px; height: 36px; border-radius: 9px; background: #1f2a2e;
+                    x: 10px; width: 36px; height: 36px; border-radius: 9px; background: Theme.mint-deep;
                     Image {
                         width: 17px; height: 17px; colorize: Theme.mint;
                         source: f.kind == "link" ? @image-url("../../../assets/icons/external-link.svg") : @image-url("../../../assets/icons/file-text.svg");
                     }
                 }
-                Label { x: 58px; y: 9px; height: 20px; width: parent.width - self.x - 12px; text: f.title; font-size: 14px; }
-                Label { x: 58px; y: 29px; height: 18px; width: parent.width - self.x - 12px; text: f.meta; font-size: 12px; color: Theme.muted; }
+                Label { x: 58px; y: 9px; height: 20px; width: parent.width - self.x - 46px; text: f.title; font-size: 14px; }
+                Label { x: 58px; y: 29px; height: 18px; width: parent.width - self.x - 46px; text: f.meta; font-size: 12px; color: Theme.muted; }
                 hit := TouchArea { mouse-cursor: pointer; clicked => { root.act("open", f.id); } }
+                if hit.has-hover: CopyButton {
+                    x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
+                    what: f.kind == "link" ? "Link" : "File name"; text: f.title;
+                }
             }
         }
         if lists.items.length == 0: Label {

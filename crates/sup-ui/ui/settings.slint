@@ -1,7 +1,7 @@
 // Settings for notifications, privacy, the app lock and the tray.
 // Rust owns the values. Controls report changes through Prefs.set.
 import { ScrollView } from "std-widgets.slint";
-import { Label, Theme, Motion, Ease, IconBtn } from "controls.slint";
+import { Label, Theme, Motion, Ease, IconBtn, Tip, Density } from "controls.slint";
 import { KeyCombo, Cap } from "keys.slint";
 import { AboutInfo } from "about.slint";
 import { Storage, StoragePane, ReviewPane, DiagnosticsPane } from "storage.slint";
@@ -70,16 +70,48 @@ export global VoicePrefs {
     callback pick(int);
 }
 
+// One accent or wallpaper choice. `kind` is "doodle", "solid",
+// "gradient", "image" or "accent".
+export struct Swatch { id:string, label:string, kind:string, a:color, b:color }
+
+// Appearance settings. Rust owns the values; see src/appearance.rs.
+export global Looks {
+    // "dark", "light" or "system".
+    in-out property <string> mode: "dark";
+    in-out property <int> accent;
+    in-out property <[Swatch]> accents;
+    in-out property <[Swatch]> walls;
+    // The chosen wallpaper's ID, for the chat or for all chats.
+    in-out property <string> wall: "doodle";
+    in-out property <int> wall-at;
+    in-out property <int> dim: 30;
+    // Wallpaper changes apply to the open chat only.
+    in-out property <bool> per-chat;
+    in-out property <string> chat-name;
+    // The open chat has its own wallpaper.
+    in-out property <bool> chat-own;
+    in-out property <int> density;
+    in-out property <int> scale: 100;
+    in-out property <bool> compact;
+    // An imported theme changed some colors.
+    in-out property <bool> custom-colors;
+    // Pane widths differ from the defaults.
+    in-out property <bool> custom-panes;
+    // "mode" with "dark", "accent" with an index, "wall" with an ID and
+    // so on. See Inbox::appearance_set.
+    callback set(string, string);
+}
+
 component Switch inherits Rectangle {
     in property <bool> on;
     in property <bool> enabled: true;
     width: 38px; height: 22px; border-radius: 11px;
-    background: !root.enabled ? Theme.raised : root.on ? Theme.mint : #3a454c;
+    background: !root.enabled ? Theme.raised : root.on ? Theme.mint : Theme.track;
     animate background { duration: Motion.hover; }
     Rectangle {
         x: root.on ? parent.width - self.width - 3px : 3px; y: 3px;
         width: 16px; height: 16px; border-radius: 8px;
-        background: !root.enabled ? Theme.muted : root.on ? #0f3028 : Theme.text;
+        background: !root.enabled ? Theme.muted : root.on ? Theme.on-accent : #ffffff;
         animate x { duration: Motion.menu; easing: ease-out; }
     }
 }
@@ -89,7 +121,7 @@ component Plate inherits Rectangle {
     in property <bool> focused;
     in property <bool> hovered;
     border-radius: 8px;
-    background: root.hovered ? #2a333a : transparent;
+    background: root.hovered ? Theme.wash : transparent;
     border-width: root.focused ? 2px : 0;
     border-color: Theme.mint;
 }
@@ -245,12 +277,13 @@ export component Action inherits FocusScope {
     }
     Rectangle {
         border-radius: 8px;
-        background: root.primary ? (area.has-hover ? #8df2d0 : Theme.mint) : area.has-hover ? Theme.hover : Theme.raised;
+        background: root.primary ? (area.has-hover ? Theme.mint-hover : Theme.mint) : area.has-hover ? Theme.hover : Theme.surface;
+        animate border-color { duration: Motion.quick; }
         animate background { duration: Motion.hover; }
         border-width: root.has-focus ? 2px : 0;
         border-color: root.primary ? Theme.text : Theme.mint;
     }
-    text := Label { text: root.label; color: root.primary ? #0f3028 : Theme.text; font-weight: 600; horizontal-alignment: center; }
+    text := Label { text: root.label; color: root.primary ? Theme.on-accent : Theme.text; font-weight: 600; horizontal-alignment: center; }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.fired(); } }
 }
 
@@ -261,13 +294,14 @@ export component Secret inherits Rectangle {
     callback accepted();
     callback escape();
     forward-focus: input;
-    height: 40px; border-radius: 9px; background: Theme.base;
+    height: 40px; border-radius: 9px; background: Theme.field;
     border-width: input.has-focus ? 2px : 1px;
     border-color: input.has-focus ? Theme.mint : Theme.line;
     if input.text == "": Label { x: 12px; width: parent.width - 24px; text: root.hint; color: Theme.muted; font-size: 13px; }
     input := TextInput {
         x: 12px; width: parent.width - 24px; height: parent.height;
         input-type: password; single-line: true; vertical-alignment: center;
+        selection-background-color: Theme.selection;
         accessible-label: root.hint;
         color: Theme.text; font-size: 15px;
         accepted => { root.accepted(); }
@@ -287,7 +321,7 @@ component Heading inherits Rectangle {
 
 // A group of rows on a raised plate.
 component Group inherits Rectangle {
-    border-radius: 12px; background: #ffffff06; border-width: 1px; border-color: #ffffff0a;
+    border-radius: 12px; background: Theme.surface; border-width: 1px; border-color: Theme.edge-soft;
     height: inner.preferred-height;
     inner := VerticalLayout { padding: 4px; spacing: 2px; @children }
 }
@@ -308,6 +342,201 @@ component KeyRow inherits Rectangle {
     combo := KeyCombo { x: parent.width - self.width - 12px; y: (parent.height - self.height) / 2; caps: root.caps; size: 22px; }
 }
 
+// A row of choices, one picked. Left and Right move.
+component Segmented inherits FocusScope {
+    in property <[string]> options;
+    in property <int> current;
+    in property <string> label;
+    callback picked(int);
+    height: 36px;
+    accessible-role: tab-list;
+    accessible-label: root.label;
+    key-pressed(e) => {
+        if e.text == Key.LeftArrow && root.current > 0 { root.picked(root.current - 1); return accept; }
+        if e.text == Key.RightArrow && root.current < root.options.length - 1 { root.picked(root.current + 1); return accept; }
+        return reject;
+    }
+    Rectangle {
+        border-radius: 10px; background: Theme.well; border-width: root.has-focus ? 2px : 1px;
+        border-color: root.has-focus ? Theme.mint : Theme.edge-soft;
+        property <length> w: (self.width - 6px) / max(1, root.options.length);
+        Rectangle {
+            x: 3px + parent.w * root.current; y: 3px; width: parent.w; height: parent.height - 6px;
+            border-radius: 8px; background: Theme.raised;
+            drop-shadow-blur: 4px; drop-shadow-offset-y: 1px; drop-shadow-color: Theme.shadow-soft;
+            animate x { duration: Motion.slide; easing: Ease.settle; }
+        }
+        for o[i] in root.options: Rectangle {
+            x: 3px + parent.w * i; width: parent.w;
+            accessible-role: tab; accessible-label: o; accessible-checked: i == root.current;
+            accessible-action-default => { root.picked(i); }
+            Label { text: o; font-size: 13px; font-weight: i == root.current ? 600 : 500; color: i == root.current ? Theme.text : Theme.muted; horizontal-alignment: center; width: parent.width - 8px; }
+            TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.picked(i); } }
+        }
+    }
+}
+
+// A small picture of Sup in one theme: the chat list, a header and two
+// bubbles.
+component ThemePreview inherits Rectangle {
+    in property <bool> light;
+    in property <color> accent;
+    border-radius: 9px; clip: true;
+    background: root.light ? #eceff0 : #101417;
+    property <color> panel: root.light ? #ffffff : #181d21;
+    property <color> ink: root.light ? #c9d1cf : #39434a;
+    Rectangle { x: 0; width: parent.width * 0.36; background: root.panel; }
+    for i in 3: Rectangle {
+        x: 7px; y: 10px + i * 17px; width: parent.width * 0.36 - 14px; height: 11px; border-radius: 3px;
+        background: i == 0 ? root.accent.transparentize(78%) : transparent;
+        Rectangle { x: 3px; y: 2px; width: 7px; height: 7px; border-radius: 3.5px; background: root.ink; }
+        Rectangle { x: 13px; y: 4px; width: parent.width - 18px; height: 3px; border-radius: 1.5px; background: root.ink; }
+    }
+    Rectangle {
+        x: parent.width * 0.36 + 8px; y: 12px; width: parent.width * 0.3; height: 12px; border-radius: 6px;
+        background: root.light ? #ffffff : #232b31;
+        drop-shadow-blur: root.light ? 3px : 0px; drop-shadow-color: #0e201926;
+    }
+    Rectangle {
+        x: parent.width - self.width - 8px; y: 30px; width: parent.width * 0.3; height: 12px; border-radius: 6px;
+        background: root.light ? root.accent.mix(#ffffff, 15%) : root.accent.mix(#101417, 25%);
+    }
+    Rectangle {
+        x: parent.width * 0.36 + 8px; y: parent.height - 16px; width: parent.width * 0.64 - 16px; height: 9px; border-radius: 4.5px;
+        background: root.light ? #ffffff : #20272c;
+        border-width: 1px; border-color: root.light ? #d2d9d7 : #2a3238;
+    }
+}
+
+// The three theme choices as cards. Left and Right move.
+component ThemeCards inherits FocusScope {
+    in property <string> mode;
+    in property <color> accent-dark;
+    in property <color> accent-light;
+    callback picked(string);
+    private property <[string]> ids: ["dark", "light", "system"];
+    private property <int> at: root.mode == "light" ? 1 : root.mode == "system" ? 2 : 0;
+    height: 124px;
+    accessible-role: tab-list;
+    accessible-label: "Theme";
+    key-pressed(e) => {
+        if e.text == Key.LeftArrow && root.at > 0 { root.picked(root.ids[root.at - 1]); return accept; }
+        if e.text == Key.RightArrow && root.at < 2 { root.picked(root.ids[root.at + 1]); return accept; }
+        return reject;
+    }
+    for id[i] in root.ids: Rectangle {
+        property <length> w: (root.width - 24px) / 3;
+        x: i * (self.w + 12px); width: self.w; height: parent.height;
+        border-radius: 12px;
+        background: area.has-hover ? Theme.wash : transparent;
+        border-width: root.at == i ? 2px : 1px;
+        border-color: root.at == i ? Theme.mint : Theme.edge-soft;
+        animate border-color { duration: Motion.quick; }
+        accessible-role: tab; accessible-checked: root.at == i;
+        accessible-label: i == 0 ? "Dark" : i == 1 ? "Light" : "Follow Windows";
+        accessible-action-default => { root.picked(id); }
+        ThemePreview {
+            x: 8px; y: 8px; width: parent.width - 16px; height: 72px;
+            light: i != 0;
+            accent: i == 0 ? root.accent-dark : root.accent-light;
+        }
+        // Follow Windows: light on the left, dark on the right.
+        if i == 2: Rectangle {
+            x: 8px + (parent.width - 16px) / 2; y: 8px; width: (parent.width - 16px) / 2; height: 72px; clip: true;
+            border-top-right-radius: 9px; border-bottom-right-radius: 9px;
+            ThemePreview { x: -parent.width; width: parent.width * 2; height: 72px; light: false; accent: root.accent-dark; }
+        }
+        Label { x: 12px; y: 88px; height: 24px; width: parent.width - 44px; text: i == 0 ? "Dark" : i == 1 ? "Light" : "Follow Windows"; font-size: 13px; font-weight: 600; }
+        if root.at == i: Rectangle {
+            x: parent.width - 30px; y: 90px; width: 20px; height: 20px; border-radius: 10px; background: Theme.mint;
+            Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
+        }
+        if root.has-focus && root.at == i: Rectangle { border-radius: 14px; border-width: 2px; border-color: Theme.mint.transparentize(50%); x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; }
+        area := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.picked(id); } }
+    }
+}
+
+// Round accent swatches. Left and Right move.
+component AccentRow inherits FocusScope {
+    in property <[Swatch]> items;
+    in property <int> current;
+    callback picked(int);
+    height: 44px;
+    accessible-role: tab-list;
+    accessible-label: "Accent color";
+    key-pressed(e) => {
+        if e.text == Key.LeftArrow && root.current > 0 { root.picked(root.current - 1); return accept; }
+        if e.text == Key.RightArrow && root.current < root.items.length - 1 { root.picked(root.current + 1); return accept; }
+        return reject;
+    }
+    for sw[i] in root.items: Rectangle {
+        x: 12px + i * 44px; y: 4px; width: 36px; height: 36px; border-radius: 18px;
+        border-width: i == root.current ? 2px : 0px; border-color: Theme.light ? sw.b : sw.a;
+        accessible-role: tab; accessible-label: sw.label; accessible-checked: i == root.current;
+        accessible-action-default => { root.picked(i); }
+        Rectangle {
+            width: 26px; height: 26px; border-radius: 13px; background: Theme.light ? sw.b : sw.a;
+            transform-scale: hit.pressed ? Motion.press-small : hit.has-hover ? 1.08 : 1;
+            animate transform-scale { duration: hit.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+            if i == root.current: Image { width: 14px; height: 14px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.light ? #ffffff : #0f1a16; }
+        }
+        if root.has-focus && i == root.current: Rectangle { x: -3px; y: -3px; width: 42px; height: 42px; border-radius: 21px; border-width: 2px; border-color: Theme.mint.transparentize(40%); }
+        hit := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.picked(i); } }
+        if hit.has-hover && !hit.pressed: Tip { y: parent.height + 6px; x: (parent.width - self.width) / 2; text: sw.label; }
+    }
+}
+
+// Wallpaper tiles in a grid. Arrows move, Enter or Space picks.
+component WallGrid inherits FocusScope {
+    in property <[Swatch]> items;
+    in property <string> current;
+    // Where the keyboard starts: the tile in use.
+    in property <int> current-index;
+    callback picked(string);
+    private property <int> cols: max(1, floor((self.width + 10px) / 94px));
+    private property <int> at: 0;
+    private property <length> tile-w: (self.width - (cols - 1) * 10px) / cols;
+    height: ceil(root.items.length / cols) * 78px - 10px;
+    accessible-role: list;
+    accessible-label: "Wallpaper";
+    changed has-focus => { if self.has-focus { root.at = root.current-index; } }
+    key-pressed(e) => {
+        if e.text == Key.RightArrow { root.at = min(root.at + 1, root.items.length - 1); return accept; }
+        if e.text == Key.LeftArrow { root.at = max(root.at - 1, 0); return accept; }
+        if e.text == Key.DownArrow && root.at + root.cols < root.items.length { root.at += root.cols; return accept; }
+        if e.text == Key.UpArrow && root.at >= root.cols { root.at -= root.cols; return accept; }
+        if e.text == " " || e.text == Key.Return { root.picked(root.items[root.at].id); return accept; }
+        return reject;
+    }
+    for sw[i] in root.items: Rectangle {
+        x: mod(i, root.cols) * (root.tile-w + 10px); y: floor(i / root.cols) * 78px;
+        width: root.tile-w; height: 68px; border-radius: 10px;
+        property <bool> on: sw.id == root.current || (sw.kind == "image" && root.current == "image");
+        border-width: on ? 2px : 1px; border-color: on ? Theme.mint : Theme.edge-soft;
+        animate border-color { duration: Motion.quick; }
+        accessible-role: list-item; accessible-label: sw.label + (on ? ", in use" : "");
+        accessible-action-default => { root.picked(sw.id); }
+        Rectangle {
+            x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px; border-radius: 7px; clip: true;
+            background: sw.kind == "gradient" ? @linear-gradient(160deg, sw.a 0%, sw.b 100%) : sw.kind == "image" ? Theme.well : sw.a;
+            if sw.kind == "doodle": Image {
+                width: parent.width; height: parent.height;
+                source: @image-url("../../../assets/pattern.svg");
+                horizontal-tiling: repeat; vertical-tiling: repeat;
+                colorize: Theme.doodle; opacity: Theme.doodle-alpha * 2.4;
+            }
+            if sw.kind == "image": Image { y: 12px; width: 20px; height: 20px; source: @image-url("../../../assets/icons/image-square.svg"); colorize: Theme.icon; }
+            Rectangle {
+                y: parent.height - 20px; height: 20px;
+                background: sw.kind == "image" ? transparent : Theme.light ? #ffffffb8 : #00000066;
+                Text { text: sw.label; font-size: 11px; font-weight: 600; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+        if root.has-focus && i == root.at: Rectangle { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-radius: 12px; border-width: 2px; border-color: Theme.mint.transparentize(40%); }
+        hit := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.at = i; root.picked(sw.id); } }
+    }
+}
+
 // One entry in the section list on the left.
 component NavItem inherits Rectangle {
     in property <string> label;
@@ -316,7 +545,7 @@ component NavItem inherits Rectangle {
     in property <bool> focused;
     callback picked();
     height: 38px; border-radius: 9px;
-    background: root.current ? #62dfb91f : area.pressed ? #ffffff14 : area.has-hover ? Theme.wash : transparent;
+    background: root.current ? Theme.mint.transparentize(88%) : area.pressed ? Theme.wash-strong : area.has-hover ? Theme.wash : transparent;
     animate background { duration: Motion.quick; }
     border-width: root.focused ? 2px : 0px; border-color: Theme.mint;
     transform-scale: area.pressed ? Motion.press : 1;
@@ -325,8 +554,8 @@ component NavItem inherits Rectangle {
     accessible-role: tab;
     accessible-label: root.label;
     accessible-action-default => { root.picked(); }
-    Image { x: 12px; width: 18px; height: 18px; source: root.icon; colorize: root.current ? Theme.mint : area.has-hover ? Theme.text : #b8c5cd; animate colorize { duration: Motion.quick; } }
-    Label { x: 42px; width: parent.width - 50px; text: root.label; font-weight: root.current ? 600 : 400; color: root.current ? Theme.text : #d3dbe0; }
+    Image { x: 12px; width: 18px; height: 18px; source: root.icon; colorize: root.current ? Theme.mint : area.has-hover ? Theme.text : Theme.icon; animate colorize { duration: Motion.quick; } }
+    Label { x: 42px; width: parent.width - 50px; text: root.label; font-weight: root.current ? 600 : 400; color: root.current ? Theme.text : Theme.text-soft; }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.picked(); } }
 }
 
@@ -341,14 +570,18 @@ export component SettingsPanel inherits Rectangle {
     private property <bool> shown;
     // The focus ring shows once the keyboard moves through the list.
     private property <bool> keyed;
-    private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "Diagnostics", "About"];
+    private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "Diagnostics", "About", "Appearance"];
+    // The order sections show in. Appearance keeps the last ID so saved
+    // section numbers stay valid.
+    private property <[int]> order: [0, 7, 1, 2, 3, 4, 5, 6];
+    private property <int> place: root.section == 7 ? 1 : root.section == 0 ? 0 : root.section + 1;
     private property <length> nav-w: clamp(self.width * 0.26, 190px, 240px);
     init => { root.shown = true; }
     // Storage and Diagnostics ask for fresh numbers as they open.
     changed section => { Storage.page = ""; }
-    border-radius: 18px; background: Theme.surface; clip: true;
-    border-width: 1px; border-color: #ffffff12;
-    drop-shadow-blur: 40px; drop-shadow-offset-y: 14px; drop-shadow-color: #000000aa;
+    border-radius: 18px; background: Theme.dialog; clip: true;
+    border-width: 1px; border-color: Theme.edge-soft;
+    drop-shadow-blur: 40px; drop-shadow-offset-y: 14px; drop-shadow-color: Theme.shadow;
     opacity: root.shown ? 1 : 0;
     transform-scale: root.shown || Motion.reduce ? 1 : 0.96;
     transform-origin: { x: self.width / 2, y: self.height / 2 };
@@ -365,20 +598,20 @@ export component SettingsPanel inherits Rectangle {
                 root.close();
                 return accept;
             }
-            if e.text == Key.DownArrow { root.keyed = true; root.section = mod(root.section + 1, root.names.length); return accept; }
-            if e.text == Key.UpArrow { root.keyed = true; root.section = mod(root.section + root.names.length - 1, root.names.length); return accept; }
+            if e.text == Key.DownArrow { root.keyed = true; root.section = root.order[mod(root.place + 1, root.order.length)]; return accept; }
+            if e.text == Key.UpArrow { root.keyed = true; root.section = root.order[mod(root.place + root.order.length - 1, root.order.length)]; return accept; }
             return reject;
         }
         init => { self.focus(); }
     // Section list.
     Rectangle {
-        x: 0; y: 0; width: root.nav-w; height: parent.height; background: #1d2328;
+        x: 0; y: 0; width: root.nav-w; height: parent.height; background: Theme.well;
         Rectangle { x: parent.width - 1px; y: 0; width: 1px; height: parent.height; background: Theme.line; }
         Label { x: 22px; y: 20px; height: 30px; text: "Settings"; font-size: 20px; font-weight: 700; }
         VerticalLayout {
             x: 12px; y: 66px; width: parent.width - 24px; height: self.preferred-height; spacing: 2px;
-            for name[i] in root.names: NavItem {
-                label: name; current: root.section == i;
+            for i in root.order: NavItem {
+                label: root.names[i]; current: root.section == i;
                 focused: keys.has-focus && root.keyed && root.section == i;
                 icon: i == 0 ? @image-url("../../../assets/icons/settings.svg")
                     : i == 1 ? @image-url("../../../assets/icons/bell.svg")
@@ -386,6 +619,7 @@ export component SettingsPanel inherits Rectangle {
                     : i == 3 ? @image-url("../../../assets/icons/storage.svg")
                     : i == 4 ? @image-url("../../../assets/icons/keyboard.svg")
                     : i == 5 ? @image-url("../../../assets/icons/pulse.svg")
+                    : i == 7 ? @image-url("../../../assets/icons/palette.svg")
                     : @image-url("../../../assets/icons/info.svg");
                 picked => { root.section = i; root.keyed = false; root.setting-code = false; keys.focus(); }
             }
@@ -457,6 +691,82 @@ export component SettingsPanel inherits Rectangle {
                         Label { x: 12px; y: 9px; height: 20px; text: "Animations"; }
                         Label { x: 12px; y: 31px; height: 18px; width: parent.width - 120px; font-size: 12px; color: Theme.muted; text: "Follows Animation effects in Windows settings"; }
                         Label { x: parent.width - self.preferred-width - 16px; text: Motion.reduce ? "Off" : "On"; color: Theme.muted; }
+                    }
+                }
+            }
+
+            if root.section == 7: VerticalLayout {
+                spacing: 4px;
+                Heading { text: "Theme"; }
+                ThemeCards {
+                    mode: Looks.mode;
+                    accent-dark: Looks.accents.length > 0 ? Looks.accents[Looks.accent].a : Theme.mint;
+                    accent-light: Looks.accents.length > 0 ? Looks.accents[Looks.accent].b : Theme.mint;
+                    picked(m) => { Looks.set("mode", m); }
+                }
+                Heading { text: "Accent color"; }
+                AccentRow { items: Looks.accents; current: Looks.accent; picked(i) => { Looks.set("accent", i); } }
+                Heading { text: "Wallpaper"; }
+                Segmented {
+                    label: "Apply the wallpaper to";
+                    options: ["All chats", Looks.chat-name == "" ? "This chat" : "Only " + Looks.chat-name];
+                    current: Looks.per-chat ? 1 : 0;
+                    picked(i) => { Looks.set("per-chat", i == 1 ? "on" : "off"); }
+                }
+                Rectangle { height: 8px; }
+                WallGrid { items: Looks.walls; current: Looks.wall; current-index: Looks.wall-at; picked(id) => { Looks.set("wall", id); } }
+                if Looks.wall == "image": Group {
+                    StepRow {
+                        label: "Dim the picture"; value: Looks.dim + "%";
+                        step(d) => { Looks.set("dim", d > 0 ? "+" : "-"); }
+                    }
+                }
+                if Looks.per-chat && Looks.chat-own: HorizontalLayout {
+                    padding-left: 4px; padding-top: 8px; alignment: start;
+                    Action { label: "Use the default for this chat"; fired => { Looks.set("wall-default", ""); } }
+                }
+                Heading { text: "Layout"; }
+                Group {
+                    Rectangle {
+                        height: 60px;
+                        Label { x: 12px; y: 9px; height: 20px; text: "Density"; }
+                        Label { x: 12px; y: 31px; height: 18px; width: parent.width * 0.4; font-size: 12px; color: Theme.muted; text: "Row height and spacing"; }
+                        Segmented {
+                            x: parent.width - self.width - 12px; y: 12px; width: min(300px, parent.width * 0.55);
+                            label: "Density";
+                            options: ["Comfortable", "Compact", "Dense"];
+                            current: Looks.density;
+                            picked(i) => { Looks.set("density", i); }
+                        }
+                    }
+                    StepRow {
+                        label: "Text size  ·  Ctrl+= and Ctrl+-"; value: Looks.scale + "%";
+                        step(d) => { Looks.set("scale", d > 0 ? "+" : "-"); }
+                    }
+                    ToggleRow {
+                        label: "Show avatars only in the chat list"; note: "Also when the window is narrower than 860 px";
+                        on: Looks.compact;
+                        toggled => { Looks.set("compact", Looks.compact ? "off" : "on"); }
+                    }
+                }
+                Note { text: "Drag the line beside the chat list or the details panel to resize it. Double-click the line to reset it."; }
+                if Looks.custom-panes: HorizontalLayout {
+                    padding-left: 4px; padding-top: 4px; alignment: start;
+                    Action { label: "Reset pane widths"; fired => { Looks.set("reset-panes", ""); } }
+                }
+                Heading { text: "Theme file"; }
+                Group {
+                    Rectangle {
+                        height: 60px;
+                        Label { x: 12px; y: 9px; height: 20px; text: Looks.custom-colors ? "Imported colors in use" : "Share or load a theme"; }
+                        Label { x: 12px; y: 31px; height: 18px; width: parent.width - 330px; font-size: 12px; color: Theme.muted; text: "A JSON file with the theme, accent and colors"; }
+                        HorizontalLayout {
+                            x: parent.width - self.width - 8px; width: self.preferred-width;
+                            alignment: end; spacing: 8px; padding-top: 13px; padding-bottom: 13px;
+                            if Looks.custom-colors: Action { label: "Reset colors"; fired => { Looks.set("reset-colors", ""); } }
+                            Action { label: "Import"; fired => { Looks.set("import", ""); } }
+                            Action { label: "Export"; fired => { Looks.set("export", ""); } }
+                        }
                     }
                 }
             }
@@ -569,7 +879,7 @@ export component SettingsPanel inherits Rectangle {
                             }
                             escape => { root.setting-code = false; keys.focus(); }
                         }
-                        if Prefs.passcode-error != "": Label { height: 20px; text: Prefs.passcode-error; color: #f0a39a; font-size: 13px; }
+                        if Prefs.passcode-error != "": Label { height: 20px; text: Prefs.passcode-error; color: Theme.danger-ink; font-size: 13px; }
                         HorizontalLayout {
                             alignment: end; spacing: 8px;
                             Action { label: "Cancel"; fired => { root.setting-code = false; keys.focus(); } }

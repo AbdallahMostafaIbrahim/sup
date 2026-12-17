@@ -5,6 +5,7 @@ use sup_core::MessageId;
 slint::include_modules!();
 
 mod activity;
+mod appearance;
 mod assets;
 mod attach;
 mod audio;
@@ -16,6 +17,7 @@ mod downloads;
 mod draft;
 mod edit;
 mod emoji;
+mod folders;
 mod fonts;
 mod frame;
 mod gesture;
@@ -39,6 +41,8 @@ use inbox::Inbox;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
+mod look_tests;
+#[cfg(test)]
 mod media_tests;
 #[cfg(test)]
 mod power_tests;
@@ -59,6 +63,17 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     let state = Rc::new(RefCell::new(inbox));
     state.borrow_mut().me = Rc::downgrade(&state);
     state.borrow().attach(app);
+    {
+        // Screenshots restyle before the first frame, so colors that
+        // animate start in place.
+        let mut s = state.borrow_mut();
+        if std::env::var_os("SUP_STAGE").is_some()
+            && let Some(look) = measure::look_from_env(&s.look)
+        {
+            s.look = look;
+        }
+        s.apply_look(app);
+    }
 
     macro_rules! on {
         ($setter:ident, |$s:ident, $app:ident $(, $arg:ident)*| $body:expr) => {{
@@ -192,6 +207,37 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
         .open_starred(&app, row as usize));
     on!(on_chat_open_tab, |s, app, chat| s
         .chat_open_tab(&app, chat as usize));
+    on!(on_layout_changed, |s, app, what, width| s
+        .layout_changed(&app, &what, width));
+    on!(on_chip_pick, |s, app, key| s.chip_pick(&app, &key));
+    on!(on_chip_menu, |s, app, key, x, y| s
+        .chip_menu(&app, &key, x, y));
+    on!(on_chip_add, |s, app| s.open_folder(&app, None, vec![]));
+    on!(on_chip_dropped, |s, app, key, to| s
+        .chip_dropped(&app, &key, to));
+    on!(on_bulk_act, |s, app, action, x, y| s
+        .bulk_act(&app, &action, x, y));
+    on!(on_folder_changed_query, |s, app| s.render_folder_rows(&app));
+    on!(on_folder_toggle, |s, app, id| s.folder_toggle(&app, id));
+    on!(on_folder_save, |s, app| s.folder_save(&app));
+    on!(on_folder_delete, |s, app| s.folder_delete(&app));
+    {
+        let weak = app.as_weak();
+        let data = state.clone();
+        let (weak2, data2) = (weak.clone(), data.clone());
+        app.global::<Clip>().on_copy(move |what, text| {
+            let (Some(app), Ok(s)) = (weak2.upgrade(), data2.try_borrow()) else {
+                return;
+            };
+            s.copy_text(&app, &what, &text);
+        });
+        app.global::<Looks>().on_set(move |key, value| {
+            let (Some(app), Ok(mut s)) = (weak.upgrade(), data.try_borrow_mut()) else {
+                return;
+            };
+            s.appearance_set(&app, &key, &value);
+        });
+    }
     on!(on_details_changed, |s, app| if app.get_details_open() {
         s.details_search(&app)
     });

@@ -1,4 +1,4 @@
-import {Theme, Label, Motion, Ease, Tip} from "controls.slint";
+import {Theme, Label, Motion, Ease, Tip, Density} from "controls.slint";
 import {MediaBadge} from "media.slint";
 import {CardLine, Tile, Shimmer, ProgressRing, LocationCard, ContactsCard, PollCard, LinkCard, InfoCard, AlbumGrid} from "cards.slint";
 export {CardLine, Tile}
@@ -118,7 +118,7 @@ export component Bubble inherits Rectangle {
     private property <length> lead: msg.indent ? 38px : 0px;
     // Messages in one sender's run sit 2 px apart. A new sender gets 8 px.
     private property <length> header: (msg.day != "" ? 36px : 0px) + (msg.unread-mark != "" ? 36px : 0px);
-    private property <length> gap: (msg.grouped ? 2px : 8px) + header;
+    private property <length> gap: (msg.grouped ? Density.run : Density.gap) + header;
     private property <length> max-w: min(root.width * 0.84 - lead, 535px);
     private property <length> stamp-w: stamp.preferred-width + (msg.mine ? 20px : 0px);
     // The time sits on the last line when the text leaves room for it.
@@ -173,7 +173,7 @@ export component Bubble inherits Rectangle {
     }
 
     // A quote jump flashes the row, then fades.
-    background: msg.id == flash-id ? #2c5d51 : transparent;
+    background: msg.id == flash-id ? Theme.flash : transparent;
     animate background { duration: msg.id == flash-id ? 0ms : (Motion.reduce ? 0ms : 700ms); easing: ease-out; }
     height: msg.hidden ? 0px
         : msg.system ? gap + pill.height + (msg.reactions.length > 0 ? 22px : 0px)
@@ -194,20 +194,20 @@ export component Bubble inherits Rectangle {
     if msg.day != "": Rectangle {
         y: 6px; height: 26px; width: day-text.preferred-width + 26px;
         x: (parent.width - self.width) / 2;
-        border-radius: 13px; background: #1c2328; border-width: 1px; border-color: #ffffff0d;
-        drop-shadow-blur: 6px; drop-shadow-offset-y: 1px; drop-shadow-color: #00000040;
+        border-radius: 13px; background: Theme.pill; border-width: 1px; border-color: Theme.edge-soft;
+        drop-shadow-blur: 6px; drop-shadow-offset-y: 1px; drop-shadow-color: Theme.shadow-soft;
         accessible-role: text; accessible-label: msg.day;
-        day-text := Text { text: msg.day; color: #c3cdd3; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+        day-text := Text { text: msg.day; color: Theme.text-soft; font-size: 12px; font-weight: 600; vertical-alignment: center; }
     }
     // Where unread messages start: a mint rule with the count in a pill.
     if msg.unread-mark != "": Rectangle {
         y: msg.day != "" ? 42px : 6px; height: 28px; width: parent.width;
         accessible-role: text; accessible-label: msg.unread-mark;
-        Rectangle { x: root.margin; y: 14px; height: 1px; width: (parent.width - unread-pill.width) / 2 - root.margin - 10px; background: #62dfb940; }
-        Rectangle { x: (parent.width + unread-pill.width) / 2 + 10px; y: 14px; height: 1px; width: (parent.width - unread-pill.width) / 2 - root.margin - 10px; background: #62dfb940; }
+        Rectangle { x: root.margin; y: 14px; height: 1px; width: (parent.width - unread-pill.width) / 2 - root.margin - 10px; background: Theme.mint.transparentize(75%); }
+        Rectangle { x: (parent.width + unread-pill.width) / 2 + 10px; y: 14px; height: 1px; width: (parent.width - unread-pill.width) / 2 - root.margin - 10px; background: Theme.mint.transparentize(75%); }
         unread-pill := Rectangle {
             x: (parent.width - self.width) / 2; height: 26px; y: 1px; width: unread-text.preferred-width + 28px;
-            border-radius: 13px; background: #173a32; border-width: 1px; border-color: #62dfb94d;
+            border-radius: 13px; background: Theme.mint-deep; border-width: 1px; border-color: Theme.mint.transparentize(70%);
             unread-text := Text { text: msg.unread-mark; color: Theme.mint; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; }
         }
     }
@@ -225,7 +225,7 @@ export component Bubble inherits Rectangle {
         x: (parent.width - self.width) / 2;
         height: msg.system ? max(28px, pill-text.preferred-height + 12px) : 0px;
         border-radius: 14px;
-        background: pill-zone.has-hover && !root.selecting ? #263036 : #1f272c;
+        background: pill-zone.has-hover && !root.selecting ? Theme.pill-hover : Theme.pill;
         animate background { duration: Motion.hover; }
         accessible-role: text;
         accessible-label: msg.body;
@@ -233,13 +233,13 @@ export component Bubble inherits Rectangle {
             x: 14px; y: (min(parent.height, 28px) - self.height) / 2 + (parent.height > 30px ? 4px : 0px);
             width: 14px; height: 14px;
             source: msg.system-icon;
-            colorize: msg.system-alert ? #ff8a8a : Theme.muted;
+            colorize: msg.system-alert ? Theme.danger-ink : Theme.muted;
         }
         pill-text := Text {
             x: 34px; width: parent.width - 46px; y: 6px;
             text: msg.system ? msg.body : "";
             font-size: 12.5px; wrap: word-wrap;
-            color: msg.system-alert ? #ffb3b3 : #c3cdd3;
+            color: msg.system-alert ? Theme.danger-ink : Theme.text-soft;
             horizontal-alignment: parent.height > 30px ? left : center;
         }
         pill-zone := TouchArea {
@@ -272,6 +272,10 @@ export component Bubble inherits Rectangle {
             quoted ? 245px : 0px));
         height: root.inline ? body.y + body.height + 6px : stamp.y + stamp.height + 5px;
         background: sticker ? transparent : root.msg.mine ? Theme.outgoing : Theme.incoming;
+        // On light walls a hairline shadow lifts the bubble.
+        drop-shadow-blur: Theme.light && !sticker ? 1.5px : 0px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: Theme.shadow-soft;
         border-radius: 14px;
         border-top-left-radius: root.msg.mine || !root.msg.grouped ? 14px : 6px;
         border-top-right-radius: root.msg.mine && root.msg.grouped ? 6px : 14px;
@@ -300,10 +304,10 @@ export component Bubble inherits Rectangle {
 
         // The sender's name opens their profile.
         name := Label {
-            x: 12px; y: 5px; height: msg.show-sender ? 18px : 0px;
+            x: 12px; y: 5px; height: msg.show-sender ? Density.px(18px) : 0px;
             width: min(self.preferred-width, parent.width - 24px - (msg.unsaved ? unsaved.width + 6px : 0px));
             visible: msg.show-sender;
-            text: msg.sender; font-size: 13px; font-weight: 600; color: msg.sender-color;
+            text: msg.sender; font-size: Density.px(13px); font-weight: 600; color: Theme.light ? msg.sender-color.darker(50%) : msg.sender-color;
             accessible-role: button; accessible-label: "Open profile of " + msg.sender;
             accessible-action-default => { root.action("avatar"); }
             TouchArea { mouse-cursor: pointer; clicked => { root.action("avatar"); } }
@@ -312,46 +316,46 @@ export component Bubble inherits Rectangle {
             visible: msg.show-sender && msg.unsaved;
             x: name.x + name.width + 6px; y: name.y + 1px; height: 16px;
             width: msg.unsaved ? unsaved-text.preferred-width + 10px : 0px;
-            border-radius: 5px; background: #3a301c;
+            border-radius: 5px; background: Theme.warn;
             accessible-role: none;
-            unsaved-text := Text { text: "Not in contacts"; font-size: 10px; font-weight: 600; color: #e9bf6b; vertical-alignment: center; horizontal-alignment: center; }
+            unsaved-text := Text { text: "Not in contacts"; font-size: 10px; font-weight: 600; color: Theme.warn-ink; vertical-alignment: center; horizontal-alignment: center; }
         }
 
         // "Forwarded" above the content.
         if msg.forward != "": HorizontalLayout {
             x: 12px; y: name.y + name.height + (msg.show-sender ? 1px : 3px); height: 18px;
             spacing: 4px; alignment: start;
-            Image { y: 3px; width: 13px; height: 13px; source: @image-url("../../../assets/icons/forward.svg"); colorize: root.msg.mine ? #9ccbbd : Theme.muted; }
-            Text { text: msg.forward; font-size: 12px; font-italic: true; color: root.msg.mine ? #9ccbbd : Theme.muted; vertical-alignment: center; }
+            Image { y: 3px; width: 13px; height: 13px; source: @image-url("../../../assets/icons/forward.svg"); colorize: root.msg.mine ? Theme.meta-out : Theme.muted; }
+            Text { text: msg.forward; font-size: 12px; font-italic: true; color: root.msg.mine ? Theme.meta-out : Theme.muted; vertical-alignment: center; }
         }
 
         // A status reply or channel forward: a quote-style header.
         if msg.header-title != "": Rectangle {
             x: 5px; y: name.y + name.height + (msg.show-sender ? 2px : 0px) + root.fwd-h; width: parent.width - 10px;
             height: msg.header-text != "" ? 46px : 30px;
-            background: #00000024; border-radius: 8px;
+            background: Theme.inset; border-radius: 8px;
             accessible-role: text;
             accessible-label: (msg.header-channel ? "Forwarded from " : "Reply to ") + msg.header-title + ". " + msg.header-text;
-            Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: msg.header-channel ? #53bdeb : #f0b45b; }
+            Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: msg.header-channel ? Theme.read : Theme.warn-ink; }
             Image {
                 x: 13px; y: msg.header-text != "" ? 8px : 9px; width: 13px; height: 13px;
                 source: msg.header-channel ? @image-url("../../../assets/icons/radio.svg") : @image-url("../../../assets/icons/clock.svg");
-                colorize: msg.header-channel ? #53bdeb : #f0b45b;
+                colorize: msg.header-channel ? Theme.read : Theme.warn-ink;
             }
             Label {
                 x: 31px; y: msg.header-text != "" ? 6px : 7px; height: 17px; width: parent.width - self.x - 8px;
                 text: msg.header-channel ? msg.header-title : "Status";
-                font-size: 12px; font-weight: 600; color: msg.header-channel ? #7fd0f2 : #f5c780;
+                font-size: 12px; font-weight: 600; color: msg.header-channel ? Theme.read : Theme.warn-ink;
             }
-            if msg.header-text != "": Label { x: 13px; y: 23px; height: 17px; width: parent.width - self.x - 8px; text: msg.header-text; font-size: 13px; color: #c9d6d2; }
+            if msg.header-text != "": Label { x: 13px; y: 23px; height: 17px; width: parent.width - self.x - 8px; text: msg.header-text; font-size: 13px; color: Theme.text-soft; }
         }
 
         if quoted: Rectangle {
             x: 5px; y: name.y + name.height + (msg.show-sender ? 2px : 0px) + root.fwd-h + root.head-h; width: parent.width - 10px; height: 46px;
-            background: quote-area.has-hover ? #00000038 : #00000024; border-radius: 8px;
+            background: quote-area.has-hover ? Theme.inset-hover : Theme.inset; border-radius: 8px;
             Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: Theme.mint; }
             Label { x: 13px; y: 6px; height: 17px; width: parent.width - self.x - (msg.has-quote-thumb ? 50px : 8px); text: msg.quote-sender; font-size: 12px; font-weight: 600; color: Theme.mint; }
-            Label { x: 13px; y: 23px; height: 17px; width: parent.width - self.x - (msg.has-quote-thumb ? 50px : 8px); text: msg.quote-text; font-size: 13px; color: #b6ddd2; }
+            Label { x: 13px; y: 23px; height: 17px; width: parent.width - self.x - (msg.has-quote-thumb ? 50px : 8px); text: msg.quote-text; font-size: 13px; color: Theme.meta-out; }
             if msg.has-quote-thumb: Rectangle {
                 x: parent.width - 44px; y: 4px; width: 38px; height: 38px; border-radius: 5px; clip: true;
                 Image { width: parent.width; height: parent.height; source: msg.quote-thumb; image-fit: cover; }
@@ -487,9 +491,9 @@ export component Bubble inherits Rectangle {
             if msg.kind == "document": Rectangle {
                 property <bool> waiting: msg.media-state == "loading";
                 y: root.doc-preview ? 130px : 0px; height: 56px;
-                background: #00000022;
+                background: Theme.inset;
                 Rectangle {
-                    x: 8px; width: 40px; height: 40px; border-radius: 8px; background: #ffffff33;
+                    x: 8px; width: 40px; height: 40px; border-radius: 8px; background: Theme.wash-strong;
                     Image { width: 22px; height: 22px; source: @image-url("../../../assets/icons/file-text.svg"); colorize: Theme.text; }
                 }
                 Label { x: 58px; y: 9px; height: 20px; width: parent.width - 138px; text: msg.file-name; font-weight: 600; }
@@ -497,7 +501,7 @@ export component Bubble inherits Rectangle {
                     x: 58px; y: 29px; height: 18px; width: parent.width - 138px;
                     text: msg.media-state == "" || msg.media-state == "remote" ? msg.file-meta : msg.media-note;
                     font-size: 12px;
-                    color: msg.media-state == "failed" ? #ff8a8a : root.msg.mine ? #add2c8 : Theme.muted;
+                    color: msg.media-state == "failed" ? Theme.danger-ink : root.msg.mine ? Theme.meta-out : Theme.muted;
                 }
                 if waiting && msg.asked: ProgressRing {
                     x: parent.width - 48px; y: 6px; width: 44px; height: 44px; border-radius: 22px;
@@ -506,7 +510,7 @@ export component Bubble inherits Rectangle {
                 for icon[i] in [@image-url("../../../assets/icons/download.svg"), @image-url("../../../assets/icons/external-link.svg")]: Rectangle {
                     visible: !(waiting && msg.asked);
                     x: parent.width - 72px + i * 36px; y: 10px; width: 32px; height: 32px; border-radius: 8px;
-                    background: doc-area.has-hover ? #ffffff26 : transparent;
+                    background: doc-area.has-hover ? Theme.wash-strong : transparent;
                     opacity: waiting || msg.media-state == "gone" ? 0.45 : 1;
                     accessible-role: button;
                     accessible-label: (i == 0 ? "Save " : "Open ") + msg.file-name;
@@ -525,14 +529,14 @@ export component Bubble inherits Rectangle {
             if msg.kind == "voice": Rectangle {
                 Rectangle {
                     x: 6px; width: 40px; height: 40px; border-radius: 20px;
-                    background: msg.media-state == "gone" ? #5a666d : Theme.mint;
+                    background: msg.media-state == "gone" ? Theme.badge-muted : Theme.mint;
                     accessible-role: button;
                     accessible-label: msg.preparing ? "Loading voice message" : msg.playing ? "Pause voice message" : "Play voice message";
                     accessible-action-default => { root.action("play"); }
                     if !msg.preparing: Image {
                         x: msg.playing ? 11px : 12px; width: 18px; height: 18px;
                         source: msg.playing ? @image-url("../../../assets/icons/pause.svg") : @image-url("../../../assets/icons/play.svg");
-                        colorize: #0f3028;
+                        colorize: Theme.on-accent;
                     }
                     // Downloading or decoding: a ring turns until it plays.
                     if msg.preparing: Image {
@@ -551,8 +555,8 @@ export component Bubble inherits Rectangle {
                     x: 58px + i * 6px; width: 3px; border-radius: 1.5px;
                     height: max(4px, 30px * level); y: (parent.height - self.height) / 2 - 6px;
                     background: i / msg.wave.length < msg.progress
-                        ? (root.msg.mine ? #d7fff1 : Theme.mint)
-                        : (root.msg.mine ? #7fcfb8 : #8a99a2);
+                        ? (root.msg.mine ? Theme.ink-out : Theme.mint)
+                        : (root.msg.mine ? Theme.ink-out-rest : Theme.ink-rest);
                 }
                 // Click or drag the waveform to jump. A note that is not
                 // playing starts from there.
@@ -566,11 +570,11 @@ export component Bubble inherits Rectangle {
                     x: 58px; y: 38px; height: 16px;
                     text: msg.media-state == "" || msg.media-state == "remote" ? (msg.play-time != "" ? msg.play-time : msg.file-meta) : msg.media-note;
                     font-size: 11px;
-                    color: msg.media-state == "failed" ? #ff8a8a : root.msg.mine ? #add2c8 : Theme.muted;
+                    color: msg.media-state == "failed" ? Theme.danger-ink : root.msg.mine ? Theme.meta-out : Theme.muted;
                 }
                 if msg.playing || msg.progress > 0: Rectangle {
                     x: parent.width - 44px; y: 12px; width: 38px; height: 22px; border-radius: 11px;
-                    background: speed-area.has-hover ? #ffffff33 : #ffffff1f;
+                    background: speed-area.has-hover ? Theme.wash-strong : Theme.wash;
                     accessible-role: button; accessible-label: "Playback speed " + msg.speed;
                     accessible-action-default => { root.action("speed"); }
                     Label { text: msg.speed; font-size: 11px; font-weight: 700; horizontal-alignment: center; }
@@ -582,13 +586,13 @@ export component Bubble inherits Rectangle {
             if msg.kind == "audio": Rectangle {
                 property <bool> live: msg.playing || msg.progress > 0;
                 property <bool> gone: msg.media-state == "gone";
-                property <color> ink: root.msg.mine ? #add2c8 : Theme.muted;
-                background: #00000022;
+                property <color> ink: root.msg.mine ? Theme.meta-out : Theme.muted;
+                background: Theme.inset;
                 accessible-role: groupbox;
                 accessible-label: "Audio, " + msg.file-name + ", " + msg.file-meta;
                 Rectangle {
                     x: 8px; y: (parent.height - self.height) / 2; width: 44px; height: 44px; border-radius: 22px;
-                    background: gone ? #5a666d : play-area.has-hover ? #8df2d0 : Theme.mint;
+                    background: gone ? Theme.badge-muted : play-area.has-hover ? Theme.mint-hover : Theme.mint;
                     animate background { duration: Motion.hover; }
                     accessible-role: button;
                     accessible-label: (msg.playing ? "Pause " : "Play ") + msg.file-name;
@@ -596,7 +600,7 @@ export component Bubble inherits Rectangle {
                     if !msg.preparing: Image {
                         x: msg.playing ? 13px : 14px; width: 18px; height: 18px;
                         source: msg.playing ? @image-url("../../../assets/icons/pause.svg") : @image-url("../../../assets/icons/play.svg");
-                        colorize: #0f3028;
+                        colorize: Theme.on-accent;
                     }
                     if msg.preparing: Image {
                         width: 28px; height: 28px;
@@ -617,7 +621,7 @@ export component Bubble inherits Rectangle {
                 }
                 if live: Rectangle {
                     x: parent.width - 46px; y: 6px; width: 38px; height: 22px; border-radius: 11px;
-                    background: audio-speed.has-hover ? #ffffff33 : #ffffff1f;
+                    background: audio-speed.has-hover ? Theme.wash-strong : Theme.wash;
                     accessible-role: button; accessible-label: "Playback speed " + msg.speed;
                     accessible-action-default => { root.action("speed"); }
                     Label { text: msg.speed; font-size: 11px; font-weight: 700; horizontal-alignment: center; }
@@ -628,13 +632,13 @@ export component Bubble inherits Rectangle {
                     x: 62px; y: 28px; width: parent.width - 74px; height: 14px;
                     Rectangle {
                         y: (parent.height - self.height) / 2; height: 3px; border-radius: 1.5px;
-                        background: root.msg.mine ? #ffffff38 : #ffffff26;
-                        Rectangle { x: 0; width: parent.width * msg.progress; border-radius: 1.5px; background: root.msg.mine ? #d7fff1 : Theme.mint; }
+                        background: root.msg.mine ? Theme.ink-out-rest : Theme.ink-rest;
+                        Rectangle { x: 0; width: parent.width * msg.progress; border-radius: 1.5px; background: root.msg.mine ? Theme.ink-out : Theme.mint; }
                     }
                     Rectangle {
                         x: parent.width * msg.progress - self.width / 2; y: (parent.height - self.height) / 2;
                         width: 10px; height: 10px; border-radius: 5px;
-                        background: root.msg.mine ? #d7fff1 : Theme.mint;
+                        background: root.msg.mine ? Theme.ink-out : Theme.mint;
                         transform-scale: live || scrub.has-hover ? 1 : 0;
                         animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
                     }
@@ -648,7 +652,7 @@ export component Bubble inherits Rectangle {
                     x: 62px; y: 43px; height: 16px; width: parent.width - 74px;
                     text: msg.media-state == "" || msg.media-state == "remote" ? (live ? msg.play-time : msg.file-meta) : msg.media-note;
                     font-size: 11px;
-                    color: msg.media-state == "failed" ? #ff8a8a : ink;
+                    color: msg.media-state == "failed" ? Theme.danger-ink : ink;
                 }
             }
         }
@@ -668,13 +672,13 @@ export component Bubble inherits Rectangle {
             body-text := StyledText {
                 width: parent.width; height: parent.height;
                 text: root.msg.styled;
-                default-font-size: 15px;
+                default-font-size: Density.px(15px);
                 default-color: Theme.text;
-                link-color: #7fd8ff;
+                link-color: Theme.link;
                 horizontal-alignment: root.msg.rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
                 // While selecting, a click on the text toggles the message.
                 selectable: !root.selecting;
-                selection-background-color: #3a7d6b;
+                selection-background-color: Theme.selection;
                 selection-foreground-color: Theme.text;
                 link-clicked(url) => { if !root.selecting { root.action("link:" + url); } }
             }
@@ -682,9 +686,9 @@ export component Bubble inherits Rectangle {
         stamp := Label {
             x: parent.width - self.preferred-width - (root.msg.mine ? 30px : 10px);
             y: root.inline ? body.y + body.height - 16px : body.y + body.height - (msg.body == "" ? 2px : 0px);
-            height: 15px;
-            text: (msg.pinned ? "📌 " : "") + (msg.edited ? "Edited  " : "") + root.msg.time; font-size: 11px;
-            color: sticker ? Theme.muted : root.msg.mine ? #add2c8 : Theme.muted;
+            height: Density.px(15px);
+            text: (msg.pinned ? "📌 " : "") + (msg.edited ? "Edited  " : "") + root.msg.time; font-size: Density.px(11px);
+            color: sticker ? Theme.muted : root.msg.mine ? Theme.meta-out : Theme.muted;
         }
         // Delivery: clock while pending, one check when sent, two when
         // delivered, blue when read and a red alert that retries on click.
@@ -694,7 +698,7 @@ export component Bubble inherits Rectangle {
                 : msg.delivery == "failed" ? @image-url("../../../assets/icons/circle-alert.svg")
                 : msg.delivery == "delivered" || msg.delivery == "read" ? @image-url("../../../assets/icons/check-check.svg")
                 : @image-url("../../../assets/icons/check.svg");
-            colorize: msg.delivery == "read" ? #53bdeb : msg.delivery == "failed" ? #ff6b6b : msg.delivery == "pending" ? #add2c8 : Theme.mint;
+            colorize: msg.delivery == "read" ? Theme.read : msg.delivery == "failed" ? Theme.danger : msg.delivery == "pending" ? Theme.meta-out : Theme.mint;
             accessible-role: image;
             accessible-label: msg.delivery == "failed" ? "Not sent. Retry" : msg.delivery;
             if msg.delivery == "failed": TouchArea { mouse-cursor: pointer; clicked => { root.action("retry"); } }
@@ -704,10 +708,10 @@ export component Bubble inherits Rectangle {
     // The sender's photo, or initials, at the top of each run.
     if msg.show-avatar: Rectangle {
         x: root.margin; y: bubble.y; width: 30px; height: 30px; border-radius: 15px; clip: true;
-        background: msg.has-avatar ? transparent : msg.sender-color.darker(55%);
+        background: msg.has-avatar ? transparent : Theme.light ? msg.sender-color.transparentize(78%) : msg.sender-color.darker(55%);
         accessible-role: button; accessible-label: "Open profile of " + msg.sender;
         if msg.has-avatar: Image { width: parent.width; height: parent.height; source: msg.avatar; image-fit: cover; }
-        if !msg.has-avatar: Label { text: msg.initials; font-size: 12px; font-weight: 700; color: msg.sender-color; horizontal-alignment: center; }
+        if !msg.has-avatar: Label { text: msg.initials; font-size: 12px; font-weight: 700; color: Theme.light ? msg.sender-color.darker(50%) : msg.sender-color; horizontal-alignment: center; }
         TouchArea { mouse-cursor: pointer; clicked => { root.action("avatar"); } }
     }
 
@@ -736,7 +740,7 @@ export component Bubble inherits Rectangle {
             Rectangle {
                 clip: true;
                 border-radius: 12px; border-width: 2px; border-color: Theme.base;
-                background: chip.mine ? #1f5a4b : (chip-area.has-hover ? #3a454c : #303a40);
+                background: chip.mine ? Theme.chip-mine : (chip-area.has-hover ? Theme.chip-hover : Theme.chip);
                 animate background { duration: Motion.hover; }
                 chip-row := HorizontalLayout {
                     padding-left: 7px; spacing: 3px; alignment: start;
@@ -761,7 +765,7 @@ export component Bubble inherits Rectangle {
         opacity: live ? 1 : 0;
         animate transform-scale { duration: Motion.menu; easing: Ease.settle; }
         animate opacity { duration: Motion.hover; }
-        background: react-area.has-hover ? #3a454c : #262e34;
+        background: react-area.has-hover ? Theme.chip-hover : Theme.chip;
         animate background { duration: Motion.hover; }
         Image { width: 17px; height: 17px; source: @image-url("../../../assets/icons/smile-plus.svg"); colorize: react-area.has-hover ? Theme.text : Theme.muted; }
     }
@@ -781,8 +785,8 @@ export component Bubble inherits Rectangle {
         visible: live || self.transform-scale > 0.01;
         x: max(4px, (root.margin - self.width) / 2); y: bubble.y + 7px;
         width: 20px; height: 20px; border-radius: 10px; border-width: 2px;
-        background: #101417b3;
-        border-color: root.msg.selected ? Theme.mint : zone.has-hover || root.in-band ? Theme.text : #8a99a2;
+        background: Theme.base.transparentize(30%);
+        border-color: root.msg.selected ? Theme.mint : zone.has-hover || root.in-band ? Theme.text : Theme.muted;
         animate border-color { duration: Motion.hover; }
         transform-scale: live ? 1 : 0;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
@@ -799,7 +803,7 @@ export component Bubble inherits Rectangle {
             opacity: root.msg.selected ? 1 : 0;
             animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
             animate opacity { duration: Motion.hover; }
-            Image { source: @image-url("../../../assets/icons/check.svg"); width: 13px; height: 13px; colorize: #0f3028; }
+            Image { source: @image-url("../../../assets/icons/check.svg"); width: 13px; height: 13px; colorize: Theme.on-accent; }
         }
         TouchArea { enabled: root.selecting; mouse-cursor: pointer; clicked => { if !root.held { root.action("select"); } } }
     }

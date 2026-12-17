@@ -2,7 +2,7 @@
 // history with Sup's message rows. The split pane is a view: a click makes
 // it the working pane, where menus, selection and the composer live.
 import {ListView} from "std-widgets.slint";
-import {Label, Avatar, Theme, Motion, IconBtn} from "controls.slint";
+import {Label, Avatar, Theme, Motion, IconBtn, Wall, Wallpaper} from "controls.slint";
 import {Bubble, Row} from "bubble.slint";
 import {Entry} from "chats.slint";
 import {ComposerCard, ComposerField} from "composer.slint";
@@ -14,6 +14,7 @@ component ChatView inherits Rectangle {
     in property <[Row]> messages;
     in property <length> gap: clamp(self.width * 0.046, 20px, 55px);
     in property <length> bottom-room: 90px;
+    in property <Wall> wall: { kind: "doodle" };
     out property <int> top-id: -1;
     out property <length> top-y;
     out property <bool> following: at-bottom;
@@ -34,13 +35,7 @@ component ChatView inherits Rectangle {
     }
     public function anchor-offset() -> length { return top-y + list.content-y; }
 
-    Image {
-        y: 68px; width: parent.width; height: parent.height - self.y;
-        source: @image-url("../../../assets/pattern.svg");
-        horizontal-tiling: repeat; vertical-tiling: repeat;
-        opacity: 0.045;
-        accessible-role: none;
-    }
+    Wallpaper { y: 68px; width: parent.width; height: parent.height - self.y; wall: root.wall; }
     @children
     list := ListView {
         property <length> top: 80px;
@@ -73,6 +68,7 @@ export component SplitPane inherits Rectangle {
     in property <string> detail;
     in property <[Row]> messages;
     in property <string> draft;
+    in property <Wall> wall: { kind: "doodle" };
     out property <int> top-id <=> view.top-id;
     out property <length> top-y <=> view.top-y;
     out property <bool> following <=> view.following;
@@ -89,6 +85,7 @@ export component SplitPane inherits Rectangle {
     view := ChatView {
         person: root.person; detail: root.detail; messages: root.messages;
         bottom-room: 90px;
+        wall: root.wall;
         // A click anywhere makes this the working pane. The wheel still
         // scrolls the history underneath.
         TouchArea {

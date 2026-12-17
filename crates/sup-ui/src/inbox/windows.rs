@@ -51,6 +51,12 @@ impl Inbox {
         window
             .global::<Motion>()
             .set_reduce(app.global::<Motion>().get_reduce());
+        self.look
+            .palette(self.system_light)
+            .apply(&window.global::<crate::Theme>());
+        let d = window.global::<crate::Density>();
+        d.set_level(self.look.density as i32);
+        d.set_scale(self.look.scale as f32 / 100.0);
         let view = History::new(
             self.chats[chat].clone(),
             self.photos.clone(),

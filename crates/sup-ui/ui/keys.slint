@@ -18,18 +18,18 @@ component OneCap inherits Rectangle {
     // The lower edge gives the cap depth.
     if root.boxed: Rectangle {
         y: 1px; height: parent.height - 1px; border-radius: 5px;
-        background: root.live ? #18382f : #0b0f12;
+        background: root.live ? Theme.mint-deep : Theme.edge;
     }
     if root.boxed: Rectangle {
         height: parent.height - 2px; y: 0; border-radius: 5px;
-        background: root.live ? Theme.mint-deep : #252d33;
-        border-width: 1px; border-color: root.live ? Theme.mint : #3a454c;
+        background: root.live ? Theme.mint-deep : Theme.raised;
+        border-width: 1px; border-color: root.live ? Theme.mint : Theme.edge;
     }
     label := Text {
         y: 0; height: parent.height - 2px;
         visible: cap.kind == "key";
         text: cap.text; font-size: root.size * 0.52; font-weight: 600;
-        color: root.dim ? #b7c2c8 : Theme.text;
+        color: root.dim ? Theme.muted : Theme.text;
         horizontal-alignment: center; vertical-alignment: center;
     }
     if cap.kind == "arrow": Image {
@@ -37,7 +37,7 @@ component OneCap inherits Rectangle {
         width: root.size * 0.6; height: self.width;
         source: @image-url("../../../assets/icons/arrow-left.svg");
         transform-rotation: cap.turn;
-        colorize: root.dim ? #b7c2c8 : Theme.text;
+        colorize: root.dim ? Theme.muted : Theme.text;
     }
     word := Text {
         visible: cap.kind == "word";

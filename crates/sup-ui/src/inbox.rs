@@ -161,14 +161,35 @@ pub struct Inbox {
     power: composer::Power,
     /// The forward picker, while it is open. See inbox/forward.rs.
     forward: Option<forward::Forward>,
+    /// Theme, wallpapers, density, text size and pane widths. See
+    /// src/appearance.rs and src/inbox/look.rs.
+    pub look: crate::appearance::Appearance,
+    /// Windows asks apps for the light theme.
+    system_light: bool,
+    /// Watches Windows' theme while Sup follows it.
+    look_timer: Timer,
+    /// The appearance settings act on the open chat's wallpaper.
+    look_per_chat: bool,
+    /// Favorites, folders and chip order. See src/inbox/folders.rs.
+    folders: crate::folders::Folders,
+    /// The last chat change, while its notice offers Undo.
+    undo: Option<folders::Undo>,
+    /// History shows one sender's messages: their address and name.
+    sender: Option<(String, String)>,
+    /// The folder editor while it is open.
+    folder_edit: Option<folders::Edit>,
+    /// The chip a chip menu acts on.
+    chip_target: String,
 }
 
 mod batch;
 mod composer;
 mod details;
 mod editor;
+mod folders;
 mod forward;
 mod hooks;
+mod look;
 mod pictures;
 mod presence;
 mod profile;
@@ -355,6 +376,15 @@ impl Inbox {
             },
             power: Default::default(),
             forward: None,
+            look: Default::default(),
+            system_light: false,
+            look_timer: Timer::default(),
+            look_per_chat: false,
+            folders: Default::default(),
+            undo: None,
+            sender: None,
+            folder_edit: None,
+            chip_target: String::new(),
         }
     }
 
@@ -827,6 +857,7 @@ impl Inbox {
             Update::State(values) => {
                 self.load_keys(&values);
                 self.load_storage_states(app, &values);
+                self.load_looks(app, &values);
                 self.render_palette_keys(app);
                 if let Some((_, recent)) = values.iter().find(|(k, _)| k == "emoji.recent") {
                     self.emoji.load(recent);
@@ -1006,6 +1037,7 @@ impl Inbox {
         let timer = Rc::new(Timer::default());
         *self.media.notice.borrow_mut() = Some(Box::new(move |text: &str| {
             let Some(app) = weak.upgrade() else { return };
+            app.set_notice_undo(false);
             app.set_notice(text.into());
             let weak = weak.clone();
             timer.start(
@@ -1108,6 +1140,9 @@ impl Inbox {
             .collect();
         app.set_chats(list(entries));
         self.render_side(app);
+        self.render_chips(app);
+        self.render_bulk(app);
+        self.render_wall(app);
         app.set_person(self.entry(self.current));
         self.render_tabs(app);
         self.render_split(app);
@@ -1230,6 +1265,7 @@ impl Inbox {
     }
 
     pub fn notify(&self, app: &App, text: &str) {
+        app.set_notice_undo(false);
         app.set_notice(text.into());
         let weak = app.as_weak();
         self.toast.start(
@@ -1418,6 +1454,11 @@ impl Inbox {
     fn switch(&mut self, app: &App, id: usize) {
         // The editor's files wait in the old chat's tray.
         self.hide_editor(app);
+        // A sender filter belongs to one chat.
+        if self.sender.take().is_some() {
+            app.set_sender_filter("".into());
+            self.history.set_filter(None);
+        }
         if let Some(anchor) = self.anchor(app) {
             self.positions.insert(self.current, anchor);
         }
@@ -1480,7 +1521,27 @@ impl Inbox {
     /// Apply the in-chat search box.
     pub fn refresh(&mut self, app: &App) {
         let query = search_key(&app.get_query());
-        let filter = (!query.is_empty()).then(|| self.chat().search(&query));
+        let mut filter = (!query.is_empty()).then(|| self.chat().search(&query));
+        if let Some((jid, name)) = &self.sender {
+            let chat = self.chat();
+            let from: Vec<usize> = chat
+                .messages()
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| {
+                    !m.mine
+                        && !m.is_system()
+                        && (m.sender_jid == *jid || (jid.is_empty() && m.sender == *name))
+                })
+                .map(|(i, _)| i)
+                .collect();
+            drop(chat);
+            app.set_sender_count(from.len() as i32);
+            filter = Some(match filter {
+                Some(rows) => rows.into_iter().filter(|r| from.contains(r)).collect(),
+                None => from,
+            });
+        }
         match (self.history.is_filtered(), filter.is_some()) {
             (false, true) => self.before_search = self.anchor(app),
             (true, false) => {
@@ -1970,6 +2031,7 @@ impl Inbox {
             app.set_modal("".into());
         }
         if self.chat_action(app, action)
+            || self.folders_action(app, action)
             || self.tab_action(app, action, raw)
             || self.details_action(app, action, raw)
             || self.profile_action(app, action, raw)
@@ -1991,7 +2053,7 @@ impl Inbox {
         match action {
             // Registry actions that are not about one message.
             "palette" | "shortcuts" | "search-all" | "search-chat" | "details" | "next-chat"
-            | "previous-chat" => {
+            | "zoom-in" | "zoom-out" | "zoom-reset" | "previous-chat" => {
                 self.run_action(app, action, id);
                 return;
             }

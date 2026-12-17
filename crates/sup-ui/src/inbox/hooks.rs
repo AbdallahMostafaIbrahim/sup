@@ -105,6 +105,22 @@ impl Inbox {
         })
     }
 
+    /// Copy text from a details panel or profile and say so.
+    pub fn copy_text(&self, app: &App, what: &str, text: &str) {
+        if text.trim().is_empty() {
+            return self.notify(app, "Nothing to copy");
+        }
+        let ok = arboard::Clipboard::new()
+            .and_then(|mut c| c.set_text(text.to_owned()))
+            .is_ok();
+        let notice = match (ok, what) {
+            (false, _) => "Clipboard unavailable".to_string(),
+            (true, "" | "Text") => "Copied".to_string(),
+            (true, what) => format!("{what} copied"),
+        };
+        self.notify(app, &notice);
+    }
+
     /// Whether settings persist: there is an engine behind the inbox.
     pub fn persists(&self) -> bool {
         self.backend.is_some()
