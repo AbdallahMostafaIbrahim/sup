@@ -302,6 +302,76 @@ pub(crate) struct Uploaded {
     pub streaming_sidecar: Option<Vec<u8>>,
 }
 
+/// The fields of a file already on WhatsApp's servers, from its download
+/// handle, so a forward sends it again without an upload. The handle
+/// holds no URL, so the URL is built from the direct path on WhatsApp's
+/// media host, which recipients also accept.
+pub(crate) fn forwarded(handle: &str, now_secs: i64) -> Result<Uploaded, String> {
+    let bad = || "This file reference is damaged".to_string();
+    let parts: Vec<&str> = handle.split('|').collect();
+    let [HANDLE_V1, _tag, path, key, sha, enc, len] = parts[..] else {
+        return Err(bad());
+    };
+    Ok(Uploaded {
+        url: format!("https://mmg.whatsapp.net{path}"),
+        direct_path: path.to_owned(),
+        media_key: unhex(key).ok_or_else(bad)?,
+        file_sha256: unhex(sha).ok_or_else(bad)?,
+        file_enc_sha256: unhex(enc).ok_or_else(bad)?,
+        file_length: len.parse().map_err(|_| bad())?,
+        media_key_timestamp: now_secs,
+        streaming_sidecar: None,
+    })
+}
+
+/// The context of a send: the quote, if any, plus mentions and the
+/// forward label. None when there is nothing to say.
+pub(crate) fn send_context(
+    quote: Option<wa::ContextInfo>,
+    mentions: &[String],
+    forward: u32,
+) -> Option<wa::ContextInfo> {
+    if quote.is_none() && mentions.is_empty() && forward == 0 {
+        return None;
+    }
+    let mut context = quote.unwrap_or_default();
+    context.mentioned_jid = mentions.to_vec();
+    if forward > 0 {
+        context.is_forwarded = Some(true);
+        context.forwarding_score = Some(forward);
+    }
+    Some(context)
+}
+
+/// A text message as WhatsApp Web builds it: a plain conversation, or an
+/// extended text when it quotes, mentions, forwards or carries a link
+/// preview. The preview fields are the ones [`rich`] reads back.
+pub(crate) fn outgoing_text(
+    text: String,
+    context: Option<wa::ContextInfo>,
+    preview: Option<&sup_protocol::LinkPreview>,
+) -> wa::Message {
+    use whatsapp_rust::protobuf::MessageField;
+    let mut msg = wa::Message::default();
+    if context.is_none() && preview.is_none() {
+        msg.conversation = Some(text);
+        return msg;
+    }
+    let mut x = wa::message::ExtendedTextMessage::default();
+    x.text = Some(text);
+    if let Some(p) = preview {
+        let some = |s: &str| (!s.is_empty()).then(|| s.to_owned());
+        x.matched_text = some(&p.url);
+        x.title = some(&p.title);
+        x.description = some(&p.description);
+        x.jpeg_thumbnail = (!p.thumbnail.is_empty()).then(|| p.thumbnail.clone());
+        x.preview_type = Some(wa::message::extended_text_message::PreviewType::NONE);
+    }
+    x.context_info = context.map(MessageField::some).unwrap_or_default();
+    msg.extended_text_message = MessageField::some(x);
+    msg
+}
+
 /// The message for an uploaded file, as WhatsApp Web builds it.
 pub(crate) fn outgoing(
     media: &MediaInfo,
@@ -3034,5 +3104,67 @@ mod tests {
         );
         assert_eq!(out.polls[0].0, "3EB0POLL");
         assert_eq!(out.polls[0].1.creator, ALICE);
+    }
+
+    #[test]
+    fn mentions_forwards_and_previews_build_extended_text() {
+        let plain = outgoing_text("hi".into(), None, None);
+        assert_eq!(plain.conversation.as_deref(), Some("hi"));
+        let context = send_context(None, &["201000000001@s.whatsapp.net".into()], 0);
+        let mention = outgoing_text("@201000000001 hi".into(), context, None);
+        let x = mention.extended_text_message.as_option().unwrap();
+        let ctx = x.context_info.as_option().unwrap();
+        assert_eq!(ctx.mentioned_jid, vec!["201000000001@s.whatsapp.net"]);
+        assert_eq!(ctx.is_forwarded, None);
+        let mut quote = wa::ContextInfo::default();
+        quote.stanza_id = Some("Q1".into());
+        let ctx = send_context(Some(quote), &[], 2).unwrap();
+        assert_eq!(ctx.stanza_id.as_deref(), Some("Q1"));
+        assert_eq!(
+            (ctx.is_forwarded, ctx.forwarding_score),
+            (Some(true), Some(2))
+        );
+        assert!(send_context(None, &[], 0).is_none());
+        let preview = sup_protocol::LinkPreview {
+            url: "https://example.com/trail".into(),
+            title: "Coastal trail".into(),
+            description: "Day 2".into(),
+            thumbnail: vec![0xFF, 0xD8],
+        };
+        let sent = outgoing_text("see https://example.com/trail".into(), None, Some(&preview));
+        // What Sup sends reads back as the same card.
+        let (rich, text) = rich_of(&sent);
+        assert_eq!(rich, Rich::Link(preview));
+        assert_eq!(text, "see https://example.com/trail");
+        let forwarded = outgoing_text("hey".into(), send_context(None, &[], 5), None);
+        assert_eq!(extra(&forwarded).forward, Forward::Many);
+    }
+
+    #[test]
+    fn a_forward_reuses_the_file_on_the_server() {
+        let image = cdn(|m: &mut wa::message::ImageMessage| {
+            m.mimetype = Some("image/jpeg".into());
+            m.direct_path = Some("/v/t62.7118-24/abc?ccb=11-4".into());
+            m.media_key = Some(vec![1; 32]);
+            m.file_sha256 = Some(vec![2; 32]);
+            m.file_enc_sha256 = Some(vec![3; 32]);
+        });
+        let mut msg = wa::Message::default();
+        msg.image_message = MessageField::some(image);
+        let info = media(&msg).unwrap();
+        let up = forwarded(&info.handle, 1_700_000_000).unwrap();
+        assert!(up.url.starts_with("https://mmg.whatsapp.net/"));
+        assert_eq!(
+            up.url,
+            format!("https://mmg.whatsapp.net{}", up.direct_path)
+        );
+        let again = outgoing(&info, up, "caption", send_context(None, &[], 1));
+        let image = again.image_message.as_option().unwrap();
+        assert_eq!(image.caption.as_deref(), Some("caption"));
+        assert_eq!(
+            image.context_info.as_option().unwrap().is_forwarded,
+            Some(true)
+        );
+        assert!(forwarded("wa1|image|broken", 0).is_err());
     }
 }

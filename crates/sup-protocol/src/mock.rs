@@ -272,8 +272,16 @@ impl MockServer {
         media: Option<(MediaInfo, Vec<u8>)>,
     ) -> String {
         let id = crate::new_message_id();
-        self.state()
-            .route(None, sender, &id, to, text.into(), None, media);
+        self.state().route(
+            None,
+            sender,
+            &id,
+            to,
+            text.into(),
+            None,
+            media,
+            Extras::default(),
+        );
         id
     }
 
@@ -623,6 +631,7 @@ impl State {
         text: String,
         quote: Option<String>,
         media: Option<(MediaInfo, Vec<u8>)>,
+        extras: Extras,
     ) {
         let id = id.to_string();
         let reply = |s: &Self, event: Event| {
@@ -687,6 +696,18 @@ impl State {
             }
             (me.to_string(), me_name.clone(), vec![to.to_string()])
         };
+        // A forward names a file the server already has instead of
+        // uploading it again.
+        let media = media.map(|(info, bytes)| {
+            if bytes.is_empty()
+                && let Some(kept) = self.media.get(&info.handle)
+            {
+                let kept = kept.clone();
+                (info, kept)
+            } else {
+                (info, bytes)
+            }
+        });
         let media = media.map(|(mut info, bytes)| {
             info.handle = format!("mock-media-{id}");
             info.size = bytes.len() as u64;
@@ -704,6 +725,15 @@ impl State {
             ts: now_ms(),
             quote,
             media,
+            extra: crate::Extra {
+                rich: extras.preview.map(crate::Rich::Link),
+                forward: match extras.forward {
+                    0 => crate::rich::Forward::None,
+                    1..5 => crate::rich::Forward::Once,
+                    _ => crate::rich::Forward::Many,
+                },
+                header: None,
+            },
             ..Default::default()
         };
         self.waiting
@@ -749,7 +779,19 @@ impl State {
                 to,
                 text,
                 quote,
-            } => self.route(Some(client), &me, &id, &to, text, quote, None),
+                forward,
+                preview,
+                ..
+            } => self.route(
+                Some(client),
+                &me,
+                &id,
+                &to,
+                text,
+                quote,
+                None,
+                Extras { forward, preview },
+            ),
             Command::SendMedia {
                 id,
                 to,
@@ -757,6 +799,8 @@ impl State {
                 bytes,
                 caption,
                 quote,
+                forward,
+                ..
             } => self.route(
                 Some(client),
                 &me,
@@ -765,6 +809,10 @@ impl State {
                 caption,
                 quote,
                 Some((media, bytes)),
+                Extras {
+                    forward,
+                    preview: None,
+                },
             ),
             Command::Download { chat, id, handle } => {
                 self.downloads += 1;
@@ -1021,10 +1069,20 @@ pub fn spawn_bot(
                         _ => &m.text,
                     }),
                     quote: Some(m.id),
+                    mentions: vec![],
+                    forward: 0,
+                    preview: None,
                 })
                 .await;
         }
     })
+}
+
+/// What a send carries besides its text and file.
+#[derive(Default)]
+struct Extras {
+    forward: u32,
+    preview: Option<crate::LinkPreview>,
 }
 
 #[cfg(test)]
@@ -1150,6 +1208,9 @@ mod tests {
             to: "b@s.whatsapp.net".into(),
             text: "hi".into(),
             quote: None,
+            mentions: vec![],
+            forward: 0,
+            preview: None,
         };
         a.commands.send(send("m1")).await.unwrap();
         assert_eq!(next(&mut a).await, Event::Ack { id: "m1".into() });
@@ -1209,6 +1270,8 @@ mod tests {
                 bytes: vec![9; 1000],
                 caption: "مرحبا sunset".into(),
                 quote: None,
+                mentions: vec![],
+                forward: 0,
             })
             .await
             .unwrap();
@@ -1272,6 +1335,9 @@ mod tests {
                 to: "g@g.us".into(),
                 text: "hey".into(),
                 quote: None,
+                mentions: vec![],
+                forward: 0,
+                preview: None,
             })
             .await
             .unwrap();
@@ -1284,6 +1350,9 @@ mod tests {
                 to: "g@g.us".into(),
                 text: "hey".into(),
                 quote: None,
+                mentions: vec![],
+                forward: 0,
+                preview: None,
             })
             .await
             .unwrap();

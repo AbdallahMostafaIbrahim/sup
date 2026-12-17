@@ -6,6 +6,7 @@ pub mod mock;
 
 use tokio::sync::mpsc;
 
+pub use sup_core::rich::LinkPreview;
 pub use sup_core::{
     BusinessProfile, Extra, GroupInfo, ME, MediaInfo, MediaKind, ProfileInfo, Rich, rich,
 };
@@ -15,6 +16,42 @@ pub type Jid = String;
 
 pub fn is_group(jid: &str) -> bool {
     jid.ends_with("@g.us")
+}
+
+/// The user part of an address: `123` for `123:4@s.whatsapp.net`.
+pub fn user_part(jid: &str) -> &str {
+    let user = jid.split('@').next().unwrap_or_default();
+    user.split(':').next().unwrap_or_default()
+}
+
+/// The `@123` tokens in a text, as WhatsApp writes mentions: an `@`
+/// at the start or after a space or punctuation, then 5 to 20 digits.
+/// Returns the digits.
+pub fn mention_tokens(text: &str) -> Vec<&str> {
+    let mut out = vec![];
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while let Some(rel) = text[i..].find('@') {
+        let at = i + rel;
+        let starts = at == 0 || {
+            let before = text[..at].chars().next_back().unwrap_or(' ');
+            before.is_whitespace() || (before.is_ascii_punctuation() && before != '@')
+        };
+        let mut end = at + 1;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        let digits = end - at - 1;
+        let ends = text[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '@');
+        if starts && ends && (5..=20).contains(&digits) && !out.contains(&&text[at + 1..end]) {
+            out.push(&text[at + 1..end]);
+        }
+        i = end.max(at + 1);
+    }
+    out
 }
 
 /// A message that arrived from the network.
@@ -91,6 +128,15 @@ pub enum Command {
         to: Jid,
         text: String,
         quote: Option<String>,
+        /// People the text mentions. The text names each one as `@` and
+        /// the user part of their address, as WhatsApp does.
+        mentions: Vec<Jid>,
+        /// How many times the content was forwarded before, plus one. Zero
+        /// for a new message. Recipients see "Forwarded", or "Forwarded
+        /// many times" from 5.
+        forward: u32,
+        /// A link preview Sup built on this PC. See [`LinkPreview`].
+        preview: Option<LinkPreview>,
     },
     /// Report messages as read. Each entry is a message ID and its sender.
     Read {
@@ -124,9 +170,11 @@ pub enum Command {
         id: String,
         handle: String,
     },
-    /// Upload a file and send it. `media` describes it; its handle is
-    /// ignored. The caption goes in `caption`. Acks and failures arrive as
-    /// for text.
+    /// Upload a file and send it. `media` describes it. The caption goes
+    /// in `caption`. Acks and failures arrive as for text. With empty
+    /// `bytes` and a download handle in `media`, the file is already on
+    /// WhatsApp's servers: a forward sends it again without an upload, as
+    /// WhatsApp Web does.
     SendMedia {
         id: String,
         to: Jid,
@@ -134,6 +182,9 @@ pub enum Command {
         bytes: Vec<u8>,
         caption: String,
         quote: Option<String>,
+        /// As for [`Command::Send`].
+        mentions: Vec<Jid>,
+        forward: u32,
     },
     /// Look up the profile picture of a person or group. `known` is the ID
     /// of the picture already cached, so an unchanged picture is not sent

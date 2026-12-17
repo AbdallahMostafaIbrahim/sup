@@ -111,6 +111,13 @@ impl Connector for WhatsApp {
     }
 }
 
+/// The quoted message, mentions and forward score of one send.
+struct Extras {
+    quote: Option<String>,
+    mentions: Vec<String>,
+    forward: u32,
+}
+
 /// A recent message as WhatsApp addressed it: its original chat and author
 /// (phone number or LID) and a short text copy for quoting. Receipts,
 /// reactions and quotes reuse this addressing instead of Sup's normalized
@@ -980,9 +987,17 @@ impl Adapter {
                 to,
                 text,
                 quote,
+                mentions,
+                forward,
+                preview,
             } => {
                 self.pending_acks.insert(id.clone());
-                if let Err(reason) = self.send(&id, &to, text, quote).await {
+                let extras = Extras {
+                    quote,
+                    mentions,
+                    forward,
+                };
+                if let Err(reason) = self.send(&id, &to, text, extras, preview.as_ref()).await {
                     self.pending_acks.remove(&id);
                     self.emit(Event::SendFailed { id, reason }).await;
                 }
@@ -994,9 +1009,16 @@ impl Adapter {
                 bytes,
                 caption,
                 quote,
+                mentions,
+                forward,
             } => {
                 self.pending_acks.insert(id.clone());
-                if let Err(reason) = self.send_media(id.clone(), &to, media, bytes, caption, quote)
+                let extras = Extras {
+                    quote,
+                    mentions,
+                    forward,
+                };
+                if let Err(reason) = self.send_media(id.clone(), &to, media, bytes, caption, extras)
                 {
                     self.pending_acks.remove(&id);
                     self.emit(Event::SendFailed { id, reason }).await;
@@ -1039,14 +1061,14 @@ impl Adapter {
         id: &str,
         to: &str,
         text: String,
-        quote: Option<String>,
+        extras: Extras,
+        preview: Option<&sup_protocol::LinkPreview>,
     ) -> Result<(), String> {
         let jid: Jid = to.parse().map_err(|e| format!("{e}"))?;
         let message_id = MessageId::new(id).map_err(|e| format!("{e}"))?;
-        let message = match quote {
-            Some(quoted) => wa::Message::text_with_context(text, self.quote_context(&jid, quoted)),
-            None => wa::Message::text(text),
-        };
+        let quote = extras.quote.map(|q| self.quote_context(&jid, q));
+        let context = map::send_context(quote, &extras.mentions, extras.forward);
+        let message = map::outgoing_text(text, context, preview);
         let own = self.client.pn().map(|j| j.to_non_ad_string());
         let copy = message.text_content().unwrap_or_default().to_owned();
         let request = SendRequest::new(&jid, message)
@@ -1077,30 +1099,46 @@ impl Adapter {
         media: sup_protocol::MediaInfo,
         bytes: Vec<u8>,
         caption: String,
-        quote: Option<String>,
+        extras: Extras,
     ) -> Result<(), String> {
         let jid: Jid = to.parse().map_err(|e| format!("{e}"))?;
         let message_id = MessageId::new(&id).map_err(|e| format!("{e}"))?;
-        let context = quote.map(|q| self.quote_context(&jid, q));
+        let quote = extras.quote.map(|q| self.quote_context(&jid, q));
+        let context = map::send_context(quote, &extras.mentions, extras.forward);
+        // A forward of a file still on WhatsApp's servers skips the upload.
+        let reuse = if bytes.is_empty() && !media.handle.is_empty() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or_default();
+            Some(map::forwarded(&media.handle, now)?)
+        } else {
+            None
+        };
         let client = self.client.clone();
         let shared = self.shared.clone();
         let tx = self.internal.0.clone();
         tokio::spawn(async move {
             let kind = map::upload_type(media.kind);
             let sent = async {
-                let up = client
-                    .upload(bytes, kind, UploadOptions::default())
-                    .await
-                    .map_err(|e| format!("The upload failed: {e}"))?;
-                let uploaded = map::Uploaded {
-                    url: up.url,
-                    direct_path: up.direct_path,
-                    media_key: up.media_key.to_vec(),
-                    file_sha256: up.file_sha256.to_vec(),
-                    file_enc_sha256: up.file_enc_sha256.to_vec(),
-                    file_length: up.file_length,
-                    media_key_timestamp: up.media_key_timestamp,
-                    streaming_sidecar: up.streaming_sidecar,
+                let uploaded = match reuse {
+                    Some(reuse) => reuse,
+                    None => {
+                        let up = client
+                            .upload(bytes, kind, UploadOptions::default())
+                            .await
+                            .map_err(|e| format!("The upload failed: {e}"))?;
+                        map::Uploaded {
+                            url: up.url,
+                            direct_path: up.direct_path,
+                            media_key: up.media_key.to_vec(),
+                            file_sha256: up.file_sha256.to_vec(),
+                            file_enc_sha256: up.file_enc_sha256.to_vec(),
+                            file_length: up.file_length,
+                            media_key_timestamp: up.media_key_timestamp,
+                            streaming_sidecar: up.streaming_sidecar,
+                        }
+                    }
                 };
                 let message = map::outgoing(&media, uploaded, &caption, context);
                 let request = SendRequest::new(&jid, message)
