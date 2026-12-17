@@ -90,6 +90,8 @@ component StickerTile inherits Rectangle {
 // around the strip, the divider and every item.
 export component ContextMenu inherits Rectangle {
     in property <[MenuEntry]> entries;
+    in property <bool> editing;
+    callback step(int, int) -> int;
     in property <bool> strip;
     in property <string> current-reaction;
     in-out property <int> index: 0;
@@ -120,13 +122,17 @@ export component ContextMenu inherits Rectangle {
     transform-origin: { x: clamp(root.origin-x, 0px, root.width), y: clamp(root.origin-y, 0px, root.height) };
     animate opacity { duration: Motion.menu; easing: ease-out; }
     animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
-    init => { keys.focus(); }
+    init => {
+        if root.editing { root.index = root.step(-1, 1); }
+        keys.focus();
+    }
     forward-focus: keys;
     accessible-role: list;
 
     // A click on a disabled command or gap stays inside the menu.
     TouchArea {}
     function activate(i: int) {
+        if i < 0 { return; }
         if i < root.strip-count {
             if i == Quick.reactions.length { root.more(); } else { root.react(Quick.reactions[i]); }
         } else if i - root.strip-count < root.entries.length {
@@ -137,6 +143,16 @@ export component ContextMenu inherits Rectangle {
     keys := FocusScope {
         key-pressed(e) => {
             if e.text == Key.Escape { root.close(); return accept; }
+            if root.editing {
+                if e.text == Key.DownArrow || (e.text == Key.Tab && !e.modifiers.shift) {
+                    root.index = root.step(root.index, 1);
+                    return accept;
+                }
+                if e.text == Key.UpArrow || e.text == Key.Backtab || e.text == Key.Tab {
+                    root.index = root.step(root.index, -1);
+                    return accept;
+                }
+            }
             if e.text == Key.DownArrow {
                 root.index = root.index < root.strip-count ? min(root.total - 1, root.strip-count) : min(root.total - 1, root.index + 1);
                 return accept;

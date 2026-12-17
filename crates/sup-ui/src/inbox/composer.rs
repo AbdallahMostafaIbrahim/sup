@@ -307,14 +307,14 @@ impl Inbox {
 
     /// Record the draft for undo. `force` starts a new step, as for
     /// formatting, pastes and picks.
-    pub(super) fn record_undo(&self, app: &App, force: bool) {
+    pub(crate) fn record_undo(&self, app: &App, force: bool) {
         // The first step goes back to the draft as the chat opened.
-        let opened = self.chats[self.current].borrow().draft.clone();
         self.power
             .undo
             .borrow_mut()
             .entry(self.current)
             .or_insert_with(|| {
+                let opened = self.chats[self.current].borrow().draft.clone();
                 let mut u = Undo::default();
                 u.reset(Snapshot {
                     anchor: opened.len(),
@@ -569,7 +569,9 @@ impl Inbox {
                 entries.push(super::entry(s, "", &format!("spell-fix:{i}"), "pencil"));
             }
             if suggestions.is_empty() {
-                entries.push(super::entry("No suggestions", "", "spell-none", "info"));
+                let mut none = super::entry("No suggestions", "", "spell-none", "info");
+                none.disabled = true;
+                entries.push(none);
             }
             entries.push(super::entry(
                 &format!("Add \u{201c}{w}\u{201d} to dictionary"),
@@ -658,7 +660,6 @@ impl Inbox {
                 }
                 app.invoke_type_here();
             }
-            "spell-none" => app.invoke_type_here(),
             "composer-undo" | "composer-redo" => {
                 app.invoke_type_here();
                 self.composer_history(app, action == "composer-redo");

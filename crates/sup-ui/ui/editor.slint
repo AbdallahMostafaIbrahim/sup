@@ -1,4 +1,4 @@
-import {SingleLine, Theme, Label, IconBtn, Motion, Ease} from "controls.slint";
+import {KeyButton, Tip, SingleLine, Theme, Label, IconBtn, Motion, Ease} from "controls.slint";
 import {EmojiPicker} from "menu.slint";
 
 // Light text over the dark backdrop, whatever the theme.
@@ -90,6 +90,7 @@ component Swatch inherits Rectangle {
         background: root.tint; border-width: 1px; border-color: #ffffff30;
         animate width { duration: Motion.hover; }
     }
+    KeyButton { radius: 15px; activate => { root.fired(); } }
     hot := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
 }
 
@@ -104,17 +105,17 @@ component Chip inherits Rectangle {
     accessible-role: button; accessible-label: label; accessible-checked: current;
     accessible-action-default => { root.fired(); }
     text := Ink { text: root.label; font-size: 13px; font-weight: 600; color: root.current ? Theme.bright : #d4dde2; horizontal-alignment: center; }
+    KeyButton { radius: 15px; activate => { root.fired(); } }
     hot := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
-    if hot.has-hover && root.hint != "": Rectangle {
-        y: -32px; x: (parent.width - self.width) / 2; width: tip.preferred-width + 16px; height: 26px;
-        border-radius: 6px; background: #000000;
-        tip := Ink { text: root.hint; font-size: 12px; }
+    if hot.has-hover && !hot.pressed && root.hint != "": Tip {
+        y: -32px; x: (parent.width - self.width) / 2; text: root.hint;
     }
 }
 
 // Photos and files between picking and sending: crop, turn, draw, add
 // text and emoji, pixelate, caption, then send.
-export component Editor inherits Rectangle {
+export component Editor inherits FocusScope {
+    focus-on-click: false;
     // False for one frame while opening, then true. See Inbox::open_modal.
     in property <bool> open: true;
     private property <bool> shown: open;
@@ -161,27 +162,25 @@ export component Editor inherits Rectangle {
     pure function u(x: length) -> float { return (x - full-x) / full-w; }
     pure function v(y: length) -> float { return (y - full-y) / full-h; }
 
-    background: #0a0d0f;
+    Rectangle { background: #0a0d0f; }
     opacity: shown ? 1 : 0;
     animate opacity { duration: Motion.photo; easing: ease-out; }
     accessible-role: groupbox;
     accessible-label: "Edit photos before sending";
-    forward-focus: keys;
-    init => { keys.focus(); }
-    changed open => { if open { keys.focus(); } }
+    init => { root.focus(); }
+    changed open => { if open { root.focus(); } }
 
     // Every key the editor uses goes to Rust. Esc closes the innermost
     // thing first. Unused keys stop here, so chat shortcuts stay off.
-    keys := FocusScope {
-        key-pressed(e) => {
-            if e.text == Key.Escape { EditorView.act("escape"); return accept; }
-            EditorView.key(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt);
-            return accept;
-        }
+    key-pressed(e) => {
+        if e.text == Key.Escape { EditorView.act("escape"); return accept; }
+        if !root.has-focus { return reject; }
+        EditorView.key(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt);
+        return accept;
     }
     // Rust asks for focus after it closes a picker or finishes text.
     property <int> focus-request: EditorView.focus-request;
-    changed focus-request => { keys.focus(); }
+    changed focus-request => { root.focus(); }
 
     // The canvas takes pointer input for every tool.
     canvas := TouchArea {
@@ -200,7 +199,7 @@ export component Editor inherits Rectangle {
         pointer-event(e) => {
             if e.button != PointerEventButton.left { return; }
             if e.kind == PointerEventKind.down {
-                keys.focus();
+                root.focus();
                 EditorView.pointer("down", u(px), v(py), grab / full-w, grab / full-h);
             } else if e.kind == PointerEventKind.up {
                 EditorView.pointer("up", u(px), v(py), grab / full-w, grab / full-h);
@@ -281,7 +280,7 @@ export component Editor inherits Rectangle {
                 pointer-event(e) => {
                     if e.button != PointerEventButton.left { return; }
                     if e.kind == PointerEventKind.down {
-                        keys.focus();
+                        root.focus();
                         EditorView.overlay(i, "down", u(rx + parent.x + self.mouse-x), v(ry + parent.y + self.mouse-y));
                     } else if e.kind == PointerEventKind.up {
                         EditorView.overlay(i, "up", u(rx + parent.x + self.mouse-x), v(ry + parent.y + self.mouse-y));
@@ -314,6 +313,7 @@ export component Editor inherits Rectangle {
                 accessible-role: button; accessible-label: "Remove (Delete)";
                 accessible-action-default => { EditorView.act("delete"); }
                 Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/x.svg"); colorize: #f2f5f5; }
+                KeyButton { activate => { EditorView.act("delete"); } }
                 x-hot := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("delete"); } }
             }
         }
@@ -404,6 +404,7 @@ export component Editor inherits Rectangle {
                 padding-left: 10px; spacing: 6px; alignment: center;
                 Ink { text: "HD"; font-size: 13px; font-weight: 800; color: EditorView.hd ? Theme.bright : #c9d2d7; }
             }
+            KeyButton { activate => { EditorView.act("hd"); } }
             hd-hot := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("hd"); } }
             if hd-hot.has-hover: Rectangle {
                 y: parent.height + 6px; x: parent.width - self.width; width: hd-tip.preferred-width + 16px; height: 26px;
@@ -433,6 +434,7 @@ export component Editor inherits Rectangle {
                     accessible-checked: i == EditorView.width-index;
                     accessible-action-default => { EditorView.act("width:" + i); }
                     Rectangle { width: w; height: w; border-radius: w / 2; background: EditorView.pen-color; border-width: 1px; border-color: #ffffff30; }
+                    KeyButton { activate => { EditorView.act("width:" + i); } }
                     w-hot := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("width:" + i); } }
                 }
             }
@@ -506,6 +508,7 @@ export component Editor inherits Rectangle {
                 }
                 // Edited files carry a small mint dot.
                 if item.edited: Rectangle { x: 6px; y: parent.height - 12px; width: 7px; height: 7px; border-radius: 3.5px; background: Theme.bright; border-width: 1px; border-color: #0a0d0f; }
+                KeyButton { activate => { EditorView.act("select:" + i); } }
                 tile := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("select:" + i); } }
                 if tile.has-hover || on: Rectangle {
                     x: parent.width - 16px; y: -6px; width: 22px; height: 22px; border-radius: 11px;
@@ -513,6 +516,7 @@ export component Editor inherits Rectangle {
                     accessible-role: button; accessible-label: "Remove file " + (i + 1);
                     accessible-action-default => { EditorView.act("remove:" + i); }
                     Image { width: 11px; height: 11px; source: @image-url("../../../assets/icons/x.svg"); colorize: #f2f5f5; }
+                    KeyButton { activate => { EditorView.act("remove:" + i); } }
                     rm := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("remove:" + i); } }
                 }
             }
@@ -523,6 +527,7 @@ export component Editor inherits Rectangle {
                 accessible-role: button; accessible-label: "Add photos or files";
                 accessible-action-default => { EditorView.act("add"); }
                 Image { width: 22px; height: 22px; source: @image-url("../../../assets/icons/plus.svg"); colorize: #f2f5f5; }
+                KeyButton { activate => { EditorView.act("add"); } }
                 add := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("add"); } }
                 if add.has-hover: Rectangle {
                     y: -32px; x: (parent.width - self.width) / 2; width: add-tip.preferred-width + 16px; height: 26px;
@@ -549,6 +554,7 @@ export component Editor inherits Rectangle {
                 background: #f2f5f5; border-width: 2px; border-color: #0a0d0f;
                 count := Ink { text: EditorView.items.length; font-size: 11px; font-weight: 800; color: #0a0d0f; horizontal-alignment: center; }
             }
+            KeyButton { ink: Theme.on-accent; activate => { EditorView.act("send"); } }
             send := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("send"); } }
         }
     }
@@ -588,6 +594,7 @@ export component Editor inherits Rectangle {
                 accessible-role: button; accessible-label: "Keep editing";
                 accessible-action-default => { EditorView.act("keep"); }
                 Ink { text: "Keep editing"; font-weight: 600; horizontal-alignment: center; }
+                KeyButton { activate => { EditorView.act("keep"); } }
                 keep := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("keep"); } }
             }
             Rectangle {
@@ -596,6 +603,7 @@ export component Editor inherits Rectangle {
                 accessible-role: button; accessible-label: "Discard";
                 accessible-action-default => { EditorView.act("discard"); }
                 Ink { text: "Discard"; font-weight: 700; horizontal-alignment: center; }
+                KeyButton { activate => { EditorView.act("discard"); } }
                 discard := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("discard"); } }
             }
             confirm-keys := FocusScope {

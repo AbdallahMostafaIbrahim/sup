@@ -45,6 +45,11 @@ impl Undo {
         };
         if current.text == now.text {
             self.current = Some(now);
+            // A clipboard command can change just the selection or paste
+            // one character. Don't join either side of it to typed text.
+            if force {
+                self.last = None;
+            }
             return;
         }
         let typed = now.text.len().abs_diff(current.text.len()) <= 4;
@@ -66,7 +71,7 @@ impl Undo {
         }
         self.redo.clear();
         self.current = Some(now);
-        self.last = Some(at);
+        self.last = (!force).then_some(at);
     }
 
     pub fn can_undo(&self) -> bool {

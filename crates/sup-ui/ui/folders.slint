@@ -1,9 +1,8 @@
-import {KeyButton, SingleLine} from "controls.slint";
 // The folder editor: name a folder and pick its chats. Rust owns the
 // list; see src/inbox/folders.rs. Enter saves, Esc closes, Up and Down
 // move through the chats and Space ticks one.
 import { ListView } from "std-widgets.slint";
-import { Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem } from "controls.slint";
+import {KeyButton, SingleLine, Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem} from "controls.slint";
 
 export struct FolderPick { id:int, name:string, detail:string, initials:string, tint:color, photo:image, picked:bool }
 

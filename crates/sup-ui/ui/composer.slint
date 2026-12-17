@@ -124,6 +124,7 @@ export component ComposerField inherits Rectangle {
     // Ctrl+Z is false, Ctrl+Y and Ctrl+Shift+Z are true. Sup keeps its own
     // history, since Slint's empties whenever Rust sets the text.
     callback history-step(bool);
+    callback checkpoint();
     // Window coordinates and whether to place the caret at the pointer.
     callback context-menu(length, length, bool);
     pure callback emoji-backspace(string, int) -> int;
@@ -140,10 +141,12 @@ export component ComposerField inherits Rectangle {
     public function select(a: int, b: int) { input.set-selection-offsets(a, b); }
     public function focus-input() { input.focus(); }
     public function clipboard(kind: string) {
-        if kind == "cut" { input.cut(); }
-        else if kind == "copy" { input.copy(); }
-        else if kind == "select-all" { input.select-all(); }
-        else if kind == "paste-plain" || (kind == "paste" && !root.paste-image()) { input.paste(); }
+        if kind == "copy" { input.copy(); return; }
+        if kind == "select-all" { input.select-all(); return; }
+        if kind == "paste" && root.paste-image() { return; }
+        root.checkpoint();
+        if kind == "cut" { input.cut(); } else { input.paste(); }
+        root.checkpoint();
     }
 
     // The buttons keep to the bottom line as the text grows.
@@ -226,10 +229,10 @@ export component ComposerField inherits Rectangle {
                 if root.capture(e) { return accept; }
                 if e.modifiers.control && !e.modifiers.alt {
                     let k = e.text.to-lowercase();
-                    if !e.modifiers.shift && k == "v" && root.paste-image() { return accept; }
-                    if e.modifiers.shift && k == "v" { self.paste(); return accept; }
+                    if k == "v" { root.clipboard(e.modifiers.shift ? "paste-plain" : "paste"); return accept; }
+                    if k == "x" && !e.modifiers.shift { root.clipboard("cut"); return accept; }
                     if root.custom-history && (k == "z" || k == "y") { root.history-step(k == "y" || e.modifiers.shift); return accept; }
-                    if k == "a" || (k == "x" && !e.modifiers.shift) || k == "c" || k == "v" || k == "z" || k == "y" { return reject; }
+                    if k == "a" || k == "c" || k == "z" || k == "y" { return reject; }
                     if !e.modifiers.shift && k == "b" { root.format("*"); return accept; }
                     // Ctrl+I keeps opening chat details when nothing is selected.
                     if !e.modifiers.shift && k == "i" && self.has-selection { root.format("_"); return accept; }

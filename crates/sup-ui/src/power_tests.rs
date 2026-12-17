@@ -124,7 +124,7 @@ fn releasing_outside_an_icon_cancels_the_click() {
 fn search_selects_copies_and_pastes_via_the_test_clipboard() {
     let (app, _) = window();
     with(&app, &[Key::Control], "f");
-    let query = "find \u{645}\u{631}\u{62d}\u{628}\u{627}";
+    let query = "find مرحبا";
     key(&app, query);
     with(&app, &[Key::Control], "a");
     with(&app, &[Key::Control], "x");
@@ -153,6 +153,40 @@ fn keyboard_selection_and_clipboard_use_the_native_editor() {
     assert_eq!(app.get_draft(), "");
     with(&app, &[Key::Control, Key::Shift], "v");
     assert_eq!(app.get_draft(), "helloo");
+}
+
+#[test]
+fn a_one_letter_cut_and_paste_each_have_their_own_undo_step() {
+    let (app, _) = window();
+    app.on_paste_image(|| false);
+    key(&app, "cat");
+    with(&app, &[Key::Shift], Key::LeftArrow);
+    with(&app, &[Key::Control], "x");
+    assert_eq!(app.get_draft(), "ca");
+    with(&app, &[Key::Control], "z");
+    assert_eq!(selection(&app), "t");
+    with(&app, &[Key::Control], "y");
+    with(&app, &[Key::Control], "v");
+    key(&app, "s");
+    assert_eq!(app.get_draft(), "cats");
+    with(&app, &[Key::Control], "z");
+    assert_eq!(app.get_draft(), "cat");
+    with(&app, &[Key::Control], "z");
+    assert_eq!(app.get_draft(), "ca");
+}
+
+#[test]
+fn composer_menu_skips_unavailable_actions_in_both_directions() {
+    let (app, state) = window();
+    key(&app, "hello");
+    state.borrow_mut().composer_menu(&app, 420., 520.);
+    let entries = app.get_menu_entries();
+    let action = |i| entries.row_data(i as usize).unwrap().action;
+    let first = app.invoke_menu_step(-1, 1);
+    assert_eq!(action(first), "composer-select-all");
+    let last = app.invoke_menu_step(first, -1);
+    assert_eq!(action(last), "composer-undo");
+    assert_eq!(app.invoke_menu_step(last, 1), first);
 }
 
 #[test]
@@ -294,8 +328,8 @@ fn picker_inserts_at_the_selection_and_undo_restores_it() {
     key(&app, "hello world");
     app.invoke_composer_select(0, 5);
     app.invoke_action("emoji".into(), -1);
-    app.invoke_pick_emoji("\u{1f44b}".into());
-    assert_eq!(app.get_draft(), "\u{1f44b} world");
+    app.invoke_pick_emoji("👋".into());
+    assert_eq!(app.get_draft(), "👋 world");
     with(&app, &[Key::Control], "z");
     assert_eq!(selection(&app), "hello");
 }

@@ -1393,6 +1393,7 @@ impl Inbox {
                 c.draft.clear();
             }
             self.save_draft(self.current);
+            self.composer_sent(app, self.current);
             app.set_draft("".into());
             self.render(app);
             app.invoke_type_here();
@@ -1575,6 +1576,7 @@ impl Inbox {
             self.history.changed(id);
             self.mirror(self.current, |h| h.changed(id));
         } else {
+            self.composer_sent(app, self.current);
             self.mirror(self.current, |h| h.appended());
             if self.history.is_filtered() {
                 app.set_query("".into());

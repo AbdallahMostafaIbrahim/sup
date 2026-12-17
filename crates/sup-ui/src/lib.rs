@@ -296,6 +296,17 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_emoji_hint_pick, |s, app, i| s.pick_emoji_hint(&app, i));
     on!(on_composer_history, |s, app, redo| s
         .composer_history(&app, redo));
+    on!(on_composer_checkpoint, |s, app| s.record_undo(&app, true));
+    let weak = app.as_weak();
+    app.on_menu_step(move |index, delta| {
+        use slint::Model;
+        let entries = weak.unwrap().get_menu_entries();
+        let count = entries.row_count() as i32;
+        (1..=count)
+            .map(|n| (index + n * delta).rem_euclid(count))
+            .find(|&i| entries.row_data(i as usize).is_some_and(|e| !e.disabled))
+            .unwrap_or(-1)
+    });
     {
         // A right-click moves the cursor first, as Windows fields do: a
         // left click at the same point, sent after the release, outside

@@ -1136,6 +1136,12 @@ fn power_stage(app: &App, s: &mut Inbox, name: &str) -> bool {
             app.set_draft("Here is the route for Friday.\nSee you at the lake.".into());
             app.invoke_composer_select(12, 28);
         }
+        "composer-long" => {
+            let text = "Friday\nMeet at the station\nالساعة ٧ صباحاً\nBring a camera\nTickets\nWater\nLunch\nSee you soon\nإلى اللقاء\nLast line";
+            app.invoke_type_here();
+            app.set_draft(text.into());
+            app.invoke_composer_select(text.len() as i32, text.len() as i32);
+        }
         "composer-multi" => {
             app.invoke_type_here();
             app.set_draft("First line\nSecond line — السطر الثاني\nThird line".into());

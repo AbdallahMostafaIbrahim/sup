@@ -403,6 +403,8 @@ export component App inherits Window {
     // Composer undo (false) and redo (true), plain paste and its right-click
     // menu, in window coordinates.
     callback composer-history(bool);
+    callback composer-checkpoint();
+    pure callback menu-step(int, int) -> int;
     callback composer-menu(length, length, bool);
     callback forward-changed();
     callback forward-toggle(int);
@@ -1022,6 +1024,7 @@ export component App inherits Window {
                 rtl: root.text-rtl(self.text);
                 left: root.composer-left;
                 history-step(redo) => { root.composer-history(redo); }
+                checkpoint => { root.composer-checkpoint(); }
                 context-menu(x, y, pointer) => { root.composer-menu(x, y, pointer); }
                 send-label: root.mode == "Offline demo" ? "Send locally" : "Send";
                 send => { root.send(); }
@@ -1203,6 +1206,8 @@ export component App inherits Window {
         TouchArea { clicked => { root.dismiss(); } }
         if root.modal == "menu": ContextMenu {
             width: root.editing-menu ? 304px : 236px;
+            editing: root.editing-menu;
+            step(index, delta) => { return root.menu-step(index, delta); }
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
             y: clamp(root.editing-menu ? root.menu-y - self.height - 8px : root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
             origin-x: root.menu-x - self.x; origin-y: root.menu-y - self.y;
