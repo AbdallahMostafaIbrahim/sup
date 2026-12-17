@@ -143,6 +143,11 @@ pub struct MediaCache {
     corrupt: AtomicU64,
 }
 
+/// Free bytes on the volume that holds `path`, which need not exist yet.
+pub fn free_space_at(path: &Path) -> Option<u64> {
+    sup_platform::free_space(path)
+}
+
 /// FNV-1a, 64 bits. Duplicates are confirmed byte for byte, so a weak hash
 /// only costs a comparison.
 pub fn hash(bytes: &[u8]) -> i64 {
@@ -166,7 +171,8 @@ fn read_chunks(conn: &Connection, item: i64, size: i64) -> rusqlite::Result<Vec<
 }
 
 fn write_chunks(tx: &Transaction, item: i64, bytes: &[u8]) -> rusqlite::Result<()> {
-    let mut insert = tx.prepare_cached("INSERT INTO chunks (item, seq, data) VALUES (?1, ?2, ?3)")?;
+    let mut insert =
+        tx.prepare_cached("INSERT INTO chunks (item, seq, data) VALUES (?1, ?2, ?3)")?;
     for (seq, chunk) in bytes.chunks(CHUNK).enumerate() {
         insert.execute(params![item, seq as i64, chunk])?;
     }
@@ -177,11 +183,9 @@ fn write_chunks(tx: &Transaction, item: i64, bytes: &[u8]) -> rusqlite::Result<(
 /// chunks, so they keep their file.
 fn drop_item(tx: &Transaction, id: i64) -> rusqlite::Result<()> {
     let heir: Option<i64> = tx
-        .query_row(
-            "SELECT min(id) FROM items WHERE alias = ?1",
-            [id],
-            |r| r.get(0),
-        )
+        .query_row("SELECT min(id) FROM items WHERE alias = ?1", [id], |r| {
+            r.get(0)
+        })
         .optional()?
         .flatten();
     if let Some(heir) = heir {
@@ -335,7 +339,16 @@ impl MediaCache {
             tx.execute(
                 "INSERT INTO items (chat, remote_id, size, kept, used_at, kind, hash, alias)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                params![chat, remote_id, size, kept || was_kept, now, kind, digest, alias],
+                params![
+                    chat,
+                    remote_id,
+                    size,
+                    kept || was_kept,
+                    now,
+                    kind,
+                    digest,
+                    alias
+                ],
             )?;
             let item = tx.last_insert_rowid();
             if alias.is_none() {

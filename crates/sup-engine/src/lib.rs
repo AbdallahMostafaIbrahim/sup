@@ -15,7 +15,13 @@
 //! - Files download on request, at most [`Config::downloads`] at a time.
 //!   Prefetch covers only what the UI says is near the viewport, newest
 //!   report first. A failed download is reported once and retried only
-//!   when the user asks.
+//!   when the user asks. Auto-download rules decide which kinds prefetch,
+//!   per chat and per connection cost. See [`storage`].
+//! - A download that takes longer than [`Config::slow_after`] is reported
+//!   slow; one past [`Config::download_timeout`] fails and frees its slot.
+//!   A file that arrives later is still stored.
+//! - A cache write that would fill the disk fails the download with a
+//!   clear reason instead of writing.
 //! - Profile pictures come from the cache first. Lookups run one at a time,
 //!   [`Config::picture_gap`] apart, at most once a day per address and only
 //!   for addresses the UI shows. A rate limit pauses them.
@@ -26,6 +32,7 @@
 //!   limit. See [`profiles`].
 
 mod profiles;
+pub mod storage;
 pub use profiles::ProfileCard;
 
 use std::{
@@ -64,6 +71,15 @@ pub const STALE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 /// Wall-clock time in Unix milliseconds. Tests replace it.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
+/// Whether the connection is metered. Tests replace it.
+pub type Metered = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Free bytes on the volume of a path. Tests replace it.
+pub type SpaceProbe = Arc<dyn Fn(&std::path::Path) -> Option<u64> + Send + Sync>;
+
+/// How long a metered check stays fresh.
+const METERED_FRESH: Duration = Duration::from_secs(30);
+
 pub struct Config {
     pub root: PathBuf,
     pub account: String,
@@ -93,8 +109,19 @@ pub struct Config {
     pub media_budget: u64,
     /// Downloads that may run at once.
     pub downloads: usize,
-    /// Prefetch skips files larger than this.
+    /// Prefetch skips photos, stickers and audio larger than this.
     pub prefetch_max: u64,
+    /// Prefetch skips videos and documents larger than this.
+    pub prefetch_max_large: u64,
+    /// Whether Windows marks the connection as metered. "Wi-Fi only"
+    /// rules wait while it does.
+    pub metered: Metered,
+    /// A download running this long is reported slow.
+    pub slow_after: Duration,
+    /// A download running this long fails, so others can start.
+    pub download_timeout: Duration,
+    /// Measures free disk space for the cache. Tests simulate a full disk.
+    pub space_probe: Option<SpaceProbe>,
     /// Minimum gap between profile picture lookups.
     pub picture_gap: Duration,
     /// A cached picture is looked up again after this long, in milliseconds.
@@ -126,6 +153,11 @@ impl Config {
             media_budget: sup_store::media::DEFAULT_BUDGET,
             downloads: 2,
             prefetch_max: 4 * 1024 * 1024,
+            prefetch_max_large: 16 * 1024 * 1024,
+            metered: Arc::new(|| false),
+            slow_after: Duration::from_secs(15),
+            download_timeout: Duration::from_secs(120),
+            space_probe: None,
             picture_gap: Duration::from_millis(500),
             picture_refresh: 24 * 60 * 60 * 1000,
             lookup_gap: Duration::from_secs(1),
@@ -260,6 +292,23 @@ pub enum Request {
         from: i64,
         before: Option<i64>,
     },
+    /// Report what Sup keeps on disk: [`Update::Storage`].
+    StorageReport,
+    /// Remove a chat's cached files of these kinds ("photo", "video",
+    /// "audio", "document", "sticker"; empty means all) that are at least
+    /// `min_size` bytes. Files of messages waiting to send stay.
+    DeleteMedia {
+        chat: String,
+        kinds: Vec<String>,
+        min_size: u64,
+    },
+    /// Remove every cached file except kept ones: saved, opened and sent.
+    ClearCache,
+    /// Store identical cached files once.
+    Dedupe,
+    /// Move the media cache into this folder. Progress arrives as
+    /// [`Update::CacheMove`].
+    MoveCache(PathBuf),
     /// Drop the connection, as a network failure would. It reconnects.
     Disconnect,
     Connect,
@@ -372,6 +421,24 @@ pub enum Update {
         chat: String,
         id: i64,
     },
+    /// A download the user asked for is taking long.
+    DownloadSlow {
+        chat: String,
+        id: i64,
+    },
+    /// What Sup keeps on disk, for [`Request::StorageReport`] and after
+    /// each cleanup.
+    Storage(storage::Report),
+    /// Files a cleanup removed, by message. Their rows go back to waiting
+    /// for a tap.
+    MediaRemoved(Vec<i64>),
+    /// A cleanup finished: files removed or merged and bytes freed.
+    Cleaned {
+        files: u64,
+        bytes: u64,
+    },
+    /// A media cache move made progress, finished or failed.
+    CacheMove(storage::MoveState),
     /// The first history sync after linking. `chats` counts the
     /// conversations received so far; `done` ends it.
     Syncing {
@@ -424,6 +491,9 @@ impl Engine {
                     ) {
                         Ok(store) => {
                             store.media.set_budget(config.media_budget);
+                            if let Some(probe) = config.space_probe.clone() {
+                                store.media.set_space_probe(move |p| probe(p));
+                            }
                             Worker::new(config, store, connector, publish).run(rx).await
                         }
                         Err(e) => {
@@ -510,6 +580,35 @@ struct Worker<P> {
     /// Downloads the user cancelled while they were on the way, by chat
     /// and remote ID.
     cancelled: HashSet<(String, String)>,
+    /// Auto-download rules and the budget, from saved state.
+    rules: storage::Rules,
+    /// The last metered check and when it ran.
+    metered_at: Option<(Instant, bool)>,
+    /// When the next slow or timeout check is due.
+    transfer_due: Option<Instant>,
+    /// A cache move in progress.
+    mover: Option<Mover>,
+}
+
+/// A media cache copy running on a blocking thread.
+struct Mover {
+    target: PathBuf,
+    folder: PathBuf,
+    writes: u64,
+    attempts: u32,
+    rx: mpsc::UnboundedReceiver<MoveMsg>,
+}
+
+enum MoveMsg {
+    Progress(u64, u64),
+    Done(Result<(), String>),
+}
+
+async fn next_move(mover: &mut Option<Mover>) -> Option<MoveMsg> {
+    match mover {
+        Some(m) => m.rx.recv().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// One file to download.
@@ -522,6 +621,16 @@ struct Job {
     keep: bool,
     /// The user asked for it, as opposed to prefetch.
     explicit: bool,
+    /// When the connection started on it.
+    started: Option<Instant>,
+    /// Reported slow already.
+    slow: bool,
+}
+
+/// Free space where a moved cache would go. The store's probe covers only
+/// its own volume, so this asks the cache through a temporary path.
+fn sup_platform_free(folder: &std::path::Path) -> Option<u64> {
+    sup_store::media::free_space_at(folder)
 }
 
 async fn next_event(link: &mut Option<Link>) -> Option<Event> {
@@ -548,6 +657,10 @@ async fn wait_until(at: Option<Instant>) {
 impl<P: Fn(Update)> Worker<P> {
     fn new(config: Config, store: AccountStore, connector: Arc<dyn Connector>, publish: P) -> Self {
         let locked = config.locked;
+        let rules = storage::Rules::load(&store.archive.states().unwrap_or_default());
+        if let Some(budget) = rules.budget {
+            store.media.set_budget(budget);
+        }
 
         let backoff = config.backoff;
         Self {
@@ -580,6 +693,10 @@ impl<P: Fn(Update)> Worker<P> {
             profile_open: None,
             invites: Default::default(),
             cancelled: HashSet::new(),
+            rules,
+            metered_at: None,
+            transfer_due: None,
+            mover: None,
         }
     }
 
@@ -602,16 +719,22 @@ impl<P: Fn(Update)> Worker<P> {
 
     /// Start queued downloads while slots are free.
     async fn pump(&mut self) {
-        while self.online && self.active.len() < self.config.downloads.max(1) {
-            let Some(job) = self.queued.pop_front() else {
+        while self.online
+            && self.mover.is_none()
+            && self.active.len() < self.config.downloads.max(1)
+        {
+            let Some(mut job) = self.queued.pop_front() else {
                 break;
             };
+            job.started = Some(Instant::now());
+            job.slow = false;
             let command = Command::Download {
                 chat: job.chat.clone(),
                 id: job.remote_id.clone(),
                 handle: job.handle.clone(),
             };
             self.active.push(job);
+            self.plan_transfers();
             let Some(link) = &self.link else { return };
             if link.commands.send(command).await.is_err() {
                 self.dropped();
@@ -646,59 +769,69 @@ impl<P: Fn(Update)> Worker<P> {
             job.explicit |= explicit;
             return true;
         }
-        // Prefetch covers what a row draws: photos and stickers come from the
-        // cache, voice notes only download. Videos and documents wait for a tap.
         let visual = matches!(info.kind, MediaKind::Photo | MediaKind::Sticker);
-        if !explicit && !visual && info.kind != MediaKind::Voice {
-            return false;
-        }
-        if !explicit
-            && !visual
-            && self
+        if !explicit {
+            // A cached photo or sticker is drawn from the cache whatever the
+            // rules say. Other cached files wait for a tap.
+            if visual {
+                if let Some(Some(bytes)) =
+                    self.report(self.store.media.get(&m.chat, &m.remote_id, self.now()))
+                {
+                    (self.publish)(Update::Downloaded {
+                        chat: m.chat,
+                        id,
+                        bytes,
+                    });
+                    return true;
+                }
+            } else if self
                 .report(self.store.media.contains(&m.chat, &m.remote_id))
                 .unwrap_or(false)
-        {
-            return true;
-        }
-        if let Some(Some(bytes)) = (explicit || visual)
-            .then(|| self.report(self.store.media.get(&m.chat, &m.remote_id, self.now())))
-            .flatten()
-        {
-            if keep {
-                self.report(self.store.media.keep(&m.chat, &m.remote_id));
+            {
+                return true;
             }
-            (self.publish)(Update::Downloaded {
-                chat: m.chat,
-                id,
-                bytes,
-            });
-            return true;
-        }
-        if !explicit {
-            let small = matches!(
-                info.kind,
-                MediaKind::Photo | MediaKind::Sticker | MediaKind::Voice
-            ) && info.size <= self.config.prefetch_max;
-            // Offline prefetches wait in the queue for the next connect.
-            if !small || self.failed.contains(&id) || info.handle.is_empty() {
+            if !self.auto_allowed(info.kind, &m.chat) {
                 return false;
             }
-        } else if info.handle.is_empty() {
-            (self.publish)(Update::DownloadFailed {
-                chat: m.chat,
-                id,
-                reason: "This file is no longer on this PC".into(),
-                gone: true,
-            });
-            return false;
-        } else if !self.online {
-            (self.publish)(Update::DownloadFailed {
-                chat: m.chat,
-                id,
-                reason: "Downloads need a connection. Try again when online".into(),
-                gone: false,
-            });
-            return false;
+            let cap = match info.kind {
+                MediaKind::Video | MediaKind::Document => self.config.prefetch_max_large,
+                _ => self.config.prefetch_max,
+            };
+            // Offline prefetches wait in the queue for the next connect.
+            if info.size > cap || self.failed.contains(&id) || info.handle.is_empty() {
+                return false;
+            }
+        } else {
+            if let Some(Some(bytes)) =
+                self.report(self.store.media.get(&m.chat, &m.remote_id, self.now()))
+            {
+                if keep {
+                    self.report(self.store.media.keep(&m.chat, &m.remote_id));
+                }
+                (self.publish)(Update::Downloaded {
+                    chat: m.chat,
+                    id,
+                    bytes,
+                });
+                return true;
+            }
+            if info.handle.is_empty() {
+                (self.publish)(Update::DownloadFailed {
+                    chat: m.chat,
+                    id,
+                    reason: "This file is no longer on this PC".into(),
+                    gone: true,
+                });
+                return false;
+            } else if !self.online {
+                (self.publish)(Update::DownloadFailed {
+                    chat: m.chat,
+                    id,
+                    reason: "Downloads need a connection. Try again when online".into(),
+                    gone: false,
+                });
+                return false;
+            }
         }
         self.failed.remove(&id);
         let job = Job {
@@ -708,6 +841,8 @@ impl<P: Fn(Update)> Worker<P> {
             handle: info.handle.clone(),
             keep,
             explicit,
+            started: None,
+            slow: false,
         };
         if explicit {
             self.queued.push_front(job);
@@ -719,6 +854,296 @@ impl<P: Fn(Update)> Worker<P> {
     }
 
     /// Queue lookups for missing or old pictures.
+    /// Whether the rules let a file of `kind` in `chat` download now.
+    fn auto_allowed(&mut self, kind: MediaKind, chat: &str) -> bool {
+        if self.rules.excluded.contains(chat) {
+            return false;
+        }
+        let rule = self.rules.rule(storage::group(kind));
+        match rule {
+            storage::Auto::Always => true,
+            storage::Auto::Never => false,
+            storage::Auto::WifiOnly => !self.metered(),
+        }
+    }
+
+    /// Whether the connection is metered, checked at most every 30 s.
+    fn metered(&mut self) -> bool {
+        if let Some((at, value)) = self.metered_at
+            && at.elapsed() < METERED_FRESH
+        {
+            return value;
+        }
+        let value = (self.config.metered)();
+        self.metered_at = Some((Instant::now(), value));
+        value
+    }
+
+    /// When the next running download turns slow or times out.
+    fn plan_transfers(&mut self) {
+        let (slow, timeout) = (self.config.slow_after, self.config.download_timeout);
+        self.transfer_due = self
+            .active
+            .iter()
+            .filter_map(|j| {
+                let started = j.started?;
+                Some(if j.explicit && !j.slow {
+                    started + slow.min(timeout)
+                } else {
+                    started + timeout
+                })
+            })
+            .min();
+    }
+
+    /// Report slow downloads and fail the ones past the timeout.
+    async fn check_transfers(&mut self) {
+        let now = Instant::now();
+        let (slow, timeout) = (self.config.slow_after, self.config.download_timeout);
+        let mut expired = vec![];
+        for job in &mut self.active {
+            let Some(started) = job.started else { continue };
+            let ran = now.duration_since(started);
+            if ran >= timeout {
+                expired.push(job.id);
+            } else if ran >= slow && job.explicit && !job.slow {
+                job.slow = true;
+                (self.publish)(Update::DownloadSlow {
+                    chat: job.chat.clone(),
+                    id: job.id,
+                });
+            }
+        }
+        for id in expired {
+            if let Some(i) = self.active.iter().position(|j| j.id == id) {
+                let job = self.active.remove(i);
+                self.failed.insert(id);
+                (self.publish)(Update::DownloadFailed {
+                    chat: job.chat,
+                    id,
+                    reason: "The download timed out. Check the connection and try again".into(),
+                    gone: false,
+                });
+            }
+        }
+        self.plan_transfers();
+        self.pump().await;
+    }
+
+    /// What Sup keeps on disk. Files cached before kinds were stored get
+    /// theirs from the archive, a few hundred per report.
+    fn storage_report(&self) {
+        let media = &self.store.media;
+        if let Some(untyped) = self.report(media.untyped(500)) {
+            for (chat, remote_id) in untyped {
+                let kind = self
+                    .report(self.store.archive.find(&chat, &remote_id))
+                    .flatten()
+                    .and_then(|m| m.media.map(|i| storage::kind_name(i.kind)))
+                    .unwrap_or("other");
+                self.report(media.set_kind(&chat, &remote_id, kind));
+            }
+        }
+        let names: std::collections::HashMap<String, String> = self
+            .report(self.store.archive.chats())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| (c.jid, c.name))
+            .collect();
+        let chats = self
+            .report(media.chat_usage())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|usage| storage::ChatReport {
+                name: names.get(&usage.chat).cloned().unwrap_or_default(),
+                chat: usage.chat.clone(),
+                usage,
+            })
+            .collect();
+        (self.publish)(Update::Storage(storage::Report {
+            archive_bytes: storage::file_bytes(&self.store.archive_path()),
+            cache: self.report(media.usage()).unwrap_or_default(),
+            cache_file_bytes: storage::file_bytes(media.path()),
+            budget: media.budget(),
+            cache_path: media.path().display().to_string(),
+            free: media.free_space(),
+            chats,
+            corrupt: media.corrupt_reads(),
+        }));
+    }
+
+    /// Tell the UI which messages lost their files, then report.
+    fn cleaned(&mut self, cleanup: sup_store::media::Cleanup) {
+        let ids: Vec<i64> = cleanup
+            .removed
+            .iter()
+            .filter_map(|c| {
+                self.report(self.store.archive.find(&c.chat, &c.remote_id))
+                    .flatten()
+                    .map(|m| m.id)
+            })
+            .collect();
+        for id in &ids {
+            self.failed.remove(id);
+        }
+        if !ids.is_empty() {
+            (self.publish)(Update::MediaRemoved(ids));
+        }
+        (self.publish)(Update::Cleaned {
+            files: cleanup.files.max(cleanup.removed.len() as u64),
+            bytes: cleanup.bytes,
+        });
+        self.storage_report();
+    }
+
+    /// Files of our messages still waiting to send must stay.
+    fn pending_file(&self, chat: &str, remote_id: &str) -> bool {
+        self.store
+            .archive
+            .find(chat, remote_id)
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.from_me && m.delivery == Delivery::Pending)
+    }
+
+    fn delete_media(&mut self, selection: &sup_store::media::Selection<'_>) {
+        let result = self
+            .store
+            .media
+            .delete_where(selection, &|chat, id| self.pending_file(chat, id));
+        if let Some(cleanup) = self.report(result) {
+            self.cleaned(cleanup);
+        }
+    }
+
+    /// Start copying the cache into `folder`. Downloads pause until the
+    /// copy finishes; the cache keeps serving reads.
+    fn move_cache(&mut self, folder: PathBuf) {
+        let fail = |this: &Self, why: &str| {
+            (this.publish)(Update::CacheMove(storage::MoveState::Failed(why.into())))
+        };
+        if self.mover.is_some() {
+            return fail(self, "The cache is already moving");
+        }
+        let target = folder.join(sup_store::media::FILE_NAME);
+        if target == self.store.media.path() {
+            return (self.publish)(Update::CacheMove(storage::MoveState::Done(
+                target.display().to_string(),
+            )));
+        }
+        if target.exists() {
+            return fail(self, "That folder already has a Sup cache. Pick another");
+        }
+        let need = storage::file_bytes(self.store.media.path());
+        if sup_platform_free(&folder).is_some_and(|free| free < need + sup_store::media::RESERVE) {
+            return fail(self, "That drive does not have enough free space");
+        }
+        self.start_copy(folder, target, 1);
+    }
+
+    fn start_copy(&mut self, folder: PathBuf, target: PathBuf, attempts: u32) {
+        if self.report(self.store.media.checkpoint()).is_none() {
+            (self.publish)(Update::CacheMove(storage::MoveState::Failed(
+                "The cache could not be prepared for the move".into(),
+            )));
+            return;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        let from = self.store.media.path().to_path_buf();
+        let to = target.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut last = Instant::now() - Duration::from_secs(1);
+            let result = sup_store::media::copy_file(&from, &to, |done, total| {
+                // A few updates a second are plenty.
+                if done == total || last.elapsed() >= Duration::from_millis(100) {
+                    last = Instant::now();
+                    let _ = tx.send(MoveMsg::Progress(done, total));
+                }
+            });
+            let _ = tx.send(MoveMsg::Done(result.map_err(|e| e.to_string())));
+        });
+        self.mover = Some(Mover {
+            target,
+            folder,
+            writes: self.store.media.writes(),
+            attempts,
+            rx,
+        });
+    }
+
+    /// A message from the cache copy.
+    async fn moved(&mut self, msg: Option<MoveMsg>) {
+        let Some(msg) = msg else {
+            self.mover = None;
+            return;
+        };
+        match msg {
+            MoveMsg::Progress(done, total) => {
+                (self.publish)(Update::CacheMove(storage::MoveState::Copying {
+                    done,
+                    total,
+                }))
+            }
+            MoveMsg::Done(result) => {
+                let Some(m) = self.mover.take() else { return };
+                if let Err(e) = result {
+                    (self.publish)(Update::CacheMove(storage::MoveState::Failed(format!(
+                        "The cache could not be copied: {e}"
+                    ))));
+                    self.pump().await;
+                    return;
+                }
+                // Files arrived during the copy: copy again.
+                if self.store.media.writes() != m.writes {
+                    let _ = std::fs::remove_file(&m.target);
+                    if m.attempts < 3 {
+                        self.start_copy(m.folder, m.target, m.attempts + 1);
+                    } else {
+                        (self.publish)(Update::CacheMove(storage::MoveState::Failed(
+                            "Files kept arriving during the move. Try again later".into(),
+                        )));
+                        self.pump().await;
+                    }
+                    return;
+                }
+                let opened = sup_store::MediaCache::open(
+                    &m.target,
+                    self.store.media_key(),
+                    self.store.media.budget(),
+                );
+                match opened {
+                    Ok(cache) => {
+                        let old = std::mem::replace(&mut self.store.media, cache);
+                        let old_path = old.path().to_path_buf();
+                        drop(old);
+                        for suffix in ["", "-wal", "-shm"] {
+                            let mut p = old_path.as_os_str().to_owned();
+                            p.push(suffix);
+                            let _ = std::fs::remove_file(PathBuf::from(p));
+                        }
+                        let folder = m.folder.display().to_string();
+                        let default = self.store.default_media_path() == m.target;
+                        self.report(self.store.archive.set_state(
+                            sup_store::media::DIR_STATE,
+                            (!default).then_some(folder.as_str()),
+                        ));
+                        (self.publish)(Update::CacheMove(storage::MoveState::Done(
+                            m.target.display().to_string(),
+                        )));
+                        self.storage_report();
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_file(&m.target);
+                        (self.publish)(Update::CacheMove(storage::MoveState::Failed(format!(
+                            "The moved cache could not be opened: {e}"
+                        ))));
+                    }
+                }
+                self.pump().await;
+            }
+        }
+    }
+
     async fn want_pictures(&mut self, jids: Vec<String>) {
         let now = self.now();
         let mut fresh = vec![];
@@ -893,6 +1318,8 @@ impl<P: Fn(Update)> Worker<P> {
                 _ = wait_until(self.read_due), if self.read_due.is_some() => self.send_reads().await,
                 _ = wait_until(self.picture_due), if self.picture_wait() => self.pump_pictures().await,
                 _ = wait_until(self.lookup_due), if self.lookup_wait() => self.pump_lookups().await,
+                _ = wait_until(self.transfer_due), if self.transfer_due.is_some() => self.check_transfers().await,
+                msg = next_move(&mut self.mover) => self.moved(msg).await,
                 _ = sweep.tick() => self.sweep(),
             }
         }
@@ -902,9 +1329,11 @@ impl<P: Fn(Update)> Worker<P> {
         self.link = None;
         self.online = false;
         // Downloads in flight start again after the next connect.
-        for job in self.active.drain(..).rev() {
+        for mut job in self.active.drain(..).rev() {
+            job.started = None;
             self.queued.push_front(job);
         }
+        self.transfer_due = None;
         let now = Instant::now();
         // Only a session that stayed up resets the backoff. One that dies
         // right after login counts as short; repeated short sessions would
@@ -1378,14 +1807,47 @@ impl<P: Fn(Update)> Worker<P> {
                 if let Some(m) = message.filter(|m| !m.deleted && m.media.is_some()) {
                     let keep = job.as_ref().is_some_and(|j| j.keep);
                     let now = self.now();
-                    self.report(self.store.media.put(&chat, &id, &bytes, keep, now));
-                    self.failed.remove(&m.id);
-                    (self.publish)(Update::Downloaded {
-                        chat,
-                        id: m.id,
-                        bytes,
-                    });
+                    let kind = m
+                        .media
+                        .as_ref()
+                        .map(|i| storage::kind_name(i.kind))
+                        .unwrap_or("");
+                    let stored = if bytes.is_empty() {
+                        Err("The file arrived empty. Try again".to_string())
+                    } else {
+                        match self.store.media.put_as(&chat, &id, &bytes, keep, now, kind) {
+                            Ok(_) => Ok(()),
+                            Err(sup_store::StoreError::DiskFull { .. }) => Err(
+                                "Not enough disk space to keep this file. Free some space or lower the cache budget in Settings"
+                                    .to_string(),
+                            ),
+                            Err(e) => {
+                                (self.publish)(Update::Error(e.to_string()));
+                                Ok(())
+                            }
+                        }
+                    };
+                    match stored {
+                        Ok(()) => {
+                            self.failed.remove(&m.id);
+                            (self.publish)(Update::Downloaded {
+                                chat,
+                                id: m.id,
+                                bytes,
+                            });
+                        }
+                        Err(reason) => {
+                            self.failed.insert(m.id);
+                            (self.publish)(Update::DownloadFailed {
+                                chat,
+                                id: m.id,
+                                reason,
+                                gone: false,
+                            });
+                        }
+                    }
                 }
+                self.plan_transfers();
                 self.pump().await;
             }
             Event::DownloadFailed {
@@ -1643,11 +2105,20 @@ impl<P: Fn(Update)> Worker<P> {
                 let now = self.now();
                 // The file goes in first, so a crash never leaves a queued
                 // message without its file.
-                if self
-                    .report(self.store.media.put(&chat, &id, &bytes, true, now))
-                    .is_none()
-                {
-                    return;
+                let kind = storage::kind_name(media.kind);
+                match self.store.media.put_as(&chat, &id, &bytes, true, now, kind) {
+                    Ok(_) => {}
+                    Err(sup_store::StoreError::DiskFull { .. }) => {
+                        (self.publish)(Update::Error(
+                            "Not enough disk space to send this file. Free some space and try again"
+                                .into(),
+                        ));
+                        return;
+                    }
+                    Err(e) => {
+                        (self.publish)(Update::Error(e.to_string()));
+                        return;
+                    }
                 }
                 let stored = self.report(self.store.archive.insert(&NewMessage {
                     chat: &chat,
@@ -1954,7 +2425,40 @@ impl<P: Fn(Update)> Worker<P> {
             }
             Request::SaveState { key, value } => {
                 self.report(self.store.archive.set_state(&key, value.as_deref()));
+                if self.rules.apply(&key, value.as_deref()) && key == storage::BUDGET {
+                    let budget = self
+                        .rules
+                        .budget
+                        .unwrap_or(sup_store::media::DEFAULT_BUDGET);
+                    self.store.media.set_budget(budget);
+                    self.report(self.store.media.evict());
+                    self.storage_report();
+                }
             }
+            Request::StorageReport => self.storage_report(),
+            Request::DeleteMedia {
+                chat,
+                kinds,
+                min_size,
+            } => {
+                let kinds: Vec<&str> = kinds.iter().map(String::as_str).collect();
+                self.delete_media(&sup_store::media::Selection {
+                    chat: Some(&chat),
+                    kinds: &kinds,
+                    min_size,
+                    skip_kept: false,
+                });
+            }
+            Request::ClearCache => self.delete_media(&sup_store::media::Selection {
+                skip_kept: true,
+                ..Default::default()
+            }),
+            Request::Dedupe => {
+                if let Some(cleanup) = self.report(self.store.media.dedupe()) {
+                    self.cleaned(cleanup);
+                }
+            }
+            Request::MoveCache(folder) => self.move_cache(folder),
             Request::Disconnect => {
                 if self.link.is_some() {
                     self.dropped();

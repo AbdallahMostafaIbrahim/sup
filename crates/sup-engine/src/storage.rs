@@ -203,7 +203,10 @@ pub fn file_bytes(path: &std::path::Path) -> u64 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MoveState {
     /// Bytes copied of the total.
-    Copying { done: u64, total: u64 },
+    Copying {
+        done: u64,
+        total: u64,
+    },
     /// The cache now lives at this file.
     Done(String),
     Failed(String),
@@ -241,7 +244,10 @@ mod tests {
         assert!(!r.allows(MediaKind::Photo, "a", true), "metered");
         assert!(r.allows(MediaKind::Photo, "a", false));
         assert!(r.allows(MediaKind::Video, "a", true));
-        assert!(!r.allows(MediaKind::Video, "g@g.us", false), "excluded chat");
+        assert!(
+            !r.allows(MediaKind::Video, "g@g.us", false),
+            "excluded chat"
+        );
         let mut r = r;
         assert!(r.apply("storage.exclude.g@g.us", None));
         assert!(r.allows(MediaKind::Video, "g@g.us", false));

@@ -95,8 +95,8 @@ mod win {
 
     pub fn metered() -> bool {
         use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
-        let cost = NetworkInformation::GetInternetConnectionProfile()
-            .and_then(|p| p.GetConnectionCost());
+        let cost =
+            NetworkInformation::GetInternetConnectionProfile().and_then(|p| p.GetConnectionCost());
         let Ok(cost) = cost else { return false };
         let kind = cost.NetworkCostType().unwrap_or(NetworkCostType::Unknown);
         matches!(kind, NetworkCostType::Fixed | NetworkCostType::Variable)

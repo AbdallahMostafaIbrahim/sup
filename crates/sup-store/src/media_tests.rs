@@ -19,7 +19,9 @@ fn cache(budget: u64) -> (tempfile::TempDir, MediaCache) {
 }
 
 fn file(seed: u8, len: usize) -> Vec<u8> {
-    (0..len).map(|i| (i as u8).wrapping_mul(31) ^ seed).collect()
+    (0..len)
+        .map(|i| (i as u8).wrapping_mul(31) ^ seed)
+        .collect()
 }
 
 fn ids(gone: &[Cached]) -> Vec<&str> {
@@ -29,13 +31,17 @@ fn ids(gone: &[Cached]) -> Vec<&str> {
 #[test]
 fn eviction_drops_the_least_recently_used_and_never_kept_files() {
     let (_d, c) = cache(3000);
-    c.put_as("a", "old", &file(1, 1000), false, 1, "photo").unwrap();
+    c.put_as("a", "old", &file(1, 1000), false, 1, "photo")
+        .unwrap();
     c.put_as("a", "saved", &file(2, 1000), true, 2, "document")
         .unwrap();
-    c.put_as("a", "mid", &file(3, 1000), false, 3, "photo").unwrap();
+    c.put_as("a", "mid", &file(3, 1000), false, 3, "photo")
+        .unwrap();
     // Reading "old" makes it recent, so "mid" goes first.
     assert!(c.get("a", "old", 10).unwrap().is_some());
-    let gone = c.put_as("b", "new", &file(4, 1000), false, 11, "video").unwrap();
+    let gone = c
+        .put_as("b", "new", &file(4, 1000), false, 11, "video")
+        .unwrap();
     assert_eq!(ids(&gone), ["mid"]);
     // A smaller budget never touches the kept file.
     c.set_budget(500);
@@ -138,10 +144,14 @@ fn a_nearly_full_disk_refuses_writes() {
 #[test]
 fn chat_usage_sorts_chats_and_kinds_by_size() {
     let (_d, c) = cache(DEFAULT_BUDGET);
-    c.put_as("small", "1", &file(1, 100), false, 1, "photo").unwrap();
-    c.put_as("big", "2", &file(2, 3000), false, 2, "video").unwrap();
-    c.put_as("big", "3", &file(3, 500), false, 3, "photo").unwrap();
-    c.put_as("big", "4", &file(4, 700), false, 4, "photo").unwrap();
+    c.put_as("small", "1", &file(1, 100), false, 1, "photo")
+        .unwrap();
+    c.put_as("big", "2", &file(2, 3000), false, 2, "video")
+        .unwrap();
+    c.put_as("big", "3", &file(3, 500), false, 3, "photo")
+        .unwrap();
+    c.put_as("big", "4", &file(4, 700), false, 4, "photo")
+        .unwrap();
     c.put("big", "5", &file(5, 10), false, 5).unwrap();
     let usage = c.chat_usage().unwrap();
     assert_eq!(usage.len(), 2);
@@ -164,10 +174,14 @@ fn chat_usage_sorts_chats_and_kinds_by_size() {
 #[test]
 fn deleting_by_chat_kind_and_size_spares_protected_files() {
     let (_d, c) = cache(DEFAULT_BUDGET);
-    c.put_as("g", "photo-s", &file(1, 100), false, 1, "photo").unwrap();
-    c.put_as("g", "photo-l", &file(2, 2000), true, 2, "photo").unwrap();
-    c.put_as("g", "video", &file(3, 3000), false, 3, "video").unwrap();
-    c.put_as("g", "pending", &file(4, 4000), true, 4, "video").unwrap();
+    c.put_as("g", "photo-s", &file(1, 100), false, 1, "photo")
+        .unwrap();
+    c.put_as("g", "photo-l", &file(2, 2000), true, 2, "photo")
+        .unwrap();
+    c.put_as("g", "video", &file(3, 3000), false, 3, "video")
+        .unwrap();
+    c.put_as("g", "pending", &file(4, 4000), true, 4, "video")
+        .unwrap();
     c.put_as("other", "photo", &file(5, 5000), false, 5, "photo")
         .unwrap();
     let out = c

@@ -963,7 +963,12 @@ fn media_cache_evicts_least_recent_and_never_kept() {
     // Distinct files: identical ones would be stored once.
     let file = |n: u8| vec![n; 100];
     assert!(cache.put("c", "a", &file(1), false, 1).unwrap().is_empty());
-    assert!(cache.put("c", "kept", &file(2), true, 2).unwrap().is_empty());
+    assert!(
+        cache
+            .put("c", "kept", &file(2), true, 2)
+            .unwrap()
+            .is_empty()
+    );
     assert!(cache.put("c", "b", &file(3), false, 3).unwrap().is_empty());
     // Reading `a` makes `b` the least recently used.
     cache.get("c", "a", 4).unwrap();
