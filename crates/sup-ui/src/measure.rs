@@ -741,6 +741,8 @@ fn editor_stage(app: &App, s: &mut Inbox, name: &str) {
             s.editor_overlay(app, 0, "down", [0.5, 0.5]);
             s.editor_overlay(app, 0, "move", [0.32, 0.22]);
             s.editor_overlay(app, 0, "up", [0.32, 0.22]);
+            // Deselect, so the new color and background apply to new text.
+            s.editor_act(app, "escape");
             s.editor_act(app, "pill");
             s.editor_act(app, "color:4");
             s.editor_act(app, "tool:text");

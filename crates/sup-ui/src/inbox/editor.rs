@@ -116,6 +116,30 @@ fn color(c: [u8; 4]) -> slint::Color {
     slint::Color::from_argb_u8(c[3], c[0], c[1], c[2])
 }
 
+/// A strip tile: the tray preview with the photo's turns, crop and paint.
+fn thumb(s: &Staged) -> Image {
+    let Some(preview) = &s.preview else {
+        return Image::default();
+    };
+    let edits = &s.session.edits;
+    if edits.turns == 0 && !edits.flip && edits.crop == Rect::FULL && edits.paint.is_empty() {
+        return Image::from_rgba8(preview.clone());
+    }
+    let Some(small) = image::RgbaImage::from_raw(
+        preview.width(),
+        preview.height(),
+        preview.as_bytes().to_vec(),
+    ) else {
+        return Image::from_rgba8(preview.clone());
+    };
+    let target = edit::Target {
+        limit: preview.width().max(preview.height()),
+        crop: true,
+        overlays: false,
+    };
+    Image::from_rgba8(attach::pixels(&edit::render(&small, edits, target)))
+}
+
 fn dist(a: [f32; 2], b: [f32; 2], w: f32, h: f32) -> f32 {
     ((a[0] - b[0]) * w).hypot((a[1] - b[1]) * h)
 }
@@ -294,7 +318,7 @@ impl Inbox {
         let items: Vec<EditItem> = files
             .iter()
             .map(|s| EditItem {
-                thumb: s.preview.clone().map(Image::from_rgba8).unwrap_or_default(),
+                thumb: thumb(s),
                 photo: s.work.is_some(),
                 name: s.media.file_name.as_str().into(),
                 edited: !s.session.edits.is_empty(),

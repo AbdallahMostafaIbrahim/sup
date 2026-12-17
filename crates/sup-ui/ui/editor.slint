@@ -115,17 +115,20 @@ export component Editor inherits Rectangle {
     // False for one frame while opening, then true. See Inbox::open_modal.
     in property <bool> open: true;
     private property <bool> shown: open;
-    private property <length> bar-h: 60px;
-    private property <length> lane-h: 52px;
-    private property <length> bottom-h: 152px;
+    // Short windows tighten the bars so the photo keeps its height.
+    private property <bool> short: root.height < 600px;
+    private property <length> bar-h: short ? 54px : 60px;
+    private property <length> lane-h: short ? 44px : 52px;
+    private property <length> bottom-h: short ? 128px : 152px;
+    private property <length> strip-y: short ? 62px : 76px;
     private property <bool> cropping: EditorView.tool == "crop";
     private property <bool> live-overlays: EditorView.tool == "" || EditorView.tool == "text";
 
     // The canvas: the photo is fitted inside this box.
     private property <length> area-x: 24px;
-    private property <length> area-y: bar-h + 12px;
+    private property <length> area-y: bar-h + (short ? 4px : 12px);
     private property <length> area-w: root.width - 48px;
-    private property <length> area-h: max(40px, root.height - bar-h - lane-h - bottom-h - 24px);
+    private property <length> area-h: max(40px, root.height - area-y - lane-h - bottom-h - (short ? 4px : 12px));
     // Base pixels.
     private property <float> img-w: max(1, EditorView.base.width);
     private property <float> img-h: max(1, EditorView.base.height);
@@ -365,13 +368,13 @@ export component Editor inherits Rectangle {
     Rectangle {
         y: 0; height: bar-h;
         IconBtn {
-            x: 16px; y: 12px;
+            x: 16px; y: (bar-h - 36px) / 2;
             icon: @image-url("../../../assets/icons/x.svg");
             label: EditorView.dirty ? "Discard (Esc)" : "Close (Esc)";
             fired => { EditorView.act("cancel"); }
         }
         HorizontalLayout {
-            x: (parent.width - self.preferred-width) / 2; y: 10px; height: 40px; width: self.preferred-width;
+            x: (parent.width - self.preferred-width) / 2; y: (bar-h - 40px) / 2; height: 40px; width: self.preferred-width;
             spacing: 2px;
             ToolBtn { icon: @image-url("../../../assets/icons/crop.svg"); label: "Crop (C)"; active: EditorView.tool == "crop"; enabled: EditorView.photo; fired => { EditorView.act("tool:crop"); } }
             ToolBtn { icon: @image-url("../../../assets/icons/brush.svg"); label: "Draw (D)"; active: EditorView.tool == "draw"; enabled: EditorView.photo; fired => { EditorView.act("tool:draw"); } }
@@ -387,7 +390,7 @@ export component Editor inherits Rectangle {
         }
         // HD keeps up to 4096 px; standard sends 1600 px, like WhatsApp.
         Rectangle {
-            x: parent.width - self.width - 18px; y: 15px; width: hd-row.preferred-width + 20px; height: 30px; border-radius: 9px;
+            x: parent.width - self.width - 18px; y: (bar-h - 30px) / 2; width: hd-row.preferred-width + 20px; height: 30px; border-radius: 9px;
             background: EditorView.hd ? Theme.mint-deep : hd-hot.has-hover ? #ffffff14 : transparent;
             border-width: 1px; border-color: EditorView.hd ? Theme.mint : #ffffff38;
             animate background { duration: Motion.hover; }
@@ -484,7 +487,7 @@ export component Editor inherits Rectangle {
         // The strip: one tile per file, then "+".
         strip := HorizontalLayout {
             x: (parent.width - self.preferred-width) / 2; width: self.preferred-width;
-            y: 76px; height: 56px; spacing: 8px; alignment: center;
+            y: strip-y; height: 56px; spacing: 8px; alignment: center;
             for item[i] in EditorView.items: Rectangle {
                 width: 56px; height: 56px;
                 property <bool> on: i == EditorView.current;
@@ -528,7 +531,7 @@ export component Editor inherits Rectangle {
         }
         // Send: every file, each with its caption.
         Rectangle {
-            x: parent.width - self.width - 28px; y: 76px; width: 56px; height: 56px; border-radius: 28px;
+            x: parent.width - self.width - 28px; y: strip-y; width: 56px; height: 56px; border-radius: 28px;
             background: send.has-hover ? #8df2d0 : Theme.mint;
             animate background { duration: Motion.hover; }
             accessible-role: button;
