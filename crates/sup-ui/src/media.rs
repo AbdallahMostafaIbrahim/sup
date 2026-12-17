@@ -69,6 +69,8 @@ struct Entry {
     full: bool,
     /// The engine was asked for this file since it was last shown.
     asked: bool,
+    /// The user asked for it, so a ring with cancel shows while it loads.
+    explicit: bool,
 }
 
 /// A multi-file save in progress.
@@ -93,6 +95,8 @@ struct Playback {
 pub struct View {
     /// "" when ready, else remote, loading, failed or gone.
     pub state: &'static str,
+    /// The user asked for this download and it is still running.
+    pub asked: bool,
     pub note: String,
     pub playing: bool,
     pub progress: f32,
@@ -205,6 +209,7 @@ impl MediaStore {
             thumb_done: info.thumbnail.is_empty(),
             full: false,
             asked: false,
+            explicit: false,
         });
         entry.info = MediaInfo {
             handle: String::new(),
@@ -299,6 +304,7 @@ impl MediaStore {
             {
                 e.state = State::Loading;
                 e.asked = true;
+                e.explicit = true;
             }
         }
         self.repaint(id);
@@ -316,6 +322,7 @@ impl MediaStore {
                 return;
             };
             e.asked = true;
+            e.explicit = false;
             if !matches!(e.info.kind, MediaKind::Photo | MediaKind::Sticker) {
                 e.state = State::Ready;
             }
@@ -360,8 +367,35 @@ impl MediaStore {
         self.fail(id, reason, gone);
     }
 
+    /// Stop a download the user asked for. The row goes back to waiting
+    /// for a tap.
+    pub fn cancel(&self, id: i64) {
+        let loading = self
+            .entries
+            .borrow()
+            .get(&id)
+            .is_some_and(|e| matches!(e.state, State::Loading));
+        if loading {
+            self.ask(Request::CancelDownload(id));
+            self.cancelled(id);
+        }
+    }
+
+    /// The engine stopped a download.
+    pub fn cancelled(&self, id: i64) {
+        if let Some(e) = self.entries.borrow_mut().get_mut(&id)
+            && matches!(e.state, State::Loading)
+        {
+            e.state = State::Remote;
+            e.explicit = false;
+        }
+        self.pending.borrow_mut().remove(&id);
+        self.repaint(id);
+    }
+
     fn fail(&self, id: i64, reason: String, gone: bool) {
         if let Some(e) = self.entries.borrow_mut().get_mut(&id) {
+            e.explicit = false;
             e.state = if gone {
                 State::Gone(reason.clone())
             } else {
@@ -558,7 +592,7 @@ impl MediaStore {
                 ("loading", "Opening".into())
             }
             State::Ready => ("", String::new()),
-            State::Failed(_) => ("failed", "Download failed. Tap to retry".into()),
+            State::Failed(_) => ("failed", "Download failed. Retry".into()),
             State::Gone(_) => ("gone", "No longer available".into()),
         };
         let p = self.playback.borrow();
@@ -583,6 +617,7 @@ impl MediaStore {
         };
         let secs = |d: Duration| duration(d.as_secs() as u32);
         Some(View {
+            asked: e.explicit && matches!(e.state, State::Loading),
             state,
             note,
             playing: mine && p.playing,
@@ -808,6 +843,37 @@ fn open_external(name: &str, bytes: &[u8]) -> std::io::Result<()> {
     std::fs::create_dir_all(&dir)?;
     let path = save_named(&dir, name, bytes)?;
     open_path(&path)
+}
+
+/// Open a web link in the default browser. Only `http` and `https` links
+/// open, so a message cannot start a program.
+pub fn open_url(url: &str) -> std::io::Result<()> {
+    let url = url.trim();
+    let web = url.starts_with("https://") || url.starts_with("http://");
+    if !web || url.chars().any(|c| c == '"' || c.is_control()) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a web link",
+        ));
+    }
+    launch_url(url)
+}
+
+#[cfg(not(test))]
+fn launch_url(url: &str) -> std::io::Result<()> {
+    open_path(std::path::Path::new(url))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Links tests opened, instead of starting a browser.
+    pub static OPENED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+fn launch_url(url: &str) -> std::io::Result<()> {
+    OPENED.with(|o| o.borrow_mut().push(url.to_owned()));
+    Ok(())
 }
 
 /// Open a file in its default app.

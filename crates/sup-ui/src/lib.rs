@@ -20,6 +20,7 @@ pub mod measure;
 mod media;
 mod notify;
 mod privacy;
+mod rich;
 mod settings;
 mod tabs;
 mod text;

@@ -9,8 +9,9 @@ use std::{
     },
 };
 use sup_core::{
-    Delivery, MediaInfo, MediaKind, index_text,
+    Delivery, Extra, Forward, Header, MediaInfo, MediaKind, Rich, Vote, index_text,
     query::{Kind, SearchFilter, means_me},
+    rich::flags,
     search_key,
 };
 
@@ -123,13 +124,31 @@ pub(crate) const STEPS: &[&str] = &[
         bytes BLOB,
         checked INTEGER NOT NULL
     ) STRICT;",
+    // Structured content: locations, contacts, polls, link previews,
+    // cards, notices and calls, in `rich` with its small image apart.
+    // `flags` holds forward labels and GIF and animated sticker marks.
+    // Poll votes keep one row per voter, like reactions.
+    "ALTER TABLE messages ADD COLUMN rich TEXT;
+     ALTER TABLE messages ADD COLUMN rich_thumb BLOB;
+     ALTER TABLE messages ADD COLUMN header TEXT;
+     ALTER TABLE messages ADD COLUMN flags INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE messages ADD COLUMN media_pages INTEGER;
+     ALTER TABLE messages ADD COLUMN pinned_at INTEGER NOT NULL DEFAULT 0;
+     CREATE INDEX messages_pinned ON messages (chat, pinned_at) WHERE pinned_at > 0;
+     CREATE TABLE poll_votes (
+        message INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        voter TEXT NOT NULL,
+        options TEXT NOT NULL,
+        ts INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (message, voter)
+     ) STRICT;",
 ];
 
 /// WhatsApp allows three pinned chats.
 pub const MAX_PINNED: usize = 3;
 
-/// The sender key for our own reactions.
-pub const ME: &str = "me";
+/// The sender key for our own reactions and votes.
+pub const ME: &str = sup_core::ME;
 
 /// Text kept for content Sup must not store, such as view-once media.
 pub const VIEW_ONCE_TEXT: &str = "View-once message. Open it on your phone.";
@@ -174,6 +193,8 @@ pub struct NewMessage<'a> {
     pub view_once: bool,
     /// Photo, video, audio, document or sticker details. `text` is the caption.
     pub media: Option<&'a MediaInfo>,
+    /// Structured content, forward labels and headers.
+    pub extra: Option<&'a Extra>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -204,6 +225,13 @@ pub struct StoredMessage {
     /// One reaction per sender, oldest first.
     pub reactions: Vec<StoredReaction>,
     pub media: Option<MediaInfo>,
+    pub extra: Extra,
+    /// Poll votes, one per voter, oldest first. Voter names are addresses
+    /// or [`ME`].
+    pub votes: Vec<Vote>,
+    /// When someone pinned it for the chat, in Unix milliseconds. 0 when
+    /// not pinned.
+    pub pinned_at: i64,
 }
 
 /// A cached profile picture.
@@ -255,11 +283,44 @@ fn delivery(rank: i64) -> Delivery {
     }
 }
 
-const COLUMNS: &str = "id, chat, remote_id, sender, sender_name, from_me, text, ts, delivery, quote, attempts, edited, deleted, view_once, expires_at, starred, media_kind, media_mime, media_size, media_name, media_seconds, media_width, media_height, media_thumb, media_handle";
+const COLUMNS: &str = "id, chat, remote_id, sender, sender_name, from_me, text, ts, delivery, quote, attempts, edited, deleted, view_once, expires_at, starred, media_kind, media_mime, media_size, media_name, media_seconds, media_width, media_height, media_thumb, media_handle, rich, rich_thumb, header, flags, media_pages, pinned_at";
 
-/// What the search index holds for a message: its text and a file name.
-fn searchable(text: &str, media: Option<&MediaInfo>) -> String {
-    name_search(text, media.map(|m| m.file_name.as_str()))
+/// What the search index holds for a message: its text, a file name and
+/// the words of structured content, such as a place or a poll question.
+fn searchable(text: &str, media: Option<&MediaInfo>, extra: Option<&Extra>) -> String {
+    let words = extra
+        .and_then(|e| e.rich.as_ref())
+        .map(rich_words)
+        .unwrap_or_default();
+    let name = media.map(|m| m.file_name.as_str()).unwrap_or_default();
+    name_search(text, Some(&format!("{name} {words}")))
+}
+
+/// Searchable words of structured content. Notices name people by phone
+/// number here; display names resolve when read.
+fn rich_words(rich: &Rich) -> String {
+    match rich {
+        Rich::Location(l) => format!("{} {}", l.name, l.address),
+        Rich::Contacts(cards) => cards
+            .iter()
+            .flat_map(|c| {
+                std::iter::once(c.name.clone()).chain(c.phones.iter().map(|p| p.number.clone()))
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        Rich::Poll(p) => format!("{} {}", p.question, p.options.join(" ")),
+        Rich::Link(l) => format!("{} {} {}", l.title, l.description, l.url),
+        Rich::Card(c) => format!(
+            "{} {} {} {}",
+            c.title,
+            c.body,
+            c.footer,
+            c.options.join(" ")
+        ),
+        Rich::Notice(n) => n.text(&crate::names::fallback),
+        Rich::Call(c) => c.text(false),
+        Rich::Unsupported(kind) => kind.clone(),
+    }
 }
 
 fn name_search(text: &str, name: Option<&str>) -> String {
@@ -273,6 +334,7 @@ fn media(r: &Row) -> rusqlite::Result<Option<MediaInfo>> {
     let Some(kind) = r.get::<_, Option<String>>(16)? else {
         return Ok(None);
     };
+    let bits: i64 = r.get(28)?;
     let number =
         |i: usize| -> rusqlite::Result<i64> { Ok(r.get::<_, Option<i64>>(i)?.unwrap_or_default()) };
     Ok(Some(MediaInfo {
@@ -285,7 +347,33 @@ fn media(r: &Row) -> rusqlite::Result<Option<MediaInfo>> {
         height: number(22)?.clamp(0, u32::MAX as i64) as u32,
         thumbnail: r.get::<_, Option<Vec<u8>>>(23)?.unwrap_or_default(),
         handle: r.get::<_, Option<String>>(24)?.unwrap_or_default(),
+        gif: bits & flags::GIF != 0,
+        animated: bits & flags::ANIMATED != 0,
+        pages: number(29)?.clamp(0, u32::MAX as i64) as u32,
     }))
+}
+
+fn extra(r: &Row) -> rusqlite::Result<Extra> {
+    let mut rich = r
+        .get::<_, Option<String>>(25)?
+        .and_then(|t| Rich::decode(&t));
+    if let (Some(rich), Some(thumb)) = (rich.as_mut(), r.get::<_, Option<Vec<u8>>>(26)?) {
+        rich.set_thumbnail(thumb);
+    }
+    let bits: i64 = r.get(28)?;
+    Ok(Extra {
+        rich,
+        forward: if bits & flags::FORWARDED_MANY != 0 {
+            Forward::Many
+        } else if bits & flags::FORWARDED != 0 {
+            Forward::Once
+        } else {
+            Forward::None
+        },
+        header: r
+            .get::<_, Option<String>>(27)?
+            .and_then(|t| Header::decode(&t)),
+    })
 }
 
 fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
@@ -308,6 +396,9 @@ fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
         starred: r.get(15)?,
         reactions: vec![],
         media: media(r)?,
+        extra: extra(r)?,
+        votes: vec![],
+        pinned_at: r.get(30)?,
     })
 }
 
@@ -328,12 +419,44 @@ fn chat_record(r: &Row) -> rusqlite::Result<ChatRecord> {
     })
 }
 
+/// Store structured content, forward labels and the header.
+fn set_extra(conn: &Connection, id: i64, extra: Option<&Extra>) -> rusqlite::Result<()> {
+    let Some(e) = extra.filter(|e| !e.is_empty()) else {
+        return Ok(());
+    };
+    let forward = match e.forward {
+        Forward::None => 0,
+        Forward::Once => flags::FORWARDED,
+        Forward::Many => flags::FORWARDED | flags::FORWARDED_MANY,
+    };
+    let thumb = e
+        .rich
+        .as_ref()
+        .map(Rich::thumbnail)
+        .filter(|t| !t.is_empty());
+    conn.execute(
+        "UPDATE messages SET rich = ?2, rich_thumb = ?3, header = ?4,
+             flags = (flags & ~?6) | ?5
+         WHERE id = ?1",
+        params![
+            id,
+            e.rich.as_ref().map(Rich::encode),
+            thumb,
+            e.header.as_ref().map(Header::encode),
+            forward,
+            flags::FORWARDED | flags::FORWARDED_MANY
+        ],
+    )?;
+    Ok(())
+}
+
 fn set_media(conn: &Connection, id: i64, media: Option<&MediaInfo>) -> rusqlite::Result<()> {
     let Some(m) = media else { return Ok(()) };
+    let bits = if m.gif { flags::GIF } else { 0 } | if m.animated { flags::ANIMATED } else { 0 };
     conn.execute(
         "UPDATE messages SET media_kind = ?2, media_mime = ?3, media_size = ?4, media_name = ?5,
              media_seconds = ?6, media_width = ?7, media_height = ?8, media_thumb = ?9,
-             media_handle = ?10
+             media_handle = ?10, media_pages = ?11, flags = (flags & ~?13) | ?12
          WHERE id = ?1",
         params![
             id,
@@ -345,7 +468,10 @@ fn set_media(conn: &Connection, id: i64, media: Option<&MediaInfo>) -> rusqlite:
             m.width,
             m.height,
             (!m.thumbnail.is_empty()).then_some(&m.thumbnail),
-            m.handle
+            m.handle,
+            (m.pages > 0).then_some(m.pages),
+            bits,
+            flags::GIF | flags::ANIMATED
         ],
     )?;
     Ok(())
@@ -355,12 +481,16 @@ fn set_media(conn: &Connection, id: i64, media: Option<&MediaInfo>) -> rusqlite:
 /// trigger refreshes the index.
 fn reindex(conn: &mut Connection) -> Result<()> {
     let tx = conn.transaction()?;
-    let rows: Vec<(i64, String, String)> = tx
-        .prepare("SELECT id, text, coalesce(media_name, '') FROM messages WHERE deleted = 0 AND view_once = 0")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+    let rows: Vec<(i64, String, String, Option<String>)> = tx
+        .prepare("SELECT id, text, coalesce(media_name, ''), rich FROM messages WHERE deleted = 0 AND view_once = 0")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    for (id, text, name) in rows {
-        let search = name_search(&text, Some(&name));
+    for (id, text, name, rich) in rows {
+        let words = rich
+            .and_then(|t| Rich::decode(&t))
+            .map(|r| rich_words(&r))
+            .unwrap_or_default();
+        let search = name_search(&text, Some(&format!("{name} {words}")));
         tx.execute(
             "UPDATE messages SET search = ?2 WHERE id = ?1",
             params![id, search],
@@ -387,6 +517,24 @@ fn add_functions(conn: &Connection) -> Result<()> {
 }
 
 /// Escape LIKE wildcards with `!`, so `%` in a query is plain text.
+/// Poll options as stored: one per line. Option names never hold a line
+/// break in WhatsApp; any that do lose it.
+fn join_options(options: &[String]) -> String {
+    options
+        .iter()
+        .map(|o| o.replace(['\n', '\r'], " "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn split_options(text: &str) -> Vec<String> {
+    if text.is_empty() {
+        vec![]
+    } else {
+        text.split('\n').map(str::to_owned).collect()
+    }
+}
+
 fn like(w: &str) -> String {
     w.replace('!', "!!").replace('%', "!%").replace('_', "!_")
 }
@@ -514,7 +662,7 @@ impl Archive {
                 if m.view_once {
                     String::new()
                 } else {
-                    searchable(m.text, m.media)
+                    searchable(m.text, m.media, m.extra)
                 },
                 m.ts,
                 rank(m.delivery),
@@ -527,6 +675,7 @@ impl Archive {
         let id = tx.last_insert_rowid();
         if !m.view_once {
             set_media(&tx, id, m.media)?;
+            set_extra(&tx, id, m.extra)?;
         }
         tx.execute(
             "UPDATE chats SET updated_at = max(updated_at, ?2), unread = unread + ?3 WHERE jid = ?1",
@@ -579,6 +728,13 @@ impl Archive {
         for m in rows {
             if !m.from_me {
                 m.sender_name = names.person(&m.sender, &m.sender_name);
+            }
+            match &m.extra.rich {
+                Some(Rich::Notice(n)) if !m.deleted => {
+                    m.text = n.text(&|jid| names.person(jid, ""));
+                }
+                Some(Rich::Call(c)) if !m.deleted => m.text = c.text(m.from_me),
+                _ => {}
             }
             for r in &mut m.reactions {
                 if r.sender != ME {
@@ -649,7 +805,111 @@ impl Archive {
                 m.reactions.push(reaction);
             }
         }
+        if !rows
+            .iter()
+            .any(|m| matches!(m.extra.rich, Some(Rich::Poll(_))))
+        {
+            return Ok(());
+        }
+        let votes: Vec<(i64, Vote)> = self.read(|c| {
+            c.prepare_cached(
+                "SELECT message, voter, options FROM poll_votes
+                 WHERE message BETWEEN ?1 AND ?2 ORDER BY ts, rowid",
+            )?
+            .query_map(params![lo, hi], |r| {
+                Ok((
+                    r.get(0)?,
+                    Vote {
+                        voter: r.get(1)?,
+                        options: split_options(&r.get::<_, String>(2)?),
+                    },
+                ))
+            })?
+            .collect()
+        })?;
+        for (id, vote) in votes {
+            if let Some(m) = rows.iter_mut().find(|m| m.id == id) {
+                m.votes.push(vote);
+            }
+        }
         Ok(())
+    }
+
+    /// Store `voter`'s choice in poll `remote_id`. It replaces an older
+    /// vote; an empty list withdraws it. A vote older than the stored one
+    /// is ignored. Returns the poll with its votes.
+    pub fn set_vote(
+        &self,
+        chat: &str,
+        remote_id: &str,
+        voter: &str,
+        options: &[String],
+        ts: i64,
+    ) -> Result<Option<StoredMessage>> {
+        let Some(m) = self
+            .find(chat, remote_id)?
+            .filter(|m| matches!(m.extra.rich, Some(Rich::Poll(_))))
+        else {
+            return Ok(None);
+        };
+        let conn = self.write();
+        let newer: Option<i64> = conn
+            .query_row(
+                "SELECT ts FROM poll_votes WHERE message = ?1 AND voter = ?2",
+                params![m.id, voter],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if newer.is_some_and(|t| t > ts) {
+            return Ok(None);
+        }
+        if options.is_empty() {
+            conn.execute(
+                "DELETE FROM poll_votes WHERE message = ?1 AND voter = ?2",
+                params![m.id, voter],
+            )?;
+        } else {
+            conn.execute(
+                "INSERT INTO poll_votes (message, voter, options, ts) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (message, voter) DO UPDATE SET options = excluded.options, ts = excluded.ts",
+                params![m.id, voter, join_options(options), ts],
+            )?;
+        }
+        drop(conn);
+        self.get(m.id)
+    }
+
+    /// Pin or unpin a message for the chat. Returns it when it changed.
+    pub fn pin_message(
+        &self,
+        chat: &str,
+        remote_id: &str,
+        pinned: bool,
+        ts: i64,
+    ) -> Result<Option<StoredMessage>> {
+        let changed = self.write().execute(
+            "UPDATE messages SET pinned_at = ?3
+             WHERE chat = ?1 AND remote_id = ?2 AND deleted = 0 AND pinned_at != ?3",
+            params![chat, remote_id, if pinned { ts.max(1) } else { 0 }],
+        )?;
+        if changed == 0 {
+            return Ok(None);
+        }
+        self.find(chat, remote_id)
+    }
+
+    /// Pinned messages of a chat, newest pin first.
+    pub fn pinned_messages(&self, chat: &str) -> Result<Vec<StoredMessage>> {
+        let mut rows = self.read(|c| {
+            c.prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM messages WHERE chat = ?1 AND pinned_at > 0
+                 ORDER BY pinned_at DESC LIMIT 3"
+            ))?
+            .query_map([chat], message)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+        })?;
+        self.name_rows(&mut rows)?;
+        Ok(rows)
     }
 
     pub fn get(&self, id: i64) -> Result<Option<StoredMessage>> {
@@ -1034,7 +1294,7 @@ impl Archive {
                     if m.view_once {
                         String::new()
                     } else {
-                        searchable(m.text, m.media)
+                        searchable(m.text, m.media, m.extra)
                     },
                     m.ts,
                     rank(m.delivery),
@@ -1043,7 +1303,9 @@ impl Archive {
                     m.view_once
                 ])?;
                 if inserted == 1 && !m.view_once {
-                    set_media(&tx, tx.last_insert_rowid(), m.media)?;
+                    let id = tx.last_insert_rowid();
+                    set_media(&tx, id, m.media)?;
+                    set_extra(&tx, id, m.extra)?;
                 }
                 added += inserted;
                 touch.execute(params![m.chat, m.ts])?;
@@ -1079,9 +1341,32 @@ impl Archive {
                     };
                     tx.execute(
                         "UPDATE messages SET text = ?2, search = ?3 WHERE id = ?1",
-                        params![id, m.text, searchable(m.text, m.media)],
+                        params![id, m.text, searchable(m.text, m.media, m.extra)],
                     )?;
                     set_media(&tx, id, m.media)?;
+                    set_extra(&tx, id, m.extra)?;
+                    changed.push(id);
+                }
+                // Rows stored as a label, such as `Location`, before Sup
+                // understood the content.
+                let mut find_rich = tx.prepare_cached(
+                    "SELECT id FROM messages WHERE chat = ?1 AND remote_id = ?2
+                         AND rich IS NULL AND media_kind IS NULL AND deleted = 0 AND view_once = 0",
+                )?;
+                for m in messages.iter().filter(|m| {
+                    m.media.is_none() && !m.view_once && m.extra.is_some_and(|e| e.rich.is_some())
+                }) {
+                    let Some(id) = find_rich
+                        .query_row(params![m.chat, m.remote_id], |r| r.get::<_, i64>(0))
+                        .optional()?
+                    else {
+                        continue;
+                    };
+                    tx.execute(
+                        "UPDATE messages SET text = ?2, search = ?3 WHERE id = ?1",
+                        params![id, m.text, searchable(m.text, None, m.extra)],
+                    )?;
+                    set_extra(&tx, id, m.extra)?;
                     changed.push(id);
                 }
             }
@@ -1332,13 +1617,19 @@ impl Archive {
             "UPDATE messages SET text = '', search = '', quote = NULL, deleted = 1,
                  media_kind = NULL, media_mime = NULL, media_size = NULL, media_name = NULL,
                  media_seconds = NULL, media_width = NULL, media_height = NULL,
-                 media_thumb = NULL, media_handle = NULL
+                 media_thumb = NULL, media_handle = NULL, rich = NULL, rich_thumb = NULL,
+                 header = NULL, flags = 0, media_pages = NULL, pinned_at = 0
              WHERE chat = ?1 AND remote_id = ?2 AND deleted = 0",
             params![chat, remote_id],
         )?;
         if changed == 0 {
             return Ok(None);
         }
+        conn.execute(
+            "DELETE FROM poll_votes WHERE message IN
+                 (SELECT id FROM messages WHERE chat = ?1 AND remote_id = ?2)",
+            params![chat, remote_id],
+        )?;
         drop(conn);
         self.find(chat, remote_id)
     }

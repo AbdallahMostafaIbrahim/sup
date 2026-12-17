@@ -6,7 +6,7 @@ pub mod mock;
 
 use tokio::sync::mpsc;
 
-pub use sup_core::{MediaInfo, MediaKind};
+pub use sup_core::{Extra, ME, MediaInfo, MediaKind, Rich, rich};
 
 /// A WhatsApp address, such as `name@s.whatsapp.net` or `id@g.us`.
 pub type Jid = String;
@@ -35,6 +35,10 @@ pub struct Incoming {
     /// Photo, video, audio, document or sticker details. `text` holds the
     /// caption.
     pub media: Option<MediaInfo>,
+    /// Locations, contacts, polls, link previews, cards, notices and
+    /// calls, with forward labels and status or channel headers. `text`
+    /// holds a caption or a readable fallback.
+    pub extra: Extra,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -262,6 +266,29 @@ pub enum Event {
     Picture {
         jid: Jid,
         picture: Picture,
+    },
+    /// `voter` chose `options` in poll `id`. It replaces their earlier
+    /// vote; an empty list withdraws it. `voter` is `me` for our own.
+    PollVote {
+        chat: Jid,
+        id: String,
+        voter: Jid,
+        options: Vec<String>,
+        ts: i64,
+    },
+    /// Someone pinned or unpinned message `id` for everyone in the chat.
+    Pinned {
+        chat: Jid,
+        id: String,
+        pinned: bool,
+        ts: i64,
+    },
+    /// The first history sync after linking. `chats` counts the
+    /// conversations received so far; `done` marks the end.
+    Syncing {
+        chats: usize,
+        percent: Option<u32>,
+        done: bool,
     },
 }
 

@@ -15,6 +15,7 @@ import {Cap} from "keys.slint";
 import {SplitPane, ChatWindow} from "pane.slint";
 import {Onboarding} from "onboarding.slint";
 import {Details, Member, Shared} from "details.slint";
+import {Spinner} from "cards.slint";
 export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker, EmojiPane, AboutInfo }
 export { TabItem, Cap, Member, Shared, ChatWindow }
 
@@ -66,6 +67,17 @@ export component App inherits Window {
     in-out property <string> details-tab: "members";
     // The day of the top visible message, shown while scrolling history.
     in property <string> top-day;
+    // An older page of history is loading.
+    in property <bool> loading-older;
+    // The newest pinned message of the open chat. -1 when none.
+    in property <int> pinned-id: -1;
+    in property <string> pinned-text;
+    in property <int> pinned-count;
+    // The first history sync after linking. Progress runs 0 to 1, or -1
+    // when WhatsApp does not say.
+    in property <bool> syncing;
+    in property <string> sync-text;
+    in property <float> sync-progress: -1;
     // Messages that arrived below while the reader was scrolled up.
     in-out property <int> new-count;
     // Whether the window has focus. Read receipts wait until it does.
@@ -389,15 +401,37 @@ export component App inherits Window {
         // Archived chats leave the list. One row at the top opens them. A
         // search covers every chat, so the row hides while searching.
         property <bool> archived-row: root.side-view == "" && root.archived-count > 0 && find.query == "";
-        property <length> list-top: 152px + (archived-row || root.side-view != "" ? 52px : 0px);
+        property <length> sync-h: root.syncing && root.side-view == "" ? 42px : 0px;
+        property <length> list-top: 152px + sync-h + (archived-row || root.side-view != "" ? 52px : 0px);
+        if root.syncing && root.side-view == "": Rectangle {
+            x: 16px; y: 150px; width: parent.width - 32px; height: 36px;
+            border-radius: 10px; background: #1b2a27;
+            accessible-role: progress-indicator;
+            accessible-label: root.sync-text;
+            Spinner { x: 12px; }
+            Label { x: 38px; width: parent.width - 50px; text: root.sync-text; font-size: 13px; color: #cfe9e1; }
+            // A slim bar along the bottom edge. It sweeps when WhatsApp
+            // gives no percentage.
+            Rectangle {
+                x: 10px; y: parent.height - 5px; width: parent.width - 20px; height: 3px; border-radius: 1.5px;
+                background: #ffffff14; clip: true;
+                Rectangle {
+                    property <float> sweep: Motion.reduce ? 0.3 : mod(animation-tick() / 1400ms, 1.0);
+                    height: parent.height; border-radius: 1.5px; background: Theme.mint;
+                    width: root.sync-progress >= 0 ? parent.width * root.sync-progress : parent.width * 0.3;
+                    x: root.sync-progress >= 0 ? 0px : -self.width + (parent.width + self.width) * sweep;
+                    animate width { duration: Motion.side; easing: ease-out; }
+                }
+            }
+        }
         if archived-row: ArchivedRow {
-            x: 8px; y: 152px; width: parent.width - 23px;
+            x: 8px; y: 152px + sync-h; width: parent.width - 23px;
             count: root.archived-count; unread: root.archived-unread;
             focus-ring: root.archived-focus && chat-keys.has-focus;
             open => { root.action("show-archived", 0); }
         }
         if root.side-view != "": ListHeader {
-            x: 8px; y: 152px; width: parent.width - 23px;
+            x: 8px; y: 152px + sync-h; width: parent.width - 23px;
             title: root.side-view == "archived" ? "Archived" : "Starred messages";
             back => { root.action("side-main", 0); }
         }
@@ -531,7 +565,7 @@ export component App inherits Window {
 
         history := ListView {
             // A short conversation sits against the composer, like a chat.
-            property <length> top: root.is-search ? 122px : 80px;
+            property <length> top: (root.is-search ? 122px : 80px) + (root.pinned-id >= 0 ? 44px : 0px);
             property <length> room: compose-box.y - 10px - top;
             // Set from change handlers: a binding would loop through the
             // list's own height.
@@ -610,7 +644,40 @@ export component App inherits Window {
             width: max(18px, new-label.preferred-width + 10px); border-radius: 9px; background: Theme.mint;
             new-label := Text { text: root.new-count; color: #13372d; font-size: 11px; font-weight: 700; vertical-alignment: center; horizontal-alignment: center; }
         }
-        if root.top-day != "" && history.content-y < -40px: Rectangle {
+        // The newest pinned message. A click jumps to it.
+        if root.pinned-id >= 0: Rectangle {
+            y: root.is-search ? 116px : 68px; height: 44px; width: parent.width;
+            background: pin-area.has-hover ? #1f262b : Theme.panel;
+            animate background { duration: Motion.hover; }
+            accessible-role: button;
+            accessible-label: "Pinned message: " + root.pinned-text;
+            accessible-action-default => { root.action("pinned-jump", root.pinned-id); }
+            Rectangle { y: 0; height: 1px; background: Theme.line; }
+            Rectangle { x: root.gap; y: 8px; width: 3px; height: 28px; border-radius: 1.5px; background: Theme.mint; }
+            Image { x: root.gap + 14px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/pin.svg"); colorize: Theme.mint; }
+            Label {
+                x: root.gap + 40px; y: 5px; height: 16px; width: parent.width - self.x - root.gap;
+                text: root.pinned-count > 1 ? "Pinned message · " + root.pinned-count : "Pinned message";
+                font-size: 12px; font-weight: 600; color: Theme.mint;
+            }
+            Label { x: root.gap + 40px; y: 22px; height: 18px; width: parent.width - self.x - root.gap; text: root.pinned-text; font-size: 13px; color: #c3cdd3; }
+            pin-area := TouchArea { mouse-cursor: pointer; clicked => { root.action("pinned-jump", root.pinned-id); } }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+        }
+        // While an older page loads, a row at the top says so.
+        if root.loading-older: Rectangle {
+            y: history.y + 8px; height: 30px; width: older-row.preferred-width + 28px;
+            x: (parent.width - self.width) / 2;
+            border-radius: 15px; background: #1f272cf2;
+            drop-shadow-blur: 8px; drop-shadow-offset-y: 2px; drop-shadow-color: #00000044;
+            accessible-role: text; accessible-label: "Loading older messages";
+            older-row := HorizontalLayout {
+                padding-left: 14px; spacing: 8px; alignment: center;
+                Spinner { y: 7px; }
+                Text { text: "Loading older messages"; color: #c3cdd3; font-size: 12px; vertical-alignment: center; }
+            }
+        }
+        if root.top-day != "" && history.content-y < -40px && !root.loading-older: Rectangle {
             y: history.y + 8px; height: 26px; width: top-day-text.preferred-width + 24px;
             x: (parent.width - self.width) / 2;
             border-radius: 13px; background: #1f272cee;

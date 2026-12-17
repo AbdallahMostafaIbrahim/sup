@@ -103,6 +103,8 @@ pub struct Inbox {
     chip_timer: Timer,
     chip_grow: Timer,
     menu_timer: Timer,
+    /// Hides the sync row when progress stops arriving.
+    sync_timer: Timer,
     /// Chats selected in the list with Ctrl or Shift, and where a Shift
     /// range starts.
     chat_selection: BTreeSet<usize>,
@@ -130,6 +132,7 @@ pub struct Inbox {
 mod details;
 mod hooks;
 mod pictures;
+mod rich;
 mod tabbar;
 mod windows;
 pub use tabbar::TABS_KEY;
@@ -268,6 +271,7 @@ impl Inbox {
             chip_timer: Timer::default(),
             chip_grow: Timer::default(),
             menu_timer: Timer::default(),
+            sync_timer: Timer::default(),
             chat_selection: BTreeSet::new(),
             chat_anchor: None,
             chat_focus: None,
@@ -359,6 +363,7 @@ impl Inbox {
             return;
         }
         self.loading_before = Some(oldest);
+        app.set_loading_older(true);
         self.ask(
             app,
             Request::LoadOlder {
@@ -452,6 +457,18 @@ impl Inbox {
                 },
             }
         });
+        if !m.deleted {
+            message.extra = m.extra.clone();
+            message.votes = m.votes.clone();
+            message.pinned = m.pinned_at > 0;
+        }
+        if let Some(info) = m.media.as_ref().filter(|_| !m.deleted) {
+            message.gif = info.gif;
+            message.pages = info.pages;
+            if info.width > 0 && info.height > 0 {
+                message.aspect = info.width as f32 / info.height as f32;
+            }
+        }
         message.delivery = m.delivery;
         message.remote_id = Some(m.remote_id.clone());
         message.store_id = Some(m.id);
@@ -498,6 +515,9 @@ impl Inbox {
                 older,
             } => {
                 let i = self.chat_index(&chat, "", sup_protocol::is_group(&chat));
+                if older && i == self.current {
+                    self.older_loaded(app);
+                }
                 let thread = self.chats[i].clone();
                 let fresh: Vec<_> = messages
                     .iter()
@@ -776,6 +796,12 @@ impl Inbox {
             Update::DownloadFailed {
                 id, reason, gone, ..
             } => self.media.failed(id, reason, gone),
+            Update::DownloadCancelled { id, .. } => self.media.cancelled(id),
+            Update::Syncing {
+                chats,
+                percent,
+                done,
+            } => self.sync_progress(app, chats, percent, done),
             Update::Error(e) => self.notify(app, &e),
         }
         self.render(app);
@@ -897,6 +923,7 @@ impl Inbox {
             self.render_details(app);
         }
         app.set_detail(self.detail_of(self.current).into());
+        self.render_pinned(app);
         let chat = self.chats[self.current].borrow();
         app.set_members(list(
             chat.members
@@ -1691,6 +1718,9 @@ impl Inbox {
             return;
         }
         let id = target.filter(|&id| self.chat().get(id).is_some());
+        if self.rich_action(app, action, id) {
+            return;
+        }
         if let Some(fraction) = action.strip_prefix("seek:") {
             if let (Some(sid), Ok(f)) = (self.media_id(id), fraction.parse::<f32>()) {
                 self.media.seek(sid, f);
@@ -1734,6 +1764,11 @@ impl Inbox {
                 return;
             }
             "open" => {
+                if let Some(id) = id
+                    && self.open_rich(app, id)
+                {
+                    return;
+                }
                 if let Some(sid) = synced_media {
                     let kind = self.media.info(sid).map(|i| i.kind);
                     let ready = matches!(self.media.state(sid), Some(media::State::Ready));

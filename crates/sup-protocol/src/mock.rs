@@ -216,6 +216,12 @@ impl MockServer {
         id
     }
 
+    /// Deliver any event to `jid`, as the real server would: a rich
+    /// message, a poll vote, a pin or sync progress. Queued while offline.
+    pub fn push(&self, jid: &str, event: Event) {
+        self.state().deliver(jid, event);
+    }
+
     pub fn inject(&self, fault: Fault) {
         self.state().faults.push(fault);
     }

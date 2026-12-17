@@ -2,7 +2,12 @@
 //! incrementally, so the list keeps its scroll position when a message
 //! changes or older history loads above the viewport.
 
-use crate::{Chip, Row, assets::Photos, media::MediaStore};
+use crate::{
+    Chip, Row,
+    assets::Photos,
+    media::MediaStore,
+    rich::{self, Album},
+};
 use slint::{Color, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use sup_core::{Chat, Delivery, Media, Message, MessageId, duration, file_size};
@@ -276,12 +281,25 @@ impl History {
             _ => String::new(),
         };
         let new_day = m.ts > 0 && prev.is_none_or(|p| p.ts <= 0 || day_of(p.ts) != day_of(m.ts));
+        let system = rich::system(m);
+        let album = if self.is_filtered() {
+            Album::None
+        } else {
+            rich::album(chat, position)
+        };
         let grouped = !self.is_filtered()
             && !new_day
             && unread_mark.is_empty()
-            && prev.is_some_and(|p| p.sender == m.sender && p.mine == m.mine);
-        let indent = chat.is_group() && !m.mine;
+            && system.is_none()
+            && prev.is_some_and(|p| p.sender == m.sender && p.mine == m.mine && !p.is_system());
+        let indent = chat.is_group() && !m.mine && system.is_none();
         let show_sender = indent && !grouped && !matches!(m.media, Some(Media::Sticker { .. }));
+        let card = rich::card(m, |bytes| self.rich_image(&chat.name, m, bytes)).unwrap_or_default();
+        let tiles = match album {
+            Album::Lead(start, end) => rich::tiles(chat, start, end, &self.photos, &self.media),
+            _ => vec![],
+        };
+        let header = m.extra.header.as_ref();
         let avatar_key = m.avatar_key();
         let avatar = if indent && !grouped {
             self.photos.get(&avatar_key)
@@ -300,7 +318,15 @@ impl History {
             Some(Media::Document { name, bytes }) => (
                 "document",
                 name.clone(),
-                format!("{}  ·  {}", file_size(*bytes), extension(name)),
+                match m.pages {
+                    0 => format!("{}  ·  {}", file_size(*bytes), extension(name)),
+                    1 => format!("1 page  ·  {}  ·  {}", file_size(*bytes), extension(name)),
+                    n => format!(
+                        "{n} pages  ·  {}  ·  {}",
+                        file_size(*bytes),
+                        extension(name)
+                    ),
+                },
             ),
             Some(Media::Voice { seconds }) => ("voice", String::new(), duration(*seconds)),
             Some(Media::Sticker { .. }) => ("sticker", String::new(), String::new()),
@@ -332,12 +358,16 @@ impl History {
                 .map(|k| self.photos.get(k))
                 .unwrap_or_default(),
             has_quote_thumb: quote.is_some_and(|q| q.thumb.is_some()),
-            picture: m
-                .media
-                .as_ref()
-                .and_then(Media::image_key)
-                .map(|k| self.photos.get(k))
-                .unwrap_or_default(),
+            picture: match (&m.media, m.store_id) {
+                // A document's first page, when the sender included one.
+                (Some(Media::Document { .. }), Some(id)) => self.photos.get(&crate::media::key(id)),
+                _ => m
+                    .media
+                    .as_ref()
+                    .and_then(Media::image_key)
+                    .map(|k| self.photos.get(k))
+                    .unwrap_or_default(),
+            },
             file_name: file_name.into(),
             file_meta: file_meta.into(),
             wave: if kind == "voice" {
@@ -369,6 +399,34 @@ impl History {
                 .map(|v| v.speed.as_str())
                 .unwrap_or("1x")
                 .into(),
+            asked: synced.as_ref().is_some_and(|v| v.asked),
+            aspect: m.aspect,
+            gif: m.gif,
+            pinned: m.pinned,
+            forward: m.extra.forward.label().into(),
+            header_title: header.map(|h| h.title.as_str()).unwrap_or_default().into(),
+            header_text: header.map(|h| h.text.as_str()).unwrap_or_default().into(),
+            header_channel: header.is_some_and(|h| h.channel),
+            card: card.card.into(),
+            card_kind: card.kind.as_str().into(),
+            card_icon: card.icon.clone(),
+            card_title: card.title.as_str().into(),
+            card_body: card.body.as_str().into(),
+            card_footer: card.footer.as_str().into(),
+            card_note: card.note.as_str().into(),
+            card_alert: card.alert,
+            has_card_image: card.image.size().width > 0,
+            card_image: card.image.clone(),
+            card_lines: card.lines(),
+            system: system.is_some(),
+            system_alert: system.as_ref().is_some_and(|(_, alert)| *alert),
+            system_icon: system.map(|(icon, _)| icon).unwrap_or_default(),
+            hidden: album == Album::Member,
+            tiles: if tiles.is_empty() {
+                ModelRc::default()
+            } else {
+                Rc::new(VecModel::from(tiles)).into()
+            },
             delivery: match m.delivery {
                 Delivery::None if m.mine => "sent",
                 Delivery::None => "",
@@ -380,6 +438,21 @@ impl History {
             }
             .into(),
         })
+    }
+}
+
+impl History {
+    /// The small image of a location or link card, decoded once and kept
+    /// with the photos.
+    fn rich_image(&self, chat: &str, m: &Message, bytes: &[u8]) -> slint::Image {
+        let key = match m.store_id {
+            Some(id) => format!("rich:{id}"),
+            None => format!("rich:{chat}:{}", m.id.0),
+        };
+        if !self.photos.contains(&key) {
+            self.photos.insert(key.clone(), rich::decode(bytes));
+        }
+        self.photos.get(&key)
     }
 }
 

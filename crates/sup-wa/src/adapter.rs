@@ -1,7 +1,7 @@
 use crate::map::{self, End, Origin};
 use diesel::RunQueryDsl;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use sup_protocol::{Command, Connector, Contact, Event, Link, Picture, Receipt};
@@ -32,6 +32,8 @@ const CONTACT_BATCH: Duration = Duration::from_millis(300);
 const CONTACT_BATCH_MAX: usize = 500;
 /// Recent messages kept so a reply can quote them like WhatsApp Web does.
 const QUOTE_CACHE: usize = 4000;
+/// Polls whose secrets stay in memory, so their votes can be read.
+const POLL_CACHE: usize = 2000;
 /// How long a graceful shutdown may take before the task is aborted.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
 
@@ -57,6 +59,29 @@ struct Shared {
     /// LID to phone-number pairs already sent to the engine.
     aliases: Mutex<HashMap<String, String>>,
     quotes: Mutex<Quotes>,
+    /// Poll secrets and options by poll ID. Only memory holds them.
+    polls: Mutex<Polls>,
+    /// Conversations received by history sync, for its progress row.
+    synced_chats: AtomicUsize,
+}
+
+#[derive(Default)]
+struct Polls {
+    map: HashMap<String, map::PollSecret>,
+    order: VecDeque<String>,
+}
+
+impl Polls {
+    fn insert(&mut self, id: String, poll: map::PollSecret) {
+        if self.map.insert(id.clone(), poll).is_none() {
+            self.order.push_back(id);
+        }
+        while self.order.len() > POLL_CACHE {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+    }
 }
 
 impl WhatsApp {
@@ -176,6 +201,7 @@ const KINDS: &[EventKind] = &[
     EventKind::ServerAck,
     EventKind::ContactUpdate,
     EventKind::GroupUpdate,
+    EventKind::PictureUpdate,
     EventKind::HistorySync,
     EventKind::StreamReplaced,
     EventKind::TemporaryBan,
@@ -488,7 +514,15 @@ impl Adapter {
                 {
                     self.emit_aliases(vec![pair]).await;
                 }
+                if let Some(notice) = map::group_notice(update, &self.own()) {
+                    self.emit(Event::Message(notice)).await;
+                }
                 self.refresh_group(update.group_jid.to_non_ad_string());
+            }
+            WaEvent::PictureUpdate(update) => {
+                if let Some(notice) = map::icon_notice(update, &self.own()) {
+                    self.emit(Event::Message(notice)).await;
+                }
             }
             WaEvent::ArchiveUpdate(u) => {
                 let event = map::archived(
@@ -573,6 +607,23 @@ impl Adapter {
             &raw_sender,
             source.sender_alt.as_ref().map(|j| j.to_string()).as_deref(),
         );
+        if let Some(vote) = map::encrypted_vote(&inbound.message) {
+            let alt = source.sender_alt.as_ref().map(|j| j.to_non_ad_string());
+            return self.vote(
+                &chat,
+                &raw_sender,
+                alt.as_deref(),
+                &sender,
+                source.is_from_me,
+                info.timestamp.as_millis(),
+                vote,
+            );
+        }
+        if let Some(poll) = map::PollSecret::of(&inbound.message, None, &raw_sender)
+            && let Ok(mut polls) = self.shared.polls.lock()
+        {
+            polls.insert(info.id.as_str().to_owned(), poll);
+        }
         let origin = Origin {
             id: info.id.as_str().to_owned(),
             chat: chat.clone(),
@@ -606,18 +657,102 @@ impl Adapter {
         Some(event)
     }
 
-    async fn history(&mut self, sync: Box<wacore::types::events::LazyHistorySync>) {
-        let own = self
+    /// Our phone-number and LID addresses.
+    fn own(&self) -> map::Own {
+        let pn = self
             .client
             .pn()
             .map(|j| j.to_non_ad_string())
             .unwrap_or_default();
+        let lid = self
+            .client
+            .lid()
+            .map(|j| j.to_non_ad_string())
+            .unwrap_or_default();
+        map::Own::new(&pn, &lid)
+    }
+
+    /// Reads an encrypted poll vote with the poll's secret from memory.
+    /// WhatsApp keys a vote by the poll author's and the voter's addresses,
+    /// which may be phone numbers or LIDs, so each known pair is tried.
+    #[allow(clippy::too_many_arguments)]
+    fn vote(
+        &self,
+        chat: &str,
+        raw_sender: &str,
+        alt_sender: Option<&str>,
+        sender: &str,
+        from_me: bool,
+        ts: i64,
+        vote: map::EncryptedVote,
+    ) -> Option<Event> {
+        let poll = self
+            .shared
+            .polls
+            .lock()
+            .ok()?
+            .map
+            .get(&vote.poll_id)?
+            .clone();
+        let counterpart = |jid: &str| -> Option<String> {
+            let aliases = self.shared.aliases.lock().ok()?;
+            aliases.get(jid).cloned().or_else(|| {
+                aliases
+                    .iter()
+                    .find(|(_, pn)| pn.as_str() == jid)
+                    .map(|(lid, _)| lid.clone())
+            })
+        };
+        let creators: Vec<String> = std::iter::once(poll.creator.clone())
+            .chain(counterpart(&poll.creator))
+            .collect();
+        let mut voters: Vec<String> = vec![map::bare(raw_sender)];
+        voters.extend(alt_sender.map(map::bare));
+        if let Some(other) = counterpart(&voters[0]) {
+            voters.push(other);
+        }
+        let ciphertext = wacore::poll::PollVoteCiphertext {
+            enc_payload: &vote.payload,
+            enc_iv: &vote.iv,
+        };
+        for creator in &creators {
+            for voter in &voters {
+                if let Ok(hashes) = wacore::poll::decrypt_poll_vote_with_secret(
+                    ciphertext,
+                    &poll.secret,
+                    &vote.poll_id,
+                    creator,
+                    voter,
+                ) {
+                    return Some(Event::PollVote {
+                        chat: chat.to_owned(),
+                        id: vote.poll_id,
+                        voter: if from_me {
+                            sup_protocol::ME.to_owned()
+                        } else {
+                            sender.to_owned()
+                        },
+                        options: map::vote_names(&hashes, &poll.options),
+                        ts: vote.ts.unwrap_or(ts),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    async fn history(&mut self, sync: Box<wacore::types::events::LazyHistorySync>) {
+        let me = self.own();
+        // Initial bootstrap, full and recent syncs fill the chat list.
+        // Push names and on-demand pages do not count toward progress.
+        let counts = matches!(sync.sync_type(), 0 | 2 | 3);
+        let progress = sync.progress();
         let final_chunk = sync.progress() == Some(100);
         // Inflating and decoding a chunk can take a while; keep it off the
         // async workers.
         let mapped = tokio::task::spawn_blocking(move || {
             let decoded = sync.get()?;
-            let history = map::history(decoded, &own);
+            let history = map::history_with(decoded, &me);
             let wanted: HashMap<&str, &sup_protocol::Incoming> = history
                 .messages
                 .iter()
@@ -637,6 +772,24 @@ impl Adapter {
                 cache.insert(id, quoted);
             }
         }
+        if let Ok(mut polls) = self.shared.polls.lock() {
+            for (id, poll) in history.polls {
+                polls.insert(id, poll);
+            }
+        }
+        if counts {
+            let chats = self
+                .shared
+                .synced_chats
+                .fetch_add(history.chats, Ordering::SeqCst)
+                + history.chats;
+            self.emit(Event::Syncing {
+                chats,
+                percent: progress,
+                done: final_chunk,
+            })
+            .await;
+        }
         // Aliases and push names first, so the pages that follow show names.
         self.emit_aliases(history.aliases).await;
         if !history.push_names.is_empty() {
@@ -644,6 +797,10 @@ impl Adapter {
         }
         for page in map::pages(history.messages, final_chunk) {
             self.emit(page).await;
+        }
+        // Votes and pins name messages the pages just stored.
+        for event in history.events {
+            self.emit(event).await;
         }
     }
 
