@@ -151,7 +151,31 @@ impl Mark {
 /// `StyledText` renders. `*bold*`, `_italic_`, `~strike~` and
 /// ```` ```mono``` ```` become styles. Everything else stays literal:
 /// punctuation is escaped, lines stay lines and links become clickable.
+#[cfg(test)]
 pub fn to_markdown(text: &str) -> String {
+    to_markdown_with(text, &|_| None)
+}
+
+/// Who an `@123` mention names, for bubbles.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Named {
+    /// The user. Drawn in the accent color.
+    Me,
+    /// Someone else: their name and address. Drawn as a link that opens
+    /// their profile.
+    Person { name: String, jid: String },
+}
+
+/// Finds who the digits of an `@123` mention name.
+pub type Resolver<'a> = &'a dyn Fn(&str) -> Option<Named>;
+
+/// The accent for mentions of the user. Matches `Theme.mint`.
+pub const MENTION_ME: &str = "#62dfb9";
+/// Links in bubbles that open a profile start with this.
+pub const MENTION_LINK: &str = "sup-mention:";
+
+/// [`to_markdown`], with `@123` mentions drawn as names.
+pub fn to_markdown_with(text: &str, names: Resolver) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     for (i, line) in text.split('\n').enumerate() {
         if i > 0 {
@@ -167,12 +191,78 @@ pub fn to_markdown(text: &str) -> String {
         for _ in 0..line.len() - body.len() {
             out.push('\u{a0}');
         }
-        inline(body, &mut out);
+        match block(body) {
+            Block::Quote(rest) => {
+                // A bar and softer text, as WhatsApp draws a quote.
+                out.push_str("<font color=\"");
+                out.push_str(QUOTE_BAR);
+                out.push_str("\">\u{258e}</font>\u{a0}<font color=\"");
+                out.push_str(QUOTE_TEXT);
+                out.push_str("\">");
+                inline(rest, &mut out, names);
+                out.push_str("</font>");
+            }
+            Block::Bullet(rest) => {
+                out.push_str("\u{2022}\u{a0}\u{a0}");
+                inline(rest, &mut out, names);
+            }
+            Block::Number(n, rest) => {
+                out.push_str(n);
+                out.push_str("\\.\u{a0}\u{a0}");
+                inline(rest, &mut out, names);
+            }
+            Block::Plain => inline(body, &mut out, names),
+        }
     }
     out
 }
 
-fn inline(line: &str, out: &mut String) {
+/// The quote bar and quoted text in bubbles.
+const QUOTE_BAR: &str = "#62dfb9";
+const QUOTE_TEXT: &str = "#c3cdd3";
+
+/// How a line starts, by WhatsApp's rules: `> ` quotes, `* ` and `- `
+/// bullets, `1. ` numbered items. The marker needs the space after it.
+#[derive(Debug, PartialEq)]
+enum Block<'a> {
+    Quote(&'a str),
+    Bullet(&'a str),
+    Number(&'a str, &'a str),
+    Plain,
+}
+
+fn block(line: &str) -> Block<'_> {
+    let rest_after = |n: usize| line[n..].trim_start_matches(' ');
+    if line.starts_with("> ") && !rest_after(2).is_empty() {
+        return Block::Quote(rest_after(2));
+    }
+    if (line.starts_with("* ") || line.starts_with("- ")) && !rest_after(2).is_empty() {
+        return Block::Bullet(rest_after(2));
+    }
+    let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if (1..=3).contains(&digits)
+        && line[digits..].starts_with(". ")
+        && !rest_after(digits + 2).is_empty()
+    {
+        return Block::Number(&line[..digits], rest_after(digits + 2));
+    }
+    Block::Plain
+}
+
+/// The digits of an `@123` mention at the start of `s`, when the text
+/// before it allows one. See [`sup_protocol::mention_tokens`].
+fn mention_at(s: &str, before: Option<char>) -> Option<&str> {
+    let rest = s.strip_prefix('@')?;
+    if before.is_some_and(|b| !(b.is_whitespace() || (b.is_ascii_punctuation() && b != '@'))) {
+        return None;
+    }
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let after = rest[digits..].chars().next();
+    ((5..=20).contains(&digits) && after.is_none_or(|c| !c.is_alphanumeric() && c != '@'))
+        .then(|| &rest[..digits])
+}
+
+fn inline(line: &str, out: &mut String, names: Resolver) {
     let chars: Vec<(usize, char)> = line.char_indices().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -188,15 +278,53 @@ fn inline(line: &str, out: &mut String) {
             i = chars.partition_point(|(o, _)| *o < end);
             continue;
         }
+        // Inline code: `text`, not part of a ``` fence, with no backtick
+        // inside and no space just inside the marks.
+        if c == '`'
+            && !line[at..].starts_with("``")
+            && let Some(rel) = line[at + 1..].find('`')
+            && rel > 0
+            && !line[at + 1..at + 1 + rel].starts_with(' ')
+            && !line[at + 1..at + 1 + rel].ends_with(' ')
+            && !line[at + 1 + rel..].starts_with("``")
+        {
+            code(&line[at + 1..at + 1 + rel], out);
+            let end = at + 1 + rel + 1;
+            i = chars.partition_point(|(o, _)| *o < end);
+            continue;
+        }
         if let Some(mark) = Mark::of(c)
             && opens(&chars, i)
             && let Some(j) = closing(&chars, i, c)
         {
             let inner = &line[chars[i + 1].0..chars[j].0];
             out.push_str(mark.markdown());
-            inline(inner, out);
+            inline(inner, out, names);
             out.push_str(mark.markdown());
             i = j + 1;
+            continue;
+        }
+        if c == '@'
+            && let Some(digits) = mention_at(&line[at..], i.checked_sub(1).map(|p| chars[p].1))
+            && let Some(named) = names(digits)
+        {
+            match named {
+                Named::Me => {
+                    out.push_str("<font color=\"");
+                    out.push_str(MENTION_ME);
+                    out.push_str("\">@You</font>");
+                }
+                Named::Person { name, jid } => {
+                    out.push_str("[@");
+                    escape(name.trim_start_matches('~').trim(), out);
+                    out.push_str("](<");
+                    out.push_str(MENTION_LINK);
+                    out.push_str(&jid.replace(['<', '>', ' '], ""));
+                    out.push_str(">)");
+                }
+            }
+            let end = at + 1 + digits.len();
+            i = chars.partition_point(|(o, _)| *o < end);
             continue;
         }
         if let Some(len) = link_at(&line[at..]) {
@@ -337,6 +465,65 @@ mod tests {
     }
 
     #[test]
+    fn every_whatsapp_format_renders() {
+        // Inline code needs its marks right against the text.
+        assert_eq!(to_markdown("run `cargo test` now"), "run `cargo test` now");
+        assert_eq!(to_markdown("a ` b ` c"), "a \\` b \\` c");
+        // Quotes, bullets and numbered lists need a space after the marker.
+        assert_eq!(
+            to_markdown("> Meet at *six*"),
+            "<font color=\"#62dfb9\">\u{258e}</font>\u{a0}<font color=\"#c3cdd3\">Meet at **six**</font>"
+        );
+        assert_eq!(to_markdown(">no space"), "\\>no space");
+        assert_eq!(
+            to_markdown("* eggs\n- milk"),
+            "\u{2022}\u{a0}\u{a0}eggs\n\u{2022}\u{a0}\u{a0}milk"
+        );
+        assert_eq!(
+            to_markdown("*bold* start"),
+            "**bold** start",
+            "a bold line is no bullet"
+        );
+        assert_eq!(to_markdown("12. done"), "12\\.\u{a0}\u{a0}done");
+        assert_eq!(to_markdown("2026. a year"), "2026\\. a year");
+        assert_eq!(to_markdown("1.5 kg"), "1\\.5 kg");
+        // Mixed Arabic and English in every block.
+        for s in [
+            "> اقتباس _quote_",
+            "- عنصر *bold*",
+            "1. أولا ~old~",
+            "`كود` and ```mono```",
+            "*a* _b_ ~c~ ```d``` `e`",
+        ] {
+            let md = to_markdown(s);
+            assert!(slint::StyledText::from_markdown(&md).is_ok(), "{s}: {md}");
+        }
+    }
+
+    #[test]
+    fn mentions_draw_as_names() {
+        let names = |d: &str| match d {
+            "201000000001" => Some(Named::Person {
+                name: "~ Nadia".into(),
+                jid: "201000000001@s.whatsapp.net".into(),
+            }),
+            "201000000009" => Some(Named::Me),
+            _ => None,
+        };
+        assert_eq!(
+            to_markdown_with("hi @201000000001, see *@201000000009*", &names),
+            "hi [@Nadia](<sup-mention:201000000001@s.whatsapp.net>), see **<font color=\"#62dfb9\">@You</font>**"
+        );
+        // Unknown numbers, emails and short numbers stay text.
+        assert_eq!(
+            to_markdown_with("@555 a@201000000001 @201000000002", &names),
+            "@555 a@201000000001 @201000000002"
+        );
+        let md = to_markdown_with("مرحبا @201000000001 و @201000000009", &names);
+        assert!(slint::StyledText::from_markdown(&md).is_ok(), "{md}");
+    }
+
+    #[test]
     fn the_hint_starts_near_the_limit() {
         assert_eq!(chars_left("hello"), None);
         let near = "a".repeat(LIMIT - 10);
@@ -362,10 +549,10 @@ mod tests {
         assert_eq!(to_markdown("```let x = *y*```"), "`let x = *y*`");
         // Markers need a boundary and text that does not start with a space.
         assert_eq!(to_markdown("2*3*4"), "2\\*3\\*4");
-        assert_eq!(to_markdown("* not bold *"), "\\* not bold \\*");
+        assert_eq!(to_markdown("a * not bold * b"), "a \\* not bold \\* b");
         assert_eq!(to_markdown("snake_case_name"), "snake\\_case\\_name");
         // Markdown syntax that WhatsApp does not use stays literal.
-        assert_eq!(to_markdown("# one\n- two"), "\\# one\n\\- two");
+        assert_eq!(to_markdown("# one\n-two"), "\\# one\n\\-two");
         assert_eq!(to_markdown("a\n\nb"), "a\n\u{a0}\nb");
         assert_eq!(to_markdown("*مرحبا* hi"), "**مرحبا** hi");
         assert_eq!(

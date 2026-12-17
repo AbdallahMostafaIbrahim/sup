@@ -12,6 +12,7 @@ mod backend;
 mod background;
 mod commands;
 mod compose;
+mod draft;
 mod edit;
 mod emoji;
 mod fonts;
@@ -37,6 +38,8 @@ use inbox::Inbox;
 mod editor_tests;
 #[cfg(test)]
 mod media_tests;
+#[cfg(test)]
+mod power_tests;
 #[cfg(test)]
 mod rich_tests;
 #[cfg(test)]
@@ -222,6 +225,47 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_mention_pick, |s, app, i| s.pick_mention(&app, i));
     on!(on_voice, |s, app, action| s.voice_action(&app, &action));
     voice_hooks(app, &state);
+    on!(on_emoji_hint_key, |s, app, key| s
+        .emoji_hint_key(&app, &key));
+    on!(on_emoji_hint_pick, |s, app, i| s.pick_emoji_hint(&app, i));
+    on!(on_composer_history, |s, app, redo| s
+        .composer_history(&app, redo));
+    on!(on_composer_paste_plain, |s, app| s.paste_plain(&app));
+    {
+        // A right-click moves the cursor first, as Windows fields do: a
+        // left click at the same point, sent after the release, outside
+        // any borrow of the inbox.
+        let weak = app.as_weak();
+        let data = state.clone();
+        app.on_composer_menu(move |x, y| {
+            let (weak, data) = (weak.clone(), data.clone());
+            Timer::single_shot(Duration::ZERO, move || {
+                use slint::platform::{PointerEventButton, WindowEvent};
+                let Some(app) = weak.upgrade() else { return };
+                if app.get_composer_anchor() == app.get_composer_cursor() {
+                    let position = slint::LogicalPosition::new(x, y);
+                    for event in [
+                        WindowEvent::PointerPressed {
+                            position,
+                            button: PointerEventButton::Left,
+                        },
+                        WindowEvent::PointerReleased {
+                            position,
+                            button: PointerEventButton::Left,
+                        },
+                    ] {
+                        app.window().dispatch_event(event);
+                    }
+                }
+                if let Ok(mut s) = data.try_borrow_mut() {
+                    s.composer_menu(&app, x, y);
+                }
+            });
+        });
+    }
+    on!(on_forward_changed, |s, app| s.forward_search(&app));
+    on!(on_forward_toggle, |s, app, i| s.forward_toggle(&app, i));
+    on!(on_forward_send, |s, app| s.forward_send(&app));
     state
 }
 

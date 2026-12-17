@@ -20,7 +20,8 @@ import {Details, Member, Shared} from "details.slint";
 import {Editor, EditorView, EditOverlay, EditItem} from "editor.slint";
 import {ProfileSheet, ProfileView, CommonGroup} from "profile.slint";
 import {Spinner} from "cards.slint";
-import {ComposerCard, ComposerField, ContextBar, MentionPopup, Mention, Context} from "composer.slint";
+import {ComposerCard, ComposerField, ContextBar, MentionPopup, Mention, Context, EmojiHintPopup, EmojiHint, LinkBar, LinkCard} from "composer.slint";
+import {ForwardPicker, ForwardChat, ForwardItem} from "forward.slint";
 export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker, EmojiPane, AboutInfo }
 export { TabItem, Cap, Member, Shared, ChatWindow, Mention, Context }
 export { EditorView, EditOverlay, EditItem }
@@ -197,6 +198,23 @@ export component App inherits Window {
     // @mention suggestions for the word being typed in a group.
     in property <[Mention]> mentions;
     in-out property <int> mention-index;
+    // `:emoji` suggestions while typing. See src/draft.rs.
+    in property <[EmojiHint]> emoji-hints;
+    in-out property <int> emoji-hint-index;
+    // Misspelled words over the composer text, and whether to show them.
+    in property <styled-text> spell;
+    in property <bool> spell-on;
+    // The link preview the next send carries.
+    in property <LinkCard> link-card;
+    // The forward picker. See src/inbox/forward.rs.
+    in property <[ForwardChat]> forward-chats;
+    in property <[ForwardItem]> forward-items;
+    in property <string> forward-recipients;
+    in property <int> forward-picked;
+    in property <string> forward-title;
+    in property <string> forward-note;
+    in-out property <string> forward-query;
+    in-out property <int> forward-index;
     // A double-click on a message's row at (reply-x, reply-y), in window
     // coordinates, starts a reply to it. See src/gesture.rs.
     out property <int> reply-request;
@@ -322,6 +340,16 @@ export component App inherits Window {
     // when it was used.
     callback mention-key(string) -> bool;
     callback mention-pick(int);
+    callback emoji-hint-key(string) -> bool;
+    callback emoji-hint-pick(int);
+    // Composer undo (false) and redo (true), plain paste and its right-click
+    // menu, in window coordinates.
+    callback composer-history(bool);
+    callback composer-paste-plain();
+    callback composer-menu(length, length);
+    callback forward-changed();
+    callback forward-toggle(int);
+    callback forward-send();
     // True when text starts in a right-to-left script.
     pure callback text-rtl(string) -> bool;
     init => { field.focus-input(); }
@@ -360,6 +388,7 @@ export component App inherits Window {
     public function type-here() { history-focus = false; field.focus-input(); }
     // Select bytes a to b in the composer.
     public function composer-select(a: int, b: int) { field.select(a, b); }
+    public function composer-clip(kind: string) { field.clipboard(kind); }
     // Reply to the message whose row is under (x, y).
     public function reply-at(x: length, y: length) { reply-x = x; reply-y = y; reply-request += 1; }
     public function focus-history() { history-focus = true; history-keys.focus(); root.history-key("focus"); }
@@ -813,16 +842,21 @@ export component App inherits Window {
         compose-box := ComposerCard {
             x: root.gap - 6px; width: parent.width - self.x * 2;
             y: parent.height - self.height - 16px;
-            height: field.height + ctx.room + (root.attachments.length > 0 ? 72px : 0px);
+            height: field.height + ctx.room + link.room + (root.attachments.length > 0 ? 72px : 0px);
             focused: field.focused && root.counts.total == 0;
-            tall: field.tall || ctx.room > 0 || root.attachments.length > 0;
+            tall: field.tall || ctx.room > 0 || link.room > 0 || root.attachments.length > 0;
             ctx := ContextBar {
                 x: 0; y: 0; width: parent.width;
                 context: root.context;
                 cancel => { root.action("cancel", 0); }
             }
+            link := LinkBar {
+                x: 0; y: ctx.room; width: parent.width;
+                card: root.link-card;
+                dismiss => { root.action("link-dismiss", 0); }
+            }
             if root.attachments.length > 0: AttachTray {
-                x: 10px; y: ctx.room + 8px; width: parent.width - 20px;
+                x: 10px; y: ctx.room + link.room + 8px; width: parent.width - 20px;
                 items: root.attachments;
                 remove(i) => { root.remove-attachment(i); }
                 open(i) => { root.open-attachment(i); }
@@ -833,6 +867,11 @@ export component App inherits Window {
                 ready: root.attachments.length > 0;
                 rtl: root.text-rtl(self.text);
                 left: root.composer-left;
+                spell: root.spell;
+                spell-on: root.spell-on;
+                paste-plain => { root.composer-paste-plain(); }
+                history-step(redo) => { root.composer-history(redo); }
+                context-menu(x, y) => { root.composer-menu(x, y); }
                 send-label: root.mode == "Offline demo" ? "Send locally" : "Send";
                 send => { root.send(); }
                 attach => { root.action("attach", 0); }
@@ -844,6 +883,14 @@ export component App inherits Window {
                 paste-image => { return root.paste-image(); }
                 emoji-backspace(t, i) => { return root.emoji-backspace(t, i); }
                 capture(e) => {
+                    if root.emoji-hints.length > 0 && !e.modifiers.control && !e.modifiers.alt {
+                        if e.text == Key.UpArrow { return root.emoji-hint-key("up"); }
+                        if e.text == Key.DownArrow { return root.emoji-hint-key("down"); }
+                        if (e.text == Key.Tab || e.text == Key.Return) && !e.modifiers.shift { return root.emoji-hint-key("pick"); }
+                        if e.text == Key.Escape { return root.emoji-hint-key("close"); }
+                        if e.text == Key.LeftArrow || e.text == Key.RightArrow || e.text == Key.Home || e.text == Key.End { root.emoji-hint-key("close"); }
+                        return false;
+                    }
                     if root.mentions.length == 0 || e.modifiers.control || e.modifiers.alt { return false; }
                     if e.text == Key.UpArrow { return root.mention-key("up"); }
                     if e.text == Key.DownArrow { return root.mention-key("down"); }
@@ -862,15 +909,26 @@ export component App inherits Window {
                 width: parent.width; height: parent.height; background: Theme.mint-deep; border-radius: parent.border-radius;
                 Label { x: 20px; text: root.counts.total + " selected"; font-weight: 600; }
                 HorizontalLayout {
-                    x: parent.width - self.width - 52px; width: self.preferred-width; height: parent.height;
+                    x: parent.width - self.width - 92px; width: self.preferred-width; height: parent.height;
                     padding-top: (parent.height - 36px) / 2; padding-bottom: self.padding-top;
                     spacing: 4px;
                     if root.counts.text > 0: MenuItem { width: 136px; label: "Copy text (" + root.counts.text + ")"; icon: @image-url("../../../assets/icons/copy.svg"); fired => { root.action("copy-selection", 0); } }
                     if root.counts.files > 0: MenuItem { width: 128px; label: "Save " + root.counts.files + (root.counts.files == 1 ? " file" : " files"); icon: @image-url("../../../assets/icons/download.svg"); fired => { root.action("save-selection", 0); } }
                     if root.counts.forward > 0: MenuItem { width: 128px; label: "Forward " + root.counts.forward; icon: @image-url("../../../assets/icons/forward.svg"); fired => { root.action("forward-selection", 0); } }
                 }
+                IconBtn {
+                    x: parent.width - 86px; icon: @image-url("../../../assets/icons/dots-three.svg"); label: "More: filter, invert, copy as, save as ZIP"; tip-above: true; tip-end: true;
+                    fired => { root.menu-x = self.absolute-position.x + self.width / 2; root.menu-y = self.absolute-position.y; root.action("selection-menu", 0); }
+                }
                 IconBtn { x: parent.width - 46px; icon: @image-url("../../../assets/icons/x.svg"); label: "Clear selection (Esc)"; tip-above: true; tip-end: true; fired => { root.action("clear", 0); } }
             }
+        }
+        // Emoji matching the `:word` being typed.
+        if root.emoji-hints.length > 0 && root.counts.total == 0: EmojiHintPopup {
+            x: compose-box.x + 8px; y: compose-box.y - self.height - 8px;
+            items: root.emoji-hints; index: root.emoji-hint-index;
+            pick(i) => { root.emoji-hint-pick(i); }
+            hover(i) => { root.emoji-hint-index = i; }
         }
         // Members matching the @mention being typed.
         if root.mentions.length > 0 && root.counts.total == 0: MentionPopup {
@@ -962,7 +1020,7 @@ export component App inherits Window {
     }
 
     if root.modal != "" && root.modal != "viewer" && root.modal != "editor" && !Locker.locked: Rectangle {
-        background: root.modal == "shortcuts" || root.modal == "palette" || root.modal == "settings" || root.modal == "about" || root.modal == "chat-notify" ? #00000090 : transparent;
+        background: root.modal == "shortcuts" || root.modal == "palette" || root.modal == "settings" || root.modal == "about" || root.modal == "chat-notify" || root.modal == "forward" ? #00000090 : transparent;
         TouchArea { clicked => { root.dismiss(); } }
         if root.modal == "menu": ContextMenu {
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
@@ -1030,6 +1088,20 @@ export component App inherits Window {
             all <=> root.palette-all;
             changed-query => { root.palette-changed(); }
             run(i) => { root.palette-run(i); }
+            close => { root.dismiss(); }
+        }
+        if root.modal == "forward": ForwardPicker {
+            x: (parent.width - self.width) / 2;
+            y: max(root.bar-h + 16px, (parent.height - self.height) / 2);
+            open: root.menu-open;
+            chats: root.forward-chats; items: root.forward-items;
+            recipients: root.forward-recipients; picked: root.forward-picked;
+            title: root.forward-title; note: root.forward-note;
+            query <=> root.forward-query;
+            index <=> root.forward-index;
+            changed-query => { root.forward-changed(); }
+            toggle(i) => { root.forward-toggle(i); }
+            send => { root.forward-send(); }
             close => { root.dismiss(); }
         }
         if root.modal == "confirm": ConfirmDialog {

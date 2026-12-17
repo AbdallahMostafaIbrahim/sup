@@ -91,6 +91,10 @@ struct Batch {
     names: HashMap<i64, String>,
     saved: usize,
     failed: Vec<String>,
+    /// Save into this ZIP file instead of the folder, in this order.
+    zip: Option<(PathBuf, Vec<i64>)>,
+    /// Files that arrived for the ZIP, by message.
+    gathered: HashMap<i64, (String, Vec<u8>)>,
 }
 
 /// Voice playback.
@@ -550,32 +554,106 @@ impl MediaStore {
             names,
             saved: 0,
             failed: vec![],
+            zip: None,
+            gathered: HashMap::new(),
         });
         for (id, _) in files {
             self.fetch(id, true, Some(After::Batch));
         }
     }
 
+    /// Save files into one ZIP archive, in the given order, once each
+    /// has arrived. Extra files that are already local go in as they are.
+    pub fn save_zip(&self, path: &Path, files: Vec<(i64, String)>, extra: Vec<(String, Vec<u8>)>) {
+        let names: HashMap<i64, String> = files.iter().cloned().collect();
+        let order = files.iter().map(|(id, _)| *id).collect();
+        let mut gathered = HashMap::new();
+        for (i, (name, bytes)) in extra.into_iter().enumerate() {
+            gathered.insert(-(i as i64) - 1, (name, bytes));
+        }
+        *self.batch.borrow_mut() = Some(Batch {
+            folder: path.parent().map(Path::to_path_buf).unwrap_or_default(),
+            names,
+            saved: 0,
+            failed: vec![],
+            zip: Some((path.to_path_buf(), order)),
+            gathered,
+        });
+        if files.is_empty() {
+            self.batch_finish();
+            return;
+        }
+        for (id, _) in files {
+            self.fetch(id, true, Some(After::Batch));
+        }
+    }
+
     fn batch_done(&self, id: i64, result: Result<&[u8], &str>) {
-        let report = {
+        {
             let mut batch = self.batch.borrow_mut();
             let Some(b) = batch.as_mut() else { return };
             let Some(name) = b.names.remove(&id) else {
                 return;
             };
-            match result.and_then(|bytes| {
-                save_named(&b.folder, &name, bytes).map_err(|_| "it could not be written")
-            }) {
-                Ok(_) => b.saved += 1,
+            let zip = b.zip.is_some();
+            match result {
+                Ok(bytes) if zip => {
+                    b.gathered.insert(id, (name, bytes.to_vec()));
+                }
+                Ok(bytes) => match save_named(&b.folder, &name, bytes) {
+                    Ok(_) => b.saved += 1,
+                    Err(_) => b.failed.push(format!("{name}: it could not be written")),
+                },
                 Err(reason) => b.failed.push(format!("{name}: {reason}")),
             }
             if !b.names.is_empty() {
                 return;
             }
-            let b = batch.take().expect("batch");
-            report(b.saved, &b.failed)
+        }
+        self.batch_finish();
+    }
+
+    /// Every file of the batch arrived or failed: write the ZIP, if any,
+    /// and report.
+    fn batch_finish(&self) {
+        let Some(mut b) = self.batch.borrow_mut().take() else {
+            return;
         };
-        self.say(&report);
+        if let Some((path, order)) = b.zip.take() {
+            // Local extras first, then fetched files in selection order.
+            let mut keys: Vec<i64> = b.gathered.keys().copied().filter(|k| *k < 0).collect();
+            keys.sort_by_key(|k| std::cmp::Reverse(*k));
+            keys.extend(order);
+            let files: Vec<(String, Vec<u8>)> =
+                keys.iter().filter_map(|k| b.gathered.remove(k)).collect();
+            let text = if files.is_empty() {
+                report(0, &b.failed)
+            } else {
+                match write_zip(&path, &files) {
+                    Ok(()) => {
+                        let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                        let base = format!(
+                            "Saved {} in {}",
+                            if files.len() == 1 {
+                                "1 file".to_string()
+                            } else {
+                                format!("{} files", files.len())
+                            },
+                            name.unwrap_or_default()
+                        );
+                        if b.failed.is_empty() {
+                            base
+                        } else {
+                            format!("{base}. Not saved: {}", b.failed.join(". "))
+                        }
+                    }
+                    Err(e) => format!("The ZIP could not be written: {e}"),
+                }
+            };
+            self.say(&text);
+            return;
+        }
+        self.say(&report(b.saved, &b.failed));
     }
 
     /// The viewer shows this photo. Its full-size version replaces the
@@ -1121,6 +1199,73 @@ pub fn report(saved: usize, failed: &[String]) -> String {
         (0, false) => format!("Nothing saved. {}", failed.join(". ")),
         (n, false) => format!("Saved {}. Not saved: {}", files(n), failed.join(". ")),
     }
+}
+
+/// Write files into a new ZIP archive at `path`. Names repeat with a
+/// number. Already compressed media is stored as is; everything else is
+/// deflated.
+pub fn write_zip(path: &Path, files: &[(String, Vec<u8>)]) -> std::io::Result<()> {
+    use std::io::Write;
+    let file = std::fs::File::create(path)?;
+    let mut zip = zip::ZipWriter::new(std::io::BufWriter::new(file));
+    let mut used = std::collections::HashSet::new();
+    for (name, bytes) in files {
+        let clean: String = name
+            .chars()
+            .map(|c| {
+                if "/\\:*?\"<>|".contains(c) || c.is_control() {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let clean = if clean.trim().is_empty() {
+            "file".to_string()
+        } else {
+            clean
+        };
+        let (stem, ext) = match clean.rsplit_once('.') {
+            Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{e}")),
+            _ => (clean.clone(), String::new()),
+        };
+        let mut unique = clean.clone();
+        let mut n = 1;
+        while !used.insert(unique.to_lowercase()) {
+            unique = format!("{stem} ({n}){ext}");
+            n += 1;
+        }
+        let packed = matches!(
+            ext.to_ascii_lowercase().as_str(),
+            ".jpg"
+                | ".jpeg"
+                | ".png"
+                | ".webp"
+                | ".gif"
+                | ".mp4"
+                | ".mov"
+                | ".ogg"
+                | ".opus"
+                | ".mp3"
+                | ".m4a"
+                | ".zip"
+                | ".pdf"
+                | ".docx"
+                | ".xlsx"
+                | ".pptx"
+        );
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(if packed {
+                zip::CompressionMethod::Stored
+            } else {
+                zip::CompressionMethod::Deflated
+            })
+            .large_file(bytes.len() as u64 >= u32::MAX as u64);
+        zip.start_file(unique, options)
+            .map_err(std::io::Error::other)?;
+        zip.write_all(bytes)?;
+    }
+    zip.finish().map_err(std::io::Error::other)?.flush()
 }
 
 /// Write `bytes` as `name` in `folder`, adding a number when the name is

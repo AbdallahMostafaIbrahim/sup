@@ -36,14 +36,17 @@ Files keep the names the UI already used, so some differ from Phosphor's. Button
 | copy-simple.svg | copy-simple |
 | copy.svg | copy |
 | crop.svg | crop |
+| dots-three.svg | dots-three |
 | download.svg | download-simple |
 | external-link.svg | arrow-square-out |
 | eye-off.svg | eye-slash |
 | file-text.svg | file-text |
+| file-zip.svg | file-zip |
 | file.svg | file |
 | flag.svg | flag |
 | flip.svg | flip-horizontal |
 | forward.svg | share-fat |
+| funnel.svg | funnel-simple |
 | globe.svg | globe |
 | grid.svg | checkerboard |
 | hand.svg | hand-waving |
@@ -83,6 +86,7 @@ Files keep the names the UI already used, so some differ from Phosphor's. Button
 | rotate-ccw.svg | arrow-counter-clockwise |
 | rotate-cw.svg | arrow-clockwise |
 | search.svg | magnifying-glass |
+| selection-inverse.svg | selection-inverse |
 | send-horizontal.svg | paper-plane-right |
 | settings.svg | gear-six |
 | shapes.svg | shapes |

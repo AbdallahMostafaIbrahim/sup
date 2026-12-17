@@ -29,6 +29,7 @@
 //!   switch. See [`presence`].
 
 mod presence;
+pub mod preview;
 mod profiles;
 pub use presence::keys;
 pub use profiles::ProfileCard;
@@ -70,6 +71,14 @@ pub const EDIT_WINDOW_MS: i64 = 15 * 60 * 1000;
 pub const REVOKE_WINDOW_MS: i64 = 60 * 60 * 60 * 1000;
 /// Ask before sending anything queued longer than this.
 pub const STALE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
+/// WhatsApp forwards to at most this many chats at once.
+pub const MAX_FORWARD: usize = 5;
+/// A finished preview fetch: the URL and what it found.
+type PreviewDone = (String, Option<sup_core::rich::LinkPreview>);
+/// Received links waiting for a preview, at most.
+const PREVIEW_QUEUE: usize = 32;
+/// Previews kept per session before the cache starts over.
+const PREVIEW_CACHE: usize = 500;
 
 /// Wall-clock time in Unix milliseconds. Tests replace it.
 pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
@@ -125,6 +134,8 @@ pub struct Config {
     pub typing_renew: Duration,
     /// Minimum gap between our own online and offline announcements.
     pub online_gap: Duration,
+    /// Builds link previews when the user turns them on. Tests replace it.
+    pub preview: preview::Fetcher,
 }
 
 impl Config {
@@ -156,6 +167,7 @@ impl Config {
             typing_gap: Duration::from_secs(1),
             typing_renew: Duration::from_secs(10),
             online_gap: Duration::from_secs(5),
+            preview: Arc::new(preview::fetch),
         }
     }
 }
@@ -174,6 +186,28 @@ pub enum Request {
         text: String,
         quote: Option<String>,
     },
+    /// Send text with a link preview the user saw in the composer.
+    SendWithPreview {
+        chat: String,
+        text: String,
+        quote: Option<String>,
+        preview: sup_core::rich::LinkPreview,
+    },
+    /// Forward messages, in order, to up to [`MAX_FORWARD`] chats. Each
+    /// copy is queued and paced like any send. Answers with
+    /// [`Update::Forwarded`].
+    Forward {
+        ids: Vec<i64>,
+        to: Vec<String>,
+    },
+    /// Build a link preview for a URL in the composer. Runs only when the
+    /// user turned previews on, ahead of received links. Answers with
+    /// [`Update::Preview`].
+    FetchPreview(String),
+    /// Build previews for links in received messages that came without
+    /// one. Runs only when the user turned that on. Each URL loads once
+    /// per session; answers come as [`Update::Preview`].
+    FetchPreviews(Vec<String>),
     /// Send a file. `media` describes it and `caption` goes with it. The
     /// file stays in the cache, kept, so a retry after a restart still has it.
     SendMedia {
@@ -331,6 +365,15 @@ pub enum Status {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Update {
+    /// The answer to [`Request::Forward`]: per chat, the copies queued or
+    /// why none were.
+    Forwarded(Vec<(String, Result<usize, String>)>),
+    /// The answer to [`Request::FetchPreview`]. None when the page had
+    /// nothing to show or could not load.
+    Preview {
+        url: String,
+        preview: Option<sup_core::rich::LinkPreview>,
+    },
     Chats(Vec<ChatRecord>),
     /// Messages for a chat. `older` pages go above what is loaded. Others
     /// merge in time order, since history can arrive out of order.
@@ -590,6 +633,16 @@ struct Worker<P> {
     resynced: bool,
     /// Presence, typing and receipt switches and their pacing.
     presence: presence::Presence,
+    /// Link previews: one fetch at a time. The composer's link waits at
+    /// the front; received links queue behind it. Answers are kept per
+    /// URL for the session.
+    preview_busy: bool,
+    preview_queue: VecDeque<String>,
+    preview_cache: std::collections::HashMap<String, Option<sup_core::rich::LinkPreview>>,
+    preview_done: (
+        mpsc::UnboundedSender<PreviewDone>,
+        mpsc::UnboundedReceiver<PreviewDone>,
+    ),
 }
 
 /// One file to download.
@@ -663,6 +716,10 @@ impl<P: Fn(Update)> Worker<P> {
             older_asks: Default::default(),
             resynced: false,
             presence: Default::default(),
+            preview_busy: false,
+            preview_queue: VecDeque::new(),
+            preview_cache: Default::default(),
+            preview_done: mpsc::unbounded_channel(),
         }
     }
 
@@ -981,6 +1038,15 @@ impl<P: Fn(Update)> Worker<P> {
                 _ = wait_until(self.presence.typing_due), if self.typing_wait() => self.pump_typing().await,
                 _ = wait_until(self.presence.online_due), if self.online_wait() => self.pump_online().await,
                 _ = sweep.tick() => self.sweep(),
+                Some((url, preview)) = self.preview_done.1.recv() => {
+                    self.preview_busy = false;
+                    if self.preview_cache.len() >= PREVIEW_CACHE {
+                        self.preview_cache.clear();
+                    }
+                    self.preview_cache.insert(url.clone(), preview.clone());
+                    (self.publish)(Update::Preview { url, preview });
+                    self.next_preview();
+                }
             }
         }
     }
@@ -1134,6 +1200,152 @@ impl<P: Fn(Update)> Worker<P> {
         }
     }
 
+    /// Serve queued previews from the cache, then start the next fetch.
+    fn next_preview(&mut self) {
+        while !self.preview_busy {
+            let Some(url) = self.preview_queue.pop_front() else {
+                return;
+            };
+            if let Some(known) = self.preview_cache.get(&url) {
+                (self.publish)(Update::Preview {
+                    url,
+                    preview: known.clone(),
+                });
+                continue;
+            }
+            self.fetch_preview(url);
+        }
+    }
+
+    /// Start a preview fetch off the engine's thread. Only `https` links
+    /// to public hosts load; see [`preview::allowed`].
+    fn fetch_preview(&mut self, url: String) {
+        if !preview::allowed(&url) {
+            self.preview_cache.insert(url.clone(), None);
+            (self.publish)(Update::Preview { url, preview: None });
+            return;
+        }
+        self.preview_busy = true;
+        let fetch = self.config.preview.clone();
+        let done = self.preview_done.0.clone();
+        tokio::task::spawn_blocking(move || {
+            let preview = fetch(&url);
+            let _ = done.send((url, preview));
+        });
+    }
+
+    /// The people a text mentions: each `@123` that names a member of the
+    /// chat, or the other person in a direct chat.
+    fn mentions(&self, chat: &str, text: &str) -> Vec<String> {
+        let tokens = sup_protocol::mention_tokens(text);
+        if tokens.is_empty() {
+            return vec![];
+        }
+        let mut known: Vec<String> = if sup_protocol::is_group(chat) {
+            self.report(self.store.archive.members(chat))
+                .unwrap_or_default()
+                .into_iter()
+                .map(|m| m.jid)
+                .collect()
+        } else {
+            vec![chat.to_owned()]
+        };
+        known.dedup();
+        tokens
+            .into_iter()
+            .filter_map(|t| {
+                known
+                    .iter()
+                    .find(|j| sup_protocol::user_part(j) == t)
+                    .cloned()
+            })
+            .collect()
+    }
+
+    /// Queue copies of messages in each chat, in order, with the forward
+    /// label. Sends go through the usual queue, so they are paced.
+    async fn forward(&mut self, ids: Vec<i64>, to: Vec<String>) {
+        let sources: Vec<StoredMessage> = ids
+            .iter()
+            .filter_map(|id| self.report(self.store.archive.get(*id)).flatten())
+            .collect();
+        let mut results = vec![];
+        let mut queued = vec![];
+        for chat in to.into_iter().take(MAX_FORWARD) {
+            let mut count = 0;
+            let mut failure = None;
+            for m in &sources {
+                match self.forward_copy(&chat, m) {
+                    Ok(copy) => {
+                        count += 1;
+                        queued.push(copy);
+                    }
+                    Err(reason) => failure = Some(reason),
+                }
+            }
+            results.push((chat, failure.filter(|_| count == 0).map_or(Ok(count), Err)));
+        }
+        (self.publish)(Update::Forwarded(results));
+        for m in &queued {
+            self.send(m).await;
+        }
+    }
+
+    fn forward_copy(&mut self, chat: &str, m: &StoredMessage) -> Result<StoredMessage, String> {
+        if !forwardable(m) {
+            return Err("This message cannot be forwarded".into());
+        }
+        let group = sup_protocol::is_group(chat);
+        self.report(self.store.archive.upsert_chat(chat, "", group));
+        let id = new_message_id();
+        let now = self.now();
+        let mut media = m.media.clone();
+        if let Some(info) = media.as_mut() {
+            let bytes = self
+                .report(self.store.media.get(&m.chat, &m.remote_id, now))
+                .flatten();
+            if info.handle.is_empty() && bytes.is_none() {
+                return Err("A file is not on this PC".into());
+            }
+            if let Some(bytes) = bytes {
+                self.report(self.store.media.put(chat, &id, &bytes, true, now))
+                    .ok_or("A file could not be copied")?;
+            }
+        }
+        let extra = sup_core::Extra {
+            rich: m
+                .extra
+                .rich
+                .clone()
+                .filter(|r| matches!(r, sup_core::Rich::Link(_))),
+            forward: if m.extra.forward == sup_core::Forward::Many {
+                sup_core::Forward::Many
+            } else {
+                sup_core::Forward::Once
+            },
+            header: None,
+        };
+        let stored = self.report(self.store.archive.insert(&NewMessage {
+            chat,
+            remote_id: &id,
+            sender_name: sup_core::YOU,
+            from_me: true,
+            text: &m.text,
+            ts: now,
+            delivery: Delivery::Pending,
+            media: media.as_ref(),
+            extra: Some(&extra),
+            ..Default::default()
+        }));
+        match stored {
+            Some(Inserted::New(copy)) => {
+                (self.publish)(Update::Message(copy.clone()));
+                Ok(copy)
+            }
+            _ => Err("The copy could not be stored".into()),
+        }
+    }
+
     async fn send(&mut self, m: &StoredMessage) {
         if !self.online || self.link.is_none() {
             return;
@@ -1154,9 +1366,14 @@ impl<P: Fn(Update)> Worker<P> {
         }
         let command = match &m.media {
             Some(media) => {
-                let bytes = self
-                    .report(self.store.media.get(&m.chat, &m.remote_id, self.now()))
-                    .flatten();
+                // A forwarded file still on WhatsApp's servers goes again
+                // by its handle, without an upload.
+                let bytes = if media.handle.is_empty() {
+                    self.report(self.store.media.get(&m.chat, &m.remote_id, self.now()))
+                        .flatten()
+                } else {
+                    Some(Vec::new())
+                };
                 let Some(bytes) = bytes else {
                     self.advance(&m.remote_id, Delivery::Failed);
                     (self.publish)(Update::Error(
@@ -1171,6 +1388,8 @@ impl<P: Fn(Update)> Worker<P> {
                     bytes,
                     caption: m.text.clone(),
                     quote: m.quote.clone(),
+                    mentions: self.mentions(&m.chat, &m.text),
+                    forward: forward_score(m.extra.forward),
                 }
             }
             None => Command::Send {
@@ -1178,6 +1397,12 @@ impl<P: Fn(Update)> Worker<P> {
                 to: m.chat.clone(),
                 text: m.text.clone(),
                 quote: m.quote.clone(),
+                mentions: self.mentions(&m.chat, &m.text),
+                forward: forward_score(m.extra.forward),
+                preview: match &m.extra.rich {
+                    Some(sup_core::Rich::Link(p)) => Some(p.clone()),
+                    _ => None,
+                },
             },
         };
         self.last_send = Some(Instant::now());
@@ -1770,11 +1995,59 @@ impl<P: Fn(Update)> Worker<P> {
                 self.publish_chats();
             }
             Request::Send { .. }
+            | Request::SendWithPreview { .. }
+            | Request::Forward { .. }
             | Request::SendMedia { .. }
             | Request::React { .. }
             | Request::Edit { .. }
             | Request::Delete { everyone: true, .. }
                 if self.refuse_locked() => {}
+            Request::SendWithPreview {
+                chat,
+                text,
+                quote,
+                preview,
+            } => {
+                let group = sup_protocol::is_group(&chat);
+                self.report(self.store.archive.upsert_chat(&chat, "", group));
+                let id = new_message_id();
+                let extra = sup_core::Extra {
+                    rich: Some(sup_core::Rich::Link(preview)),
+                    ..Default::default()
+                };
+                let stored = self.report(self.store.archive.insert(&NewMessage {
+                    chat: &chat,
+                    remote_id: &id,
+                    sender_name: sup_core::YOU,
+                    from_me: true,
+                    text: &text,
+                    ts: self.now(),
+                    delivery: Delivery::Pending,
+                    quote: quote.as_deref(),
+                    extra: Some(&extra),
+                    ..Default::default()
+                }));
+                if let Some(Inserted::New(m)) = stored {
+                    (self.publish)(Update::Message(m.clone()));
+                    self.send(&m).await;
+                }
+            }
+            Request::Forward { ids, to } => self.forward(ids, to).await,
+            Request::FetchPreview(url) => {
+                self.preview_queue.retain(|u| *u != url);
+                self.preview_queue.push_front(url);
+                self.next_preview();
+            }
+            Request::FetchPreviews(urls) => {
+                for url in urls {
+                    if !self.preview_queue.contains(&url)
+                        && self.preview_queue.len() < PREVIEW_QUEUE
+                    {
+                        self.preview_queue.push_back(url);
+                    }
+                }
+                self.next_preview();
+            }
             Request::Send { chat, text, quote } => {
                 self.sent_to(&chat);
                 let group = sup_protocol::is_group(&chat);
@@ -2189,4 +2462,23 @@ impl<P: Fn(Update)> Worker<P> {
             Request::Shutdown => {}
         }
     }
+}
+
+/// WhatsApp's forwarding score for a stored label. Sup keeps only the
+/// label, so a forward of a forward counts as one hop.
+fn forward_score(forward: sup_core::Forward) -> u32 {
+    match forward {
+        sup_core::Forward::None => 0,
+        sup_core::Forward::Once => 1,
+        sup_core::Forward::Many => 5,
+    }
+}
+
+/// Text, files and link previews forward. Deleted, view-once, polls,
+/// cards and notices do not.
+pub fn forwardable(m: &StoredMessage) -> bool {
+    !m.deleted
+        && !m.view_once
+        && (m.media.is_some()
+            || matches!(m.extra.rich, None | Some(sup_core::Rich::Link(_))) && !m.text.is_empty())
 }

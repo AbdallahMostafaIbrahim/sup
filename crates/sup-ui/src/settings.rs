@@ -150,6 +150,14 @@ pub struct Settings {
     pub appear_online: bool,
     /// The "still running in the tray" notice was shown once.
     pub tray_hinted: bool,
+    /// Underline misspelled words in the composer.
+    pub spellcheck: bool,
+    /// Load link previews from this PC. Off by default: the site sees the
+    /// user's IP address.
+    pub link_previews: bool,
+    /// Load previews for received links that came without one. Off by
+    /// default for the same reason.
+    pub received_previews: bool,
 }
 
 impl Default for Settings {
@@ -173,6 +181,9 @@ impl Default for Settings {
             send_typing: false,
             appear_online: false,
             tray_hinted: false,
+            spellcheck: true,
+            link_previews: false,
+            received_previews: false,
         }
     }
 }
@@ -227,6 +238,9 @@ impl Settings {
                 "lock-with-windows" => s.lock_with_windows = on,
                 "hello" => s.hello = on,
                 "tray-hinted" => s.tray_hinted = on,
+                "spellcheck" => s.spellcheck = on,
+                "link-previews" => s.link_previews = on,
+                "received-previews" => s.received_previews = on,
                 _ => {}
             }
         }
@@ -254,6 +268,9 @@ impl Settings {
             ("lock-with-windows", flag(self.lock_with_windows)),
             ("hello", flag(self.hello)),
             ("tray-hinted", flag(self.tray_hinted)),
+            ("spellcheck", flag(self.spellcheck)),
+            ("link-previews", flag(self.link_previews)),
+            ("received-previews", flag(self.received_previews)),
         ]
         .into_iter()
         .map(|(k, v)| (format!("{PREFIX}{k}"), v))
@@ -376,6 +393,9 @@ mod tests {
             },
             passcode: Some("argon2id$x".into()),
             lock_after: 5,
+            spellcheck: false,
+            link_previews: true,
+            received_previews: true,
             ..Default::default()
         };
         s.muted.insert("a@g.us".into());

@@ -4,6 +4,7 @@
 use std::{io, path::PathBuf};
 
 pub mod hello;
+pub mod spell;
 pub mod startup;
 pub mod taskbar;
 pub mod toast;

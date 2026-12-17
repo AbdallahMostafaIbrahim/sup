@@ -9,6 +9,11 @@ sup-core.workspace = true
 sup-store.workspace = true
 sup-protocol.workspace = true
 tokio = { version = "1.54", features = ["rt", "sync", "time", "macros"] }
+# Link previews, only when the user turns them on. The same ureq, rustls
+# and ring that whatsapp-rust uses; image is the one Slint links.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 
 [dev-dependencies]
 tempfile = "3.27"

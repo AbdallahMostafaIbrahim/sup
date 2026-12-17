@@ -500,12 +500,40 @@ impl History {
     }
 }
 
-/// A message body with WhatsApp formatting, for `StyledText`.
+/// Who `@123` mentions name: the user part of each known address and its
+/// name, and the user's own user parts. The inbox fills it.
+#[derive(Default)]
+pub struct Directory {
+    pub people: HashMap<String, (String, String)>,
+    pub me: Vec<String>,
+}
+
+thread_local! {
+    pub static MENTIONS: RefCell<Directory> = RefCell::new(Directory::default());
+}
+
+fn named(digits: &str) -> Option<crate::compose::Named> {
+    MENTIONS.with(|d| {
+        let d = d.borrow();
+        if d.me.iter().any(|m| m == digits) {
+            return Some(crate::compose::Named::Me);
+        }
+        d.people
+            .get(digits)
+            .map(|(name, jid)| crate::compose::Named::Person {
+                name: name.clone(),
+                jid: jid.clone(),
+            })
+    })
+}
+
+/// A message body with WhatsApp formatting and named mentions, for
+/// `StyledText`.
 pub fn styled(text: &str) -> slint::StyledText {
     if text.is_empty() {
         return slint::StyledText::default();
     }
-    slint::StyledText::from_markdown(&crate::compose::to_markdown(text))
+    slint::StyledText::from_markdown(&crate::compose::to_markdown_with(text, &named))
         .unwrap_or_else(|_| slint::StyledText::from_plain_text(text))
 }
 

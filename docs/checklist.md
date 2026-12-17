@@ -162,3 +162,7 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 
 - Built: hold or click to record with a live meter, pause, preview, seek, delete and a microphone setting; Ogg Opus at 16 kHz through libopus with WhatsApp's waveform; a now-playing bar and auto-play across chats; a sticker tab with favorites, animated WebP playback and WebP sticker sends. Synthetic audio and mock updates only. Stages: `voice-recording`, `voice-hold`, `voice-preview`, `voice-settings`, `now-playing`, `stickers`, `sticker-menu`. Open: a real microphone, audio devices and a live send.
 - Fixed from the owner's live test: seeks no longer glitch, 1.5x and 2x keep the pitch, the time follows the audio played, and Play shows a ring while the note loads. Tests cover the time at changing speeds and stretch lengths.
+
+### December 17, 2026. Composer power features, batch operations and forwarding
+
+- Built with synthetic data and the mock server: mentions on the wire and in bubbles, every WhatsApp format, Windows spell checking, undo and redo, `:emoji` autocomplete, paste modes, opt-in link previews for sends and received links, transcript and link copies, ZIP saves, selection filters and a forward picker. Stages: `forward`, `spell`, `spell-text`, `emoji-hint`, `mention-bubble`, `format-all`, `composer-multi`, `composer-edit`, `composer-link` and `select-more`.

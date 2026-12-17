@@ -31,6 +31,13 @@ export global Prefs {
     in-out property <string> quiet-from: "22:00";
     in-out property <string> quiet-to: "07:00";
     in-out property <bool> privacy;
+    // Underline misspelled words in the composer.
+    in-out property <bool> spellcheck: true;
+    // Fetch link previews from this PC before sending. Off by default.
+    in-out property <bool> link-previews;
+    // Fetch previews for received links that came without one. Off by
+    // default.
+    in-out property <bool> received-previews;
     in-out property <bool> close-to-tray: true;
     in-out property <bool> autostart;
     // A tray icon exists, so Sup can keep running with the window closed.
@@ -419,6 +426,25 @@ export component SettingsPanel inherits Rectangle {
                     }
                 }
                 Note { text: "Voice messages record from this microphone. Hold the microphone in the composer to record, or press Ctrl+Shift+R."; }
+                Heading { text: "Composer"; }
+                Group {
+                    ToggleRow {
+                        label: "Check spelling"; note: "English and Arabic, with the Windows dictionary";
+                        on: Prefs.spellcheck;
+                        toggled => { Prefs.set("spellcheck", Prefs.spellcheck ? "off" : "on"); }
+                    }
+                    ToggleRow {
+                        label: "Generate link previews"; note: "Sup loads the page from this PC, so the site sees your IP address";
+                        on: Prefs.link-previews;
+                        toggled => { Prefs.set("link-previews", Prefs.link-previews ? "off" : "on"); }
+                    }
+                    ToggleRow {
+                        label: "Load previews for links I receive"; note: "Only for links sent without one. The site sees your IP address";
+                        on: Prefs.received-previews;
+                        toggled => { Prefs.set("received-previews", Prefs.received-previews ? "off" : "on"); }
+                    }
+                }
+                Note { text: "Previews load only secure (https) pages, stop after 6 seconds, skip local addresses and send no cookies. Previews that arrive with a message always show."; }
                 Heading { text: "Motion"; }
                 Group {
                     Rectangle {
