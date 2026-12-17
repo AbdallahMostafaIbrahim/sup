@@ -78,7 +78,7 @@ The composer is a card. Focus eases in a mint ring and a soft glow, lifts the su
 
 Formatting follows WhatsApp. Ctrl+B, Ctrl+Shift+X and Ctrl+Shift+M wrap the selection in `*`, `~` and three backticks. Ctrl+I wraps it in `_`, but only with text selected; otherwise Ctrl+I keeps opening chat details. The same shortcut on a wrapped selection removes the markers. With nothing selected, Bold, Strikethrough and Monospace insert an empty pair with the cursor inside. Bubbles draw the markers as bold, italic, strikethrough and monospace text and keep text selection. Links in messages open in the browser.
 
-In a group, typing "@" after a space lists members whose names start with what follows, up to six. Up and Down move, Enter or Tab inserts "@Name " and Esc closes the list. Moving the cursor away also closes it.
+In a group, typing "@" after a space lists members whose names start with what follows, up to six. Up and Down move, Enter or Tab inserts "@Name " and Esc closes the list. Left, Right, Home and End close it too.
 
 A message's direction comes from its first letter with a strong direction. Arabic messages and Arabic drafts align right; each line still orders mixed text correctly. Slint 1.19 aligns every line of one text the same way, so a message that mixes Arabic and English lines aligns all of them by its first line.
 

@@ -337,6 +337,15 @@ mod tests {
     }
 
     #[test]
+    fn the_hint_starts_near_the_limit() {
+        assert_eq!(chars_left("hello"), None);
+        let near = "a".repeat(LIMIT - 10);
+        assert_eq!(chars_left(&near), Some(10));
+        let over = "م".repeat(LIMIT + 3);
+        assert_eq!(chars_left(&over), Some(-3), "counts characters, not bytes");
+    }
+
+    #[test]
     fn direction_comes_from_the_first_strong_letter() {
         assert!(rtl("مرحبا hello"));
         assert!(rtl("123 — مرحبا"));

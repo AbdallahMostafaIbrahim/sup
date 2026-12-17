@@ -289,7 +289,6 @@ fn choose_renderer() {
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let start = std::time::Instant::now();
     choose_renderer();
-    fonts::install();
     media::clean_open_dir();
     let stress = std::env::args().any(|s| s == "--stress");
     let mock = std::env::args().any(|s| s == "--mock");
@@ -317,6 +316,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // `--tray` starts hidden, as Start with Windows does.
     let hidden = resident && std::env::args().any(|s| s == "--tray");
     let app = App::new()?;
+    // The platform exists now. Text lays out at the first render.
+    fonts::install();
     let state = if live {
         // The owner's real account. Nothing connects until they accept the
         // warning screen.

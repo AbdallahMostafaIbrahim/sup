@@ -2331,6 +2331,19 @@ fn formatting_shortcuts_wrap_the_selection() {
     with(&app, Key::Control, "b");
     key(&app, "hi");
     assert_eq!(app.get_draft(), "*hi*");
+    app.invoke_composer_edited();
+    assert_eq!(
+        app.get_composer_left(),
+        100_000,
+        "no hint far from the limit"
+    );
+    // Near WhatsApp's limit, a hint counts what is left.
+    app.set_draft("a".repeat(65_530).into());
+    app.invoke_composer_edited();
+    assert_eq!(app.get_composer_left(), 6);
+    app.set_draft("".into());
+    with(&app, Key::Control, "b");
+    key(&app, "hi");
     // Bubbles render the markers as styles.
     app.invoke_send();
     let (_, sent) = find(&app, |r| r.body == "*hi*");

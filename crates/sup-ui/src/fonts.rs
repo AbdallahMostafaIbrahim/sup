@@ -12,8 +12,8 @@ use slint::fontique_012::fontique;
 /// gradients at any size.
 static NOTO: &[u8] = include_bytes!("../../../assets/fonts/NotoColorEmoji.ttf");
 
-/// Register the font and put it first for emoji. Call after the platform
-/// starts and before the first window renders.
+/// Register the font and put it first for emoji. Call once the platform
+/// runs, for example after creating the first window, and before it renders.
 pub fn install() {
     if std::env::var_os("SUP_SYSTEM_EMOJI").is_some() {
         return;

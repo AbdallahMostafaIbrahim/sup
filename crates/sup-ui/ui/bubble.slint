@@ -181,7 +181,6 @@ export component Bubble inherits Rectangle {
         transform-scale: zone.pressed && !root.dragging ? Motion.press : 1;
         transform-origin: { x: root.msg.mine ? self.width : 0px, y: self.height / 2 };
         animate transform-scale { duration: zone.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
-        drop-shadow-blur: sticker ? 0px : 2px; drop-shadow-offset-y: 1px; drop-shadow-color: #0000004d;
 
         // A double-click replies. See src/gesture.rs, which sees it first.
         zone := TouchArea {
