@@ -94,7 +94,7 @@ pub fn to_rgba(plane: &Plane, crop: Crop, rotation: u32) -> SharedPixelBuffer<Rg
             let row = &plane.row(crop.y as usize + y)[crop.x as usize * 4..][..cw * 4];
             for (d, s) in dst[y * ow..(y + 1) * ow]
                 .iter_mut()
-                .zip(row.chunks_exact(4))
+                .zip(row.as_chunks::<4>().0)
             {
                 *d = Rgba8Pixel {
                     r: s[2],
@@ -611,7 +611,7 @@ impl Clock {
     }
 
     /// Follow the wall clock from `now`.
-    fn to_wall(&mut self, now: Duration, playing: bool) {
+    fn follow_wall(&mut self, now: Duration, playing: bool) {
         self.sound = None;
         self.base = now;
         self.since = playing.then(Instant::now);
@@ -805,6 +805,21 @@ pub fn close(app: &App) {
     p.set_chrome(true);
 }
 
+/// Pause the video, as when the window hides.
+pub fn pause() {
+    with_view(|v| {
+        let Some(s) = v.session.as_mut().filter(|s| s.playing) else {
+            return;
+        };
+        View::pause(s);
+        if let Some(app) = v.app() {
+            let p = app.global::<Player>();
+            p.set_playing(false);
+            p.set_chrome(true);
+        }
+    });
+}
+
 /// Leave fullscreen without closing the viewer.
 pub fn leave_fullscreen(app: &App) {
     with_view(|v| v.set_fullscreen_on(app, false));
@@ -891,7 +906,7 @@ impl View {
         let mut now = s.now();
         // The sound ended before the picture: the wall clock takes over.
         if s.clock.sound.is_some() && status.audio_done && status.samples == 0 && s.playing {
-            s.clock.to_wall(now, true);
+            s.clock.follow_wall(now, true);
             now = s.now();
         }
         let frame = if s.playing {
@@ -1174,7 +1189,9 @@ pub fn sample_poster(width: u32, height: u32) -> Vec<u8> {
     let mut bgrx = vec![0u8; (width * height * 4) as usize];
     synthetic_frame(0, 1, width, height, &mut bgrx);
     let rgb: Vec<u8> = bgrx
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[2], p[1], p[0]])
         .collect();
     let mut out = std::io::Cursor::new(Vec::new());

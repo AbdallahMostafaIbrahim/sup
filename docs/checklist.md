@@ -136,4 +136,4 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 
 ### December 17, 2026. Video player and audio cards
 
-- Built: an in-app video player on Media Foundation, read from memory, with sound through rodio as the clock; GIFs that loop muted; audio file cards; scrubbable waveforms. Synthetic MP4s come from Media Foundation's sink writer. See [interactions](interactions.md#search-and-media).
+- Built: an in-app video player on Media Foundation, read from memory, with sound through rodio as the clock; GIFs that loop muted; audio file cards; scrubbable waveforms. 213 workspace tests pass, including a synthetic MP4 played from the keyboard. Stages: `video`, `video-loading`, `video-full`, `gif` and `audio`. Open: sound sync, speed pitch and full screen need a real desktop check. See [interactions](interactions.md#search-and-media).

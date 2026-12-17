@@ -98,6 +98,7 @@ Photos and videos browse together in the viewer. A video plays inside Sup as it 
 | Shift+< or Shift+> | Slower or faster: 0.5x, 1x, 1.5x or 2x |
 | Home | Back to the start |
 | F | Full screen |
+| S | Save the photo or video |
 | Page Up or Page Down | Previous or next photo or video |
 | Esc | Leave full screen, then close the viewer |
 

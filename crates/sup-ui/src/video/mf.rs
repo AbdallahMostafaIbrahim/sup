@@ -44,28 +44,33 @@ fn api() -> Result<&'static Api, String> {
         .ok_or_else(|| MISSING.to_string())
 }
 
+type Proc = unsafe extern "system" fn() -> isize;
+
+/// Give an exported function its real signature.
+unsafe fn cast<T: Copy>(proc: Proc) -> T {
+    debug_assert_eq!(size_of::<T>(), size_of::<Proc>());
+    unsafe { std::mem::transmute_copy(&proc) }
+}
+
 unsafe fn load() -> Option<Api> {
     unsafe {
         let plat = LoadLibraryW(w!("mfplat.dll")).ok()?;
         let rw = LoadLibraryW(w!("mfreadwrite.dll")).ok()?;
         let startup: unsafe extern "system" fn(u32, u32) -> HRESULT =
-            std::mem::transmute(GetProcAddress(plat, s!("MFStartup"))?);
+            cast(GetProcAddress(plat, s!("MFStartup"))?);
         // Media Foundation stays started for the life of the process.
         startup(MF_VERSION, MFSTARTUP_NOSOCKET).ok().ok()?;
         Some(Api {
-            create_attributes: std::mem::transmute(GetProcAddress(plat, s!("MFCreateAttributes"))?),
-            byte_stream: std::mem::transmute(GetProcAddress(
-                plat,
-                s!("MFCreateMFByteStreamOnStream"),
-            )?),
-            media_type: std::mem::transmute(GetProcAddress(plat, s!("MFCreateMediaType"))?),
-            memory_buffer: std::mem::transmute(GetProcAddress(plat, s!("MFCreateMemoryBuffer"))?),
-            sample: std::mem::transmute(GetProcAddress(plat, s!("MFCreateSample"))?),
-            reader: std::mem::transmute(GetProcAddress(
+            create_attributes: cast(GetProcAddress(plat, s!("MFCreateAttributes"))?),
+            byte_stream: cast(GetProcAddress(plat, s!("MFCreateMFByteStreamOnStream"))?),
+            media_type: cast(GetProcAddress(plat, s!("MFCreateMediaType"))?),
+            memory_buffer: cast(GetProcAddress(plat, s!("MFCreateMemoryBuffer"))?),
+            sample: cast(GetProcAddress(plat, s!("MFCreateSample"))?),
+            reader: cast(GetProcAddress(
                 rw,
                 s!("MFCreateSourceReaderFromByteStream"),
             )?),
-            writer: std::mem::transmute(GetProcAddress(rw, s!("MFCreateSinkWriterFromURL"))?),
+            writer: cast(GetProcAddress(rw, s!("MFCreateSinkWriterFromURL"))?),
         })
     }
 }
@@ -418,8 +423,10 @@ impl Sample {
                 .map_err(fail)?;
             let bytes = std::slice::from_raw_parts(ptr, len as usize);
             let out = bytes
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
                 .collect();
             let _ = buffer.Unlock();
             Ok(out)
@@ -579,7 +586,7 @@ fn write_file(
                 write(
                     index,
                     &|out| {
-                        for (i, frame) in out.chunks_exact_mut(4).enumerate() {
+                        for (i, frame) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                             let v = tone(i as u32).to_le_bytes();
                             frame[..2].copy_from_slice(&v);
                             frame[2..].copy_from_slice(&v);

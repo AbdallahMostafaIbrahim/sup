@@ -347,7 +347,7 @@ export component Viewer inherits Rectangle {
                 IconBtn { icon: @image-url("../../../assets/icons/arrow-left.svg"); label: "Show in chat"; fired => { root.show-in-chat(); } }
                 if !root.is-video: IconBtn { icon: @image-url("../../../assets/icons/zoom-out.svg"); label: "Zoom out (-)"; enabled: root.zoom > 1; fired => { root.zoom-by(1 / 1.5); } }
                 if !root.is-video: IconBtn { icon: @image-url("../../../assets/icons/zoom-in.svg"); label: "Zoom in (+)"; enabled: root.zoom < 6; fired => { root.zoom-by(1.5); } }
-                IconBtn { icon: @image-url("../../../assets/icons/download.svg"); label: "Save as"; fired => { Player.save(); } }
+                IconBtn { icon: @image-url("../../../assets/icons/download.svg"); label: "Save (S)"; fired => { Player.save(); } }
                 Rectangle { width: 4px; }
                 IconBtn { icon: @image-url("../../../assets/icons/x.svg"); label: root.full ? "Exit full screen (Esc)" : "Close (Esc)"; fired => { if root.full { Player.toggle-fullscreen(); } else { root.dismiss(); } } }
             }
@@ -462,6 +462,7 @@ export component Viewer inherits Rectangle {
             if e.text == Key.PageUp { root.step(-1); return accept; }
             if e.text == Key.PageDown { root.step(1); return accept; }
             if e.text == "f" || e.text == "F" { if root.is-video { Player.toggle-fullscreen(); } return accept; }
+            if e.text == "s" || e.text == "S" { Player.save(); return accept; }
             if root.player {
                 Player.wake();
                 if !root.ready { return accept; }

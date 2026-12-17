@@ -1616,6 +1616,9 @@ impl Inbox {
             return;
         };
         app.set_modal("".into());
+        // The viewer goes without its close animation: stop the video too.
+        self.media.view(None);
+        crate::video::close(app);
         self.jump(app, id);
     }
 
