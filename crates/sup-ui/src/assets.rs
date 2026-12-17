@@ -106,6 +106,7 @@ fn icon_bytes(name: &str) -> Option<&'static [u8]> {
         "pin" => svg!("pin"),
         "bell" => svg!("bell"),
         "bell-off" => svg!("bell-off"),
+        "bell-ring" => svg!("bell-ring"),
         "archive" => svg!("archive"),
         "trash" => svg!("trash-2"),
         "mail" => svg!("mail"),

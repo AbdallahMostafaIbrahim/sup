@@ -607,7 +607,7 @@ pub static ACTIONS: &[Action] = &[
     chat("chat-unmute", "Unmute", "bell", |c| {
         c.chat_targets > 0 && c.chats_muted
     }),
-    chat("chat-notify", "Notification settings", "bell", |c| {
+    chat("chat-notify", "Notification settings", "bell-ring", |c| {
         c.chat_targets == 1
     }),
     chat("chat-archive", "Archive chat", "archive", |c| {
