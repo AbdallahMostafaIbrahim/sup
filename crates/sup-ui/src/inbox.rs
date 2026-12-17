@@ -90,6 +90,8 @@ pub struct Inbox {
     network: String,
     /// Linked to the owner's real account.
     live: bool,
+    /// Addresses whose profile picture was asked for this session.
+    pictures_asked: std::collections::HashSet<String>,
     /// The emoji picker's recent picks.
     emoji: crate::emoji::Picker,
     /// The oldest archive ID already requested for older history, so one
@@ -127,11 +129,13 @@ pub struct Inbox {
 
 mod details;
 mod hooks;
+mod pictures;
 mod tabbar;
 mod windows;
 pub use tabbar::TABS_KEY;
 
 const DELETED: &str = "This message was deleted";
+use pictures::PICTURE_ROWS;
 
 /// Where a jump to a message outside the loaded history came from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -257,6 +261,7 @@ impl Inbox {
             held: Default::default(),
             network: "Mock server".into(),
             live: false,
+            pictures_asked: Default::default(),
             emoji: Default::default(),
             loading_before: None,
             read_pending: false,
@@ -322,6 +327,13 @@ impl Inbox {
 
     /// Ask for older history when the top visible row is within 30 rows of
     /// the oldest loaded message.
+    /// The chat list scrolled. Rows on screen get their pictures.
+    pub fn chats_scrolled(&mut self, app: &App, first: i32, count: i32) {
+        let first = first.max(0) as usize;
+        let count = (count.max(0) as usize).max(PICTURE_ROWS);
+        self.want_list_pictures(app, first.saturating_sub(4), count + 8);
+    }
+
     pub fn near_top(&mut self, app: &App, top: i32) {
         let day = MessageId::from_ui(top)
             .and_then(|id| self.chat().get(id).map(|m| m.ts))
@@ -394,7 +406,11 @@ impl Inbox {
             return i;
         }
         let fallback = sup_store::names::fallback(jid);
-        let mut chat = Chat::new(if name.is_empty() { &fallback } else { name }, "", &[]);
+        let mut chat = Chat::new(
+            if name.is_empty() { &fallback } else { name },
+            &sup_core::picture_key(jid),
+            &[],
+        );
         chat.jid = jid.into();
         chat.group = group;
         self.chats.push(Rc::new(RefCell::new(chat)));
@@ -474,6 +490,7 @@ impl Inbox {
                 // stay below them.
                 self.order
                     .sort_by_key(|i| rank.get(i).copied().unwrap_or(usize::MAX));
+                self.want_list_pictures(app, 0, PICTURE_ROWS);
             }
             Update::History {
                 chat,
@@ -540,6 +557,9 @@ impl Inbox {
                             }
                         }
                     }
+                }
+                if i == self.current {
+                    self.want_sender_pictures(i);
                 }
                 self.finish_jump(app);
             }
@@ -752,6 +772,7 @@ impl Inbox {
             Update::Cleared { chat } => self.cleared(app, &chat, false),
             Update::ChatRemoved { chat } => self.cleared(app, &chat, true),
             Update::Downloaded { id, bytes, .. } => self.media.downloaded(id, bytes),
+            Update::Pictures(pictures) => self.pictures_arrived(pictures),
             Update::DownloadFailed {
                 id, reason, gone, ..
             } => self.media.failed(id, reason, gone),
@@ -1171,6 +1192,7 @@ impl Inbox {
         }
         self.save_draft(self.current);
         self.current = id;
+        self.want_sender_pictures(id);
         self.tab_shows(id);
         self.before_search = None;
         let first_unread = {
@@ -1531,8 +1553,7 @@ impl Inbox {
         let avatar = if m.mine {
             Image::default()
         } else if chat.is_group() {
-            self.photos
-                .get(&m.sender.split(' ').next().unwrap_or("").to_lowercase())
+            self.photos.get(&m.avatar_key())
         } else {
             self.photos.get(&chat.avatar)
         };
@@ -1763,10 +1784,7 @@ impl Inbox {
                         .and_then(|id| chat.get(id))
                         .filter(|_| action == "avatar")
                     {
-                        Some(m) => (
-                            m.sender.split(' ').next().unwrap_or("").to_lowercase(),
-                            m.sender.clone(),
-                        ),
+                        Some(m) => (m.avatar_key(), m.sender.clone()),
                         None => (chat.avatar.clone(), chat.name.clone()),
                     }
                 };

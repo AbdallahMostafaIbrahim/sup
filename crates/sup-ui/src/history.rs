@@ -282,12 +282,7 @@ impl History {
             && prev.is_some_and(|p| p.sender == m.sender && p.mine == m.mine);
         let indent = chat.is_group() && !m.mine;
         let show_sender = indent && !grouped && !matches!(m.media, Some(Media::Sticker { .. }));
-        let avatar_key = m
-            .sender
-            .split(' ')
-            .next()
-            .unwrap_or_default()
-            .to_lowercase();
+        let avatar_key = m.avatar_key();
         let avatar = if indent && !grouped {
             self.photos.get(&avatar_key)
         } else {

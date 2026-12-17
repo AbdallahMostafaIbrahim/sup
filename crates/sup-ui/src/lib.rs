@@ -55,6 +55,8 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     let id = MessageId::from_ui;
     on!(on_refresh, |s, app| s.refresh(&app));
     on!(on_top_changed, |s, app, top| s.near_top(&app, top));
+    on!(on_chats_scrolled, |s, app, first, count| s
+        .chats_scrolled(&app, first, count));
     on!(on_open_chat, |s, app, chat| {
         s.open(&app, chat as usize);
         background::opened(&s.current_jid());

@@ -296,6 +296,17 @@ pub fn seed_media(server: &MockServer) {
     server.seed_media("mock-seed-sticker", sticker);
     server.expire_media("mock-seed-expired");
     server.seed_history(ME, messages, 10);
+    // Mira and the group have pictures; Sam shows initials.
+    server.seed_picture(
+        MIRA,
+        "mock-pic-mira",
+        include_bytes!("../../../assets/demo/lina.jpg").to_vec(),
+    );
+    server.seed_picture(
+        GROUP,
+        "mock-pic-group",
+        crate::attach::sample_png(96, 96, 40),
+    );
 }
 
 /// Start the mock server, its contacts and the engine.

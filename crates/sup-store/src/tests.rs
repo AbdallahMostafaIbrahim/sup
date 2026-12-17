@@ -106,7 +106,7 @@ fn restart_restores_history_and_session() {
         s.session.set("token", b"t-1").unwrap();
     }
     let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
-    assert_eq!(s.archive.version().unwrap(), 7);
+    assert_eq!(s.archive.version().unwrap(), 8);
     assert_eq!(s.archive.message_count().unwrap(), 50);
     assert_eq!(s.archive.chats().unwrap()[0].unread, 50);
     let page = s.archive.messages("c1", None, 20).unwrap();
@@ -993,8 +993,8 @@ fn media_cache_evicts_least_recent_and_never_kept() {
     assert_eq!(media::DEFAULT_BUDGET, 5 * 1024 * 1024 * 1024);
 }
 
-/// The owner's archive is at version 5. Opening it runs the names step (6)
-/// and then the media step (7), and old rows keep working.
+/// The owner's archive is at version 5. Opening it runs the names step (6),
+/// the media step (7) and the pictures step (8), and old rows keep working.
 #[test]
 fn version_five_archive_migrates_through_names_and_media() {
     use sup_core::query::{Kind, SearchFilter};
@@ -1014,7 +1014,8 @@ fn version_five_archive_migrates_through_names_and_media() {
     }
     let a = Archive::open(&path, &key, 1).unwrap();
     assert_eq!(a.version().unwrap(), archive::STEPS.len() as u32);
-    assert_eq!(a.version().unwrap(), 7);
+    assert_eq!(a.version().unwrap(), 8);
+    assert!(a.picture("mock-2@s").unwrap().is_none());
 
     // Both steps added their tables and columns.
     let columns = |table: &str| -> Vec<String> {
@@ -1074,4 +1075,62 @@ fn version_five_archive_migrates_through_names_and_media() {
     assert!(a.chat("c1").unwrap().unwrap().archived);
     a.add_aliases(&[("1@lid".into(), "mock-2@s".into())])
         .unwrap();
+}
+
+#[test]
+fn pictures_keep_their_id_bytes_and_check_time() {
+    let root = tempfile::tempdir().unwrap();
+    let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &s.archive;
+    assert!(a.picture("p1@s").unwrap().is_none());
+    a.set_picture("p1@s", "pic-1", Some(&[1, 2, 3]), 1000)
+        .unwrap();
+    a.set_picture("p2@s", "", None, 1000).unwrap();
+    assert_eq!(
+        a.picture("p1@s").unwrap().unwrap(),
+        StoredPicture {
+            id: "pic-1".into(),
+            bytes: Some(vec![1, 2, 3]),
+            checked: 1000,
+        }
+    );
+    // Only addresses with a picture come back for the startup cache.
+    assert_eq!(a.pictures().unwrap(), vec![("p1@s".into(), vec![1, 2, 3])]);
+    a.picture_checked("p1@s", 5000).unwrap();
+    assert_eq!(a.picture("p1@s").unwrap().unwrap().checked, 5000);
+    // A removed picture replaces the bytes.
+    a.set_picture("p1@s", "", None, 6000).unwrap();
+    assert!(a.pictures().unwrap().is_empty());
+}
+
+/// Rows stored before media support kept a label. History that carries the
+/// same message with media details fills them in.
+#[test]
+fn history_backfills_media_on_label_only_rows() {
+    use sup_core::{MediaInfo, MediaKind};
+    let root = tempfile::tempdir().unwrap();
+    let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &s.archive;
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    a.insert_many(&[note("c1", "m1", "Photo: sunset")]).unwrap();
+    let media = MediaInfo {
+        kind: MediaKind::Photo,
+        mime: "image/jpeg".into(),
+        size: 2048,
+        handle: "h-1".into(),
+        ..Default::default()
+    };
+    let again = NewMessage {
+        media: Some(&media),
+        ..note("c1", "m1", "sunset")
+    };
+    // The duplicate adds no row but fills the old one.
+    assert_eq!(a.insert_many(std::slice::from_ref(&again)).unwrap(), 0);
+    let changed = a.backfill_media(std::slice::from_ref(&again)).unwrap();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].text, "sunset");
+    assert_eq!(changed[0].media.as_ref().unwrap().handle, "h-1");
+    // A row that has media already stays as it is.
+    assert!(a.backfill_media(&[again]).unwrap().is_empty());
+    assert_eq!(a.search("sunset", 5).unwrap().len(), 1);
 }

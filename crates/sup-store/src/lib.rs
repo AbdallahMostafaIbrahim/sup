@@ -10,7 +10,7 @@ pub mod names;
 
 pub use archive::{
     Archive, ChatRecord, Inserted, MAX_PINNED, ME, Member, NewMessage, StoredMessage,
-    StoredReaction, VIEW_ONCE_TEXT,
+    StoredPicture, StoredReaction, VIEW_ONCE_TEXT,
 };
 pub use keys::{Key, KeyFiles, Protector, Unprotected, WindowsUser};
 pub use media::MediaCache;

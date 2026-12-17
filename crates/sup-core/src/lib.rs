@@ -414,6 +414,20 @@ impl Message {
         }
     }
 
+    /// The key of the sender's profile picture: their address for synced
+    /// messages, a first name for demo ones.
+    pub fn avatar_key(&self) -> String {
+        if self.sender_jid.is_empty() {
+            self.sender
+                .split(' ')
+                .next()
+                .unwrap_or_default()
+                .to_lowercase()
+        } else {
+            picture_key(&self.sender_jid)
+        }
+    }
+
     pub fn quote_of(&self) -> Quote {
         Quote {
             id: self.id,
@@ -435,6 +449,11 @@ pub struct SelectionCounts {
     pub files: usize,
     pub text: usize,
     pub forward: usize,
+}
+
+/// The picture key for a person or group address.
+pub fn picture_key(jid: &str) -> String {
+    format!("pic:{jid}")
 }
 
 #[derive(Debug, Default)]

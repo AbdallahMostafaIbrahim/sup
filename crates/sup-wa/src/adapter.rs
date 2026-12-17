@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use sup_protocol::{Command, Connector, Contact, Event, Link, Receipt};
+use sup_protocol::{Command, Connector, Contact, Event, Link, Picture, Receipt};
 use tokio::sync::{Notify, mpsc};
 use wacore::iq::groups::GroupParticipatingIq;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt, build_quote_context_with_info};
@@ -842,6 +842,7 @@ impl Adapter {
                 }
             }
             Command::Download { chat, id, handle } => self.download(chat, id, handle),
+            Command::Picture { jid, known } => self.picture(jid, known),
             Command::Read { chat, ids } => self.read(&chat, ids).await,
             Command::React {
                 chat,
@@ -999,6 +1000,17 @@ impl Adapter {
                 },
             };
             let _ = tx.send(Internal::Emit(vec![event]));
+        });
+    }
+
+    /// Looks up a small profile picture on its own task and fetches it from
+    /// WhatsApp's picture server. The engine paces lookups.
+    fn picture(&self, jid: String, known: Option<String>) {
+        let client = self.client.clone();
+        let tx = self.internal.0.clone();
+        tokio::spawn(async move {
+            let picture = lookup_picture(&client, &jid, known.as_deref()).await;
+            let _ = tx.send(Internal::Emit(vec![Event::Picture { jid, picture }]));
         });
     }
 
@@ -1167,6 +1179,62 @@ fn history_quotes(
 
 /// Maps group metadata. A member keyed by LID uses its phone number when
 /// the server sent one.
+/// The largest picture Sup accepts. Previews are a few kilobytes.
+const PICTURE_MAX: usize = 512 * 1024;
+
+async fn lookup_picture(client: &Client, jid: &str, known: Option<&str>) -> Picture {
+    use whatsapp_rust::{
+        IqError, ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget,
+        ProfilePictureType,
+    };
+    let Ok(target) = jid.parse::<Jid>() else {
+        return Picture::Absent;
+    };
+    let route = if jid.ends_with("@g.us") {
+        ProfilePictureTarget::Group(&target)
+    } else {
+        ProfilePictureTarget::Contact(&target)
+    };
+    let request = ProfilePictureRequest::new(route, ProfilePictureType::Preview).existing_id(known);
+    match client.pictures().lookup(request).await {
+        Ok(ProfilePictureLookup::Found(found)) => match fetch_picture(client, &found.url).await {
+            Some(bytes) => Picture::Found {
+                id: found.id,
+                bytes,
+            },
+            None => Picture::Failed,
+        },
+        Ok(ProfilePictureLookup::Unchanged) => Picture::Unchanged,
+        Ok(_) => Picture::Absent,
+        Err(whatsapp_rust::ContactError::Iq(IqError::ServerError {
+            code: 429, backoff, ..
+        })) => Picture::Slow {
+            wait: backoff.map(|s| Duration::from_secs(s.into())),
+        },
+        Err(_) => Picture::Failed,
+    }
+}
+
+/// Fetch picture bytes from WhatsApp's own picture hosts over HTTPS only.
+async fn fetch_picture(client: &Client, url: &str) -> Option<Vec<u8>> {
+    if !picture_url_allowed(url) {
+        return None;
+    }
+    let request = whatsapp_rust::http::HttpRequest::get(url);
+    let response = client.http_client().execute(request).await.ok()?;
+    (response.status_code == 200 && !response.body.is_empty() && response.body.len() <= PICTURE_MAX)
+        .then_some(response.body)
+}
+
+fn picture_url_allowed(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.split(':').next().unwrap_or_default();
+    host == "whatsapp.net" || host.ends_with(".whatsapp.net") || host.ends_with(".fbcdn.net")
+}
+
 fn group_event(meta: &GroupMetadata) -> Event {
     Event::Group {
         jid: meta.id.to_non_ad_string(),
@@ -1266,6 +1334,20 @@ mod tests {
         let gate = GateRef(Arc::default());
         assert!(allowed(&gate));
         assert!(!allowed(&gate));
+    }
+
+    #[test]
+    fn pictures_come_only_from_whatsapp_hosts_over_https() {
+        assert!(picture_url_allowed(
+            "https://pps.whatsapp.net/v/t61/abc.jpg?oh=1"
+        ));
+        assert!(picture_url_allowed("https://scontent.xx.fbcdn.net/p.jpg"));
+        assert!(!picture_url_allowed("http://pps.whatsapp.net/p.jpg"));
+        assert!(!picture_url_allowed("https://evil.example/whatsapp.net"));
+        assert!(!picture_url_allowed(
+            "https://whatsapp.net.evil.example/p.jpg"
+        ));
+        assert!(!picture_url_allowed("https://evilwhatsapp.net/p.jpg"));
     }
 
     #[test]

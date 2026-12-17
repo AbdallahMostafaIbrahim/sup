@@ -8,7 +8,8 @@
 //! real protocol's encryption or framing.
 
 use crate::{
-    Command, Connector, Contact, Event, Incoming, Jid, Link, MediaInfo, Receipt, is_group, now_ms,
+    Command, Connector, Contact, Event, Incoming, Jid, Link, MediaInfo, Picture, Receipt, is_group,
+    now_ms,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -29,6 +30,8 @@ pub enum Fault {
     ExpireNextDownload,
     /// Interrupt the next download. Trying again works.
     FailNextDownload,
+    /// Answer the next picture lookup with a rate limit.
+    SlowNextPicture,
 }
 
 #[derive(Default)]
@@ -77,6 +80,10 @@ struct State {
     /// While set, downloads wait in `parked` until released.
     hold_downloads: bool,
     parked: Vec<(u64, Command)>,
+    /// Profile pictures by address: picture ID and bytes.
+    pictures: HashMap<Jid, (String, Vec<u8>)>,
+    /// Picture lookups answered, in order.
+    lookups: Vec<Jid>,
 }
 
 #[derive(Clone, Default)]
@@ -154,6 +161,16 @@ impl MockServer {
     /// Keep a file on the media server under `handle`.
     pub fn seed_media(&self, handle: &str, bytes: Vec<u8>) {
         self.state().media.insert(handle.into(), bytes);
+    }
+
+    /// Give `jid` a profile picture. A new `id` stands for a changed picture.
+    pub fn seed_picture(&self, jid: &str, id: &str, bytes: Vec<u8>) {
+        self.state().pictures.insert(jid.into(), (id.into(), bytes));
+    }
+
+    /// Addresses whose picture was looked up, in order.
+    pub fn picture_lookups(&self) -> Vec<Jid> {
+        self.state().lookups.clone()
     }
 
     /// The server deletes the file, as WhatsApp does after some weeks.
@@ -687,6 +704,24 @@ impl State {
                     }
                 };
                 self.reply(client, event);
+            }
+            Command::Picture { jid, known } => {
+                self.lookups.push(jid.clone());
+                let picture = if self.take(Fault::SlowNextPicture) {
+                    Picture::Slow {
+                        wait: Some(Duration::from_secs(60)),
+                    }
+                } else {
+                    match self.pictures.get(&jid) {
+                        None => Picture::Absent,
+                        Some((id, _)) if known.as_ref() == Some(id) => Picture::Unchanged,
+                        Some((id, bytes)) => Picture::Found {
+                            id: id.clone(),
+                            bytes: bytes.clone(),
+                        },
+                    }
+                };
+                self.reply(client, Event::Picture { jid, picture });
             }
             Command::Read { ids, .. } => {
                 self.reads += 1;

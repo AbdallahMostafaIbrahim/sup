@@ -208,6 +208,8 @@ export component App inherits Window {
     // The top visible message changed: load older history when it nears
     // the start of what is loaded.
     callback top-changed(int);
+    // The first chat row on screen and how many fit, for profile pictures.
+    callback chats-scrolled(int, int);
     changed top-id => { root.top-changed(self.top-id); }
     changed at-bottom => { if self.at-bottom { self.new-count = 0; } }
     callback open-chat(int);
@@ -405,6 +407,9 @@ export component App inherits Window {
             x: 8px; y: list-top; width: parent.width - 9px; height: parent.height - list-top - 50px;
             visible: root.side-view != "starred";
             horizontal-scrollbar-policy: always-off;
+            changed content-y => {
+                root.chats-scrolled(floor(-self.content-y / 68px), ceil(self.visible-height / 68px));
+            }
             for c in root.chats: ChatRow {
                 width: chat-list.visible-width - 14px;
                 c: c; current: c.id == root.person.id || (root.split-open && c.id == root.split-person.id);

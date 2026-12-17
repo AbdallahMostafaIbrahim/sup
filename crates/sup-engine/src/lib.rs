@@ -16,6 +16,9 @@
 //!   Prefetch covers only what the UI says is near the viewport, newest
 //!   report first. A failed download is reported once and retried only
 //!   when the user asks.
+//! - Profile pictures come from the cache first. Lookups run one at a time,
+//!   [`Config::picture_gap`] apart, at most once a day per address and only
+//!   for addresses the UI shows. A rate limit pauses them.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -36,6 +39,10 @@ use tokio::sync::mpsc;
 
 /// Prefetches that wait for a download slot. Older ones beyond this drop.
 const PREFETCH_QUEUE: usize = 24;
+/// Picture lookups that wait their turn. Older ones beyond this drop.
+const PICTURE_QUEUE: usize = 48;
+/// The shortest pause after the server asks for fewer picture lookups.
+const PICTURE_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 /// Give up on a message after this many send attempts.
 pub const MAX_ATTEMPTS: u32 = 5;
@@ -80,6 +87,10 @@ pub struct Config {
     pub downloads: usize,
     /// Prefetch skips files larger than this.
     pub prefetch_max: u64,
+    /// Minimum gap between profile picture lookups.
+    pub picture_gap: Duration,
+    /// A cached picture is looked up again after this long, in milliseconds.
+    pub picture_refresh: i64,
 }
 
 impl Config {
@@ -102,6 +113,8 @@ impl Config {
             media_budget: sup_store::media::DEFAULT_BUDGET,
             downloads: 2,
             prefetch_max: 4 * 1024 * 1024,
+            picture_gap: Duration::from_millis(500),
+            picture_refresh: 24 * 60 * 60 * 1000,
         }
     }
 }
@@ -135,6 +148,10 @@ pub enum Request {
         id: i64,
         keep: bool,
     },
+    /// People and groups on screen, closest first. Missing or day-old
+    /// pictures queue for a lookup; cached ones went out at startup. A new
+    /// list goes ahead of the earlier ones.
+    Pictures(Vec<String>),
     /// Messages near the viewport, closest first. Their small photos,
     /// stickers and voice notes download in the background. Cached files are
     /// sent from the cache. A new list goes ahead of the earlier ones.
@@ -295,6 +312,8 @@ pub enum Update {
         reason: String,
         gone: bool,
     },
+    /// Profile pictures by address. Empty bytes mean the picture is gone.
+    Pictures(Vec<(String, Vec<u8>)>),
     Status(Status),
     Error(String),
 }
@@ -403,6 +422,14 @@ struct Worker<P> {
     active: Vec<Job>,
     /// Messages whose download failed. Prefetch skips them.
     failed: HashSet<i64>,
+    /// Addresses waiting for a picture lookup, next first.
+    pictures: VecDeque<String>,
+    /// The address whose lookup the connection is working on.
+    picture_busy: Option<String>,
+    /// The next lookup waits until then.
+    picture_due: Option<Instant>,
+    /// Addresses already served or queued this session.
+    picture_seen: HashSet<String>,
 }
 
 /// One file to download.
@@ -455,6 +482,10 @@ impl<P: Fn(Update)> Worker<P> {
             queued: VecDeque::new(),
             active: vec![],
             failed: HashSet::new(),
+            pictures: VecDeque::new(),
+            picture_busy: None,
+            picture_due: None,
+            picture_seen: HashSet::new(),
         }
     }
 
@@ -593,6 +624,100 @@ impl<P: Fn(Update)> Worker<P> {
         true
     }
 
+    /// Queue lookups for missing or old pictures.
+    async fn want_pictures(&mut self, jids: Vec<String>) {
+        let now = self.now();
+        let mut fresh = vec![];
+        for jid in jids {
+            if jid.is_empty() || !self.picture_seen.insert(jid.clone()) {
+                continue;
+            }
+            let stored = self.report(self.store.archive.picture(&jid)).flatten();
+            if stored.is_some_and(|p| now - p.checked < self.config.picture_refresh) {
+                continue;
+            }
+            fresh.push(jid);
+        }
+        for jid in fresh.into_iter().rev() {
+            self.pictures.push_front(jid);
+        }
+        // Dropped lookups may be asked for again later.
+        while self.pictures.len() > PICTURE_QUEUE {
+            if let Some(jid) = self.pictures.pop_back() {
+                self.picture_seen.remove(&jid);
+            }
+        }
+        self.pump_pictures().await;
+    }
+
+    /// Start the next picture lookup when its turn has come.
+    async fn pump_pictures(&mut self) {
+        if !self.online || self.picture_busy.is_some() {
+            return;
+        }
+        if self.picture_due.is_some_and(|t| t > Instant::now()) {
+            return;
+        }
+        self.picture_due = None;
+        let Some(jid) = self.pictures.pop_front() else {
+            return;
+        };
+        let known = self
+            .report(self.store.archive.picture(&jid))
+            .flatten()
+            .filter(|p| p.bytes.is_some())
+            .map(|p| p.id);
+        self.picture_busy = Some(jid.clone());
+        let Some(link) = &self.link else { return };
+        if link
+            .commands
+            .send(Command::Picture { jid, known })
+            .await
+            .is_err()
+        {
+            self.dropped();
+        }
+    }
+
+    /// WhatsApp answered a picture lookup.
+    fn picture(&mut self, jid: String, picture: sup_protocol::Picture) {
+        use sup_protocol::Picture;
+        if self.picture_busy.as_ref() == Some(&jid) {
+            self.picture_busy = None;
+        }
+        let now = self.now();
+        let archive = &self.store.archive;
+        let mut gap = self.config.picture_gap;
+        match picture {
+            Picture::Found { id, bytes } => {
+                self.report(archive.set_picture(&jid, &id, Some(&bytes), now));
+                (self.publish)(Update::Pictures(vec![(jid, bytes)]));
+            }
+            Picture::Unchanged => {
+                self.report(archive.picture_checked(&jid, now));
+            }
+            Picture::Absent => {
+                let had = self
+                    .report(archive.picture(&jid))
+                    .flatten()
+                    .is_some_and(|p| p.bytes.is_some());
+                self.report(archive.set_picture(&jid, "", None, now));
+                if had {
+                    (self.publish)(Update::Pictures(vec![(jid, vec![])]));
+                }
+            }
+            // Asked again on a later visit.
+            Picture::Failed => {
+                self.picture_seen.remove(&jid);
+            }
+            Picture::Slow { wait } => {
+                gap = wait.unwrap_or_default().max(PICTURE_PAUSE);
+                self.pictures.push_front(jid);
+            }
+        }
+        self.picture_due = Some(Instant::now() + gap);
+    }
+
     fn publish_chats(&self) {
         if let Some(chats) = self.report(self.store.archive.chats()) {
             (self.publish)(Update::Chats(chats));
@@ -604,6 +729,11 @@ impl<P: Fn(Update)> Worker<P> {
         let archive = &self.store.archive;
         if let Some(states) = self.report(archive.states()) {
             (self.publish)(Update::State(states));
+        }
+        if let Some(pictures) = self.report(archive.pictures())
+            && !pictures.is_empty()
+        {
+            (self.publish)(Update::Pictures(pictures));
         }
         let Some(chats) = self.report(archive.chats()) else {
             return;
@@ -659,6 +789,7 @@ impl<P: Fn(Update)> Worker<P> {
                 },
                 _ = wait_until(self.reconnect_at), if self.link.is_none() => {}
                 _ = wait_until(self.read_due), if self.read_due.is_some() => self.send_reads().await,
+                _ = wait_until(self.picture_due), if self.picture_wait() => self.pump_pictures().await,
                 _ = sweep.tick() => self.sweep(),
             }
         }
@@ -708,6 +839,14 @@ impl<P: Fn(Update)> Worker<P> {
         let jitter = self.backoff.mul_f64((nanos % 1000) as f64 / 4000.0);
         self.reconnect_at = Some(now + self.backoff + jitter);
         self.backoff = (self.backoff * 2).min(self.config.max_backoff);
+    }
+
+    /// A lookup waits only for its turn.
+    fn picture_wait(&self) -> bool {
+        self.online
+            && self.picture_due.is_some()
+            && self.picture_busy.is_none()
+            && !self.pictures.is_empty()
     }
 
     /// Send read receipts collected for each chat.
@@ -877,7 +1016,14 @@ impl<P: Fn(Update)> Worker<P> {
                 media: m.media.as_ref(),
             })
             .collect();
-        if self.report(archive.insert_many(&rows)).unwrap_or(0) == 0 {
+        let added = self.report(archive.insert_many(&rows)).unwrap_or(0);
+        for m in self
+            .report(archive.backfill_media(&rows))
+            .unwrap_or_default()
+        {
+            (self.publish)(Update::Changed(m));
+        }
+        if added == 0 {
             return;
         }
         for jid in chats.keys() {
@@ -930,8 +1076,13 @@ impl<P: Fn(Update)> Worker<P> {
                 self.online = true;
                 self.connected_at = Some(Instant::now());
                 (self.publish)(Update::Status(Status::Online { account, name }));
+                // A lookup lost with the last connection runs again.
+                if let Some(jid) = self.picture_busy.take() {
+                    self.pictures.push_front(jid);
+                }
                 self.flush().await;
                 self.pump().await;
+                self.pump_pictures().await;
             }
             Event::Blocked { reason } => {
                 // Never retry on our own: repeated reconnects after a ban or
@@ -1016,6 +1167,10 @@ impl<P: Fn(Update)> Worker<P> {
                 }
             }
             Event::History { messages, .. } => self.history(messages),
+            Event::Picture { jid, picture } => {
+                self.picture(jid, picture);
+                self.pump_pictures().await;
+            }
             Event::Contacts(contacts) => {
                 let Some(before) = self.report(self.store.archive.names()) else {
                     return;
@@ -1338,6 +1493,7 @@ impl<P: Fn(Update)> Worker<P> {
             Request::Download { id, keep } => {
                 self.download(id, keep, true).await;
             }
+            Request::Pictures(jids) => self.want_pictures(jids).await,
             Request::Prefetch(ids) => {
                 // What is near the viewport now goes first. Earlier prefetches
                 // wait behind it, up to a limit: the UI asks for each row

@@ -129,7 +129,29 @@ pub enum Command {
         caption: String,
         quote: Option<String>,
     },
+    /// Look up the small profile picture of a person or group. `known` is
+    /// the ID of the picture already cached, so an unchanged picture is not
+    /// sent again. The answer is [`Event::Picture`].
+    Picture {
+        jid: Jid,
+        known: Option<String>,
+    },
     Logout,
+}
+
+/// The answer to [`Command::Picture`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum Picture {
+    /// The current picture. Its ID changes when the picture does.
+    Found { id: String, bytes: Vec<u8> },
+    /// The cached picture is still current.
+    Unchanged,
+    /// No picture, or the person's privacy settings hide it.
+    Absent,
+    /// The lookup failed. A later lookup may work.
+    Failed,
+    /// The server asked for fewer lookups. `wait` is its suggested pause.
+    Slow { wait: Option<std::time::Duration> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -235,6 +257,11 @@ pub enum Event {
     DeletedForMe {
         chat: Jid,
         id: String,
+    },
+    /// The answer to [`Command::Picture`].
+    Picture {
+        jid: Jid,
+        picture: Picture,
     },
 }
 

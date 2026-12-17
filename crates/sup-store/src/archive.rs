@@ -114,6 +114,15 @@ pub(crate) const STEPS: &[&str] = &[
      ALTER TABLE messages ADD COLUMN media_height INTEGER;
      ALTER TABLE messages ADD COLUMN media_thumb BLOB;
      ALTER TABLE messages ADD COLUMN media_handle TEXT;",
+    // Small profile pictures by address. `checked` is when WhatsApp last
+    // answered for the address, so lookups repeat at most once a day. A row
+    // without bytes means the address has no picture Sup may show.
+    "CREATE TABLE pictures (
+        jid TEXT PRIMARY KEY,
+        picture_id TEXT NOT NULL DEFAULT '',
+        bytes BLOB,
+        checked INTEGER NOT NULL
+    ) STRICT;",
 ];
 
 /// WhatsApp allows three pinned chats.
@@ -195,6 +204,16 @@ pub struct StoredMessage {
     /// One reaction per sender, oldest first.
     pub reactions: Vec<StoredReaction>,
     pub media: Option<MediaInfo>,
+}
+
+/// A cached profile picture.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StoredPicture {
+    /// WhatsApp's ID for the picture. Empty when there is none.
+    pub id: String,
+    pub bytes: Option<Vec<u8>>,
+    /// When WhatsApp last answered for this address, in Unix milliseconds.
+    pub checked: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1034,6 +1053,46 @@ impl Archive {
         Ok(added)
     }
 
+    /// Add media details to stored rows that lack them. Messages stored
+    /// before Sup understood media kept only a label such as `Photo`. When
+    /// WhatsApp sends one again, as history after a new link does, the row
+    /// gets its details and caption. Returns the changed rows.
+    pub fn backfill_media(&self, messages: &[NewMessage]) -> Result<Vec<StoredMessage>> {
+        let mut changed = vec![];
+        {
+            let mut conn = self.write();
+            let tx = conn.transaction()?;
+            {
+                let mut find = tx.prepare_cached(
+                    "SELECT id FROM messages WHERE chat = ?1 AND remote_id = ?2
+                         AND media_kind IS NULL AND deleted = 0 AND view_once = 0",
+                )?;
+                for m in messages
+                    .iter()
+                    .filter(|m| m.media.is_some() && !m.view_once)
+                {
+                    let Some(id) = find
+                        .query_row(params![m.chat, m.remote_id], |r| r.get::<_, i64>(0))
+                        .optional()?
+                    else {
+                        continue;
+                    };
+                    tx.execute(
+                        "UPDATE messages SET text = ?2, search = ?3 WHERE id = ?1",
+                        params![id, m.text, searchable(m.text, m.media)],
+                    )?;
+                    set_media(&tx, id, m.media)?;
+                    changed.push(id);
+                }
+            }
+            tx.commit()?;
+        }
+        changed
+            .into_iter()
+            .filter_map(|id| self.get(id).transpose())
+            .collect()
+    }
+
     /// Store an address book name. Push names stay as they are.
     pub fn upsert_contact(&self, jid: &str, name: &str) -> Result<()> {
         self.write().execute(
@@ -1213,6 +1272,56 @@ impl Archive {
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect()
         })
+    }
+
+    pub fn picture(&self, jid: &str) -> Result<Option<StoredPicture>> {
+        self.read(|c| {
+            c.prepare_cached("SELECT picture_id, bytes, checked FROM pictures WHERE jid = ?1")?
+                .query_row([jid], |r| {
+                    Ok(StoredPicture {
+                        id: r.get(0)?,
+                        bytes: r.get(1)?,
+                        checked: r.get(2)?,
+                    })
+                })
+                .optional()
+        })
+    }
+
+    /// Every cached picture with bytes, as address and bytes.
+    pub fn pictures(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        self.read(|c| {
+            c.prepare_cached("SELECT jid, bytes FROM pictures WHERE bytes IS NOT NULL")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+    }
+
+    /// Store WhatsApp's answer for `jid`. `None` bytes record that it has no
+    /// picture Sup may show.
+    pub fn set_picture(
+        &self,
+        jid: &str,
+        id: &str,
+        bytes: Option<&[u8]>,
+        checked: i64,
+    ) -> Result<()> {
+        self.write().execute(
+            "INSERT INTO pictures (jid, picture_id, bytes, checked) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(jid) DO UPDATE SET picture_id = excluded.picture_id,
+                 bytes = excluded.bytes, checked = excluded.checked",
+            params![jid, id, bytes, checked],
+        )?;
+        Ok(())
+    }
+
+    /// WhatsApp confirmed the cached picture is current.
+    pub fn picture_checked(&self, jid: &str, checked: i64) -> Result<()> {
+        self.write().execute(
+            "UPDATE pictures SET checked = ?2 WHERE jid = ?1",
+            params![jid, checked],
+        )?;
+        Ok(())
     }
 
     /// The sender deleted a message for everyone. Its text leaves the
