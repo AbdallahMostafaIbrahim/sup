@@ -157,7 +157,7 @@ Findings from December 16, 2026, for 378 crates across both flavors:
 | whatsapp-rust and its `wacore` crates are MIT. `wacore-libsignal` is MIT AND BSD-3-Clause. The BSD part is curve25519 code by Henry de Valence and isis lovecruft. Its files carry MIT headers and no AGPL text. | Signal's own libsignal is AGPL-3.0. Confirm with the whatsapp-rust maintainers that `wacore-libsignal` is an independent implementation before a public release. |
 | `waproto` adapts code from buffa under Apache-2.0 and ships a NOTICE file. | Covered by the Apache-2.0 section. |
 | Native code: SQLite (public domain), SQLCipher (BSD-3-Clause), OpenSSL 3.6 (Apache-2.0), Skia (BSD-3-Clause). cargo-about skips build dependencies such as `openssl-src`. | Listed by hand at the end of the notices. |
-| Demo photos (Unsplash License) and Lucide icons (ISC). | Listed in the notices. |
+| Demo photos (Unsplash License), Phosphor icons (MIT) and Noto Color Emoji (SIL OFL 1.1). The font ships unmodified inside sup.exe; the OFL allows that with its license text. | Listed in the notices, with both license texts. |
 | Sup's own crates have no `license` field. | Choose a license for Sup before any public release. |
 
 ## Release checklist

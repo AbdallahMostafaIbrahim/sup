@@ -12,6 +12,10 @@ A right-click always opens a menu for what is under the pointer. If a menu is al
 
 A faint doodle pattern sits behind the conversation. It never competes with message text.
 
+Motion tokens live in the `Motion` and `Ease` globals in `controls.slint`. Hover fills take 120 ms, focus rings and composer growth 160 ms, and sliding bars 200 ms. A press shrinks a surface to 98% over 90 ms and springs back over 200 ms. Chat rows, bubbles, menu items and chips use 98%. Icon buttons and chips use 92%, so the change shows on a small target. Tooltips wait 450 ms under a still pointer, then fade in. Reduced motion sets every duration to zero and turns off every scale and slide.
+
+Icons come from Phosphor Bold: 20 px in buttons and 16 px in menus. Emoji everywhere use the bundled Noto Color Emoji font, not Segoe UI Emoji. WhatsApp's own emoji art belongs to Meta, so Sup does not use it.
+
 ## Window, tabs and split view
 
 Sup draws its own title bar, 38 px tall. From the left: the logo, back and forward, the command field (it opens Ctrl+K), the tabs with a "+" button, and the window buttons. Empty space in the bar moves the window. A double-click maximizes or restores it, and a right-click opens the window menu. Windows keeps the resize borders, Aero Snap and the snap layouts flyout on the maximize button. `SUP_NATIVE_FRAME=1` keeps the native frame; the bar then shows no window buttons.
@@ -60,19 +64,35 @@ The command menu, shortcut guide and context menus share the same actions. Show 
 | Shift+F10 | Open the focused item's menu |
 | Up in an empty composer | Edit the last eligible outgoing message |
 | Shift+Enter | Insert a line break |
+| Ctrl+B, Ctrl+Shift+X or Ctrl+Shift+M | Make the selection bold, strikethrough or monospace |
+| Ctrl+I with text selected | Make the selection italic |
 | Esc | Dismiss the current overlay, cancel the current action or switch focus between the composer and history |
 
 In history, use the arrow keys to move, Shift with arrows to extend a range and Space to toggle selection. Enter opens content. R, E, F, S, C and D reply, edit, forward, star, copy and download. Disable these letter bindings while typing.
 
 ## Composer
 
-Support undo, redo, formatting, plain-text paste, mentions, emoji names and mixed Arabic and English input. Preserve each chat's draft, cursor, attachment references and reply context on restart. Keep an optional encrypted draft history. Double-click a message to reply by default. Clicking a quote opens the original message.
+Support undo, redo, formatting, plain-text paste, mentions, emoji names and mixed Arabic and English input. Preserve each chat's draft, cursor, attachment references and reply context on restart. Keep an optional encrypted draft history. Clicking a quote opens the original message.
+
+The composer is a card. Focus eases in a mint ring and a soft glow, lifts the surface a shade and fades the placeholder. The card grows with the text up to about seven lines, then the text scrolls. Emoji and attach sit on the left. With an empty field, the send button becomes a microphone; voice messages are not built yet, so it says so. A reply or edit bar slides up into the card and slides away when cancelled. Near WhatsApp's limit of 65,536 characters, a hint counts what is left.
+
+Formatting follows WhatsApp. Ctrl+B, Ctrl+Shift+X and Ctrl+Shift+M wrap the selection in `*`, `~` and three backticks. Ctrl+I wraps it in `_`, but only with text selected; otherwise Ctrl+I keeps opening chat details. The same shortcut on a wrapped selection removes the markers. With nothing selected, Bold, Strikethrough and Monospace insert an empty pair with the cursor inside. Bubbles draw the markers as bold, italic, strikethrough and monospace text and keep text selection. Links in messages open in the browser.
+
+In a group, typing "@" after a space lists members whose names start with what follows, up to six. Up and Down move, Enter or Tab inserts "@Name " and Esc closes the list. Moving the cursor away also closes it.
+
+A message's direction comes from its first letter with a strong direction. Arabic messages and Arabic drafts align right; each line still orders mixed text correctly. Slint 1.19 aligns every line of one text the same way, so a message that mixes Arabic and English lines aligns all of them by its first line.
+
+### Double-click to reply
+
+Double-click anywhere on a message's row to reply to it: the bubble, its text or the empty space beside it. Sup watches the window's raw clicks (`src/gesture.rs`). The second press of a double-click over the history starts the reply and never reaches Slint, so text under the pointer does not also select a word. The two presses must fall within Windows' double-click time and 6 px of each other.
+
+Some parts of a row act on a single click, so a double-click there does not reply: photos, videos and stickers, files and voice notes, quotes, reaction chips, the sender's photo and the reaction button. While messages are selected, each click toggles its row as before, and a double-click toggles twice instead of replying. Outside the history, double-clicks work as usual, for example to select a word in the composer.
 
 Accept files through paste, drag and drop or a file picker. Preview, reorder, caption and remove items before sending. Offer original files or compressed media when supported. Show progress, cancellation and retry per file. The downloads manager links each transfer to the message and saved file.
 
 Keep searchable emoji, GIFs and stickers together. Include recent items, skin tones, favorites, imported packs and sticker creation. Verify which sticker changes sync with the phone.
 
-The emoji picker serves reactions and the composer. Typing searches English names, GitHub shortcodes and common Arabic words. Tabs show Recent, then smileys, people, nature, food, activities, travel, objects, symbols and flags. Arrows move, Enter picks, Tab and Shift+Tab change the tab, and Esc clears the search before it closes the picker. Recent lists your last picks, then common reactions. It shows emoji up to Unicode 15.0, which Windows 11 draws.
+The emoji picker serves reactions and the composer. Typing searches English names, GitHub shortcodes and common Arabic words. Tabs show Recent, then smileys, people, nature, food, activities, travel, objects, symbols and flags. Arrows move, Enter picks, Tab and Shift+Tab change the tab, and Esc clears the search before it closes the picker. Recent lists your last picks, then common reactions. It shows emoji up to Unicode 16.0, country flags included, which the bundled Noto Color Emoji font draws.
 
 Record voice notes by holding or clicking. Support pause, preview, microphone choice and cancellation. Show a seekable waveform and playback speeds between 0.5x and 2x. Keep playback controls available across chats.
 
