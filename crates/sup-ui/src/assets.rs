@@ -91,3 +91,13 @@ pub fn icon(name: &str) -> Image {
     };
     Image::load_from_svg_data(bytes).unwrap_or_default()
 }
+
+/// A bundled demo photo's JPEG bytes, for editor screenshots.
+pub fn demo_jpg(name: &str) -> Option<&'static [u8]> {
+    Some(match name {
+        "city" => include_bytes!("../../../assets/demo/city.jpg").as_slice(),
+        "dune" => include_bytes!("../../../assets/demo/dune.jpg").as_slice(),
+        "hills" => include_bytes!("../../../assets/demo/hills.jpg").as_slice(),
+        _ => return None,
+    })
+}

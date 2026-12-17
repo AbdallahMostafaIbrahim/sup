@@ -3,10 +3,12 @@ import {Theme, Label, IconBtn, Motion} from "controls.slint";
 // A file waiting in the composer.
 export struct Attachment { name:string, meta:string, thumb:image, has-thumb:bool }
 
-// Files waiting to be sent. The composer text becomes the caption.
+// Files waiting to be sent. The composer text becomes the caption. A click
+// on a photo opens it in the editor.
 export component AttachTray inherits Rectangle {
     in property <[Attachment]> items;
     callback remove(int);
+    callback open(int);
     height: 64px;
     clip: true;
     accessible-role: list;
@@ -23,6 +25,7 @@ export component AttachTray inherits Rectangle {
             accessible-role: list-item;
             accessible-label: item.name + ", " + item.meta;
             if item.has-thumb: Image { width: parent.width; height: parent.height; source: item.thumb; image-fit: cover; }
+            if item.has-thumb: TouchArea { mouse-cursor: pointer; clicked => { root.open(i); } }
             if !item.has-thumb: Rectangle {
                 Rectangle {
                     x: 10px; width: 36px; height: 36px; border-radius: 8px; background: #ffffff1a;

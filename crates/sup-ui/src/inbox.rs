@@ -125,9 +125,12 @@ pub struct Inbox {
     views: Rc<RefCell<Vec<std::rc::Weak<History>>>>,
     /// The shared inbox itself, for callbacks from chat windows.
     pub me: windows::Shared,
+    /// The photo editor over staged files. See src/inbox/editor.rs.
+    editor: editor::Editor,
 }
 
 mod details;
+mod editor;
 mod hooks;
 mod pictures;
 mod tabbar;
@@ -279,6 +282,7 @@ impl Inbox {
             windows: vec![],
             views,
             me: std::rc::Weak::new(),
+            editor: editor::Editor::new(),
         }
     }
 
@@ -1112,19 +1116,17 @@ impl Inbox {
         }
         let text = app.get_draft().trim().to_string();
         if let Some(items) = self.staged.remove(&self.current).filter(|s| !s.is_empty()) {
-            // The caption and quote go with the first file, as on the phone.
-            for (i, item) in items.into_iter().enumerate() {
-                self.ask(
-                    app,
-                    Request::SendMedia {
-                        chat: jid.clone(),
-                        media: item.media,
-                        bytes: item.bytes,
-                        caption: if i == 0 { text.clone() } else { String::new() },
-                        quote: if i == 0 { quote.clone() } else { None },
-                    },
-                );
-            }
+            // Captions typed in the editor stay with their files. The draft
+            // captions the first file, and the quote goes with it.
+            let captions = items
+                .iter()
+                .enumerate()
+                .map(|(i, s)| match s.caption.trim() {
+                    "" if i == 0 => text.clone(),
+                    c => c.to_string(),
+                })
+                .collect();
+            self.send_staged(app, items, captions, quote);
             {
                 let mut c = self.chat();
                 c.reply = None;
@@ -1180,6 +1182,8 @@ impl Inbox {
 
     /// Show another chat at its saved reading position.
     fn switch(&mut self, app: &App, id: usize) {
+        // The editor's files wait in the old chat's tray.
+        self.hide_editor(app);
         if let Some(anchor) = self.anchor(app) {
             self.positions.insert(self.current, anchor);
         }
@@ -2206,9 +2210,20 @@ impl Inbox {
                     self.notify(app, "Send up to 30 files at a time");
                     return;
                 }
+                let photo = item.work.is_some();
                 items.push(item);
+                let index = items.len() - 1;
                 self.render(app);
-                if chat == self.current {
+                if chat != self.current {
+                    return;
+                }
+                // Photos open the editor. Files added while it is open
+                // join its strip.
+                if self.editor.open {
+                    self.editor_refresh(app);
+                } else if photo {
+                    self.open_editor(app, index);
+                } else {
                     app.invoke_type_here();
                 }
             }
@@ -2314,10 +2329,13 @@ pub fn save_unique(folder: &Path, number: usize, bytes: &[u8]) -> std::io::Resul
 }
 
 type StagedHandler = Box<dyn Fn(usize, Result<Staged, String>)>;
+type PreparedHandler = Box<dyn Fn(Result<Request, String>)>;
 
 thread_local! {
     /// Delivers files prepared off the UI thread. Set by `bind`.
     pub static STAGED: RefCell<Option<StagedHandler>> = const { RefCell::new(None) };
+    /// Delivers rendered photos ready to send. Set by `bind`.
+    pub static PREPARED: RefCell<Option<PreparedHandler>> = const { RefCell::new(None) };
 }
 
 pub fn scroll_bottom(app: &App) {

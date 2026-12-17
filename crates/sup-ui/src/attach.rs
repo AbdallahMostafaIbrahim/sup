@@ -1,8 +1,10 @@
 //! Files waiting to be sent: from the paperclip picker, a paste or a drop.
 //! Each one gets a kind, a MIME type and, for photos, a small JPEG
-//! thumbnail that travels with the message.
+//! thumbnail that travels with the message. Photos also get a working copy
+//! for the editor; see `edit.rs`.
 
-use std::path::Path;
+use crate::edit;
+use std::{path::Path, sync::Arc};
 use sup_core::{MediaInfo, MediaKind, file_size, mime_for};
 
 /// The largest file Sup sends. WhatsApp allows more for documents; Sup
@@ -20,6 +22,12 @@ pub struct Staged {
     pub bytes: Vec<u8>,
     /// The tray preview for photos.
     pub preview: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
+    /// The editor's upright working copy, for photos.
+    pub work: Option<Arc<image::RgbaImage>>,
+    /// Edits made in the editor, with undo.
+    pub session: edit::Session,
+    /// The caption typed in the editor.
+    pub caption: String,
 }
 
 impl Staged {
@@ -73,8 +81,10 @@ pub fn from_bytes(name: &str, bytes: Vec<u8>) -> Result<Staged, String> {
         ..Default::default()
     };
     let mut preview = None;
+    let mut work = None;
     if kind == MediaKind::Photo {
-        match image::load_from_memory(&bytes) {
+        // Upright, as the EXIF orientation says.
+        match edit::decode(&bytes) {
             Ok(image) => {
                 media.width = image.width();
                 media.height = image.height();
@@ -85,6 +95,7 @@ pub fn from_bytes(name: &str, bytes: Vec<u8>) -> Result<Staged, String> {
                     small.width(),
                     small.height(),
                 ));
+                work = Some(Arc::new(edit::working_copy(&image)));
                 // Photos carry no file name, as on the phone.
                 media.file_name.clear();
             }
@@ -100,7 +111,35 @@ pub fn from_bytes(name: &str, bytes: Vec<u8>) -> Result<Staged, String> {
         media,
         bytes,
         preview,
+        work,
+        session: edit::Session::default(),
+        caption: String::new(),
     })
+}
+
+/// A preview buffer for an image.
+pub fn pixels(image: &image::RgbaImage) -> slint::SharedPixelBuffer<slint::Rgba8Pixel> {
+    slint::SharedPixelBuffer::clone_from_slice(image.as_raw(), image.width(), image.height())
+}
+
+/// The message to send for a staged file: photos go through the editor's
+/// renderer, which applies the edits, keeps the size limit and strips EXIF.
+/// Other files go as they are. Runs off the UI thread.
+pub fn prepare(item: Staged, hd: bool) -> Result<(MediaInfo, Vec<u8>), String> {
+    if item.media.kind != MediaKind::Photo || item.work.is_none() {
+        return Ok((item.media, item.bytes));
+    }
+    let out = edit::export(&item.bytes, &item.session.edits, hd)?;
+    let media = MediaInfo {
+        kind: MediaKind::Photo,
+        mime: if out.png { "image/png" } else { "image/jpeg" }.into(),
+        size: out.bytes.len() as u64,
+        width: out.width,
+        height: out.height,
+        thumbnail: jpeg_thumbnail(&image::DynamicImage::ImageRgba8(out.image)),
+        ..Default::default()
+    };
+    Ok((media, out.bytes))
 }
 
 /// A pasted image: RGBA pixels from the clipboard, sent as PNG.

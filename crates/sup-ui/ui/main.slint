@@ -15,8 +15,10 @@ import {Cap} from "keys.slint";
 import {SplitPane, ChatWindow} from "pane.slint";
 import {Onboarding} from "onboarding.slint";
 import {Details, Member, Shared} from "details.slint";
+import {Editor, EditorView, EditOverlay, EditItem} from "editor.slint";
 export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker, EmojiPane, AboutInfo }
 export { TabItem, Cap, Member, Shared, ChatWindow }
+export { EditorView, EditOverlay, EditItem }
 
 export struct Context { kind:string, title:string, text:string, thumb:image, has-thumb:bool }
 export struct Counts { total:int, files:int, text:int, forward:int }
@@ -253,6 +255,8 @@ export component App inherits Window {
     callback details-changed();
     callback details-search();
     callback remove-attachment(int);
+    // A photo in the tray: open it in the editor.
+    callback open-attachment(int);
     // Ctrl+V: attach a clipboard image. False lets the composer paste text.
     callback paste-image() -> bool;
     pure callback emoji-backspace(string, int) -> int;
@@ -319,7 +323,7 @@ export component App inherits Window {
     public function split-anchor-offset() -> length { return split-pane.anchor-offset(); }
     // Title bar controls close an open menu or dialog first.
     function bar(a: string, i: int) {
-        if root.modal != "" && root.modal != "viewer" { root.modal = ""; }
+        if root.modal != "" && root.modal != "viewer" && root.modal != "editor" { root.modal = ""; }
         root.action(a, i);
     }
     public function show-search() { root.is-search = true; local.focus(); }
@@ -327,6 +331,8 @@ export component App inherits Window {
         if root.dragging { root.dragging = false; root.drag-blocked = true; root.drag-cancel(); return; }
         // Onboarding needs an explicit choice.
         if root.onboarding-up { return; }
+        // The photo editor asks before it drops edits.
+        if modal == "editor" { EditorView.act("escape"); return; }
         if modal != "" { modal = ""; restore-focus(); return; }
         else if root.side-view != "" { root.action("side-main", 0); }
         else if root.counts.total > 0 { root.action("clear", 0); }
@@ -638,6 +644,7 @@ export component App inherits Window {
                 x: 10px; y: root.context.kind != "" ? 62px : 8px; width: parent.width - 20px;
                 items: root.attachments;
                 remove(i) => { root.remove-attachment(i); }
+                open(i) => { root.open-attachment(i); }
             }
             input-row := Rectangle {
                 y: parent.height - self.height; height: clamp(composer.preferred-height + 24px, 54px, 140px); width: parent.width;
@@ -748,7 +755,7 @@ export component App inherits Window {
         shortcut(e) => { return root.keys(e); }
     }
 
-    if root.modal != "" && root.modal != "viewer" && !Locker.locked: Rectangle {
+    if root.modal != "" && root.modal != "viewer" && root.modal != "editor" && !Locker.locked: Rectangle {
         background: root.modal == "shortcuts" || root.modal == "palette" || root.modal == "settings" || root.modal == "about" ? #00000090 : transparent;
         TouchArea { clicked => { root.dismiss(); } }
         if root.modal == "menu": ContextMenu {
@@ -824,6 +831,12 @@ export component App inherits Window {
         step(d) => { self.reset(); root.viewer-step(d); }
         closed => { root.modal = ""; root.viewer-closed(); }
         show-in-chat => { root.viewer-show(); }
+    }
+
+    // Photos and files between picking and sending.
+    if root.modal == "editor" && !Locker.locked: Editor {
+        y: root.bar-h; height: root.height - root.bar-h;
+        open: root.menu-open;
     }
 
     // Autoscroll anchor. The arrow in the direction of travel lights up.

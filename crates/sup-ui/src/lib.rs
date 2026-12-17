@@ -10,6 +10,7 @@ mod audio;
 mod backend;
 mod background;
 mod commands;
+mod edit;
 mod emoji;
 mod frame;
 mod gesture;
@@ -26,6 +27,8 @@ mod text;
 
 use inbox::Inbox;
 
+#[cfg(test)]
+mod editor_tests;
 #[cfg(test)]
 mod media_tests;
 #[cfg(test)]
@@ -256,6 +259,57 @@ fn media_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
             }
         }));
     });
+    let weak = app.as_weak();
+    let data = state.clone();
+    inbox::PREPARED.with(|f| {
+        *f.borrow_mut() = Some(Box::new(move |result| {
+            if let (Some(app), Ok(mut s)) = (weak.upgrade(), data.try_borrow_mut()) {
+                s.prepared(&app, result);
+            }
+        }));
+    });
+    let weak = app.as_weak();
+    let data = state.clone();
+    app.on_open_attachment(move |index| {
+        if let (Some(app), Ok(index)) = (weak.upgrade(), usize::try_from(index)) {
+            data.borrow_mut().open_attachment(&app, index);
+        }
+    });
+    editor_hooks(app, state);
+}
+
+/// The photo editor's view talks to the inbox through `EditorView`.
+fn editor_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
+    let view = app.global::<EditorView>();
+    macro_rules! hook {
+        ($setter:ident, |$s:ident, $app:ident $(, $arg:ident)*| $body:expr) => {{
+            let weak = app.as_weak();
+            let data = state.clone();
+            view.$setter(move |$($arg),*| {
+                let Some($app) = weak.upgrade() else { return Default::default() };
+                let Ok(mut $s) = data.try_borrow_mut() else { return Default::default() };
+                $body
+            });
+        }};
+    }
+    hook!(on_act, |s, app, action| s.editor_act(&app, &action));
+    hook!(on_pointer, |s, app, kind, u, v, tu, tv| s.editor_pointer(
+        &app,
+        &kind,
+        [u, v],
+        [tu, tv]
+    ));
+    hook!(
+        on_overlay,
+        |s, app, i, kind, u, v| if let Ok(i) = usize::try_from(i) {
+            s.editor_overlay(&app, i, &kind, [u, v])
+        }
+    );
+    hook!(on_text_edited, |s, app, text| s.editor_text(&app, &text));
+    hook!(on_key, |s, app, text, ctrl, shift, alt| s
+        .editor_key(&app, &text, ctrl, shift, alt));
+    hook!(on_pick, |s, app, emoji| s.editor_pick(&app, &emoji));
+    hook!(on_paste, |s, app| s.editor_paste(&app));
 }
 
 /// Render with Skia. It draws through the GPU when a surface is available

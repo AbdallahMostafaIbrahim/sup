@@ -375,7 +375,9 @@ mod process {
 /// `viewer`, `select`, `about`, `reply`, `search`, `search-arabic`,
 /// `search-jump`, `search-filters`, `search-narrow`, `palette`, `guide`,
 /// `guide-capture`, `chats`, `archived`, `starred`, `chat-menu`,
-/// `chat-select`, `confirm`, `attach`, `media` or `header-narrow`. `a+b`
+/// `chat-select`, `confirm`, `attach`, `media`, `header-narrow`, `editor`,
+/// `editor-crop`, `editor-draw`, `editor-text`, `editor-many`,
+/// `editor-confirm` or `editor-narrow`. `a+b`
 /// runs b two seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
 pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
@@ -492,6 +494,9 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         "narrow" => {
             app.window().set_size(slint::LogicalSize::new(740.0, 540.0));
         }
+        // The photo editor with demo photos. See src/inbox/editor.rs.
+        "editor" | "editor-crop" | "editor-draw" | "editor-text" | "editor-many"
+        | "editor-confirm" | "editor-narrow" => editor_stage(app, &mut s, name),
         // Global search, the command menu and the shortcut guide.
         "search" | "search-arabic" | "search-jump" | "search-narrow" => {
             if name == "search-narrow" {
@@ -666,4 +671,104 @@ fn hover(app: &App, x: f32, y: f32) {
     app.window().dispatch_event(WindowEvent::PointerMoved {
         position: slint::LogicalPosition::new(x, y),
     });
+}
+
+/// Stage the photo editor: one demo photo, or three and a document.
+fn editor_stage(app: &App, s: &mut Inbox, name: &str) {
+    let chat = s.current;
+    let many = name == "editor-many";
+    let photos: &[&str] = if many {
+        &["dune", "city", "hills"]
+    } else {
+        &["city"]
+    };
+    for p in photos {
+        let bytes = crate::assets::demo_jpg(p).unwrap_or_default().to_vec();
+        s.staged_done(
+            app,
+            chat,
+            crate::attach::from_bytes(&format!("{p}.jpg"), bytes),
+        );
+    }
+    if many {
+        let doc = crate::attach::from_bytes("Trip plan خطة.pdf", b"%PDF-1.4 synthetic".to_vec());
+        s.staged_done(app, chat, doc);
+    }
+    if name == "editor-narrow" {
+        app.window().set_size(slint::LogicalSize::new(740.0, 540.0));
+    }
+    let tol = [0.02, 0.02];
+    match name {
+        "editor-crop" => {
+            s.editor_act(app, "tool:crop");
+            s.editor_act(app, "aspect:4:3");
+            // Shrink from the top-left corner, then move the frame.
+            s.editor_pointer(app, "down", [0.125, 0.0], tol);
+            s.editor_pointer(app, "move", [0.3, 0.2], tol);
+            s.editor_pointer(app, "up", [0.3, 0.2], tol);
+        }
+        "editor-draw" => {
+            s.editor_act(app, "tool:pixelate");
+            s.editor_pointer(app, "down", [0.62, 0.70], tol);
+            s.editor_pointer(app, "move", [0.86, 0.80], tol);
+            s.editor_pointer(app, "up", [0.86, 0.80], tol);
+            s.editor_act(app, "tool:draw");
+            s.editor_act(app, "color:4");
+            s.editor_act(app, "width:2");
+            // A finished loop, then a stroke still being drawn.
+            let curve = |t: f32, cx: f32, cy: f32, r: f32| {
+                let a = t * std::f32::consts::TAU * 1.1;
+                [cx + r * a.cos() * 0.75, cy + r * a.sin()]
+            };
+            s.editor_pointer(app, "down", curve(0.0, 0.32, 0.38, 0.16), tol);
+            for i in 1..=60 {
+                s.editor_pointer(app, "move", curve(i as f32 / 60.0, 0.32, 0.38, 0.16), tol);
+            }
+            s.editor_pointer(app, "up", curve(1.0, 0.32, 0.38, 0.16), tol);
+            s.editor_act(app, "color:0");
+            s.editor_pointer(app, "down", [0.55, 0.25], tol);
+            for i in 1..=30 {
+                let t = i as f32 / 30.0;
+                let p = [0.55 + 0.25 * t, 0.25 + 0.05 * (t * 9.0).sin()];
+                s.editor_pointer(app, "move", p, tol);
+            }
+        }
+        "editor-text" => {
+            s.editor_act(app, "pill");
+            s.editor_act(app, "tool:text");
+            s.editor_text(app, "Sunset walk");
+            s.editor_act(app, "text-done");
+            s.editor_overlay(app, 0, "down", [0.5, 0.5]);
+            s.editor_overlay(app, 0, "move", [0.32, 0.22]);
+            s.editor_overlay(app, 0, "up", [0.32, 0.22]);
+            s.editor_act(app, "pill");
+            s.editor_act(app, "color:4");
+            s.editor_act(app, "tool:text");
+            s.editor_text(app, "مع الأصدقاء ✨");
+            s.editor_act(app, "text-done");
+            s.editor_overlay(app, 1, "down", [0.5, 0.5]);
+            s.editor_overlay(app, 1, "move", [0.6, 0.72]);
+            s.editor_overlay(app, 1, "up", [0.6, 0.72]);
+            s.editor_act(app, "tool:emoji");
+            s.editor_pick(app, "🌇");
+            s.editor_overlay(app, 2, "down", [0.5, 0.5]);
+            s.editor_overlay(app, 2, "move", [0.8, 0.3]);
+            s.editor_overlay(app, 2, "up", [0.8, 0.3]);
+            s.editor_overlay(app, 0, "down", [0.32, 0.22]);
+            s.editor_overlay(app, 0, "up", [0.32, 0.22]);
+            app.global::<crate::EditorView>()
+                .set_caption("Friday evening — مساء الجمعة 🌆".into());
+        }
+        "editor-many" => {
+            s.editor_act(app, "rotate");
+            s.editor_act(app, "select:1");
+            app.global::<crate::EditorView>()
+                .set_caption("Old town, برج الساعة".into());
+        }
+        "editor-confirm" => {
+            s.editor_act(app, "rotate");
+            s.editor_act(app, "cancel");
+        }
+        _ => {}
+    }
 }
