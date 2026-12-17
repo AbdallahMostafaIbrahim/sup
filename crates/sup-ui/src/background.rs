@@ -657,6 +657,9 @@ impl Background {
             "quiet-from" => s.quiet.from = step_clock(s.quiet.from, value),
             "quiet-to" => s.quiet.to = step_clock(s.quiet.to, value),
             "privacy" => s.privacy = on(value),
+            "spellcheck" => s.spellcheck = on(value),
+            "link-previews" => s.link_previews = on(value),
+            "received-previews" => s.received_previews = on(value),
             "close-to-tray" => s.close_to_tray = on(value),
             "lock-with-windows" => s.lock_with_windows = on(value),
             "hello" => s.hello = on(value) && s.lock_enabled() && self.hello_available.get(),
@@ -766,6 +769,10 @@ impl Background {
             inbox.refresh_pictures(&app);
         }
         self.sync_ui();
+        if let (Some(app), Ok(inbox)) = (self.app(), self.inbox.try_borrow()) {
+            inbox.spell_refresh(&app);
+            inbox.want_received_previews(&app);
+        }
         self.refresh_tray();
         let s = self.settings.borrow();
         if s.lock_enabled() && s.lock_after > 0 {
@@ -789,6 +796,9 @@ impl Background {
         p.set_quiet_from(settings::clock(s.quiet.from).into());
         p.set_quiet_to(settings::clock(s.quiet.to).into());
         p.set_privacy(s.privacy);
+        p.set_spellcheck(s.spellcheck);
+        p.set_link_previews(s.link_previews);
+        p.set_received_previews(s.received_previews);
         p.set_close_to_tray(s.close_to_tray);
         p.set_autostart(self.system.autostart());
         p.set_tray(self.tray.borrow().is_some());

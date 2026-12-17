@@ -41,6 +41,10 @@ emojis = "0.9"
 # The app lock's passcode hash. RustCrypto, MIT or Apache-2.0.
 argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 getrandom = "0.4"
+# "Save as ZIP" for selected files. MIT. Deflate only, through flate2's
+# pure Rust backend that png already links; no other codecs or crypto.
+zip = { version = "2.2", default-features = false, features = ["deflate-flate2", "flate2"] }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 [build-dependencies]
 slint-build = "1.19.1"

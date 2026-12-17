@@ -42,6 +42,30 @@ For three photos, one PDF and two text messages, offer "Save 4 files", "Copy tex
 
 Support copying with names and times, Markdown, links or files. Allow ZIP downloads, filtering a selection by type, starring and deletion where permitted. Show the recipients and ordered preview before forwarding.
 
+### Batch operations
+
+The selection bar shows Copy text, Save and Forward with exact counts. Its "⋯" button, a right-click on a selected message and the command menu add the rest:
+
+| Action | Result |
+| --- | --- |
+| Copy text (n) | The text of each message, one after another |
+| Copy as transcript | One line per message: `[2026-12-17 21:41] Sender: text`. Files show as `<Photo>` with their caption |
+| Copy links (n) | Every web link in the text and preview cards, in order, once each |
+| Save n files | One file after another into a folder. Names never overwrite |
+| Save n as ZIP | One archive. Photos, videos, audio and PDFs are stored as they are; other files are deflated |
+| Keep only media | Keeps photos, videos, voice notes, stickers and files |
+| Keep only messages with links | Filters the selection |
+| Keep only this sender | Keeps the sender of the message under the menu |
+| Invert selection | Selects every shown message that was not selected |
+
+Saving keeps the selection. A file that fails is named in the notice.
+
+### Forwarding
+
+Forward opens a picker over the chat. It searches chats by name, Arabic letter variants included. Enter picks or unpicks the highlighted chat, Up and Down move, Ctrl+Enter forwards and Esc clears the search, then closes. WhatsApp forwards to 5 chats at a time; a sixth pick explains the limit. The panel lists what goes, in conversation order, and the chats it goes to.
+
+Only content WhatsApp forwards counts: text, files and link previews. Deleted messages, polls, notices and calls stay out. Each copy carries the forward label, so the recipient sees "Forwarded", or "Forwarded many times" when the original had that label. Copies queue like any send and go out paced. A notice names the chats that received them and the ones that did not, with the reason.
+
 ## Keyboard
 
 The command menu, shortcut guide and context menus share the same actions. Show available actions first. Let the user search all actions and rebind keys. Preserve focus and selection when the guide closes. Shortcuts work only inside Sup.
@@ -78,7 +102,25 @@ The composer is a card. Focus eases in a mint ring and a soft glow, lifts the su
 
 Formatting follows WhatsApp. Ctrl+B, Ctrl+Shift+X and Ctrl+Shift+M wrap the selection in `*`, `~` and three backticks. Ctrl+I wraps it in `_`, but only with text selected; otherwise Ctrl+I keeps opening chat details. The same shortcut on a wrapped selection removes the markers. With nothing selected, Bold, Strikethrough and Monospace insert an empty pair with the cursor inside. Bubbles draw the markers as bold, italic, strikethrough and monospace text and keep text selection. Links in messages open in the browser.
 
-In a group, typing "@" after a space lists members whose names start with what follows, up to six. Up and Down move, Enter or Tab inserts "@Name " and Esc closes the list. Left, Right, Home and End close it too.
+In a group, typing "@" after a space lists members whose names start with what follows, up to six. Up and Down move, Enter or Tab inserts "@Name " and Esc closes the list. Left, Right, Home and End close it too. The send replaces each picked "@Name" with "@" and the member's number (or anonymous ID), and names them in the message's mention list, as WhatsApp does. Saved drafts keep the numbers and show the names again.
+
+Bubbles draw "@123" mentions of known people as their names in the link color; a click opens their profile. Mentions of the user read "@You" in the accent color.
+
+Bubbles render every WhatsApp format: `*bold*`, `_italic_`, `~strikethrough~`, three-backtick monospace, single-backtick inline code, `> ` quotes (a mint bar and softer text), `* ` and `- ` bullets and `1. ` numbered items. A marker counts only at a word boundary with text right inside it, so `2*3*4` and `* not bold *` stay plain. List and quote markers need the space after them.
+
+Typing `:` after a space and two letters lists matching emoji by shortcode, up to six, as in `:smi`. Up and Down move, Tab or Enter picks, Esc closes.
+
+Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. Sup keeps its own history per chat, so formatting, mentions, emoji and pastes undo in one step each. Typing joins into words; a pause or a space starts a new step.
+
+Ctrl+V pastes formatted text with the WhatsApp markers that map: bold, italic, strikethrough, code, paragraphs and list items. Ctrl+Shift+V pastes plain text exactly.
+
+Spell checking uses the Windows dictionary for English and, when its language pack is installed, Arabic. Misspelled words turn coral and underlined after a pause in typing. A right-click moves the cursor there and offers up to five suggestions, "Add to dictionary", cut, copy, paste, paste as plain text, undo and redo. Links, mentions, shortcodes, code and words with digits are skipped. The underline hides while the text scrolls inside the composer. Settings, General, "Check spelling" turns it off.
+
+The composer card keeps one 20 px radius in every state: empty, several lines, reply, edit, link preview and files. The reply, edit and link bars sit inside it with an 8 px inset and a 12 px radius.
+
+### Link previews
+
+Two settings in General, both off by default, because loading a page tells its site the user's IP address. "Generate link previews" loads the first `https` link in the draft after a pause and shows a card above the text; the x sends without it. "Load previews for links I receive" does the same for received messages that came without a preview, for the newest 40 messages of the open chat. Previews that WhatsApp sent always show. Pages load only over `https` from public hosts, stop after 6 seconds, read at most 512 KB of the page and 1 MB of its image, and send no cookies. Each link loads once per session.
 
 A message's direction comes from its first letter with a strong direction. Arabic messages and Arabic drafts align right; each line still orders mixed text correctly. Slint 1.19 aligns every line of one text the same way, so a message that mixes Arabic and English lines aligns all of them by its first line.
 

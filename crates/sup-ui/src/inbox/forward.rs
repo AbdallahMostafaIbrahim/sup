@@ -1,0 +1,326 @@
+//! The forward picker: forward one message or the eligible part of the
+//! selection, in order, to up to five chats. Synced chats go through the
+//! engine, which labels each copy as forwarded and paces the sends. The
+//! offline demo copies locally. See docs/interactions.md.
+
+use super::{Inbox, list, plural};
+use crate::{App, ForwardChat, ForwardItem, assets::icon, history::sender_color};
+use sup_core::{Media, Message, MessageId, Rich};
+use sup_engine::{MAX_FORWARD, Request};
+
+/// The open picker.
+pub struct Forward {
+    /// The messages that go, in conversation order.
+    items: Vec<MessageId>,
+    /// Chats picked, in the order picked.
+    picked: Vec<usize>,
+    /// Chats the list shows, filtered by the search.
+    shown: Vec<usize>,
+}
+
+/// Whether a message can be forwarded: WhatsApp allows it and the sender
+/// did not delete it. Polls, notices and calls stay.
+pub(crate) fn eligible(m: &Message) -> bool {
+    m.forwardable
+        && !m.deleted
+        && (m.media.is_some() || m.has_text())
+        && !matches!(
+            m.extra.rich,
+            Some(Rich::Notice(_) | Rich::Call(_) | Rich::Poll(_))
+        )
+}
+
+fn item(m: &Message) -> ForwardItem {
+    let name = match &m.media {
+        Some(Media::Photo { .. }) => "image",
+        Some(Media::Video { .. }) => "video",
+        Some(Media::Voice { .. }) => "microphone",
+        Some(Media::Document { .. }) => "file-text",
+        Some(Media::Sticker { .. }) => "smile-plus",
+        None if super::has_link(m) => "link",
+        None => "message-circle",
+    };
+    let text = match (&m.media, m.text.lines().next().unwrap_or_default()) {
+        (Some(media), "") => media.label(),
+        (Some(media), line) => format!("{}: {line}", media.label()),
+        (None, line) => line.to_string(),
+    };
+    ForwardItem {
+        icon: icon(name),
+        text: text.into(),
+    }
+}
+
+impl Inbox {
+    /// Open the picker for one message or the selection.
+    pub(super) fn open_forward(&mut self, app: &App, selection: bool, target: Option<MessageId>) {
+        let synced = self.synced(self.current);
+        let items: Vec<MessageId> = {
+            let chat = self.chat();
+            let rows: Vec<&Message> = if selection {
+                chat.selection()
+            } else {
+                target.and_then(|id| chat.get(id)).into_iter().collect()
+            };
+            rows.into_iter()
+                .filter(|m| eligible(m) && (!synced || m.store_id.is_some()))
+                .map(|m| m.id)
+                .collect()
+        };
+        if items.is_empty() {
+            self.notify(app, "None of these messages can be forwarded");
+            return;
+        }
+        self.forward = Some(Forward {
+            items,
+            picked: vec![],
+            shown: vec![],
+        });
+        app.set_forward_query("".into());
+        app.set_forward_index(0);
+        app.set_forward_note("".into());
+        self.forward_search(app);
+        self.open_modal(app, "forward");
+    }
+
+    /// Chats that match the search, most recent first. A synced chat
+    /// forwards only to other synced chats.
+    pub fn forward_search(&mut self, app: &App) {
+        let Some(f) = self.forward.as_mut() else {
+            return;
+        };
+        let query = crate::emoji::normalize(app.get_forward_query().trim());
+        let synced = !self.chats[self.current].borrow().jid.is_empty();
+        f.shown = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let c = self.chats[i].borrow();
+                !c.archived
+                    && (c.jid.is_empty() != synced)
+                    && (query.is_empty() || crate::emoji::normalize(&c.name).contains(&query))
+            })
+            .collect();
+        self.render_forward(app);
+    }
+
+    pub fn forward_toggle(&mut self, app: &App, index: i32) {
+        let Some(f) = self.forward.as_mut() else {
+            return;
+        };
+        let Some(&chat) = f.shown.get(index.max(0) as usize) else {
+            return;
+        };
+        let note = if let Some(at) = f.picked.iter().position(|&c| c == chat) {
+            f.picked.remove(at);
+            ""
+        } else if f.picked.len() >= MAX_FORWARD {
+            "WhatsApp forwards to 5 chats at a time"
+        } else {
+            f.picked.push(chat);
+            ""
+        };
+        app.set_forward_note(note.into());
+        self.render_forward(app);
+    }
+
+    fn render_forward(&self, app: &App) {
+        let Some(f) = self.forward.as_ref() else {
+            return;
+        };
+        let chats: Vec<ForwardChat> = f
+            .shown
+            .iter()
+            .map(|&i| {
+                let e = self.entry(i);
+                let c = self.chats[i].borrow();
+                let detail = if c.is_group() {
+                    super::composer::member_line(&c.members)
+                } else if crate::privacy::on() {
+                    String::new()
+                } else {
+                    e.preview.to_string()
+                };
+                ForwardChat {
+                    name: e.name,
+                    detail: detail.into(),
+                    initials: e.initials,
+                    tint: sender_color(&c.name),
+                    photo: e.photo,
+                    picked: f.picked.contains(&i),
+                }
+            })
+            .collect();
+        let names: Vec<String> = f
+            .picked
+            .iter()
+            .map(|&i| self.chats[i].borrow().name.clone())
+            .collect();
+        let items: Vec<ForwardItem> = {
+            let chat = self.chat();
+            f.items
+                .iter()
+                .filter_map(|&id| chat.get(id))
+                .map(item)
+                .collect()
+        };
+        app.set_forward_title(
+            format!("Forward {}", plural(f.items.len(), "message", "messages")).into(),
+        );
+        app.set_forward_recipients(names.join(", ").into());
+        app.set_forward_picked(f.picked.len() as i32);
+        app.set_forward_items(list(items));
+        app.set_forward_chats(list(chats));
+    }
+
+    /// Ctrl+Enter or the button: forward to every picked chat.
+    pub fn forward_send(&mut self, app: &App) {
+        let Some(f) = self.forward.as_ref() else {
+            return;
+        };
+        if f.picked.is_empty() {
+            app.set_forward_note("Pick at least one chat".into());
+            return;
+        }
+        let f = self.forward.take().expect("picker");
+        app.set_modal("".into());
+        let count = f.items.len();
+        let names: Vec<String> = f
+            .picked
+            .iter()
+            .map(|&i| self.chats[i].borrow().name.clone())
+            .collect();
+        if self.synced(self.current) {
+            let ids: Vec<i64> = {
+                let chat = self.chat();
+                f.items
+                    .iter()
+                    .filter_map(|&id| chat.get(id).and_then(|m| m.store_id))
+                    .collect()
+            };
+            let to: Vec<String> = f
+                .picked
+                .iter()
+                .map(|&i| self.chats[i].borrow().jid.clone())
+                .collect();
+            self.ask(app, Request::Forward { ids, to });
+            self.notify(
+                app,
+                &format!(
+                    "Forwarding {} to {}",
+                    plural(count, "message", "messages"),
+                    names.join(", ")
+                ),
+            );
+        } else {
+            self.forward_locally(&f);
+            self.notify(
+                app,
+                &format!(
+                    "Forwarded {} to {}",
+                    plural(count, "message", "messages"),
+                    names.join(", ")
+                ),
+            );
+        }
+        self.set_selection(sup_core::Chat::clear_selection);
+        self.counts(app);
+        self.render(app);
+        app.invoke_restore_focus();
+    }
+
+    /// The offline demo: copy the messages into each picked chat with the
+    /// forward label.
+    fn forward_locally(&mut self, f: &Forward) {
+        let copies: Vec<Message> = {
+            let chat = self.chat();
+            f.items
+                .iter()
+                .filter_map(|&id| chat.get(id).cloned())
+                .collect()
+        };
+        let time = chrono::Local::now().format("%H:%M").to_string();
+        for &target in &f.picked {
+            for m in &copies {
+                let mut chat = self.chats[target].borrow_mut();
+                chat.push(|id| {
+                    let mut copy = Message::new(id, sup_core::YOU, &m.text, true, &time);
+                    copy.media = m.media.clone();
+                    copy.extra.forward = if m.extra.forward == sup_core::Forward::Many {
+                        sup_core::Forward::Many
+                    } else {
+                        sup_core::Forward::Once
+                    };
+                    if let Some(Rich::Link(p)) = &m.extra.rich {
+                        copy.extra.rich = Some(Rich::Link(p.clone()));
+                    }
+                    copy
+                });
+            }
+            self.order.retain(|&c| c != target);
+            self.order.insert(0, target);
+            if target == self.current {
+                self.history.appended();
+            }
+            self.mirror(target, |h| h.appended());
+        }
+    }
+
+    /// The engine queued the copies: say where, and which chats failed.
+    pub(super) fn forwarded(&mut self, app: &App, results: Vec<(String, Result<usize, String>)>) {
+        let name = |jid: &str| {
+            self.chat_title(jid)
+                .map(|(n, _)| n)
+                .unwrap_or_else(|| jid.split('@').next().unwrap_or(jid).to_string())
+        };
+        let ok: Vec<String> = results
+            .iter()
+            .filter(|(_, r)| r.is_ok())
+            .map(|(j, _)| name(j))
+            .collect();
+        let failed: Vec<String> = results
+            .iter()
+            .filter_map(|(j, r)| r.as_ref().err().map(|e| format!("{}: {e}", name(j))))
+            .collect();
+        let text = match (ok.is_empty(), failed.is_empty()) {
+            (_, true) => format!("Forwarded to {}", ok.join(", ")),
+            (true, false) => format!("Nothing forwarded. {}", failed.join(". ")),
+            (false, false) => format!(
+                "Forwarded to {}. Not sent to {}",
+                ok.join(", "),
+                failed.join(". ")
+            ),
+        };
+        self.notify(app, &text);
+    }
+
+    /// Actions while the picker is open. True when handled.
+    pub(super) fn forward_action(&mut self, _app: &App, action: &str) -> bool {
+        if action == "forward-close" {
+            self.forward = None;
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_forwardable_content_goes() {
+        let text = Message::new(MessageId(1), "A", "hi", false, "09:00");
+        let mut deleted = text.clone();
+        deleted.deleted = true;
+        let mut locked = text.clone();
+        locked.forwardable = false;
+        let mut notice = Message::new(MessageId(2), "A", "", false, "09:00");
+        notice.extra.rich = Some(Rich::Notice(Default::default()));
+        let mut photo = Message::new(MessageId(3), "A", "", false, "09:00");
+        photo.media = Some(Media::Photo { key: "p".into() });
+        assert!(eligible(&text) && eligible(&photo));
+        assert!(!eligible(&deleted) && !eligible(&locked) && !eligible(&notice));
+    }
+}

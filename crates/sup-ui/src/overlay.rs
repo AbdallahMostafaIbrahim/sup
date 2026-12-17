@@ -80,6 +80,17 @@ impl Inbox {
             selection_text: counts.text,
             selection_files: counts.files,
             selection_forward: counts.forward,
+            selection_links: chat
+                .selection()
+                .iter()
+                .filter(|m| crate::inbox::has_link(m))
+                .count(),
+            selection_senders: chat
+                .selection()
+                .iter()
+                .map(|m| m.sender.as_str())
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
             can_back: !self.nav.back.is_empty(),
             can_forward: !self.nav.forward.is_empty(),
             chats: self.chats.len(),

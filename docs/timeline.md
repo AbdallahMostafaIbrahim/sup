@@ -74,8 +74,8 @@ Keep the user's [logo](../assets/icon.svg). Use Impeccable and Design Taste for 
 
 ## Week 3. Chat and keyboard workflows
 
-- [ ] Connect local replies, reactions and edits to the protocol. Add deletion, starring, mentions, link previews, formatting, spell checking, undo, redo, paste modes and emoji autocomplete.
-- [ ] Complete batch operations. Copy plain text, formatted transcripts, links or files. Save individual files or ZIP archives. Filter or invert selection. Forward eligible items in order with a recipient preview, limits and per-recipient failures.
+- [x] Connect local replies, reactions and edits to the protocol. Add deletion, starring, mentions, link previews, formatting, spell checking, undo, redo, paste modes and emoji autocomplete. Mentions, previews, every format, spelling, undo, paste modes and emoji autocomplete: see [interactions](interactions.md#composer). Starring stays on this PC.
+- [x] Complete batch operations. Copy plain text, formatted transcripts, links or files. Save individual files or ZIP archives. Filter or invert selection. Forward eligible items in order with a recipient preview, limits and per-recipient failures. See [interactions](interactions.md#batch-operations).
 - [x] Use one action registry for right-click menus, the Ctrl+K switcher and Ctrl+/ shortcut guide. Add fuzzy search, execution, rebinding, conflict detection, available and all views. Restore focus after use. See [commands.rs](../crates/sup-ui/src/commands.rs).
 - [ ] Add focused history navigation, configurable reply gestures and browser-style back and forward history. Preserve queries, panes and positions. Keep typing separate from letter shortcuts. Done: Alt+Left and Alt+Right across chat switches, jumps and search results, with positions and the search panel. Letter shortcuts work only in the history. Open: configurable reply gestures.
 - [ ] Finish resizable panes, compact and dense layouts, comfortable spacing, font scaling, themes, accents and wallpapers. Check contrast, focus, screen reader labels and reduced motion.

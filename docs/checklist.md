@@ -153,3 +153,7 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 ### December 17, 2026. Visual polish
 
 - Built: Phosphor Bold icons, Noto Color Emoji as the emoji font, press and hover motion from one set of tokens, tooltips, a shared composer with a focus ring, a microphone, a sliding reply bar, WhatsApp formatting shortcuts, @mentions and a character hint, formatted and selectable bubble text, double-click to reply on the whole row, an 80% settings dialog with sections, empty states, drafts and ticks in the chat list, member names in group headers and a jump-to-latest button with a count. Synthetic data only; nothing connected to WhatsApp.
+
+### December 17, 2026. Composer power features, batch operations and forwarding
+
+- Built with synthetic data and the mock server: mentions on the wire and in bubbles, every WhatsApp format, Windows spell checking, undo and redo, `:emoji` autocomplete, paste modes, opt-in link previews for sends and received links, transcript and link copies, ZIP saves, selection filters and a forward picker. Stages: `forward`, `spell`, `spell-text`, `emoji-hint`, `mention-bubble`, `format-all`, `composer-multi`, `composer-edit`, `composer-link` and `select-more`.

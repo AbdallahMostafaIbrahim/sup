@@ -805,8 +805,153 @@ OK, see you there"
                 app.invoke_send();
             }
         }
+        name if power_stage(app, &mut s, name) => {}
         _ => {}
     }
+}
+
+/// Stages for the composer power features, batch operations and the
+/// forward picker. Synthetic text only.
+fn power_stage(app: &App, s: &mut Inbox, name: &str) -> bool {
+    use slint::Model;
+    let height = app
+        .window()
+        .size()
+        .to_logical(app.window().scale_factor())
+        .height;
+    match name {
+        // Three photos, a PDF and two texts, forwarded to two chats.
+        "forward" => {
+            s.open(app, 4);
+            let rows = app.get_messages();
+            for i in 0..4 {
+                if let Some(r) = rows.row_data(i) {
+                    s.act(app, "select", r.id);
+                }
+            }
+            s.act(app, "forward-selection", 0);
+            s.forward_toggle(app, 0);
+            s.forward_toggle(app, 2);
+        }
+        // A misspelled word with the Windows dictionary's suggestions.
+        "spell" => {
+            let text = "Lets meet tomorow by the lake — نلتقي غدا";
+            app.invoke_type_here();
+            app.set_draft(text.into());
+            s.spell_refresh(app);
+            let start = text.find("tomorow").unwrap_or(0);
+            app.invoke_composer_select(start as i32, (start + "tomorow".len()) as i32);
+            s.composer_menu(app, 360.0, height - 70.0);
+        }
+        "spell-text" => {
+            app.invoke_type_here();
+            app.set_draft("Lets meet tomorow by the lake — نلتقي غدا".into());
+            s.spell_refresh(app);
+        }
+        // `:sun` offers matching emoji above the composer.
+        "emoji-hint" => {
+            app.invoke_type_here();
+            let text = "Good morning :sun";
+            app.set_draft(text.into());
+            app.invoke_composer_select(text.len() as i32, text.len() as i32);
+            s.composer_edited(app);
+        }
+        // Mentions of a member and of the user in a group bubble.
+        "mention-bubble" => {
+            s.open(app, 1);
+            let jids = ["201000000001@s.whatsapp.net", "201000000002@s.whatsapp.net"];
+            {
+                let mut chat = s.chats[s.current].borrow_mut();
+                for (m, jid) in chat
+                    .members
+                    .iter_mut()
+                    .filter(|m| m.name != sup_core::YOU)
+                    .zip(jids)
+                {
+                    m.jid = jid.into();
+                }
+            }
+            s.refresh_mentions_for_stage("15550009999");
+            let (first, second) = {
+                let chat = s.chats[s.current].borrow();
+                let names: Vec<String> = chat
+                    .members
+                    .iter()
+                    .filter(|m| m.name != sup_core::YOU)
+                    .map(|m| m.name.clone())
+                    .collect();
+                (
+                    names.first().cloned().unwrap_or_default(),
+                    names.get(1).cloned().unwrap_or_default(),
+                )
+            };
+            s.push_demo(
+                app,
+                &second,
+                "@201000000001 can you bring the map? @15550009999 you have the tickets, right?",
+            );
+            s.push_demo(app, &first, "Sure — سأحضر الخريطة. *Leaving* at _six_");
+        }
+        // Every WhatsApp format in bubbles.
+        "format-all" => {
+            for text in [
+                "> Meet at the *north gate*\nOK, `gate 3` it is",
+                "Packing list:\n* water\n- sun cream ~maybe~\n1. tickets\n2. ```passport```",
+                "قائمة:\n- ماء\n> نلتقي _غدا_",
+            ] {
+                app.set_draft(text.into());
+                s.send(app);
+            }
+        }
+        // The composer in each state, one radius throughout.
+        "composer-multi" => {
+            app.invoke_type_here();
+            app.set_draft("First line\nSecond line — السطر الثاني\nThird line".into());
+        }
+        "composer-edit" => {
+            let mine = {
+                let rows = app.get_messages();
+                (0..rows.row_count())
+                    .rev()
+                    .filter_map(|i| rows.row_data(i))
+                    .find(|r| r.mine && r.kind == "text")
+                    .map(|r| r.id)
+                    .unwrap_or_default()
+            };
+            s.act(app, "edit", mine);
+        }
+        "composer-link" => {
+            app.invoke_type_here();
+            app.set_draft("Route for Saturday https://trail.example.com/coastal".into());
+            app.set_link_card(crate::LinkCard {
+                state: "ready".into(),
+                host: "trail.example.com".into(),
+                title: "Coastal trail, day 2".into(),
+                text: "Cliffs, coves and a lighthouse. 14 km, mostly flat.".into(),
+                thumb: crate::rich::decode(&crate::attach::sample_png(160, 120, 140)),
+                has_thumb: true,
+            });
+        }
+        "select-more" => {
+            s.open(app, 4);
+            let rows = app.get_messages();
+            for i in 0..6 {
+                if let Some(r) = rows.row_data(i) {
+                    s.act(app, "select", r.id);
+                }
+            }
+            let width = app
+                .window()
+                .size()
+                .to_logical(app.window().scale_factor())
+                .width;
+            app.set_menu_x(width - 120.0);
+            app.set_menu_y(height - 60.0);
+            s.act(app, "selection-menu", 0);
+        }
+        _ => return false,
+    }
+    true
 }
 
 /// Open Mira's mock chat and find its newest row of `kind`.

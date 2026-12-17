@@ -104,6 +104,9 @@ pub struct Ctx {
     pub selection_text: usize,
     pub selection_files: usize,
     pub selection_forward: usize,
+    /// Selected messages with a web link, and the selection's senders.
+    pub selection_links: usize,
+    pub selection_senders: usize,
     pub can_back: bool,
     pub can_forward: bool,
     pub chats: usize,
@@ -158,6 +161,8 @@ impl Action {
                 }
             ),
             "forward-selection" => format!("Forward {}", ctx.selection_forward),
+            "copy-links" => format!("Copy links ({})", ctx.selection_links),
+            "save-zip" => format!("Save {} as ZIP", ctx.selection_files),
             "delete" if ctx.synced => "Delete for me".into(),
             "play" if ctx.playing => "Pause".into(),
             "select" if ctx.selected => "Deselect".into(),
@@ -774,6 +779,105 @@ pub static ACTIONS: &[Action] = &[
         ),
         Menu::Selection,
         "forward",
+    ),
+    menu(
+        act(
+            "copy-transcript",
+            "Copy as transcript",
+            Group::Selection,
+            "",
+            Scope::Global,
+            |c| c.selection > 0,
+        ),
+        Menu::Selection,
+        "file-text",
+    ),
+    menu(
+        act(
+            "copy-links",
+            "Copy links",
+            Group::Selection,
+            "",
+            Scope::Global,
+            |c| c.selection_links > 0,
+        ),
+        Menu::Selection,
+        "link",
+    ),
+    menu(
+        alias(
+            act(
+                "save-zip",
+                "Save selected files as ZIP",
+                Group::Selection,
+                "",
+                Scope::Global,
+                |c| c.selection_files > 1,
+            ),
+            "archive download",
+        ),
+        Menu::Selection,
+        "file-zip",
+    ),
+    menu(
+        alias(
+            act(
+                "select-media",
+                "Keep only media",
+                Group::Selection,
+                "",
+                Scope::Global,
+                |c| c.selection > 1 && c.selection_files > 0 && c.selection_files < c.selection,
+            ),
+            "filter selection media",
+        ),
+        Menu::Selection,
+        "image",
+    ),
+    menu(
+        alias(
+            act(
+                "select-links",
+                "Keep only messages with links",
+                Group::Selection,
+                "",
+                Scope::Global,
+                |c| c.selection > 1 && c.selection_links > 0 && c.selection_links < c.selection,
+            ),
+            "filter selection",
+        ),
+        Menu::Selection,
+        "funnel",
+    ),
+    menu(
+        alias(
+            act(
+                "select-sender",
+                "Keep only this sender",
+                Group::Selection,
+                "",
+                Scope::Global,
+                |c| c.message && c.selection > 1 && c.selection_senders > 1,
+            ),
+            "filter selection person",
+        ),
+        Menu::Selection,
+        "user",
+    ),
+    menu(
+        alias(
+            act(
+                "select-invert",
+                "Invert selection",
+                Group::Selection,
+                "",
+                Scope::Global,
+                |c| c.selection > 0,
+            ),
+            "reverse",
+        ),
+        Menu::Selection,
+        "selection-inverse",
     ),
     menu(
         act(

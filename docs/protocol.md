@@ -77,6 +77,9 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 22. Apply a poll vote only when it is newer than the voter's stored one. An empty vote withdraws it.
 23. A download the user cancels leaves the queue. A file already on its way is dropped when it arrives, and its slot frees at once.
 24. Notices name people when the archive is read, like senders.
+25. A send names the people its text mentions: each `@123` that matches a group member's number or anonymous ID, or the other person in a direct chat. Other numbers stay plain text.
+26. A forward copies each eligible message (text, files, link previews) into each chosen chat, at most 5, in order, with the forward label. Copies queue and pace like any send. A file still on WhatsApp's servers goes again by its handle, without an upload; a file Sup sent goes from the cache. The answer reports each chat.
+27. Link previews load only on the user's setting, one at a time. The composer's link goes ahead of received links; at most 32 wait. Each URL loads once per session. Only `https` pages on public hosts load. A send with a preview stores it on the row, so a retry after a restart still carries it.
 
 ## Names and aliases
 
@@ -219,6 +222,36 @@ Gaps:
 - Albums group by sender and time, not by WhatsApp's album key. Selecting an album selects its first item.
 - Animated stickers show their first frame.
 - Download progress is a turning ring, not a percentage: the library returns a file in one piece.
+
+### Mentions, forwards and link previews
+
+Status on December 17, 2026. Offline unit tests on hand-built messages, engine tests with a scripted connection and the mock server. None are live results.
+
+| Send | Built as | WhatsApp Web sends it |
+| --- | --- | --- |
+| Text with mentions | `extendedTextMessage` with `contextInfo.mentionedJid`; the text says `@` and the user part | Yes, the same fields |
+| Forward | The same content with `contextInfo.isForwarded` and `forwardingScore` (1, or 5 for "many times") | Yes |
+| Forwarded file | The media message with the original direct path, key and hashes; the URL is built on `mmg.whatsapp.net` from the path | Yes, it reuses the file instead of uploading again |
+| Text with a preview | `extendedTextMessage` with `matchedText`, `title`, `description`, `jpegThumbnail` and `previewType` NONE, the fields [map.rs](../crates/sup-wa/src/map.rs) reads back | Yes; WhatsApp Web also uploads a larger thumbnail, which Sup skips |
+
+New outbound requests and their triggers:
+
+| Request | To | Trigger | Pacing |
+| --- | --- | --- | --- |
+| Message send with mentions | WhatsApp | The user sends a draft with picked mentions | The send queue, 150 ms apart |
+| Message send with the forward label | WhatsApp | The user forwards from the picker | The send queue, 150 ms apart |
+| Link preview page and image (`GET`) | The linked site, `https` only | "Generate link previews" is on and the draft holds a link for 700 ms | One at a time, once per URL per session |
+| Link preview page and image (`GET`) | The linked site, `https` only | "Load previews for links I receive" is on and a received message in the open chat links without a preview | One at a time, behind the composer, once per URL per session |
+
+Previews send a generic browser user agent, no cookies and no referrer. They stop after 6 seconds, read 512 KB of the page and 1 MB of the image, and follow at most 3 redirects, all `https`. Local and private addresses never load.
+
+Gaps:
+
+- Sup keeps only the forward label, so a forward of a forward sends score 1, not the original score plus one. "Many times" still holds at 5.
+- Incoming `mentionedJid` lists are not stored. Bubbles draw any `@123` that names a known person, which is how the text reads anyway.
+- Received previews live in memory for the session and are not stored.
+- The ZIP writer holds every file in memory while it writes.
+- Spell checking needs Windows' Arabic language pack for Arabic words. The underline hides when the composer text scrolls, since Slint does not expose its scroll offset.
 
 ### Blocked
 

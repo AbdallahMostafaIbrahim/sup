@@ -140,17 +140,26 @@ pub struct Inbox {
     pub me: windows::Shared,
     /// The photo editor over staged files. See src/inbox/editor.rs.
     editor: editor::Editor,
+    /// Undo, mentions, emoji suggestions, spelling and link previews.
+    power: composer::Power,
+    /// The forward picker, while it is open. See inbox/forward.rs.
+    forward: Option<forward::Forward>,
 }
 
+mod batch;
 mod composer;
 mod details;
 mod editor;
+mod forward;
 mod hooks;
 mod pictures;
 mod profile;
 mod rich;
 mod tabbar;
 mod windows;
+pub(crate) use batch::has_link;
+#[cfg(test)]
+pub use composer::{SPELL, Speller};
 pub use tabbar::TABS_KEY;
 
 const DELETED: &str = "This message was deleted";
@@ -305,6 +314,8 @@ impl Inbox {
             views,
             me: std::rc::Weak::new(),
             editor: editor::Editor::new(),
+            power: Default::default(),
+            forward: None,
         }
     }
 
@@ -317,6 +328,7 @@ impl Inbox {
             let c = self.chats[chat].borrow();
             (c.jid.clone(), c.draft.clone())
         };
+        let draft = self.wire_text(chat, &draft);
         let value = (!draft.trim().is_empty()).then_some(draft);
         if let Some(b) = &self.backend {
             b.request(Request::SaveState {
@@ -509,6 +521,14 @@ impl Inbox {
     /// Apply an engine update. Message identities stay stable: a stored
     /// message maps to the same UI message for the session.
     pub fn apply(&mut self, app: &App, update: Update) {
+        let scan = matches!(update, Update::Message(_) | Update::History { .. });
+        self.apply_update(app, update);
+        if scan {
+            self.want_received_previews(app);
+        }
+    }
+
+    fn apply_update(&mut self, app: &App, update: Update) {
         match update {
             Update::Chats(list) => {
                 let mut rank = std::collections::HashMap::new();
@@ -733,6 +753,7 @@ impl Inbox {
                     })
                     .collect();
                 drop(c);
+                self.refresh_mentions();
                 if i == self.current && app.get_details_open() {
                     self.render_details(app);
                 }
@@ -783,6 +804,7 @@ impl Inbox {
                     let Some(i) = self.chats.iter().position(|c| c.borrow().jid == jid) else {
                         continue;
                     };
+                    let value = self.draft_from_wire(i, &value);
                     self.chats[i].borrow_mut().draft = value.clone();
                     if i == self.current && app.get_draft().is_empty() {
                         app.set_draft(value.into());
@@ -802,6 +824,7 @@ impl Inbox {
             Update::Status(status) => {
                 if let Status::Online { account, .. } = &status {
                     self.account = account.clone();
+                    self.refresh_mentions();
                 }
                 let net = &self.network;
                 let text = match &status {
@@ -862,6 +885,8 @@ impl Inbox {
                 percent,
                 done,
             } => self.sync_progress(app, chats, percent, done),
+            Update::Preview { url, preview } => self.preview_arrived(app, url, preview),
+            Update::Forwarded(results) => self.forwarded(app, results),
             Update::Error(e) => self.notify(app, &e),
         }
         self.render(app);
@@ -1185,7 +1210,7 @@ impl Inbox {
                 let c = self.chat();
                 c.editing.and_then(|id| c.get(id)).and_then(|m| m.store_id)
             };
-            let text = app.get_draft().trim().to_string();
+            let text = self.wire_text(self.current, app.get_draft().trim());
             let queued = {
                 let c = self.chat();
                 c.editing
@@ -1227,7 +1252,7 @@ impl Inbox {
                 .iter()
                 .enumerate()
                 .map(|(i, s)| match s.caption.trim() {
-                    "" if i == 0 => text.clone(),
+                    "" if i == 0 => self.wire_text(self.current, &text),
                     c => c.to_string(),
                 })
                 .collect();
@@ -1246,14 +1271,25 @@ impl Inbox {
         if text.is_empty() {
             return;
         }
+        let preview = self.preview_for(self.current, &text);
+        let text = self.wire_text(self.current, &text);
         self.ask(
             app,
-            Request::Send {
-                chat: jid,
-                text,
-                quote,
+            match preview {
+                Some(preview) => Request::SendWithPreview {
+                    chat: jid,
+                    text,
+                    quote,
+                    preview,
+                },
+                None => Request::Send {
+                    chat: jid,
+                    text,
+                    quote,
+                },
             },
         );
+        self.composer_sent(app, self.current);
         {
             let mut c = self.chat();
             c.reply = None;
@@ -1324,6 +1360,9 @@ impl Inbox {
         }
         app.set_draft(self.chat().draft.as_str().into());
         self.composer_reset(app);
+        self.spell_refresh(app);
+        self.render_link_card(app);
+        self.want_received_previews(app);
         app.set_query("".into());
         app.set_is_search(false);
         app.set_top_id(-1);
@@ -2068,10 +2107,7 @@ impl Inbox {
                 return;
             }
             "forward" | "forward-selection" => {
-                self.notify(
-                    app,
-                    "Forwarding needs a WhatsApp connection. Sup is offline.",
-                );
+                self.open_forward(app, action == "forward-selection", id);
                 return;
             }
             "retry" => {
@@ -2309,7 +2345,8 @@ impl Inbox {
     /// so the composer pastes text instead.
     pub fn paste_image(&mut self, app: &App) -> bool {
         let Ok(image) = arboard::Clipboard::new().and_then(|mut c| c.get_image()) else {
-            return false;
+            // Formatted text keeps the WhatsApp formatting that maps.
+            return self.paste_rich(app);
         };
         let (width, height) = (image.width as u32, image.height as u32);
         let rgba = image.bytes.into_owned();
@@ -2448,17 +2485,23 @@ fn save_photo(
     number: usize,
     image: &Image,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let pixels = image.to_rgba8().ok_or("Photo could not be decoded")?;
+    let data = png_bytes(image).ok_or("Photo could not be decoded")?;
+    save_unique(folder, number, &data)?;
+    Ok(())
+}
+
+/// A shown photo as PNG bytes.
+fn png_bytes(image: &Image) -> Option<Vec<u8>> {
+    let pixels = image.to_rgba8()?;
     let mut data = vec![];
     {
         let mut encoder = png::Encoder::new(&mut data, pixels.width(), pixels.height());
         encoder.set_color(png::ColorType::Rgba);
-        let mut writer = encoder.write_header()?;
-        writer.write_image_data(pixels.as_bytes())?;
-        writer.finish()?;
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(pixels.as_bytes()).ok()?;
+        writer.finish().ok()?;
     }
-    save_unique(folder, number, &data)?;
-    Ok(())
+    Some(data)
 }
 
 pub fn save_unique(folder: &Path, number: usize, bytes: &[u8]) -> std::io::Result<()> {
