@@ -214,6 +214,7 @@ pub fn install(
     });
     BG.with(|b| *b.borrow_mut() = Some(bg.clone()));
     let prefs = app.global::<Prefs>();
+    prefs.set_data_folder(sup_platform::data_dir().display().to_string().into());
     prefs.on_set(|key, value| with(|bg| bg.set(&key, &value)));
     prefs.on_set_passcode(|a, b| with(|bg| bg.set_passcode(&a, &b)));
     let locker = app.global::<Locker>();
@@ -695,6 +696,13 @@ impl Background {
                     self.notify_user("Windows did not allow the change");
                 }
                 return self.sync_ui();
+            }
+            "open-data" => {
+                let dir = sup_platform::data_dir();
+                if !dir.is_dir() || crate::media::open_path(&dir).is_err() {
+                    self.notify_user("Could not open the data folder");
+                }
+                return;
             }
             "lock-now" => {
                 if !old.lock_enabled() {

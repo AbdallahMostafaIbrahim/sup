@@ -87,6 +87,8 @@ impl Inbox {
                 e.muted = false;
                 e.marked = false;
                 e.selected = false;
+                e.draft = "".into();
+                e.delivery = "".into();
                 e.focused = starred_view && self.chat_focus == Some(k);
                 e
             })

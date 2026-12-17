@@ -357,6 +357,8 @@ impl History {
             id: m.id.ui(),
             kind: kind.into(),
             body: m.text.as_str().into(),
+            styled: styled(&m.text),
+            rtl: crate::compose::rtl(&m.text),
             // An album shows when its last item arrived.
             time: match album {
                 Album::Lead(_, end) => chat.messages()[end - 1].time.as_str().into(),
@@ -482,6 +484,15 @@ impl History {
         }
         self.photos.get(&key)
     }
+}
+
+/// A message body with WhatsApp formatting, for `StyledText`.
+pub fn styled(text: &str) -> slint::StyledText {
+    if text.is_empty() {
+        return slint::StyledText::default();
+    }
+    slint::StyledText::from_markdown(&crate::compose::to_markdown(text))
+        .unwrap_or_else(|_| slint::StyledText::from_plain_text(text))
 }
 
 fn initials(name: &str) -> String {

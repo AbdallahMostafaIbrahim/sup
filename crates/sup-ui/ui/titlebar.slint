@@ -1,7 +1,7 @@
 // Sup's own title bar: back and forward, the command field, tabs and the
 // window buttons. Empty space moves the window; a double-click maximizes.
 // See src/frame.rs for the native side and src/tabs.rs for tab order.
-import {Label, Avatar, Theme, Motion, Ease} from "controls.slint";
+import {Label, Avatar, Theme, Motion, Ease, Tip} from "controls.slint";
 import {KeyCombo, Cap} from "keys.slint";
 
 // One tab. `other-*` is the second chat of a split tab.
@@ -17,7 +17,10 @@ component NavBtn inherits Rectangle {
     callback fired();
     width: 32px; height: 28px; border-radius: 7px;
     background: area.pressed && root.enabled ? #ffffff10 : area.has-hover && root.enabled ? #ffffff14 : transparent;
-    animate background { duration: Motion.hover; }
+    animate background { duration: Motion.quick; }
+    transform-scale: area.pressed && root.enabled ? Motion.press-small : 1;
+    transform-origin: { x: self.width / 2, y: self.height / 2 };
+    animate transform-scale { duration: area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
     accessible-role: button; accessible-label: root.label; accessible-enabled: root.enabled;
     accessible-action-default => { if root.enabled { root.fired(); } }
     Image {
@@ -25,11 +28,7 @@ component NavBtn inherits Rectangle {
         colorize: !root.enabled ? #5f6b72 : area.has-hover ? Theme.text : #b8c5cd;
     }
     area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.fired(); } } }
-    if area.has-hover && root.label != "": Rectangle {
-        y: parent.height + 6px; x: 0;
-        width: tip.preferred-width + 16px; height: 26px; border-radius: 6px; background: #0b0e10;
-        tip := Label { text: root.label; font-size: 12px; }
-    }
+    if area.has-hover && !area.pressed && root.label != "": Tip { y: parent.height + 6px; x: 0; text: root.label; }
 }
 
 // Windows-style caption button. Glyphs are drawn at 10 px like the system's.

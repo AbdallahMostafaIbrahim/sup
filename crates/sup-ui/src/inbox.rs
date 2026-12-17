@@ -142,6 +142,7 @@ pub struct Inbox {
     editor: editor::Editor,
 }
 
+mod composer;
 mod details;
 mod editor;
 mod hooks;
@@ -962,6 +963,22 @@ impl Inbox {
             marked: chat.marked_unread && chat.unread == 0,
             selected: self.chat_selection.contains(&id),
             focused: self.chat_focus == Some(id),
+            draft: if crate::privacy::on() {
+                SharedString::default()
+            } else {
+                chat.draft.trim().replace('\n', " ").into()
+            },
+            delivery: match last {
+                Some(m) if m.mine => match m.delivery {
+                    Delivery::Pending => "pending",
+                    Delivery::Delivered => "delivered",
+                    Delivery::Read => "read",
+                    Delivery::Failed => "failed",
+                    Delivery::None | Delivery::Sent => "sent",
+                },
+                _ => "",
+            }
+            .into(),
         }
     }
 
@@ -1042,7 +1059,7 @@ impl Inbox {
     fn detail_of(&self, chat: usize) -> String {
         let chat = self.chats[chat].borrow();
         if chat.is_group() {
-            plural(chat.members.len(), "member", "members")
+            composer::member_line(&chat.members)
         } else {
             plural(chat.len(), "message", "messages")
         }
@@ -1306,6 +1323,7 @@ impl Inbox {
             );
         }
         app.set_draft(self.chat().draft.as_str().into());
+        self.composer_reset(app);
         app.set_query("".into());
         app.set_is_search(false);
         app.set_top_id(-1);
@@ -1341,6 +1359,7 @@ impl Inbox {
         if self.chat().counts().total > 0 || !app.get_modal().is_empty() {
             return;
         }
+        self.composer_reset(app);
         if self.synced(self.current) {
             return self.send_synced(app);
         }
@@ -1809,6 +1828,7 @@ impl Inbox {
             || self.tab_action(app, action, raw)
             || self.details_action(app, action, raw)
             || self.profile_action(app, action, raw)
+            || self.composer_action(app, action)
         {
             return;
         }

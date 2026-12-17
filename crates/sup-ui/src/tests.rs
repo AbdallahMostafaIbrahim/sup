@@ -2458,3 +2458,170 @@ fn about_shows_the_version_and_opens_from_the_command_menu() {
     key(&app, Key::Escape);
     assert!(app.get_modal().is_empty());
 }
+
+#[test]
+fn formatting_shortcuts_wrap_the_selection() {
+    let (app, _) = window(false);
+    key(&app, "meet at the lake");
+    let select = |a: usize, b: usize| app.invoke_composer_select(a as i32, b as i32);
+    select(12, 16);
+    with(&app, Key::Control, "b");
+    assert_eq!(app.get_draft(), "meet at the *lake*");
+    assert_eq!(
+        (app.get_composer_anchor(), app.get_composer_cursor()),
+        (13, 17),
+        "the word stays selected"
+    );
+    with(&app, Key::Control, "b");
+    assert_eq!(
+        app.get_draft(),
+        "meet at the lake",
+        "Ctrl+B again removes it"
+    );
+    select(0, 4);
+    with(&app, Key::Control, "i");
+    assert_eq!(app.get_draft(), "_meet_ at the lake");
+    select(7, 9);
+    with_two(&app, Key::Control, Key::Shift, "x");
+    assert_eq!(app.get_draft(), "_meet_ ~at~ the lake");
+    select(12, 15);
+    with_two(&app, Key::Control, Key::Shift, "M");
+    assert_eq!(app.get_draft(), "_meet_ ~at~ ```the``` lake");
+    assert!(!app.get_details_open());
+    // With nothing selected, Ctrl+I keeps opening chat details.
+    select(3, 3);
+    with(&app, Key::Control, "i");
+    assert!(app.get_details_open());
+    assert_eq!(app.get_draft(), "_meet_ ~at~ ```the``` lake");
+    // Ctrl+B with nothing selected leaves an empty pair to type into.
+    app.invoke_type_here();
+    app.set_draft("".into());
+    with(&app, Key::Control, "b");
+    key(&app, "hi");
+    assert_eq!(app.get_draft(), "*hi*");
+    app.invoke_composer_edited();
+    assert_eq!(
+        app.get_composer_left(),
+        100_000,
+        "no hint far from the limit"
+    );
+    // Near WhatsApp's limit, a hint counts what is left.
+    app.set_draft("a".repeat(65_530).into());
+    app.invoke_composer_edited();
+    assert_eq!(app.get_composer_left(), 6);
+    app.set_draft("".into());
+    with(&app, Key::Control, "b");
+    key(&app, "hi");
+    // Bubbles render the markers as styles.
+    app.invoke_send();
+    let (_, sent) = find(&app, |r| r.body == "*hi*");
+    assert_eq!(
+        slint::StyledText::from_markdown("**hi**").ok(),
+        Some(sent.styled)
+    );
+}
+
+#[test]
+fn mentions_suggest_group_members_and_insert_a_name() {
+    let (app, state) = window(false);
+    // Private chats have no one to mention.
+    key(&app, "@");
+    assert_eq!(app.get_mentions().row_count(), 0);
+    app.set_draft("".into());
+    state.borrow_mut().open(&app, 1);
+    app.invoke_type_here();
+    key(&app, "Thanks @n");
+    let names = |app: &App| -> Vec<String> {
+        let m = app.get_mentions();
+        (0..m.row_count())
+            .map(|i| m.row_data(i).unwrap().name.to_string())
+            .collect()
+    };
+    let found = names(&app);
+    assert!(found.len() >= 2, "{found:?}");
+    assert!(
+        found
+            .iter()
+            .all(|n| n.split(' ').any(|w| w.to_lowercase().starts_with('n')))
+    );
+    key(&app, "a");
+    let found = names(&app);
+    assert!(found.contains(&"Nadia Karim".to_string()), "{found:?}");
+    key(&app, Key::DownArrow);
+    assert_eq!(app.get_mention_index(), 1 % found.len() as i32);
+    key(&app, Key::UpArrow);
+    key(&app, Key::Return);
+    assert_eq!(
+        app.get_draft(),
+        format!("Thanks @{} ", found[0]),
+        "Enter picks, not sends"
+    );
+    assert_eq!(app.get_mentions().row_count(), 0);
+    assert_eq!(app.get_composer_cursor() as usize, app.get_draft().len());
+    // A space ends the mention; Esc closes the list and keeps the text.
+    key(&app, "and @");
+    assert!(app.get_mentions().row_count() > 0);
+    key(&app, Key::Escape);
+    assert_eq!(app.get_mentions().row_count(), 0);
+    assert!(app.get_draft().ends_with("and @"));
+    assert!(!app.get_history_focus(), "Esc closed the list only");
+    // Arabic names match Arabic letters, and an email is not a mention.
+    app.set_draft("".into());
+    key(&app, "mail me@home");
+    assert_eq!(app.get_mentions().row_count(), 0);
+}
+
+#[test]
+fn double_click_on_a_row_band_replies() {
+    use gesture::Button::Left;
+    let (app, _, g) = sized_window();
+    let flush = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    // The right margin is part of every row's band and outside any bubble.
+    let (x, y) = (1100.0, 600.0);
+    assert!(!g.press(Left, x, y), "the first click reaches Slint");
+    g.release(Left);
+    assert!(
+        g.press(Left, x + 2.0, y + 1.0),
+        "the second press is consumed"
+    );
+    assert!(g.release(Left), "and so is its release");
+    flush();
+    assert_eq!(app.get_reply_request(), 1);
+    assert_eq!(app.get_context().kind, "reply");
+    let replied = app.get_context().text;
+    app.invoke_action("cancel".into(), 0);
+    assert_eq!(app.get_context().kind, "");
+
+    // Two clicks far apart are two clicks.
+    g.press(Left, x, y);
+    g.release(Left);
+    assert!(!g.press(Left, x, y - 200.0));
+    g.release(Left);
+    flush();
+    assert_eq!(app.get_context().kind, "");
+
+    // Outside the history, a double-click is Slint's, for word selection.
+    g.press(Left, 100.0, 300.0);
+    g.release(Left);
+    assert!(!g.press(Left, 100.0, 300.0));
+    g.release(Left);
+
+    // While selecting, clicks toggle rows and never reply.
+    let far = row(&app, 0).id;
+    app.invoke_action("select".into(), far);
+    g.press(Left, x, y);
+    g.release(Left);
+    assert!(!g.press(Left, x, y), "both clicks reach Slint");
+    g.release(Left);
+    flush();
+    assert_eq!(app.get_context().kind, "");
+    app.invoke_action("clear".into(), 0);
+
+    // The same row replies again; the reply names its message.
+    g.press(Left, x, y);
+    g.release(Left);
+    g.press(Left, x, y);
+    g.release(Left);
+    flush();
+    assert_eq!(app.get_context().text, replied);
+}

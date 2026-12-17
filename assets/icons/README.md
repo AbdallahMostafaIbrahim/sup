@@ -1,0 +1,81 @@
+# Icons
+
+[Phosphor](https://phosphoricons.com) Bold, from `@phosphor-icons/core` 2.1.1. MIT; see [LICENSE](LICENSE).
+
+Files keep the names the UI already used, so some differ from Phosphor's. Buttons draw them at 20 px and menus at 16 px.
+
+| File | Phosphor icon |
+| --- | --- |
+| apple.svg | hamburger |
+| archive.svg | archive |
+| arrow-down.svg | caret-down |
+| arrow-left.svg | arrow-left |
+| bell-off.svg | bell-slash |
+| bell.svg | bell |
+| car.svg | car |
+| check-check.svg | checks |
+| check.svg | check |
+| chevron-left.svg | caret-left |
+| chevron-right.svg | caret-right |
+| circle-alert.svg | warning-circle |
+| clock.svg | clock |
+| copy.svg | copy |
+| download.svg | download-simple |
+| external-link.svg | arrow-square-out |
+| eye-off.svg | eye-slash |
+| file-text.svg | file-text |
+| flag.svg | flag |
+| forward.svg | share-fat |
+| hand.svg | hand-waving |
+| heart.svg | heart |
+| keyboard.svg | keyboard |
+| leaf.svg | leaf |
+| lightbulb.svg | lightbulb |
+| mail.svg | envelope-simple |
+| panel-right.svg | sidebar-simple |
+| paperclip.svg | paperclip |
+| pause.svg | pause |
+| pencil.svg | pencil-simple |
+| pin.svg | push-pin |
+| play.svg | play |
+| plus.svg | plus |
+| reply.svg | arrow-bend-up-left |
+| search.svg | magnifying-glass |
+| send-horizontal.svg | paper-plane-right |
+| settings.svg | gear-six |
+| shapes.svg | shapes |
+| smile-plus.svg | smiley-wink |
+| smile.svg | smiley |
+| star.svg | star |
+| trash-2.svg | trash |
+| volleyball.svg | soccer-ball |
+| x.svg | x |
+| zoom-in.svg | magnifying-glass-plus |
+| zoom-out.svg | magnifying-glass-minus |
+| microphone.svg | microphone |
+| at.svg | at |
+| text-b.svg | text-b |
+| text-italic.svg | text-italic |
+| text-strikethrough.svg | text-strikethrough |
+| code.svg | code |
+| chats.svg | chats-circle |
+| users.svg | users-three |
+| lock.svg | lock-simple |
+| storage.svg | hard-drives |
+| info.svg | info |
+| sparkle.svg | sparkle |
+| image.svg | image |
+| bell-ring.svg | bell-ringing |
+| shield.svg | shield-check |
+| command.svg | command |
+| sun.svg | sun |
+| moon.svg | moon |
+| minus.svg | minus |
+| square.svg | square |
+| copy-simple.svg | copy-simple |
+| arrow-clockwise.svg | arrow-clockwise |
+| user.svg | user |
+| phone.svg | phone |
+| link.svg | link-simple |
+| file.svg | file |
+| caret-up.svg | caret-up |

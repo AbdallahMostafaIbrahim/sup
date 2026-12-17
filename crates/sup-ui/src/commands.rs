@@ -890,6 +890,33 @@ pub static ACTIONS: &[Action] = &[
         Scope::Fixed,
         always,
     )),
+    // WhatsApp formatting. The composer wraps the selection; see
+    // src/compose.rs. Ctrl+I makes text italic only with a selection, so
+    // it stays the details shortcut and is not listed here.
+    shown(act(
+        "format-bold",
+        "Bold",
+        Group::Composer,
+        "Ctrl+B",
+        Scope::Fixed,
+        always,
+    )),
+    shown(act(
+        "format-strike",
+        "Strikethrough",
+        Group::Composer,
+        "Ctrl+Shift+X",
+        Scope::Fixed,
+        always,
+    )),
+    shown(act(
+        "format-mono",
+        "Monospace",
+        Group::Composer,
+        "Ctrl+Shift+M",
+        Scope::Fixed,
+        always,
+    )),
     shown(act(
         "drop-files",
         "Attach files",

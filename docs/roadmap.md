@@ -39,10 +39,13 @@ Release order remains open.
 
 **Local MCP server.** Consider read-only access to selected chats. Decide permissions before exposing any messages or files to another app.
 
+## Decided
+
+- Emoji: WhatsApp's artwork is proprietary. Sup bundles Noto Color Emoji (SIL OFL 1.1) as its emoji font. See [interactions](interactions.md#layout-and-motion).
+
 ## Open decisions
 
 - Which UI and media libraries pass the Windows tests?
 - Does SQLCipher protect both databases across a packaged restart?
-- How should Sup display WhatsApp emoji if the artwork is unavailable?
 - What must pass before the first manual account link?
 - Which message types pass the compatibility tests in the first week?

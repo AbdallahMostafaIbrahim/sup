@@ -1,6 +1,6 @@
 //! Pointer gestures over the message history: press and hold to select a
-//! message, middle-button autoscroll, and right-clicks that replace an open
-//! menu.
+//! message, a double-click to reply, middle-button autoscroll, and
+//! right-clicks that replace an open menu.
 //!
 //! Message text takes ordinary presses for text selection, so Slint items
 //! never see a press that lands on it. These gestures watch the window's raw
@@ -31,6 +31,21 @@ pub const MAX_SPEED: f32 = 9000.0;
 /// scrolling until the next click. A longer press stops on release.
 const TAP: Duration = Duration::from_millis(350);
 const FRAME: Duration = Duration::from_millis(16);
+
+/// The longest gap between the two clicks of a double-click: Windows'
+/// setting, 500 ms by default.
+fn double_click() -> Duration {
+    #[cfg(windows)]
+    {
+        // SAFETY: GetDoubleClickTime takes no arguments and only reads a
+        // system setting.
+        let ms = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
+        if ms > 0 {
+            return Duration::from_millis(ms.into());
+        }
+    }
+    Duration::from_millis(500)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Button {
@@ -67,6 +82,8 @@ struct State {
     scroll: Option<Scroll>,
     /// A press this module consumed. Its release is consumed too.
     swallow: Option<Button>,
+    /// The last left press over the history, for double-clicks.
+    last_click: Option<(Instant, f32, f32)>,
 }
 
 pub struct Gestures {
@@ -109,6 +126,28 @@ impl Gestures {
         match button {
             Button::Left => {
                 self.cancel_hold();
+                // The second press of a double-click replies to the row
+                // under it. Slint never sees it, so text under the
+                // pointer does not also select a word.
+                let now = Instant::now();
+                let double =
+                    self.state
+                        .borrow_mut()
+                        .last_click
+                        .take()
+                        .is_some_and(|(at, px, py)| {
+                            now.duration_since(at) <= double_click()
+                                && (x - px).abs() <= SLOP
+                                && (y - py).abs() <= SLOP
+                        });
+                if double && app.invoke_hold_target(x, y) && app.get_counts().total == 0 {
+                    app.invoke_reply_at(x, y);
+                    self.state.borrow_mut().swallow = Some(Button::Left);
+                    return true;
+                }
+                if !double {
+                    self.state.borrow_mut().last_click = Some((now, x, y));
+                }
                 if app.invoke_hold_target(x, y) {
                     self.state.borrow_mut().hold = Some((x, y));
                     let this = Rc::downgrade(self);
@@ -220,7 +259,9 @@ impl Gestures {
     pub fn cancel(&self) {
         self.cancel_hold();
         self.stop_scroll();
-        self.state.borrow_mut().swallow = None;
+        let mut s = self.state.borrow_mut();
+        s.swallow = None;
+        s.last_click = None;
     }
 
     fn cancel_hold(&self) {

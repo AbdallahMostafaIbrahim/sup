@@ -149,3 +149,7 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 ### December 17, 2026. Message types and loading states
 
 - Built: every WhatsApp message type maps to a card, pill or album, with shimmer, download ring, retry, older-history and sync rows. Unit, store, engine and UI tests use synthetic data; nothing connected to WhatsApp.
+
+### December 17, 2026. Visual polish
+
+- Built: Phosphor Bold icons, Noto Color Emoji as the emoji font, press and hover motion from one set of tokens, tooltips, a shared composer with a focus ring, a microphone, a sliding reply bar, WhatsApp formatting shortcuts, @mentions and a character hint, formatted and selectable bubble text, double-click to reply on the whole row, an 80% settings dialog with sections, empty states, drafts and ticks in the chat list, member names in group headers and a jump-to-latest button with a count. Synthetic data only; nothing connected to WhatsApp.
