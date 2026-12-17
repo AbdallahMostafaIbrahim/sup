@@ -960,13 +960,19 @@ fn media_cache_is_encrypted_and_chunked() {
 fn media_cache_evicts_least_recent_and_never_kept() {
     let root = tempfile::tempdir().unwrap();
     let cache = MediaCache::open(&root.path().join("m.db"), &Key::random().unwrap(), 300).unwrap();
-    let file = vec![1u8; 100];
-    assert!(cache.put("c", "a", &file, false, 1).unwrap().is_empty());
-    assert!(cache.put("c", "kept", &file, true, 2).unwrap().is_empty());
-    assert!(cache.put("c", "b", &file, false, 3).unwrap().is_empty());
+    // Distinct files: identical ones would be stored once.
+    let file = |n: u8| vec![n; 100];
+    assert!(cache.put("c", "a", &file(1), false, 1).unwrap().is_empty());
+    assert!(
+        cache
+            .put("c", "kept", &file(2), true, 2)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(cache.put("c", "b", &file(3), false, 3).unwrap().is_empty());
     // Reading `a` makes `b` the least recently used.
     cache.get("c", "a", 4).unwrap();
-    let gone = cache.put("c", "d", &file, false, 5).unwrap();
+    let gone = cache.put("c", "d", &file(4), false, 5).unwrap();
     assert_eq!(
         gone.iter()
             .map(|g| g.remote_id.as_str())
@@ -987,15 +993,16 @@ fn media_cache_evicts_least_recent_and_never_kept() {
         media::Usage {
             items: 1,
             bytes: 100,
-            kept: 100
+            kept: 100,
+            logical: 100,
         }
     );
     // Keeping marks a cached file; replacing it keeps the mark.
     cache.set_budget(1000);
-    cache.put("c", "e", &file, false, 6).unwrap();
+    cache.put("c", "e", &file(5), false, 6).unwrap();
     assert!(cache.keep("c", "e").unwrap());
     assert!(!cache.keep("c", "missing").unwrap());
-    cache.put("c", "e", &file, false, 7).unwrap();
+    cache.put("c", "e", &file(5), false, 7).unwrap();
     assert!(cache.is_kept("c", "e").unwrap());
     // Deleting the message drops even a kept file.
     assert!(cache.remove("c", "e").unwrap());

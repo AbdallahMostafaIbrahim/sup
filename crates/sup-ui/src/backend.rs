@@ -117,8 +117,11 @@ pub fn qr_image(_code: &str) -> slint::Image {
 }
 
 /// A local diagnostics log for the live test: `<data>/live/sup.log`.
-/// whatsapp-rust redacts phone numbers in its log lines. Sup logs no
-/// message text. The file restarts when it passes 5 MB.
+/// Sup logs no message text. Every line passes through
+/// [`crate::storage::scrub`] first, which drops phone numbers, the user
+/// part of each WhatsApp address and anything past 400 characters, in case
+/// a library logs more than it should. Keys never reach the logger. The
+/// file restarts when it passes 5 MB.
 #[cfg(feature = "live")]
 mod diagnostics {
     use std::{
@@ -137,8 +140,9 @@ mod diagnostics {
         fn log(&self, r: &log::Record) {
             if self.enabled(r.metadata()) {
                 let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
+                let text = crate::storage::scrub(&r.args().to_string());
                 if let Ok(mut f) = self.0.lock() {
-                    let _ = writeln!(f, "{now} {:<5} {} {}", r.level(), r.target(), r.args());
+                    let _ = writeln!(f, "{now} {:<5} {} {text}", r.level(), r.target());
                 }
             }
         }
@@ -192,6 +196,8 @@ pub fn start_live(app: &App, state: &Rc<RefCell<Inbox>>) {
     let connector = sup_wa::WhatsApp::new(dir.join("whatsapp.db"), &key);
     let mut config = Config::new(root, "whatsapp", Arc::new(sup_store::WindowsUser));
     config.send_gap = Duration::from_secs(1);
+    // "Wi-Fi only" auto-download waits on metered connections.
+    config.metered = Arc::new(sup_platform::metered);
     // Sending is on. The engine still spaces sends a second apart and stops
     // without retrying when WhatsApp blocks or replaces the session.
     config.locked = false;
@@ -559,7 +565,8 @@ pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
         })
         .expect("mock contacts thread");
     let root = sup_platform::data_dir().join("mock");
-    let config = Config::new(root, "mock-you", Arc::new(sup_store::WindowsUser));
+    let mut config = Config::new(root, "mock-you", Arc::new(sup_store::WindowsUser));
+    config.metered = Arc::new(sup_platform::metered);
     let engine = Engine::start(config, Arc::new(server), deliver);
     engine.request(Request::OpenChat {
         jid: MIRA.into(),

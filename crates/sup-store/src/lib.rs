@@ -28,6 +28,9 @@ pub enum StoreError {
     Sql(#[from] rusqlite::Error),
     #[error("account names may contain letters, digits, '-' and '_' only")]
     BadAccount,
+    /// A cache write would leave less than [`media::RESERVE`] free.
+    #[error("the disk is almost full: {free} bytes free, {need} bytes needed")]
+    DiskFull { free: u64, need: u64 },
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -121,6 +124,7 @@ pub struct AccountStore {
     /// Downloaded and sent files, encrypted, within a disk budget.
     pub media: MediaCache,
     session_key: Key,
+    media_key: Key,
 }
 
 impl AccountStore {
@@ -138,13 +142,47 @@ impl AccountStore {
         let session_key = keys.load_or_create("session")?;
         let history_key = keys.load_or_create("history")?;
         let media_key = keys.load_or_create("media")?;
+        let archive = Archive::open(&dir.join("history.db"), &history_key, 2)?;
+        let media_path = Self::media_path_in(&dir, &archive);
         Ok(Self {
-            archive: Archive::open(&dir.join("history.db"), &history_key, 2)?,
+            media: MediaCache::open(&media_path, &media_key, media::DEFAULT_BUDGET)?,
+            archive,
             session: Session::open(&dir.join("session.db"), &session_key)?,
-            media: MediaCache::open(&dir.join("media.db"), &media_key, media::DEFAULT_BUDGET)?,
             session_key,
+            media_key,
             dir,
         })
+    }
+
+    /// The media cache file: in a folder the user chose under Settings,
+    /// or beside the archive. A chosen folder that is gone, such as an
+    /// unplugged drive, falls back to the default.
+    fn media_path_in(dir: &Path, archive: &Archive) -> PathBuf {
+        let chosen = archive.states().ok().and_then(|states| {
+            states
+                .into_iter()
+                .find(|(k, _)| k == media::DIR_STATE)
+                .map(|(_, v)| PathBuf::from(v))
+        });
+        match chosen {
+            Some(folder) if folder.is_dir() => folder.join(media::FILE_NAME),
+            _ => dir.join(media::FILE_NAME),
+        }
+    }
+
+    /// The default media cache file, beside the archive.
+    pub fn default_media_path(&self) -> PathBuf {
+        self.dir.join(media::FILE_NAME)
+    }
+
+    /// The archive file, for its size on disk.
+    pub fn archive_path(&self) -> PathBuf {
+        self.dir.join("history.db")
+    }
+
+    /// The media cache's key, to reopen it after a move.
+    pub fn media_key(&self) -> &Key {
+        &self.media_key
     }
 
     pub fn session_path(&self) -> PathBuf {

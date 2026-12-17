@@ -86,6 +86,7 @@ fn load_icon(name: &str) -> Image {
         "check" => svg!("check"),
         "pencil" => svg!("pencil"),
         "download" => svg!("download"),
+        "floppy-disk" => svg!("floppy-disk"),
         "forward" => svg!("forward"),
         "smile-plus" => svg!("smile-plus"),
         "search" => svg!("search"),

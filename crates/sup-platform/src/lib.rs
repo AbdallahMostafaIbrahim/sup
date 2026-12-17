@@ -1,7 +1,10 @@
 //! Windows integration: key protection, settings, folders, the tray, the
 //! taskbar badge, notifications, Windows Hello and session events.
 
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 pub mod hello;
 pub mod spell;
@@ -30,6 +33,29 @@ pub fn reduced_motion() -> bool {
     win::animations_disabled()
 }
 
+/// Free bytes on the volume that holds `path`, for the current user. The
+/// path need not exist yet: its nearest existing parent is used.
+pub fn free_space(path: &Path) -> Option<u64> {
+    let mut at = Some(path);
+    while let Some(p) = at {
+        if p.exists() {
+            return win::free_space(p);
+        }
+        at = p.parent();
+    }
+    None
+}
+
+/// Whether Windows marks the internet connection as metered: a phone
+/// hotspot, mobile data or a capped plan. `SUP_METERED=1` or `0` forces it.
+/// Any other connection counts as Wi-Fi for auto-download.
+pub fn metered() -> bool {
+    if let Some(v) = std::env::var_os("SUP_METERED") {
+        return v == "1";
+    }
+    win::metered()
+}
+
 /// Encrypt `data` so only the current Windows user can decrypt it.
 pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
     win::protect(data)
@@ -50,6 +76,35 @@ mod win {
         },
         UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW},
     };
+
+    pub fn free_space(path: &std::path::Path) -> Option<u64> {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let mut free: u64 = 0;
+        // SAFETY: `wide` is NUL-terminated and outlives the call; the
+        // other pointers are optional and may be null.
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (ok != 0).then_some(free)
+    }
+
+    pub fn metered() -> bool {
+        use windows::Networking::Connectivity::{NetworkCostType, NetworkInformation};
+        let cost =
+            NetworkInformation::GetInternetConnectionProfile().and_then(|p| p.GetConnectionCost());
+        let Ok(cost) = cost else { return false };
+        let kind = cost.NetworkCostType().unwrap_or(NetworkCostType::Unknown);
+        matches!(kind, NetworkCostType::Fixed | NetworkCostType::Variable)
+            || cost.Roaming().unwrap_or(false)
+            || cost.OverDataLimit().unwrap_or(false)
+    }
 
     pub fn animations_disabled() -> bool {
         let mut enabled: i32 = 1;
@@ -122,6 +177,12 @@ mod win {
 #[cfg(not(windows))]
 mod win {
     use std::io;
+    pub fn free_space(_: &std::path::Path) -> Option<u64> {
+        None
+    }
+    pub fn metered() -> bool {
+        false
+    }
     pub fn animations_disabled() -> bool {
         false
     }
@@ -141,6 +202,12 @@ mod win {
 
 #[cfg(all(test, windows))]
 mod tests {
+    #[test]
+    fn free_space_reads_the_volume_of_a_missing_path() {
+        let dir = std::env::temp_dir().join("sup-missing").join("deeper");
+        assert!(super::free_space(&dir).is_some_and(|b| b > 0));
+    }
+
     #[test]
     fn protected_keys_round_trip_and_hide_bytes() {
         let key = [7u8; 32];

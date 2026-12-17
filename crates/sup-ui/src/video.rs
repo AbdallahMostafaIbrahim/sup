@@ -356,6 +356,57 @@ fn report(shared: &Shared, reason: String) {
     }
 }
 
+/// A still for a video's bubble and the filmstrip: the frame at about one
+/// second, or halfway through a shorter clip, fitted within `edge`.
+#[cfg(windows)]
+pub fn poster(bytes: &[u8], mime: &str, edge: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    let reader = mf::Reader::open(bytes, mime, mf::Kind::Video).ok()??;
+    let mut format = reader.video_format().ok()?;
+    let target = Duration::from_secs(1).min(reader.duration() / 2);
+    if !target.is_zero() {
+        reader.seek(target).ok()?;
+    }
+    let mut first = None;
+    // A seek lands on the keyframe before the target; read up to it, but
+    // never more than a few seconds of frames.
+    for _ in 0..240 {
+        match reader.next().ok()? {
+            mf::Next::End => break,
+            mf::Next::Changed => format = reader.video_format().ok()?,
+            mf::Next::Sample(sample) => {
+                let reached = sample.at + sample.length.max(Duration::from_millis(1)) > target;
+                if first.is_none() || reached {
+                    first = sample
+                        .plane(&format, |p| to_rgba(p, format.crop, format.rotation))
+                        .ok();
+                }
+                if reached {
+                    break;
+                }
+            }
+        }
+    }
+    let frame = first?;
+    let (w, h) = (frame.width(), frame.height());
+    if w.max(h) <= edge {
+        return Some(frame);
+    }
+    let image = image::RgbaImage::from_raw(w, h, frame.as_bytes().to_vec())?;
+    let small = image::DynamicImage::ImageRgba8(image)
+        .thumbnail(edge, edge)
+        .to_rgba8();
+    Some(SharedPixelBuffer::clone_from_slice(
+        small.as_raw(),
+        small.width(),
+        small.height(),
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn poster(_: &[u8], _: &str, _: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    None
+}
+
 #[cfg(not(windows))]
 fn video_worker(shared: &Shared, _: &[u8], _: &str) {
     report(shared, "Video playback in Sup needs Windows".into());

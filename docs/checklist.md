@@ -17,6 +17,7 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Names | In progress | Address book names, then push names, then phone numbers. LID senders resolve through aliases at read time. Measure the share that resolves after the next live connection |
 | Rich content | Mock tested | Locations, contacts, polls, link previews, GIFs, albums, events, business cards, notices, calls, pins, forwards and headers map, store and draw. See [structured messages](protocol.md#structured-messages). Each type needs a live check |
 | Media and downloads | Mock tested | Encrypted 5 GB cache, thumbnails, on-demand downloads with retry, prefetch near the viewport, voice playback with seek and speed, document save and open, paste, drop and picker attachments. Voice recording to Ogg Opus, playback across chats with auto-play, a sticker tab with favorites and animated stickers. Add progress, cancel and a downloads manager. Recording and a live send need a manual check |
+| Media and downloads | Mock tested | Encrypted 5 GB cache, thumbnails, on-demand downloads with retry, prefetch near the viewport, voice playback with seek and speed, document save and open, paste, drop and picker attachments, a downloads panel with cancel, retry and history, auto-download rules, storage cleanup and a viewer filmstrip. Add recording and byte progress |
 | Selection | Prototype | Mixed counts and per-file save failures pass. Drag in the margin selects a live range and Esc cancels. Check the drag with a real mouse |
 | Group details | Prototype | Show members. Add member search and filter shared content by sender |
 | Commands | Prototype | Show shortcuts. Add rebinding and context filters |
@@ -166,3 +167,6 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 ### December 17, 2026. Composer power features, batch operations and forwarding
 
 - Built with synthetic data and the mock server: mentions on the wire and in bubbles, every WhatsApp format, Windows spell checking, undo and redo, `:emoji` autocomplete, paste modes, opt-in link previews for sends and received links, transcript and link copies, ZIP saves, selection filters and a forward picker. Stages: `forward`, `spell`, `spell-text`, `emoji-hint`, `mention-bubble`, `format-all`, `composer-multi`, `composer-edit`, `composer-link` and `select-more`.
+### December 17, 2026. Downloads, viewer and storage
+
+- Built: a downloads panel (Ctrl+J), Save to `Downloads\Sup` and Save as, auto-download rules, slow and stalled downloads, a full-disk guard, shared copies of identical files, Settings → Storage with review by chat and cache moves, Diagnostics, a scrubbed log, and a viewer filmstrip, rotate, copy, eased zoom and sharp video stills. Mock and synthetic results only; nothing connected to WhatsApp. Stages: `downloads`, `viewer-strip`, `viewer-zoom`, `viewer-menu`, `settings-storage`, `storage-chats`, `storage-chat`, `settings-diagnostics` and `video-poster`.

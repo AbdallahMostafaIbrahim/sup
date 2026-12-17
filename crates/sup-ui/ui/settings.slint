@@ -4,6 +4,7 @@ import { ScrollView } from "std-widgets.slint";
 import { Label, Theme, Motion, Ease, IconBtn } from "controls.slint";
 import { KeyCombo, Cap } from "keys.slint";
 import { AboutInfo } from "about.slint";
+import { Storage, StoragePane, ReviewPane, DiagnosticsPane } from "storage.slint";
 
 export global Prefs {
     in-out property <bool> notifications: true;
@@ -292,7 +293,7 @@ component Group inherits Rectangle {
 }
 
 // A line of explanation under a group.
-component Note inherits Rectangle {
+export component Note inherits Rectangle {
     in property <string> text;
     height: note.preferred-height + 10px;
     note := Text { x: 12px; y: 6px; width: parent.width - 24px; text: root.text; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
@@ -340,9 +341,11 @@ export component SettingsPanel inherits Rectangle {
     private property <bool> shown;
     // The focus ring shows once the keyboard moves through the list.
     private property <bool> keyed;
-    private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "About"];
+    private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "Diagnostics", "About"];
     private property <length> nav-w: clamp(self.width * 0.26, 190px, 240px);
     init => { root.shown = true; }
+    // Storage and Diagnostics ask for fresh numbers as they open.
+    changed section => { Storage.page = ""; }
     border-radius: 18px; background: Theme.surface; clip: true;
     border-width: 1px; border-color: #ffffff12;
     drop-shadow-blur: 40px; drop-shadow-offset-y: 14px; drop-shadow-color: #000000aa;
@@ -358,6 +361,7 @@ export component SettingsPanel inherits Rectangle {
         key-pressed(e) => {
             if e.text == Key.Escape {
                 if root.setting-code { root.setting-code = false; return accept; }
+                if Storage.page != "" { Storage.page = Storage.page == "chat" ? "chats" : ""; return accept; }
                 root.close();
                 return accept;
             }
@@ -381,6 +385,7 @@ export component SettingsPanel inherits Rectangle {
                     : i == 2 ? @image-url("../../../assets/icons/lock.svg")
                     : i == 3 ? @image-url("../../../assets/icons/storage.svg")
                     : i == 4 ? @image-url("../../../assets/icons/keyboard.svg")
+                    : i == 5 ? @image-url("../../../assets/icons/pulse.svg")
                     : @image-url("../../../assets/icons/info.svg");
                 picked => { root.section = i; root.keyed = false; root.setting-code = false; keys.focus(); }
             }
@@ -598,19 +603,8 @@ export component SettingsPanel inherits Rectangle {
                 }
             }
 
-            if root.section == 3: VerticalLayout {
-                spacing: 4px;
-                Heading { text: "On this PC"; }
-                Group {
-                    Rectangle {
-                        height: 60px;
-                        Label { x: 12px; y: 9px; height: 20px; text: "Data folder"; }
-                        Label { x: 12px; y: 31px; height: 18px; width: parent.width - 170px; font-size: 12px; color: Theme.muted; text: Prefs.data-folder; }
-                        Action { x: parent.width - self.width - 12px; y: 13px; label: "Open folder"; fired => { Prefs.set("open-data", ""); } }
-                    }
-                }
-                Note { text: "Messages, media and settings stay in this folder. The archive is encrypted. Clearing media by chat comes in a later version."; }
-            }
+            if root.section == 3 && Storage.page == "": StoragePane {}
+            if root.section == 3 && Storage.page != "": ReviewPane {}
 
             if root.section == 4: VerticalLayout {
                 spacing: 4px;
@@ -635,7 +629,9 @@ export component SettingsPanel inherits Rectangle {
                 }
             }
 
-            if root.section == 5: VerticalLayout {
+            if root.section == 5: DiagnosticsPane {}
+
+            if root.section == 6: VerticalLayout {
                 spacing: 4px;
                 Heading { text: "Sup"; }
                 Group {
