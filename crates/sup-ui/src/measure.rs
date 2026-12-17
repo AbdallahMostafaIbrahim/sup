@@ -377,7 +377,7 @@ mod process {
 /// `guide-capture`, `chats`, `archived`, `starred`, `chat-menu`,
 /// `chat-select`, `confirm`, `attach`, `media` or `header-narrow`. With
 /// `--mock`: `profile`, `profile-business`, `profile-unsaved`,
-/// `profile-block`, `group-unsaved` and `group-details`. `a+b`
+/// `profile-block`, `group-unsaved`, `group-details` and `scroll-panel`. `a+b`
 /// runs b two seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
 pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
@@ -665,6 +665,18 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
                 }
                 _ => {}
             }
+        }
+        // Scroll the panel on the right down, for the end of a profile or
+        // the members list. Use after another stage: `profile-block+scroll-panel`.
+        "scroll-panel" => {
+            // Scrolling calls back into the inbox.
+            drop(s);
+            let size = app.window().size().to_logical(app.window().scale_factor());
+            app.window().dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(size.width - 150.0, size.height - 160.0),
+                delta_x: 0.0,
+                delta_y: -1600.0,
+            });
         }
         "guide-tabs" => {
             s.open_guide(app);

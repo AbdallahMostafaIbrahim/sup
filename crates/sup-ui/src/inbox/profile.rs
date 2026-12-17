@@ -195,10 +195,13 @@ impl Inbox {
         } else {
             card.name.clone()
         };
+        // The chosen name shows only when it adds something.
         let push = card
             .push
             .as_deref()
-            .map(|p| format!("~ {}", p.trim_start_matches(['~', ' '])))
+            .map(|p| p.trim_start_matches(['~', ' ']))
+            .filter(|p| !p.is_empty() && Some(*p) != card.book.as_deref())
+            .map(|p| format!("~ {p}"))
             .filter(|p| *p != name)
             .unwrap_or_default();
         let info = &card.info;

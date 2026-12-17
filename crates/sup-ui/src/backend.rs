@@ -35,9 +35,9 @@ pub const OMAR: &str = "15550100177@s.whatsapp.net";
 
 /// The chats mock mode starts with, before the archive loads.
 pub fn mock_chats() -> Vec<Chat> {
-    let mut mira = Chat::new("Mira (mock)", "", &[]);
+    let mut mira = Chat::new("Mira (mock)", &sup_core::picture_key(MIRA), &[]);
     mira.jid = MIRA.into();
-    let mut group = Chat::new("Mock group", "", &[]);
+    let mut group = Chat::new("Mock group", &sup_core::picture_key(GROUP), &[]);
     group.jid = GROUP.into();
     group.group = true;
     vec![mira, group]

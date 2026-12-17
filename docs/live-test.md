@@ -23,12 +23,28 @@ Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804
 - Shows photos and stickers from their thumbnails and loads them as they scroll into view, two at a time. Voice notes, videos and documents download when opened. The adapter's media mapping is unit tested only; this is its first run against WhatsApp.
 - Sends photos and files from the paperclip, a paste or a drop.
 - Shows profile pictures for chats and group senders on screen. It looks up one picture at a time, half a second apart, and each person at most once a day. Pictures stay in the encrypted archive. If WhatsApp asks for fewer lookups, they pause for at least five minutes.
+- Opens a profile when you click a group sender's name or photo, a member in the details panel or the header of a direct chat. It shows the cached profile at once. If the cache is missing or a day old, it asks WhatsApp for the about text, username and business details. Clicking the picture asks for the full-size picture. Admins can ask for a group's invite link. Each of these runs only when you ask, one at a time and a second apart, at most once a session per person. A rate limit pauses them, with picture lookups, for at least five minutes.
+- Marks people who are not in your address book in profiles, member lists and group messages.
+- Blocks someone only after you confirm in their profile.
 - Fills in photos, videos, voice notes and documents that an older build stored as a label, such as "Photo", when WhatsApp sends those messages again. History after a new link does this.
 - Keeps running in the notification area when you close the window, so the connection stays up. Quit from the tray menu to disconnect. You can turn this off in Settings.
 - Shows Windows notifications for new messages. **Mark as read** sends a read receipt for that chat. **Reply** sends the reply.
 - Names people from your address book first, then the name they chose (shown as "~ Name"), then their phone number. Group members WhatsApp lists by an anonymous ID resolve when Sup learns their number.
 - Shows archived, pinned and muted chats as your phone set them. Archived chats sit behind the **Archived** row at the top of the list.
 - Keeps chat changes you make in Sup (archive, pin, mute, mark unread, star, delete chat) on this PC. Your phone does not see them. Marking a chat read sends read receipts for new messages only.
+
+## Requests Sup makes
+
+| Request | When | Pacing |
+| --- | --- | --- |
+| Small profile picture | A chat row or group sender is on screen, or the details panel shows a member (first 12) | One at a time, 0.5 s apart, once a day per person |
+| About text, username and business details | You open a profile | One at a time, 1 s apart, once a day per person |
+| Business profile | Right after the above, for a business account | Part of the same lookup |
+| Full-size picture | You click a profile picture | Like a profile, once a day per person |
+| Group invite link | An admin clicks **Show invite link** | Once a session per group |
+| Block or unblock | You confirm in a profile | Never automatic |
+
+A rate limit pauses every lookup above for at least five minutes. Group descriptions and creators come with the group details Sup already fetches.
 
 ## Steps
 

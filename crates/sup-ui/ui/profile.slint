@@ -304,7 +304,7 @@ export component ProfileSheet inherits Rectangle {
                 }
                 if root.view.biz-address != "": Line { icon: @image-url("../../../assets/icons/map-pin.svg"); text: root.view.biz-address; }
                 if root.view.biz-hours.length > 0: Rectangle {
-                    min-height: hours.preferred-height + 20px;
+                    min-height: hours.preferred-height + 24px;
                     Image { x: 12px; y: 12px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/clock.svg"); colorize: Theme.muted; }
                     hours := VerticalLayout {
                         x: 40px; y: 10px; width: parent.width - 52px; spacing: 3px;
