@@ -864,7 +864,6 @@ impl Archive {
     /// Search with filters, newest first by archive order. `before` continues
     /// from the last result of the previous page. Text words match as in
     /// [`Archive::search_in`]. A filter with only a chat returns nothing.
-    /// Starring is not stored yet, so a starred filter finds nothing.
     pub fn search_filtered(
         &self,
         f: &SearchFilter,
@@ -872,7 +871,7 @@ impl Archive {
         limit: usize,
     ) -> Result<Vec<StoredMessage>> {
         use rusqlite::types::Value;
-        if f.is_empty() || f.starred {
+        if f.is_empty() {
             return Ok(vec![]);
         }
         let folded = index_text(&f.text);
@@ -887,6 +886,9 @@ impl Archive {
         // text, so filters alone must skip them too.
         let mut filters = String::from(" AND m.deleted = 0 AND m.view_once = 0");
         let mut filter_args: Vec<Value> = vec![];
+        if f.starred {
+            filters.push_str(" AND m.starred = 1");
+        }
         if let Some(chat) = &f.chat {
             filters.push_str(" AND m.chat = ?");
             filter_args.push(chat.clone().into());

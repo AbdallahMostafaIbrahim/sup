@@ -637,7 +637,17 @@ fn structured_search_filters_sender_chat_kind_and_dates() {
     // Day d starts at d * 86,400,000 ms. After is inclusive, before is not.
     assert_eq!(q("after:1970-01-04 before:1970-01-07"), ["5", "4", "3"]);
     assert_eq!(q("before:1970-01-03 plan"), ["1"]);
-    assert!(q("is:starred").is_empty(), "stars are not stored yet");
+    assert!(q("is:starred").is_empty(), "nothing is starred yet");
+    for id in ["2", "7"] {
+        let m = &a
+            .search_filtered(&Query::parse("plan").filter(0), None, 50)
+            .unwrap();
+        let m = m.iter().find(|m| m.remote_id == id).unwrap();
+        a.star(m.id, true).unwrap();
+    }
+    assert_eq!(q("is:starred"), ["7", "2"]);
+    assert_eq!(q("is:starred from:nadia"), ["2"]);
+    assert_eq!(q("is:starred plan"), ["7", "2"]);
     assert!(
         ids(&SearchFilter {
             chat: Some("mira@s".into()),
