@@ -71,7 +71,7 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 18. Download files on request, at most two at a time. Thumbnails come with the message, so they show at once.
 19. Prefetch only what the UI reports near the viewport: photos, stickers and voice notes up to 4 MB. A new list goes first; up to 24 earlier rows wait behind it, because the UI reports each row once. Prefetches made offline wait for the next connect. Videos and documents wait for a tap.
 20. Report a failed download once. Prefetch never retries it; only the user's tap does. A file the server deleted is marked as gone.
-21. Store a media send with its file in the cache first, then send it like text: paced, held while sending is locked, retried after a restart from the cache.
+21. Store a media send with its file in the cache first, then send it like text: paced, held while sending is locked, retried after a restart from the cache. Voice notes go as ptt audio with their length and 64-value waveform. Voice notes have no thumbnail, so the archive keeps the waveform in `media_thumb`. Stickers go as WebP sticker messages with their size and animated flag. `Request::Stickers` lists recent stickers, one row per size and dimensions, and the favorites the UI names by chat and message ID. Listing keeps the favorites' files in the cache.
 22. Look up a profile's about text, username and business details, a full-size picture or a group's invite link only when the user opens it. Serve the cache when it is under a day old. Run one lookup at a time, a second apart, and each at most once a session. A rate limit pauses these and picture lookups for at least five minutes. Blocking needs the user's confirmation and waits while sending is locked.
 
 22. Apply a poll vote only when it is newer than the voter's stored one. An empty vote withdraws it.
@@ -134,7 +134,7 @@ State that syncs before a chat has messages is kept out of sight. The chat appea
 
 `sup_protocol::mock::MockServer` links devices with pairing codes, resumes sessions from tokens and handles logout. It routes direct and group messages, acknowledges sends, returns delivery and read receipts and queues messages for offline accounts. It stores sent files and serves downloads. Faults reproduce lost acknowledgments, refused sends, duplicate deliveries, dropped connections, unreachable networks, expired files and interrupted downloads. A switch parks downloads so tests can count how many run at once.
 
-`sup --mock` runs the app against it with two scripted contacts. The archive and media cache are real and encrypted. Mira's chat starts with a synthetic photo, document, voice note, sticker and a photo the server no longer has.
+`sup --mock` runs the app against it with two scripted contacts. The archive and media cache are real and encrypted. Mira's chat starts with a synthetic photo, document, voice note, sticker and a photo the server no longer has, then two Ogg Opus voice notes in a row with waveforms and an animated sticker.
 
 ### Checked against the mock
 
@@ -189,7 +189,7 @@ State that syncs before a chat has messages is kept out of sight. The chat appea
 What it maps, checked by offline unit tests on hand-built messages:
 
 - Text and quoted replies. View-once content is never kept.
-- Photos, videos, round videos, voice notes, audio, documents and stickers become media details: kind, MIME type, size, name, length, dimensions and the inline thumbnail. The caption becomes the text. GIFs, animated stickers and document page counts are marked.
+- Photos, videos, round videos, voice notes, audio, documents and stickers become media details: kind, MIME type, size, name, length, dimensions, the inline thumbnail and a voice note's waveform. The caption becomes the text. GIFs, animated stickers and document page counts are marked.
 - Every other visible type becomes structured content. See [structured messages](#structured-messages).
 - A download handle holds the direct path, media key, both hashes and length as text, so a file can be fetched later through `DownloadParams` without the original message. It lives only in the encrypted archive and never appears in logs.
 - Downloads and uploads run on their own tasks. A CDN rejection reports the file as gone. Sends upload through `Client::upload`, then send the media message with Sup's ID, caption, thumbnail and quote.

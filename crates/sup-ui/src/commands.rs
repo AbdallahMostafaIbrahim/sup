@@ -98,6 +98,9 @@ pub struct Ctx {
     /// row.
     pub starred: bool,
     pub starrable: bool,
+    /// A synced sticker, and whether it is in the sticker favorites.
+    pub sticker: bool,
+    pub sticker_favorite: bool,
     /// The chat syncs through the engine.
     pub synced: bool,
     pub selection: usize,
@@ -711,6 +714,30 @@ pub static ACTIONS: &[Action] = &[
         "star",
     ),
     menu(
+        act(
+            "sticker-favorite",
+            "Add to favorites",
+            Group::Messages,
+            "",
+            Scope::History,
+            |c| c.message && c.sticker && !c.sticker_favorite,
+        ),
+        Menu::Message,
+        "sticker",
+    ),
+    menu(
+        act(
+            "sticker-unfavorite",
+            "Remove from favorites",
+            Group::Messages,
+            "",
+            Scope::History,
+            |c| c.message && c.sticker && c.sticker_favorite,
+        ),
+        Menu::Message,
+        "sticker",
+    ),
+    menu(
         alias(
             act(
                 "select",
@@ -884,6 +911,17 @@ pub static ACTIONS: &[Action] = &[
             |c| c.chats > 0,
         ),
         "smiley",
+    ),
+    alias(
+        act(
+            "voice",
+            "Record a voice message",
+            Group::Composer,
+            "Ctrl+Shift+R",
+            Scope::Global,
+            |c| c.chats > 0,
+        ),
+        "microphone audio record voice note",
     ),
     alias(
         act(

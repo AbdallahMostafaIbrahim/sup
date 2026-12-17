@@ -30,6 +30,14 @@ pub const VIEWER_EDGE: u32 = 4096;
 /// Thumbnails are scaled down this far, so they look soft until the photo
 /// arrives.
 const BLUR_EDGE: u32 = 24;
+/// Animated stickers keep their frames at this edge. A sticker shows at
+/// 150 px, so this stays sharp at 150% scaling.
+pub const ANIMATED_EDGE: u32 = 240;
+/// Animated stickers whose frames stay decoded. Each holds at most
+/// [`MAX_FRAMES`] frames of about 230 kB.
+pub const ANIMATED: usize = 8;
+/// Frames kept per animated sticker.
+const MAX_FRAMES: usize = 90;
 
 /// The image key of a synced media message.
 pub fn key(store_id: i64) -> String {
@@ -60,6 +68,8 @@ pub enum After {
     Video,
     /// Part of a multi-file save.
     Batch,
+    /// Send this sticker to a chat, with an optional quote.
+    Sticker(String, Option<String>),
 }
 
 struct Entry {
@@ -104,6 +114,8 @@ pub struct View {
     pub asked: bool,
     pub note: String,
     pub playing: bool,
+    /// Play was pressed and the file is downloading or decoding.
+    pub preparing: bool,
     pub progress: f32,
     pub time: String,
     pub speed: String,
@@ -114,6 +126,7 @@ enum Job {
     Full(i64, Vec<u8>, u32),
     Viewer(i64, Vec<u8>),
     Audio(i64, Vec<u8>),
+    Frames(i64, Vec<u8>),
 }
 
 enum Done {
@@ -121,11 +134,30 @@ enum Done {
     Full(i64, Option<SharedPixelBuffer<Rgba8Pixel>>),
     Viewer(i64, Option<SharedPixelBuffer<Rgba8Pixel>>),
     Audio(i64, Result<audio::Pcm, String>),
+    Frames(i64, Option<Animation>),
+}
+
+/// An animated sticker's frames on an even clock: a frame that lasts
+/// longer repeats, so the UI only needs the step and the list.
+pub struct Animation {
+    frames: Vec<SharedPixelBuffer<Rgba8Pixel>>,
+    /// Index into `frames` for each step.
+    order: Vec<usize>,
+    pub step_ms: i32,
+}
+
+/// Decoded frames, ready for a row: images shared between repeats.
+#[derive(Clone)]
+pub struct Frames {
+    pub images: slint::ModelRc<Image>,
+    pub step_ms: i32,
 }
 
 type AskHook = Box<dyn Fn(Request) -> bool>;
 type RowHook = Box<dyn Fn(i64)>;
 type NoticeHook = Box<dyn Fn(&str)>;
+type NextHook = Box<dyn Fn(i64) -> Option<i64>>;
+type PlaybackHook = Box<dyn Fn()>;
 
 thread_local! {
     static STORE: RefCell<Weak<MediaStore>> = const { RefCell::new(Weak::new()) };
@@ -154,6 +186,17 @@ pub struct MediaStore {
     pub ask: RefCell<Option<AskHook>>,
     pub changed: RefCell<Option<RowHook>>,
     pub notice: RefCell<Option<NoticeHook>>,
+    /// The voice note to play after this one ends, if any.
+    pub next: RefCell<Option<NextHook>>,
+    /// Playback started, paused, moved or stopped: the now-playing bar
+    /// follows.
+    pub playback_moved: RefCell<Option<PlaybackHook>>,
+    /// Voice notes played to the end this session. Auto-play skips them.
+    played: RefCell<std::collections::HashSet<i64>>,
+    /// Frames of animated stickers, newest last.
+    frames: RefCell<VecDeque<(i64, Frames)>>,
+    /// The voice note being decoded to play.
+    decoding: Cell<Option<i64>>,
 }
 
 impl MediaStore {
@@ -180,6 +223,11 @@ impl MediaStore {
             ask: Default::default(),
             changed: Default::default(),
             notice: Default::default(),
+            next: Default::default(),
+            playback_moved: Default::default(),
+            played: Default::default(),
+            frames: Default::default(),
+            decoding: Cell::new(None),
         });
         STORE.with(|s| *s.borrow_mut() = Rc::downgrade(&store));
         store
@@ -202,6 +250,12 @@ impl MediaStore {
     fn say(&self, text: &str) {
         if let Some(f) = &*self.notice.borrow() {
             f(text);
+        }
+    }
+
+    fn moved(&self) {
+        if let Some(f) = &*self.playback_moved.borrow() {
+            f();
         }
     }
 
@@ -230,6 +284,7 @@ impl MediaStore {
         self.decoded.borrow_mut().retain(|d| *d != id);
         self.pending.borrow_mut().remove(&id);
         self.photos.remove(&key(id));
+        self.frames.borrow_mut().retain(|(f, _)| *f != id);
         if self.playback.borrow().id == Some(id) {
             self.stop();
         }
@@ -346,6 +401,12 @@ impl MediaStore {
         } else {
             self.repaint(id);
         }
+        let animated = kind == MediaKind::Sticker
+            && self.info(id).is_some_and(|i| i.animated)
+            && !self.frames.borrow().iter().any(|(f, _)| *f == id);
+        if animated {
+            self.run(Job::Frames(id, bytes.clone()));
+        }
         for after in afters {
             match after {
                 After::Save(path) => {
@@ -365,7 +426,11 @@ impl MediaStore {
                         self.say(&format!("Could not open the file: {e}"));
                     }
                 }
-                After::Play => self.run(Job::Audio(id, bytes.clone())),
+                After::Play => {
+                    self.decoding.set(Some(id));
+                    self.repaint(id);
+                    self.run(Job::Audio(id, bytes.clone()));
+                }
                 After::View => self.run(Job::Viewer(id, bytes.clone())),
                 After::Video => {
                     if self.viewing.get() == Some(id) && crate::video::wants(id) {
@@ -374,6 +439,27 @@ impl MediaStore {
                     }
                 }
                 After::Batch => self.batch_done(id, Ok(&bytes)),
+                After::Sticker(chat, quote) => {
+                    let info = self.info(id).unwrap_or_default();
+                    let sent = self.ask(Request::SendMedia {
+                        chat,
+                        media: MediaInfo {
+                            kind: MediaKind::Sticker,
+                            mime: "image/webp".into(),
+                            width: info.width,
+                            height: info.height,
+                            animated: info.animated,
+                            thumbnail: info.thumbnail,
+                            ..Default::default()
+                        },
+                        bytes: bytes.clone(),
+                        caption: String::new(),
+                        quote,
+                    });
+                    if !sent {
+                        self.say("Sup is busy. Try again in a moment");
+                    }
+                }
             }
         }
     }
@@ -527,6 +613,23 @@ impl MediaStore {
         }
     }
 
+    /// The voice note or audio file loaded for playback, playing or paused
+    /// partway. None when nothing is loaded or it ended.
+    pub fn now_playing(&self) -> Option<i64> {
+        let p = self.playback.borrow();
+        let id = p.id?;
+        (p.pcm.is_some() && (p.playing || !p.at.is_zero())).then_some(id)
+    }
+
+    /// Decoded frames of an animated sticker, when on hand.
+    pub fn frames(&self, id: i64) -> Option<Frames> {
+        self.frames
+            .borrow()
+            .iter()
+            .find(|(f, _)| *f == id)
+            .map(|(_, f)| f.clone())
+    }
+
     /// Whether message `id` is playing now.
     pub fn is_playing(&self, id: i64) -> bool {
         let p = self.playback.borrow();
@@ -548,6 +651,7 @@ impl MediaStore {
                 drop(p);
                 self.play_timer.stop();
                 self.repaint(id);
+                self.moved();
             }
             Some(false) => self.start(id),
             None => {
@@ -583,6 +687,7 @@ impl MediaStore {
         }
         drop(p);
         self.repaint(id);
+        self.moved();
     }
 
     /// Cycle playback speed: 1x, 1.5x, 2x, 0.5x.
@@ -600,6 +705,7 @@ impl MediaStore {
         if let Some(id) = id {
             self.repaint(id);
         }
+        self.moved();
         speed
     }
 
@@ -619,6 +725,7 @@ impl MediaStore {
                 with_store(|s| s.tick());
             });
         self.repaint(id);
+        self.moved();
     }
 
     fn tick(&self) {
@@ -626,17 +733,42 @@ impl MediaStore {
             return;
         };
         if self.speaker.borrow().finished() {
+            self.ended(id);
+            return;
+        }
+        self.repaint(id);
+        self.moved();
+    }
+
+    /// Voice note `id` played to the end. The next unplayed voice note in a
+    /// row starts, as in WhatsApp.
+    pub fn ended(&self, id: i64) {
+        {
             let mut p = self.playback.borrow_mut();
             p.playing = false;
             p.at = Duration::ZERO;
-            drop(p);
-            self.play_timer.stop();
         }
+        self.play_timer.stop();
+        self.played.borrow_mut().insert(id);
         self.repaint(id);
+        let voice = self.info(id).is_some_and(|i| i.kind == MediaKind::Voice);
+        let next = voice
+            .then(|| self.next.borrow().as_ref().and_then(|f| f(id)))
+            .flatten()
+            .filter(|n| !self.played.borrow().contains(n));
+        match next {
+            Some(next) => self.toggle_play(next),
+            None => self.moved(),
+        }
+    }
+
+    /// Whether voice note `id` played to the end this session.
+    pub fn played(&self, id: i64) -> bool {
+        self.played.borrow().contains(&id)
     }
 
     pub fn stop(&self) {
-        self.speaker.borrow().stop();
+        self.speaker.borrow_mut().stop();
         self.play_timer.stop();
         let (speed, start_at) = {
             let p = self.playback.borrow();
@@ -652,6 +784,18 @@ impl MediaStore {
         );
         if let Some(id) = old.id {
             self.repaint(id);
+        }
+        self.moved();
+    }
+
+    /// Pause whatever plays, keeping its place, as when recording starts.
+    pub fn pause_playback(&self) {
+        let id = {
+            let p = self.playback.borrow();
+            p.id.filter(|_| p.playing)
+        };
+        if let Some(id) = id {
+            self.toggle_play(id);
         }
     }
 
@@ -693,7 +837,15 @@ impl MediaStore {
             (at.as_secs_f32() / total.as_secs_f32()).clamp(0.0, 1.0)
         };
         let secs = |d: Duration| duration(d.as_secs() as u32);
+        let preparing = self.decoding.get() == Some(id)
+            || (matches!(e.state, State::Loading)
+                && self
+                    .pending
+                    .borrow()
+                    .get(&id)
+                    .is_some_and(|a| a.contains(&After::Play)));
         Some(View {
+            preparing,
             asked: e.explicit && matches!(e.state, State::Loading),
             state,
             note,
@@ -788,8 +940,29 @@ impl MediaStore {
                     app.set_shown(shown);
                 }
             }
+            Done::Frames(id, animation) => {
+                let Some(a) = animation else { return };
+                if !self.entries.borrow().contains_key(&id) {
+                    return;
+                }
+                let images: Vec<Image> = a.frames.into_iter().map(Image::from_rgba8).collect();
+                let list: Vec<Image> = a.order.iter().map(|&i| images[i].clone()).collect();
+                let frames = Frames {
+                    images: Rc::new(slint::VecModel::from(list)).into(),
+                    step_ms: a.step_ms,
+                };
+                let mut all = self.frames.borrow_mut();
+                all.retain(|(f, _)| *f != id);
+                all.push_back((id, frames));
+                while all.len() > ANIMATED {
+                    all.pop_front();
+                }
+                drop(all);
+                self.repaint(id);
+            }
             Done::Audio(id, pcm) => match pcm {
                 Ok(pcm) => {
+                    self.decoding.set(None);
                     {
                         let mut p = self.playback.borrow_mut();
                         p.at = match p.start_at.take() {
@@ -801,7 +974,11 @@ impl MediaStore {
                     }
                     self.start(id);
                 }
-                Err(e) => self.say(&e),
+                Err(e) => {
+                    self.decoding.set(None);
+                    self.repaint(id);
+                    self.say(&e);
+                }
             },
         }
     }
@@ -849,7 +1026,7 @@ impl MediaStore {
     }
 }
 
-fn with_store(f: impl FnOnce(&MediaStore)) {
+pub fn with_store(f: impl FnOnce(&MediaStore)) {
     if let Some(store) = STORE.with(|s| s.borrow().upgrade()) {
         f(&store);
     }
@@ -861,7 +1038,62 @@ fn decode(job: Job) -> Done {
         Job::Full(id, bytes, edge) => Done::Full(id, pixels(&bytes, edge)),
         Job::Viewer(id, bytes) => Done::Viewer(id, pixels(&bytes, VIEWER_EDGE)),
         Job::Audio(id, bytes) => Done::Audio(id, audio::decode(&bytes)),
+        Job::Frames(id, bytes) => Done::Frames(id, animation(&bytes, ANIMATED_EDGE)),
     }
+}
+
+/// Decode an animated WebP into frames fit within `edge`. None when it
+/// has one frame or cannot be read.
+pub fn animation(bytes: &[u8], edge: u32) -> Option<Animation> {
+    use image::AnimationDecoder;
+    let decoder = image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes)).ok()?;
+    if !decoder.has_animation() {
+        return None;
+    }
+    let mut frames = vec![];
+    let mut delays = vec![];
+    for frame in decoder.into_frames().take(MAX_FRAMES) {
+        let frame = frame.ok()?;
+        let (n, d) = frame.delay().numer_denom_ms();
+        delays.push((n as f32 / d.max(1) as f32).max(10.0));
+        let rgba = frame.into_buffer();
+        let rgba = if rgba.width().max(rgba.height()) > edge {
+            let scale = edge as f32 / rgba.width().max(rgba.height()) as f32;
+            image::imageops::resize(
+                &rgba,
+                ((rgba.width() as f32 * scale).round() as u32).max(1),
+                ((rgba.height() as f32 * scale).round() as u32).max(1),
+                image::imageops::FilterType::Triangle,
+            )
+        } else {
+            rgba
+        };
+        frames.push(SharedPixelBuffer::clone_from_slice(
+            rgba.as_raw(),
+            rgba.width(),
+            rgba.height(),
+        ));
+    }
+    if frames.len() < 2 {
+        return None;
+    }
+    // An even clock: the shortest delay, kept between 20 and 100 ms.
+    let step = delays
+        .iter()
+        .copied()
+        .fold(f32::MAX, f32::min)
+        .clamp(20.0, 100.0);
+    let order: Vec<usize> = delays
+        .iter()
+        .enumerate()
+        .flat_map(|(i, d)| std::iter::repeat_n(i, ((d / step).round() as usize).max(1)))
+        .take(600)
+        .collect();
+    Some(Animation {
+        frames,
+        order,
+        step_ms: step as i32,
+    })
 }
 
 /// Decode an image and fit its long edge within `edge`. Animated stickers

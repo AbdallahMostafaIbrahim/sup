@@ -126,6 +126,10 @@ impl Inbox {
             ctx.selected = chat.selected.contains(&m.id);
             ctx.starred = m.starred;
             ctx.starrable = m.store_id.is_some() || !synced;
+            if let Some(favorite) = self.sticker_favorite(m) {
+                ctx.sticker = true;
+                ctx.sticker_favorite = favorite;
+            }
         }
         ctx
     }

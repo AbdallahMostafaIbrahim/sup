@@ -42,7 +42,7 @@ impl Inbox {
     /// Actions from the composer's buttons. True when handled.
     pub(super) fn composer_action(&mut self, app: &App, action: &str) -> bool {
         if action == "voice" {
-            self.notify(app, "Voice messages are coming soon");
+            self.voice_action(app, "click");
             return true;
         }
         if let Some(url) = action.strip_prefix("link:") {

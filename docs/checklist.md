@@ -16,7 +16,7 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Chat management | In progress | Archive, pin, mute, read state, clear, delete and stars sync in from other devices. The chat menu and Ctrl or Shift selection change them on this PC only. [Scripted engine tests](../crates/sup-engine/tests/chats.rs) and UI tests. Sending app state waits for a live check |
 | Names | In progress | Address book names, then push names, then phone numbers. LID senders resolve through aliases at read time. Measure the share that resolves after the next live connection |
 | Rich content | Mock tested | Locations, contacts, polls, link previews, GIFs, albums, events, business cards, notices, calls, pins, forwards and headers map, store and draw. See [structured messages](protocol.md#structured-messages). Each type needs a live check |
-| Media and downloads | Mock tested | Encrypted 5 GB cache, thumbnails, on-demand downloads with retry, prefetch near the viewport, voice playback with seek and speed, document save and open, paste, drop and picker attachments. Add recording, progress, cancel and a downloads manager |
+| Media and downloads | Mock tested | Encrypted 5 GB cache, thumbnails, on-demand downloads with retry, prefetch near the viewport, voice playback with seek and speed, document save and open, paste, drop and picker attachments. Voice recording to Ogg Opus, playback across chats with auto-play, a sticker tab with favorites and animated stickers. Add progress, cancel and a downloads manager. Recording and a live send need a manual check |
 | Selection | Prototype | Mixed counts and per-file save failures pass. Drag in the margin selects a live range and Esc cancels. Check the drag with a real mouse |
 | Group details | Prototype | Show members. Add member search and filter shared content by sender |
 | Commands | Prototype | Show shortcuts. Add rebinding and context filters |
@@ -157,3 +157,8 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 ### December 17, 2026. Notifications, presence and privacy
 
 - Built: per-chat notification levels and sound, Do not disturb, catch-up and per-minute caps, a taskbar badge, three preview levels, viewport-based read receipts with an off switch, presence and typing behind switches (subscribe on open, on by default; send typing and appear online, off by default) and veiled list previews. Mock and synthetic results only. Stages: `typing`, `presence`, `chat-notify`, `notify-settings`, `quiet` and `activity-settings` with `--mock`.
+
+### December 17, 2026. Voice notes and stickers
+
+- Built: hold or click to record with a live meter, pause, preview, seek, delete and a microphone setting; Ogg Opus at 16 kHz through libopus with WhatsApp's waveform; a now-playing bar and auto-play across chats; a sticker tab with favorites, animated WebP playback and WebP sticker sends. Synthetic audio and mock updates only. Stages: `voice-recording`, `voice-hold`, `voice-preview`, `voice-settings`, `now-playing`, `stickers`, `sticker-menu`. Open: a real microphone, audio devices and a live send.
+- Fixed from the owner's live test: seeks no longer glitch, 1.5x and 2x keep the pitch, the time follows the audio played, and Play shows a ring while the note loads. Tests cover the time at changing speeds and stretch lengths.

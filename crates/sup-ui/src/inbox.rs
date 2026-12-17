@@ -153,6 +153,10 @@ pub struct Inbox {
     pub me: windows::Shared,
     /// The photo editor over staged files. See src/inbox/editor.rs.
     editor: editor::Editor,
+    /// Recording a voice note. See src/inbox/voice.rs.
+    pub voice: voice::Composer,
+    /// The sticker tab's favorites and lists. See src/inbox/stickers.rs.
+    stickers: stickers::Stickers,
 }
 
 mod composer;
@@ -163,9 +167,12 @@ mod pictures;
 mod presence;
 mod profile;
 mod rich;
+mod stickers;
 mod tabbar;
+mod voice;
 mod windows;
 pub use tabbar::TABS_KEY;
+pub use voice::Source as VoiceSource;
 
 const DELETED: &str = "This message was deleted";
 use pictures::PICTURE_ROWS;
@@ -250,11 +257,15 @@ impl Inbox {
             Rc::downgrade(&history),
             Rc::downgrade(&split),
         ]));
+        let sticker_models = Rc::new(stickers::Models::default());
         {
             // Repaint the row of a media message in every view when its
-            // state changes.
+            // state changes, and its cell in the sticker tab.
             let views = views.clone();
+            let models = sticker_models.clone();
+            let photos = photos.clone();
             *media.changed.borrow_mut() = Some(Box::new(move |store_id| {
+                media::with_store(|store| models.changed(store_id, &photos, store));
                 views.borrow_mut().retain(|w| w.strong_count() > 0);
                 for history in views.borrow().iter().filter_map(|w| w.upgrade()) {
                     let id = history
@@ -327,6 +338,11 @@ impl Inbox {
             views,
             me: std::rc::Weak::new(),
             editor: editor::Editor::new(),
+            voice: Default::default(),
+            stickers: stickers::Stickers {
+                models: sticker_models,
+                ..Default::default()
+            },
         }
     }
 
@@ -790,6 +806,13 @@ impl Inbox {
                 if let Some((_, recent)) = values.iter().find(|(k, _)| k == "emoji.recent") {
                     self.emoji.load(recent);
                 }
+                if let Some((_, mic)) = values.iter().find(|(k, _)| k == voice::MIC_KEY) {
+                    self.voice.mic = Some(mic.clone()).filter(|m| !m.is_empty());
+                }
+                if let Some((_, saved)) = values.iter().find(|(k, _)| k == stickers::FAVORITES_KEY)
+                {
+                    self.stickers.load(saved);
+                }
                 if let Some((_, jid)) = values.iter().find(|(k, _)| k == "selected")
                     && let Some(i) = self.chats.iter().position(|c| c.borrow().jid == *jid)
                     && i != self.current
@@ -872,6 +895,7 @@ impl Inbox {
             } => self.search_results(app, filter, before, messages),
             Update::Renamed(renames) => self.renamed(renames),
             Update::Starred(list) => self.set_starred(list),
+            Update::Stickers { recent, favorites } => self.stickers_arrived(app, recent, favorites),
             Update::Cleared { chat } => self.cleared(app, &chat, false),
             Update::ChatRemoved { chat } => self.cleared(app, &chat, true),
             Update::Downloaded { id, bytes, .. } => self.media.downloaded(id, bytes),
@@ -926,6 +950,24 @@ impl Inbox {
         self.render_palette_keys(app);
         self.attach_search(app);
         self.media.set_app(app);
+        {
+            // Auto-play finds the next voice note through the chats, and the
+            // now-playing bar follows playback. Both skip a busy inbox; the
+            // action that kept it busy renders the bar itself.
+            let me = self.me.clone();
+            *self.media.next.borrow_mut() = Some(Box::new(move |id| {
+                me.upgrade()?.try_borrow().ok()?.next_voice(id)
+            }));
+            let me = self.me.clone();
+            let weak = app.as_weak();
+            *self.media.playback_moved.borrow_mut() = Some(Box::new(move || {
+                if let (Some(app), Some(state)) = (weak.upgrade(), me.upgrade())
+                    && let Ok(s) = state.try_borrow()
+                {
+                    s.render_now_playing(&app);
+                }
+            }));
+        }
         let weak = app.as_weak();
         let timer = Rc::new(Timer::default());
         *self.media.notice.borrow_mut() = Some(Box::new(move |text: &str| {
@@ -1041,6 +1083,7 @@ impl Inbox {
         }
         self.render_detail(app);
         self.render_pinned(app);
+        self.render_now_playing(app);
         let chat = self.chats[self.current].borrow();
         app.set_members(list(
             chat.members
@@ -1372,6 +1415,7 @@ impl Inbox {
         app.set_top_id(-1);
         self.history.show(self.chats[id].clone());
         self.history.set_unread_from(first_unread);
+        self.voice_switched(app);
         self.render(app);
         app.invoke_type_here();
         match self.positions.get(&id).copied() {
@@ -1492,6 +1536,9 @@ impl Inbox {
     /// The picker's search or tab changed.
     pub fn emoji_changed(&self, app: &App) {
         self.emoji.show(app);
+        if app.global::<crate::EmojiPane>().get_tab() == stickers::TAB {
+            self.load_stickers(app);
+        }
     }
 
     pub fn pick_emoji(&mut self, app: &App, emoji: &str) {
@@ -2126,6 +2173,17 @@ impl Inbox {
                 });
                 if let Some(store_id) = store_id {
                     self.ask(app, Request::Retry(store_id));
+                }
+                return;
+            }
+            "sticker-favorite" | "sticker-unfavorite" => {
+                let key = id.and_then(|id| {
+                    let c = self.chat();
+                    let m = c.get(id)?;
+                    Some((c.jid.clone(), m.remote_id.clone()?))
+                });
+                if let Some((jid, remote)) = key.filter(|(j, _)| !j.is_empty()) {
+                    self.favorite_sticker(app, &jid, &remote);
                 }
                 return;
             }

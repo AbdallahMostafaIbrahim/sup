@@ -201,6 +201,66 @@ pub fn sample_webp(edge: u32) -> Vec<u8> {
     out
 }
 
+/// A synthetic animated WebP sticker: a mint disc with a dot circling it,
+/// `frames` frames of 80 ms. Each frame is a lossless VP8L image inside an
+/// ANMF chunk.
+pub fn sample_animated_webp(edge: u32, frames: u32) -> Vec<u8> {
+    fn chunk(out: &mut Vec<u8>, tag: &[u8], data: &[u8]) {
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            out.push(0);
+        }
+    }
+    let u24 = |v: u32| v.to_le_bytes()[..3].to_vec();
+    let c = edge as f32 / 2.0;
+    let mut body = b"WEBP".to_vec();
+    let mut vp8x = vec![0x10 | 0x02, 0, 0, 0];
+    vp8x.extend(u24(edge - 1));
+    vp8x.extend(u24(edge - 1));
+    chunk(&mut body, b"VP8X", &vp8x);
+    chunk(&mut body, b"ANIM", &[0, 0, 0, 0, 0, 0]);
+    for f in 0..frames {
+        let angle = f as f32 / frames as f32 * std::f32::consts::TAU;
+        let (dx, dy) = (c + angle.cos() * c * 0.62, c + angle.sin() * c * 0.62);
+        let image = image::RgbaImage::from_fn(edge, edge, |x, y| {
+            let (x, y) = (x as f32, y as f32);
+            let d = ((x - c).powi(2) + (y - c).powi(2)).sqrt();
+            let dot = ((x - dx).powi(2) + (y - dy).powi(2)).sqrt();
+            if dot < c * 0.2 {
+                image::Rgba([255, 214, 102, 255])
+            } else if d < c * 0.85 {
+                image::Rgba([98, 223, 185, 255])
+            } else {
+                image::Rgba([0, 0, 0, 0])
+            }
+        });
+        let mut still = vec![];
+        let _ = image::codecs::webp::WebPEncoder::new_lossless(&mut still).encode(
+            image.as_raw(),
+            edge,
+            edge,
+            image::ExtendedColorType::Rgba8,
+        );
+        // The still file is RIFF, size, WEBP, then one VP8L chunk.
+        let vp8l = still.get(12..).unwrap_or_default();
+        let mut anmf = vec![];
+        anmf.extend(u24(0));
+        anmf.extend(u24(0));
+        anmf.extend(u24(edge - 1));
+        anmf.extend(u24(edge - 1));
+        anmf.extend(u24(80));
+        anmf.push(0x02);
+        anmf.extend_from_slice(vp8l);
+        chunk(&mut body, b"ANMF", &anmf);
+    }
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    out.extend(body);
+    out
+}
+
 /// A JPEG thumbnail of image bytes, for synthetic messages.
 pub fn thumbnail_of(bytes: &[u8]) -> Vec<u8> {
     image::load_from_memory(bytes)

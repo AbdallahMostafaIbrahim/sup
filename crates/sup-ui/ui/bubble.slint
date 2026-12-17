@@ -15,6 +15,9 @@ export struct Row {
     selected:bool, focused:bool,
     quote-id:int, quote-sender:string, quote-text:string, quote-thumb:image, has-quote-thumb:bool,
     picture:image, file-name:string, file-meta:string, wave:[float],
+    // An animated sticker's frames on an even clock of `frame-ms`. Empty
+    // for still stickers and until the frames are decoded.
+    frames:[image], frame-ms:int,
     reactions:[Chip], delivery:string,
     // A date pill above the message when the day changes, and the unread
     // divider above the first unread message.
@@ -23,6 +26,8 @@ export struct Row {
     // or gone, with a short note. Voice notes add playback state.
     media-state:string, media-note:string,
     playing:bool, progress:float, play-time:string, speed:string,
+    // Play was pressed: the file downloads or decodes, then plays.
+    preparing:bool,
     // The user asked for this download: a ring with cancel shows while
     // it runs. Prefetch shows only the shimmer.
     asked:bool,
@@ -375,9 +380,16 @@ export component Bubble inherits Rectangle {
             if photo-kind && msg.picture.width == 0: Shimmer {
                 running: msg.media-state == "loading" || msg.media-state == "remote";
             }
-            if photo-kind || sticker: Image {
+            if photo-kind || (sticker && (msg.frames.length == 0 || Motion.reduce)): Image {
                 source: msg.picture; width: parent.width; height: parent.height;
                 image-fit: sticker ? contain : cover;
+            }
+            // Animated stickers play while their row exists, which is only
+            // near the viewport. Reduced motion keeps the first frame.
+            if sticker && msg.frames.length > 0 && !Motion.reduce: Image {
+                source: msg.frames[mod(floor(animation-tick() / (max(msg.frame-ms, 20) * 1ms)), msg.frames.length)];
+                width: parent.width; height: parent.height;
+                image-fit: contain;
             }
             if photo-kind || sticker: TouchArea {
                 mouse-cursor: msg.media-state == "loading" || msg.media-state == "gone" ? default : pointer;
@@ -515,12 +527,20 @@ export component Bubble inherits Rectangle {
                     x: 6px; width: 40px; height: 40px; border-radius: 20px;
                     background: msg.media-state == "gone" ? #5a666d : Theme.mint;
                     accessible-role: button;
-                    accessible-label: msg.playing ? "Pause voice message" : "Play voice message";
+                    accessible-label: msg.preparing ? "Loading voice message" : msg.playing ? "Pause voice message" : "Play voice message";
                     accessible-action-default => { root.action("play"); }
-                    Image {
+                    if !msg.preparing: Image {
                         x: msg.playing ? 11px : 12px; width: 18px; height: 18px;
                         source: msg.playing ? @image-url("../../../assets/icons/pause.svg") : @image-url("../../../assets/icons/play.svg");
                         colorize: #0f3028;
+                    }
+                    // Downloading or decoding: a ring turns until it plays.
+                    if msg.preparing: Image {
+                        width: 26px; height: 26px;
+                        source: @image-url("../../../assets/icons/loader-circle.svg");
+                        colorize: #0f3028;
+                        transform-rotation: Motion.reduce ? 0deg : mod(animation-tick() / 900ms, 1.0) * 360deg;
+                        transform-origin: { x: self.width / 2, y: self.height / 2 };
                     }
                     TouchArea {
                         mouse-cursor: msg.media-state == "gone" ? default : pointer;
@@ -573,10 +593,17 @@ export component Bubble inherits Rectangle {
                     accessible-role: button;
                     accessible-label: (msg.playing ? "Pause " : "Play ") + msg.file-name;
                     accessible-action-default => { root.action("play"); }
-                    Image {
+                    if !msg.preparing: Image {
                         x: msg.playing ? 13px : 14px; width: 18px; height: 18px;
                         source: msg.playing ? @image-url("../../../assets/icons/pause.svg") : @image-url("../../../assets/icons/play.svg");
                         colorize: #0f3028;
+                    }
+                    if msg.preparing: Image {
+                        width: 28px; height: 28px;
+                        source: @image-url("../../../assets/icons/loader-circle.svg");
+                        colorize: #0f3028;
+                        transform-rotation: Motion.reduce ? 0deg : mod(animation-tick() / 900ms, 1.0) * 360deg;
+                        transform-origin: { x: self.width / 2, y: self.height / 2 };
                     }
                     play-area := TouchArea {
                         mouse-cursor: gone ? default : pointer;

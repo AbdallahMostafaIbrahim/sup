@@ -53,6 +53,15 @@ export global Prefs {
     callback set-passcode(string, string);
 }
 
+// The microphone for voice notes. Rust lists the devices when the
+// section opens; index 0 is Windows' default. See src/inbox/voice.rs.
+export global VoicePrefs {
+    in property <[string]> mics;
+    in-out property <int> mic;
+    callback refresh();
+    callback pick(int);
+}
+
 component Switch inherits Rectangle {
     in property <bool> on;
     in property <bool> enabled: true;
@@ -150,6 +159,35 @@ export component ChoiceRow inherits FocusScope {
             seg := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.focus(); root.pick(i); } } }
         }
     }
+}
+
+// One choice in a list: a radio dot and a label. Space or Enter picks it.
+export component RadioRow inherits FocusScope {
+    in property <string> label;
+    in property <bool> on;
+    callback picked();
+    height: 40px;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-label: root.label;
+    accessible-action-default => { root.picked(); }
+    key-pressed(e) => {
+        if e.text == " " || e.text == Key.Return { root.picked(); return accept; }
+        return reject;
+    }
+    Plate { focused: root.has-focus; hovered: area.has-hover; }
+    Rectangle {
+        x: 12px; width: 18px; height: 18px; border-radius: 9px;
+        border-width: 2px; border-color: root.on ? Theme.mint : #6f7f88;
+        animate border-color { duration: Motion.hover; }
+        Rectangle {
+            width: root.on ? 8px : 0px; height: self.width; border-radius: 4px; background: Theme.mint;
+            animate width { duration: Motion.hover; easing: Ease.settle; }
+        }
+    }
+    Label { x: 42px; width: parent.width - 54px; text: root.label; }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.picked(); } }
 }
 
 // A value changed with arrows: Left and Right, or the buttons.
@@ -373,6 +411,14 @@ export component SettingsPanel inherits Rectangle {
                         toggled => { Prefs.set("autostart", Prefs.autostart ? "off" : "on"); }
                     }
                 }
+                Heading { text: "Microphone"; init => { VoicePrefs.refresh(); } }
+                Group {
+                    for name[i] in VoicePrefs.mics: RadioRow {
+                        label: name; on: VoicePrefs.mic == i;
+                        picked => { VoicePrefs.pick(i); }
+                    }
+                }
+                Note { text: "Voice messages record from this microphone. Hold the microphone in the composer to record, or press Ctrl+Shift+R."; }
                 Heading { text: "Motion"; }
                 Group {
                     Rectangle {

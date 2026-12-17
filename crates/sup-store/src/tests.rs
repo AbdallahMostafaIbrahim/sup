@@ -1496,3 +1496,60 @@ fn rows_carry_the_message_they_quote() {
     let orphan = page.iter().find(|m| m.remote_id == "r2").unwrap();
     assert!(orphan.quoted.is_none());
 }
+
+#[test]
+fn voice_waveforms_and_recent_stickers_come_back() {
+    let (_root, a) = archive();
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    let voice = sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Voice,
+        mime: "audio/ogg; codecs=opus".into(),
+        duration: 4,
+        waveform: (0..64).map(|i| (i * 3 % 100) as u8).collect(),
+        handle: "v".into(),
+        ..Default::default()
+    };
+    let mut v = note("c1", "v1", "");
+    v.media = Some(&voice);
+    a.insert(&v).unwrap();
+    let back = a.find("c1", "v1").unwrap().unwrap().media.unwrap();
+    assert_eq!(back.waveform, voice.waveform);
+    assert!(back.thumbnail.is_empty(), "the waveform is not a thumbnail");
+
+    // The same sticker twice counts once. The newest copy leads.
+    let sticker = |size: u64, animated: bool| sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Sticker,
+        mime: "image/webp".into(),
+        size,
+        width: 512,
+        height: 512,
+        animated,
+        thumbnail: vec![1, 2, 3],
+        ..Default::default()
+    };
+    let (a1, a2, b) = (
+        sticker(900, false),
+        sticker(900, false),
+        sticker(1200, true),
+    );
+    for (n, (id, info)) in [("s1", &a1), ("s2", &b), ("s3", &a2)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut m = note("c1", id, "");
+        m.media = Some(info);
+        m.ts = 10_000 + n as i64;
+        a.insert(&m).unwrap();
+    }
+    let mut deleted = note("c1", "s4", "");
+    let gone = sticker(4000, false);
+    deleted.media = Some(&gone);
+    deleted.ts = 20_000;
+    a.insert(&deleted).unwrap();
+    a.revoke("c1", "s4").unwrap();
+    let recent = a.recent_stickers(10).unwrap();
+    let ids: Vec<&str> = recent.iter().map(|m| m.remote_id.as_str()).collect();
+    assert_eq!(ids, ["s3", "s2"]);
+    assert!(recent[1].media.as_ref().unwrap().animated);
+    assert_eq!(recent[0].media.as_ref().unwrap().thumbnail, [1, 2, 3]);
+}

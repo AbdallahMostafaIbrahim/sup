@@ -29,6 +29,7 @@ mod settings;
 mod tabs;
 mod text;
 mod video;
+mod voice;
 
 use inbox::Inbox;
 
@@ -42,6 +43,8 @@ mod rich_tests;
 mod shell_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod voice_tests;
 
 fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     app.global::<Motion>()
@@ -88,7 +91,12 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
                 "live-quit" => {
                     let _ = slint::quit_event_loop();
                 }
-                _ => data.borrow_mut().act(&app, &action, target),
+                a if a.starts_with("np-") => data.borrow_mut().now_playing_action(&app, a),
+                _ => {
+                    data.borrow_mut().act(&app, &action, target);
+                    // Playback may have started or stopped inside the action.
+                    data.borrow().render_now_playing(&app);
+                }
             }
         });
     }
@@ -212,7 +220,31 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_composer_edited, |s, app| s.composer_edited(&app));
     on!(on_mention_key, |s, app, key| s.mention_key(&app, &key));
     on!(on_mention_pick, |s, app, i| s.pick_mention(&app, i));
+    on!(on_voice, |s, app, action| s.voice_action(&app, &action));
+    voice_hooks(app, &state);
     state
+}
+
+/// The microphone setting and the sticker tab talk to the inbox through
+/// their globals.
+fn voice_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
+    macro_rules! hook {
+        ($global:ident, $setter:ident, |$s:ident, $app:ident $(, $arg:ident)*| $body:expr) => {{
+            let weak = app.as_weak();
+            let data = state.clone();
+            app.global::<$global>().$setter(move |$($arg),*| {
+                let Some($app) = weak.upgrade() else { return };
+                let Ok(mut $s) = data.try_borrow_mut() else { return };
+                $body
+            });
+        }};
+    }
+    hook!(VoicePrefs, on_refresh, |s, app| s.render_mics(&app));
+    hook!(VoicePrefs, on_pick, |s, app, i| s.pick_mic(&app, i));
+    hook!(StickerPane, on_pick, |s, app, id| s
+        .send_sticker(&app, id as i64));
+    hook!(StickerPane, on_favorite, |s, app, id| s
+        .favorite_cell(&app, id as i64));
 }
 
 /// "Offline demo build" or "Live test build", for the About screen.

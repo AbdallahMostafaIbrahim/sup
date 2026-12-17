@@ -133,6 +133,9 @@ pub struct MediaInfo {
     pub animated: bool,
     /// Pages of a document, when the sender counted them.
     pub pages: u32,
+    /// A voice note's loudness over its length: 64 values from 0 to 100,
+    /// as WhatsApp sends them. Empty when the sender left it out.
+    pub waveform: Vec<u8>,
 }
 
 impl std::fmt::Debug for MediaInfo {
@@ -151,6 +154,7 @@ impl std::fmt::Debug for MediaInfo {
             .field("gif", &self.gif)
             .field("animated", &self.animated)
             .field("pages", &self.pages)
+            .field("waveform", &self.waveform.len())
             .finish()
     }
 }

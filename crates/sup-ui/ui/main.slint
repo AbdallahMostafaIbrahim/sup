@@ -1,13 +1,14 @@
 import {ListView} from "std-widgets.slint";
 import {Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, MenuItem, Tip, EmptyState} from "controls.slint";
 import {Bubble, Row, Chip} from "bubble.slint";
-import {ContextMenu, EmojiPicker, MenuEntry, EmojiPane} from "menu.slint";
+import {ContextMenu, EmojiPicker, MenuEntry, EmojiPane, StickerPane, StickerCell} from "menu.slint";
+import {NowPlayingBar, NowPlaying, Recording} from "voice.slint";
 import {AboutPanel, AboutInfo} from "about.slint";
 import {Viewer, Shown, Player} from "viewer.slint";
 import {Entry, ChatRow, ArchivedRow, ListHeader, ConfirmDialog} from "chats.slint";
 import {SearchPanel, SearchHit, FilterChip} from "search.slint";
 import {Palette, PaletteItem, Guide, GuideRow} from "palette.slint";
-import {SettingsPanel, Prefs} from "settings.slint";
+import {SettingsPanel, Prefs, VoicePrefs} from "settings.slint";
 import {ChatNotifyDialog} from "notify.slint";
 import {LockScreen, Locker} from "lock.slint";
 import {AttachTray, Attachment} from "media.slint";
@@ -24,6 +25,7 @@ export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, Filt
 export { TabItem, Cap, Member, Shared, ChatWindow, Mention, Context }
 export { EditorView, EditOverlay, EditItem }
 export { Player }
+export { Recording, NowPlaying, StickerPane, StickerCell, VoicePrefs }
 export struct Counts { total:int, files:int, text:int, forward:int }
 
 export component App inherits Window {
@@ -100,6 +102,12 @@ export component App inherits Window {
     in-out property <int> new-count;
     // Whether the window has focus. Read receipts wait until it does.
     in-out property <bool> window-active: true;
+    // Recording a voice note in the composer, and the voice note playing
+    // in any chat. See voice.slint and src/inbox/voice.rs.
+    in property <Recording> recording;
+    in property <NowPlaying> now-playing;
+    callback voice(string);
+    private property <length> np-h: root.now-playing.show ? 40px : 0px;
     title: "Sup · " + mode;
     icon: @image-url("../../../assets/icon.svg");
     min-width: 740px; min-height: 540px;
@@ -641,7 +649,7 @@ export component App inherits Window {
 
         history := ListView {
             // A short conversation sits against the composer, like a chat.
-            property <length> top: (root.is-search ? 122px : 80px) + (root.pinned-id >= 0 ? 44px : 0px);
+            property <length> top: (root.is-search ? 122px : 80px) + (root.pinned-id >= 0 ? 44px : 0px) + root.np-h;
             property <length> room: compose-box.y - 10px - top;
             // Set from change handlers: a binding would loop through the
             // list's own height.
@@ -749,9 +757,15 @@ export component App inherits Window {
                 text: root.new-count > 0 ? root.new-count + " new" : "Jump to latest";
             }
         }
+        // The voice note playing, in this chat or another.
+        if root.now-playing.show: NowPlayingBar {
+            y: root.is-search ? 116px : 68px; width: parent.width;
+            info: root.now-playing; gap: root.gap;
+            act(a) => { root.action(a, 0); }
+        }
         // The newest pinned message. A click jumps to it.
         if root.pinned-id >= 0: Rectangle {
-            y: root.is-search ? 116px : 68px; height: 44px; width: parent.width;
+            y: (root.is-search ? 116px : 68px) + root.np-h; height: 44px; width: parent.width;
             background: pin-area.has-hover ? #1f262b : Theme.panel;
             animate background { duration: Motion.hover; }
             accessible-role: button;
@@ -823,7 +837,8 @@ export component App inherits Window {
                 send => { root.send(); }
                 attach => { root.action("attach", 0); }
                 emoji => { root.action("emoji", -1); }
-                mic => { root.action("voice", 0); }
+                recording: root.recording;
+                record(a) => { root.voice(a); }
                 edited => { root.composer-edited(); }
                 format(m) => { root.composer-format(m); }
                 paste-image => { return root.paste-image(); }
@@ -970,6 +985,8 @@ export component App inherits Window {
             origin-x: root.picker-up ? 26px : menu-left + 214px - self.x;
             origin-y: root.picker-up ? self.height : root.menu-y + 26px - self.y;
             label: root.picker-title; current: root.menu-reaction;
+            // Stickers only go from the composer, not into reactions.
+            stickers: root.picker-up;
             pick(e) => { root.pick-emoji(e); }
             close => { root.dismiss(); }
         }

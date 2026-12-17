@@ -417,7 +417,27 @@ fn media(r: &Row) -> rusqlite::Result<Option<MediaInfo>> {
         handle: r.get::<_, Option<String>>(24)?.unwrap_or_default(),
         animated: bits & flags::ANIMATED != 0,
         pages: number(29)?.clamp(0, u32::MAX as i64) as u32,
+        waveform: Vec::new(),
+    })
+    .map(|mut m| {
+        // Voice notes carry no thumbnail, so the column holds their
+        // waveform. See `stored_thumb`.
+        if matches!(m.kind, MediaKind::Voice | MediaKind::Audio) {
+            m.waveform = std::mem::take(&mut m.thumbnail);
+        }
+        m
     }))
+}
+
+/// What the `media_thumb` column holds: the small preview, or a voice
+/// note's waveform.
+fn stored_thumb(m: &MediaInfo) -> Option<&Vec<u8>> {
+    let bytes = if matches!(m.kind, MediaKind::Voice | MediaKind::Audio) {
+        &m.waveform
+    } else {
+        &m.thumbnail
+    };
+    (!bytes.is_empty()).then_some(bytes)
 }
 
 fn extra(r: &Row) -> rusqlite::Result<Extra> {
@@ -535,7 +555,7 @@ fn set_media(conn: &Connection, id: i64, media: Option<&MediaInfo>) -> rusqlite:
             m.duration,
             m.width,
             m.height,
-            (!m.thumbnail.is_empty()).then_some(&m.thumbnail),
+            stored_thumb(m),
             m.handle,
             (m.pages > 0).then_some(m.pages),
             bits,
@@ -2126,6 +2146,26 @@ impl Archive {
         let mut rows: Vec<StoredMessage> = self.read(|c| {
             c.prepare_cached(&format!(
                 "SELECT {COLUMNS} FROM messages WHERE starred = 1 ORDER BY ts DESC, id DESC LIMIT ?1"
+            ))?
+            .query_map([limit as i64], message)?
+            .collect()
+        })?;
+        self.name_rows(&mut rows)?;
+        Ok(rows)
+    }
+
+    /// Recent stickers across chats, newest first, one row per sticker.
+    /// The same sticker sent again shares its size and dimensions, which
+    /// stand in for its file hash: the hash lives inside the opaque handle.
+    pub fn recent_stickers(&self, limit: usize) -> Result<Vec<StoredMessage>> {
+        let mut rows: Vec<StoredMessage> = self.read(|c| {
+            c.prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM messages WHERE id IN (
+                     SELECT max(id) FROM messages
+                     WHERE media_kind = 'sticker' AND deleted = 0 AND view_once = 0
+                     GROUP BY media_size, media_width, media_height, flags & {anim}
+                 ) ORDER BY ts DESC, id DESC LIMIT ?1",
+                anim = flags::ANIMATED
             ))?
             .query_map([limit as i64], message)?
             .collect()

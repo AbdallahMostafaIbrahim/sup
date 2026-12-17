@@ -1,0 +1,208 @@
+// Voice notes: the composer's recording bar and the now-playing bar under
+// the chat header. Rust owns the state; see src/inbox/voice.rs.
+import {Label, Theme, Motion, Ease, IconBtn} from "controls.slint";
+
+// The composer's take. `phase` is "", "recording" or "preview". `hold`
+// means the microphone is held down and releasing sends. `levels` holds
+// the live meter while recording and the take's waveform in preview.
+export struct Recording { phase:string, hold:bool, time:string, levels:[float], progress:float, playing:bool }
+
+// The voice note playing in any chat.
+export struct NowPlaying { show:bool, title:string, sender:string, chat:string, playing:bool, speed:string, progress:float, time:string }
+
+// Bars for a meter or a waveform, spread over the width. Bars left of
+// `progress` are lit.
+component Bars inherits Rectangle {
+    in property <[float]> levels;
+    in property <float> progress: 1;
+    in property <color> lit: Theme.mint;
+    in property <color> dim: #6f7f88;
+    for level[i] in root.levels: Rectangle {
+        x: i * root.width / max(1, root.levels.length);
+        width: 3px; border-radius: 1.5px;
+        height: max(3px, (root.height - 4px) * level);
+        y: (root.height - self.height) / 2;
+        background: (i + 0.5) / root.levels.length <= root.progress ? root.lit : root.dim;
+        animate height { duration: Motion.quick; easing: ease-out; }
+    }
+}
+
+// The red dot that pulses while the microphone is live.
+component LiveDot inherits Rectangle {
+    width: 10px; height: 10px; border-radius: 5px;
+    background: Theme.danger;
+    opacity: Motion.reduce ? 1 : 0.65 + 0.35 * cos(animation-tick() / 1ms * 0.3deg);
+}
+
+// Replaces the composer's input row while recording or previewing. Esc
+// cancels, Enter sends, Space pauses or plays.
+export component RecordBar inherits Rectangle {
+    in property <Recording> rec;
+    // How far a held press slid left, for the cancel hint.
+    in property <length> slide;
+    callback voice(string);
+    private property <bool> preview: rec.phase == "preview";
+    private property <bool> hold: rec.hold && !preview;
+    private property <bool> ready;
+    init => { root.ready = true; keys.focus(); }
+    opacity: root.ready ? 1 : 0;
+    animate opacity { duration: Motion.quick; easing: ease-out; }
+    accessible-role: groupbox;
+    accessible-label: root.preview ? "Voice message preview, " + rec.time : "Recording a voice message, " + rec.time;
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.voice("cancel"); return accept; }
+            if e.text == Key.Return { root.voice("send"); return accept; }
+            if e.text == " " && !root.hold { root.voice("toggle"); return accept; }
+            return reject;
+        }
+    }
+
+    // Held: a dot, the time, the meter and a hint to slide away.
+    if root.hold: Rectangle {
+        LiveDot { x: 18px; }
+        Label { x: 36px; width: 48px; text: rec.time; font-size: 14px; font-weight: 600; color: Theme.text; }
+        Bars {
+            x: 88px; y: 10px; width: max(0px, parent.width - 88px - 180px); height: parent.height - 20px;
+            levels: rec.levels;
+        }
+        Rectangle {
+            property <float> gone: clamp(-root.slide / 110px, 0, 1);
+            x: parent.width - 172px + min(0px, root.slide * 0.5); width: 164px;
+            opacity: 1 - gone * 0.7;
+            Image { x: 0; width: 14px; height: 14px; source: @image-url("../../../assets/icons/chevron-left.svg"); colorize: Theme.muted; }
+            Label { x: 20px; width: parent.width - 20px; text: "Slide left to cancel"; font-size: 13px; color: Theme.muted; }
+        }
+    }
+
+    // Recording with the controls: delete, the time, the meter and pause.
+    if !root.hold && !root.preview: Rectangle {
+        IconBtn {
+            x: 6px; y: (parent.height - self.height) / 2; tip-above: true;
+            icon: @image-url("../../../assets/icons/trash-2.svg"); label: "Delete (Esc)";
+            fired => { root.voice("cancel"); }
+        }
+        LiveDot { x: 52px; }
+        Label { x: 70px; width: 48px; text: rec.time; font-size: 14px; font-weight: 600; color: Theme.text; }
+        Bars {
+            x: 120px; y: 10px; width: max(0px, parent.width - 120px - 52px); height: parent.height - 20px;
+            levels: rec.levels;
+        }
+        IconBtn {
+            x: parent.width - 44px; y: (parent.height - self.height) / 2; tip-above: true;
+            icon: @image-url("../../../assets/icons/pause.svg"); label: "Pause and listen (Space)";
+            fired => { root.voice("pause"); }
+        }
+    }
+
+    // Paused: delete, play, the seekable waveform, the time and resume.
+    if root.preview: Rectangle {
+        IconBtn {
+            x: 6px; y: (parent.height - self.height) / 2; tip-above: true;
+            icon: @image-url("../../../assets/icons/trash-2.svg"); label: "Delete (Esc)";
+            fired => { root.voice("delete"); }
+        }
+        Rectangle {
+            x: 48px; y: (parent.height - self.height) / 2; width: 34px; height: 34px; border-radius: 17px;
+            background: play-area.has-hover ? #8df2d0 : Theme.mint;
+            animate background { duration: Motion.quick; }
+            transform-scale: play-area.pressed ? Motion.press-small : 1;
+            transform-origin: { x: self.width / 2, y: self.height / 2 };
+            animate transform-scale { duration: play-area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+            accessible-role: button;
+            accessible-label: rec.playing ? "Pause preview" : "Play preview";
+            accessible-action-default => { root.voice("play"); }
+            Image {
+                x: rec.playing ? 9px : 10px; width: 16px; height: 16px;
+                source: rec.playing ? @image-url("../../../assets/icons/pause.svg") : @image-url("../../../assets/icons/play.svg");
+                colorize: #0f3028;
+            }
+            play-area := TouchArea { mouse-cursor: pointer; clicked => { root.voice("play"); } }
+        }
+        wave := Bars {
+            x: 94px; y: 10px; width: max(0px, parent.width - 94px - 100px); height: parent.height - 20px;
+            levels: rec.levels; progress: rec.progress; lit: Theme.mint; dim: #6f7f88;
+        }
+        // Click or drag the waveform to jump.
+        TouchArea {
+            x: wave.x; y: 4px; width: wave.width; height: parent.height - 8px;
+            mouse-cursor: pointer;
+            clicked => { root.voice("seek:" + clamp(self.mouse-x / self.width, 0, 1)); }
+            moved => { if self.pressed { root.voice("seek:" + clamp(self.mouse-x / self.width, 0, 1)); } }
+        }
+        Label {
+            x: parent.width - 96px; width: 48px; horizontal-alignment: right;
+            text: rec.time; font-size: 13px; color: Theme.muted;
+        }
+        IconBtn {
+            x: parent.width - 44px; y: (parent.height - self.height) / 2; tip-above: true;
+            icon: @image-url("../../../assets/icons/microphone.svg"); label: "Keep recording";
+            fired => { root.voice("resume"); }
+        }
+    }
+}
+
+// A slim bar under the chat header while a voice note plays, in this chat
+// or another. A click on the text jumps to the message.
+export component NowPlayingBar inherits Rectangle {
+    in property <NowPlaying> info;
+    in property <length> gap: 16px;
+    callback act(string);
+    height: 40px;
+    background: jump-area.has-hover ? #1f262b : Theme.panel;
+    animate background { duration: Motion.hover; }
+    accessible-role: groupbox;
+    accessible-label: info.title + " from " + info.sender + ", " + info.time;
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+    // Progress along the bottom edge.
+    Rectangle {
+        x: 0; y: parent.height - 2px; height: 2px; width: parent.width * info.progress;
+        background: Theme.mint;
+    }
+    Rectangle {
+        x: root.gap - 2px; y: 6px; width: 28px; height: 28px; border-radius: 14px;
+        background: play-area.has-hover ? #8df2d0 : Theme.mint;
+        animate background { duration: Motion.quick; }
+        accessible-role: button;
+        accessible-label: info.playing ? "Pause" : "Play";
+        accessible-action-default => { root.act("np-toggle"); }
+        Image {
+            x: info.playing ? 7px : 8px; width: 14px; height: 14px;
+            source: info.playing ? @image-url("../../../assets/icons/pause.svg") : @image-url("../../../assets/icons/play.svg");
+            colorize: #0f3028;
+        }
+        play-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("np-toggle"); } }
+    }
+    jump-area := TouchArea {
+        x: root.gap + 36px; width: parent.width - self.x - 130px;
+        mouse-cursor: pointer;
+        clicked => { root.act("np-jump"); }
+    }
+    HorizontalLayout {
+        x: root.gap + 38px; width: parent.width - self.x - 134px; spacing: 6px;
+        sender := Label {
+            horizontal-stretch: 0;
+            text: info.sender; font-size: 13px; font-weight: 600; color: Theme.text;
+        }
+        Label {
+            horizontal-stretch: 1;
+            text: (info.chat != "" && info.chat != info.sender ? "in " + info.chat + "  ·  " : "") + info.time;
+            font-size: 12px; color: Theme.muted;
+        }
+    }
+    Rectangle {
+        x: parent.width - root.gap - 80px; y: 9px; width: 40px; height: 22px; border-radius: 11px;
+        background: speed-area.has-hover ? #ffffff33 : #ffffff1f;
+        animate background { duration: Motion.hover; }
+        accessible-role: button; accessible-label: "Playback speed " + info.speed;
+        accessible-action-default => { root.act("np-speed"); }
+        Label { text: info.speed; font-size: 11px; font-weight: 700; horizontal-alignment: center; }
+        speed-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("np-speed"); } }
+    }
+    IconBtn {
+        x: parent.width - root.gap - 34px; y: 4px; width: 32px; height: 32px; glyph: 16px;
+        icon: @image-url("../../../assets/icons/x.svg"); label: "Stop"; tip-end: true;
+        fired => { root.act("np-close"); }
+    }
+}
