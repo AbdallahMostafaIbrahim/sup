@@ -1558,6 +1558,25 @@ pub(crate) fn history_with(sync: &wa::HistorySync, me: &Own) -> History {
             } else {
                 info.push_name.clone().unwrap_or_default()
             };
+            // A history item can carry a pin without a message body.
+            if let Some(pin) = info.pin_in_chat.as_option()
+                && let Some(target) = pin.key.as_option().and_then(|k| k.id.clone())
+            {
+                use wa::pin_in_chat::Type;
+                let pinned = match pin.r#type {
+                    Some(Type::PIN_FOR_ALL) => Some(true),
+                    Some(Type::UNPIN_FOR_ALL) => Some(false),
+                    _ => None,
+                };
+                if let Some(pinned) = pinned {
+                    out.events.push(Event::Pinned {
+                        chat: chat.clone(),
+                        id: target,
+                        pinned,
+                        ts: pin.sender_timestamp_ms.unwrap_or(ts),
+                    });
+                }
+            }
             let Some(message) = body else {
                 let actor = match (from_me, author) {
                     (true, _) => own.to_owned(),
@@ -1613,24 +1632,6 @@ pub(crate) fn history_with(sync: &wa::HistorySync, me: &Own) -> History {
                     options: vote_names(&hashes, &options),
                     ts: update.sender_timestamp_ms.unwrap_or(ts),
                 });
-            }
-            if let Some(pin) = info.pin_in_chat.as_option()
-                && let Some(target) = pin.key.as_option().and_then(|k| k.id.clone())
-            {
-                use wa::pin_in_chat::Type;
-                let pinned = match pin.r#type {
-                    Some(Type::PIN_FOR_ALL) => Some(true),
-                    Some(Type::UNPIN_FOR_ALL) => Some(false),
-                    _ => None,
-                };
-                if let Some(pinned) = pinned {
-                    out.events.push(Event::Pinned {
-                        chat: chat.clone(),
-                        id: target,
-                        pinned,
-                        ts: pin.sender_timestamp_ms.unwrap_or(ts),
-                    });
-                }
             }
             let creator = if from_me {
                 own.to_owned()
@@ -3192,8 +3193,11 @@ mod tests {
         sync.conversations = vec![group];
         let out = history(&sync, ME);
         assert_eq!(out.messages.len(), 1);
+        assert!(
+            matches!(&out.events[0], Event::Pinned { id, pinned: true, .. } if id == "3EB0POLL")
+        );
         assert_eq!(
-            out.events[0],
+            out.events[1],
             Event::PollVote {
                 chat: GROUP.into(),
                 id: "3EB0POLL".into(),
@@ -3203,13 +3207,14 @@ mod tests {
             }
         );
         assert!(
-            matches!(&out.events[1], Event::PollVote { voter, options, .. } if voter == "me" && options.is_empty())
-        );
-        assert!(
-            matches!(&out.events[2], Event::Pinned { id, pinned: true, .. } if id == "3EB0POLL")
+            matches!(&out.events[2], Event::PollVote { voter, options, .. } if voter == "me" && options.is_empty())
         );
         assert_eq!(out.polls[0].0, "3EB0POLL");
         assert_eq!(out.polls[0].1.creator, ALICE);
+
+        let item = &mut sync.conversations[0].messages[0];
+        item.message.as_option_mut().unwrap().message = Default::default();
+        assert_eq!(history(&sync, ME).events, [out.events[0].clone()]);
     }
 
     #[test]

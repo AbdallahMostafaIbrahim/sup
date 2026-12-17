@@ -26,6 +26,7 @@ export component ChatRow inherits Rectangle {
     callback click(bool, bool);
     // Ctrl+click or a middle click opens the chat in a new tab.
     callback open-tab();
+    callback start-press();
     callback drag-chat(int, length, length, bool);
     private property <bool> moved-away;
     private property <int> source;
@@ -58,6 +59,7 @@ export component ChatRow inherits Rectangle {
             mouse-cursor: pointer;
             pointer-event(e) => {
                 if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    root.start-press();
                     root.source = root.c.id;
                     root.moved-away = false;
                     root.ctrl = e.modifiers.control; root.alt = e.modifiers.alt; root.shift = e.modifiers.shift;

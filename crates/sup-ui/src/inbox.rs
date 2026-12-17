@@ -70,9 +70,9 @@ pub struct Inbox {
     search: search::Search,
     pub keymap: crate::commands::Keymap,
     overlay: overlay::Overlay,
-    /// A search result or starred message waiting for its history to
-    /// load: chat, archive ID and where the jump came from.
+    /// Pin previews and the next pin to visit in each chat.
     pins: HashMap<usize, rich::Pins>,
+    /// Chat, archive ID and source of a jump waiting for its history.
     pending_jump: Option<(usize, i64, Jump)>,
     /// Reading position before a search filtered the chat.
     before_search: Option<Anchor>,

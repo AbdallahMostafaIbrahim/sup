@@ -699,6 +699,8 @@ struct Worker<P> {
     /// Chats whose older history was asked of the phone, with the oldest
     /// stored message the UI had and when the request went out.
     older_asks: std::collections::HashMap<String, (i64, Instant)>,
+    /// A pin can refer to a message in a later history chunk.
+    pending_pins: std::collections::HashMap<String, std::collections::HashMap<String, i64>>,
     /// The full history was asked of the phone this session.
     resynced: bool,
     /// Presence, typing and receipt switches and their pacing.
@@ -827,6 +829,7 @@ impl<P: Fn(Update)> Worker<P> {
             invites: Default::default(),
             cancelled: HashSet::new(),
             older_asks: Default::default(),
+            pending_pins: Default::default(),
             resynced: false,
             presence: Default::default(),
             preview_busy: false,
@@ -1961,7 +1964,27 @@ impl<P: Fn(Update)> Worker<P> {
                 });
             }
         }
+        if !self.pending_pins.is_empty() {
+            for m in &messages {
+                self.apply_pending_pin(m);
+            }
+        }
         self.publish_chats();
+    }
+
+    fn apply_pending_pin(&mut self, m: &Incoming) {
+        let Some(pins) = self.pending_pins.get_mut(&m.chat) else {
+            return;
+        };
+        let Some(ts) = pins.remove(&m.id) else { return };
+        if pins.is_empty() {
+            self.pending_pins.remove(&m.chat);
+        }
+        if let Some(Some(stored)) =
+            self.report(self.store.archive.pin_message(&m.chat, &m.id, true, ts))
+        {
+            (self.publish)(Update::Changed(stored));
+        }
     }
 
     fn store_incoming(&self, m: &Incoming) -> Option<StoredMessage> {
@@ -2048,6 +2071,7 @@ impl<P: Fn(Update)> Worker<P> {
                         self.publish_chats();
                     }
                     (self.publish)(Update::Message(stored));
+                    self.apply_pending_pin(&m);
                 }
                 if pushed {
                     self.learn_push_names(&[(m.sender.clone(), m.sender_name.clone())], true);
@@ -2179,10 +2203,14 @@ impl<P: Fn(Update)> Worker<P> {
                 pinned,
                 ts,
             } => {
-                if let Some(Some(m)) =
-                    self.report(self.store.archive.pin_message(&chat, &id, pinned, ts))
-                {
+                if let Some(pins) = self.pending_pins.get_mut(&chat) {
+                    pins.remove(&id);
+                }
+                let archive = &self.store.archive;
+                if let Some(Some(m)) = self.report(archive.pin_message(&chat, &id, pinned, ts)) {
                     (self.publish)(Update::Changed(m));
+                } else if pinned && matches!(self.report(archive.find(&chat, &id)), Some(None)) {
+                    self.pending_pins.entry(chat).or_default().insert(id, ts);
                 }
             }
             Event::Presence {

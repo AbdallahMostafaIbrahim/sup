@@ -262,6 +262,11 @@ impl Gestures {
 
     /// Stop everything, for example when the window loses focus.
     pub fn cancel(&self) {
+        if let Some(app) = self.app.upgrade()
+            && app.get_chat_dragging()
+        {
+            app.invoke_cancel_chat_drag();
+        }
         self.cancel_hold();
         self.stop_scroll();
         let mut s = self.state.borrow_mut();

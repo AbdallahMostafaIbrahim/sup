@@ -97,7 +97,7 @@ export component App inherits Window {
     in property <bool> loading-older;
     // What the loading row says: the archive, or the phone.
     in property <string> older-label: "Loading older messages";
-    // The next pinned message of the open chat. -1 when none.
+    // An unloaded pin has a preview and count but no local row ID yet.
     in property <int> pinned-id: -1;
     in property <string> pinned-text;
     in property <int> pinned-count;
@@ -182,7 +182,7 @@ export component App inherits Window {
     in property <string> search-status;
     in property <string> search-count;
     in property <bool> search-more;
-    // Side by side on wide windows, over the conversation on narrow ones.
+    // Return the space to the conversation after a hit on a narrow window.
     out property <bool> search-overlays: root.width < 860px || (root.split-open && root.width < 980px);
     callback remember-mode(bool);
     changed search-open => {
@@ -308,10 +308,11 @@ export component App inherits Window {
     private property <length> drag-grab;
     in-out property <bool> chat-dragging;
     private property <bool> chat-cancelled;
+    private property <int> drag-source: -1;
     private property <length> chat-x;
     private property <length> chat-y;
     out property <int> chat-slot: titlebar.insert-at;
-    out property <bool> chat-split: chat-dragging && chat-x >= side && chat-x < side + content-w && chat-y >= bar-h && chat-y < root.height;
+    out property <bool> chat-split: chat-dragging && drag-source != person.id && chat-x >= side && chat-x < side + content-w && chat-y >= bar-h && chat-y < root.height;
     private property <bool> drop-left: chat-x < side + content-w / 2;
     public function cancel-chat-drag() {
         root.chat-cancelled = true;
@@ -319,7 +320,7 @@ export component App inherits Window {
     }
     public function drag-chat(id: int, x: length, y: length, done: bool) {
         if !root.chat-cancelled {
-            root.chat-x = x; root.chat-y = y;
+            root.drag-source = id; root.chat-x = x; root.chat-y = y;
             root.chat-dragging = true;
             if done {
                 if root.chat-slot >= 0 { root.bar("drop-tab:" + root.chat-slot, id); }
@@ -628,7 +629,7 @@ export component App inherits Window {
         }
         // Archived chats leave the list. One row at the top opens them. A
         // search covers every chat, so the row hides while searching.
-        property <bool> archived-row: root.side-view == "" && root.archived-count > 0 && find.query == "" && !slim;
+        property <bool> archived-row: root.side-view == "" && root.archived-count > 0 && root.filter-query == "" && !slim;
         property <length> head-h: slim ? 110px : filters-y + 42px;
         property <length> sync-h: root.syncing && root.side-view == "" && !slim ? 42px : 0px;
         property <length> list-top: head-h + sync-h + (archived-row || (root.side-view != "" && !slim) ? 52px : 0px);
@@ -680,6 +681,7 @@ export component App inherits Window {
                 focus-ring: c.focused && chat-keys.has-focus;
                 click(toggle, shift) => { root.chat-click(c.id, toggle, shift); }
                 open-tab => { root.chat-open-tab(c.id); }
+                start-press => { root.chat-cancelled = false; }
                 drag-chat(id, x, y, done) => { root.drag-chat(id, x, y, done); }
                 menu(x, y) => { root.chat-menu(c.id, x, y); }
                 property <int> menu-request: root.chat-menu-request;
@@ -1152,12 +1154,16 @@ export component App inherits Window {
     if root.split-open && !Locker.locked && !root.onboarding-up: Rectangle {
         x: root.side + root.half; y: root.bar-h; width: 1px; height: root.height - root.bar-h; background: Theme.line;
     }
-    // A tab dragged into the right half opens beside the current chat.
+    // A chat row can land on either side. A tab can land on the right.
     if titlebar.split-hint || root.chat-split: Rectangle {
         x: root.side + (root.chat-split && root.drop-left ? 0px : root.content-w / 2) + 8px; y: root.bar-h + 8px;
         width: root.content-w / 2 - 16px; height: root.height - root.bar-h - 16px;
         border-radius: 14px; background: Theme.mint.transparentize(92%); border-width: 2px; border-color: Theme.mint;
-        Label { text: "Drop to open side by side"; color: Theme.mint; font-weight: 600; horizontal-alignment: center; }
+        Rectangle {
+            width: min(parent.width - 16px, 182px); height: 36px; border-radius: 10px;
+            background: Theme.panel; border-width: 1px; border-color: Theme.mint;
+            Label { text: parent.width < 164px ? "Split view" : "Drop to open side by side"; color: Theme.mint; font-size: 13px; font-weight: 600; horizontal-alignment: center; }
+        }
     }
 
     if root.info-t > 0 && !Locker.locked && !root.onboarding-up: Details {
@@ -1211,7 +1217,7 @@ export component App inherits Window {
     // Keep results mounted so switching modes preserves their scroll position.
     search-panel := SearchPanel {
         visible: root.search-open && !Locker.locked && !root.onboarding-up;
-        width: root.side - 1px; x: 0px; y: root.bar-h + side-panel.filters-y;
+        width: max(0px, root.side - 1px); x: 0px; y: root.bar-h + side-panel.filters-y;
         height: root.height - self.y - 48px;
         index <=> root.search-index;
         scroll <=> root.search-scroll;

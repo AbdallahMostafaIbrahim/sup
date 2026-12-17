@@ -235,6 +235,52 @@ fn rich_messages_votes_pins_and_sync_progress_reach_the_ui() {
 }
 
 #[test]
+fn pins_wait_for_their_history_chunk_and_respect_unpin() {
+    let server = server();
+    let db = tempfile::tempdir().unwrap();
+    let b = start(db.path(), "b", &server);
+    b.pair(&server, B);
+    for (id, pinned) in [("one", true), ("two", true), ("two", false)] {
+        server.push(
+            B,
+            Event::Pinned {
+                chat: A.into(),
+                id: id.into(),
+                pinned,
+                ts: 42,
+            },
+        );
+    }
+    let messages = ["one", "two"]
+        .into_iter()
+        .map(|id| Incoming {
+            id: id.into(),
+            chat: A.into(),
+            sender: A.into(),
+            text: id.into(),
+            ts: 20,
+            ..Default::default()
+        })
+        .collect();
+    server.push(
+        B,
+        Event::History {
+            messages,
+            last: true,
+        },
+    );
+    b.wait("the deferred pin", |u| match u {
+        Update::Changed(m) if m.remote_id == "one" && m.pinned_at == 42 => Some(()),
+        _ => None,
+    });
+    assert!(
+        !b.drain(Duration::from_millis(100)).iter().any(|u| {
+            matches!(u, Update::Changed(m) if m.remote_id == "two" && m.pinned_at > 0)
+        })
+    );
+}
+
+#[test]
 fn a_cancelled_download_is_dropped_when_it_arrives() {
     let s = server();
     let db = tempfile::tempdir().unwrap();

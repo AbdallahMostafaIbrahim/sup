@@ -404,3 +404,48 @@ fn pinned_bar_cycles_by_pin_time_and_loads_an_older_target() {
     assert_eq!(s.app.get_pinned_count(), 1);
     assert!(!s.row_of(20).pinned);
 }
+
+#[test]
+fn search_mode_is_saved_and_restored_from_ui_state() {
+    let s = setup();
+    s.apply(Update::State(vec![(
+        "search.mode".into(),
+        "messages".into(),
+    )]));
+    assert!(s.app.get_search_open());
+    let flush = || i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(16));
+    flush();
+    s.app.invoke_search_mode(false);
+    flush();
+    assert!(s.requests().contains(&Request::SaveState {
+        key: "search.mode".into(),
+        value: None
+    }));
+    s.app.invoke_search_mode(true);
+    flush();
+    assert!(s.requests().contains(&Request::SaveState {
+        key: "search.mode".into(),
+        value: Some("messages".into())
+    }));
+}
+
+#[test]
+fn split_pin_opens_its_chat_and_clears_when_removed() {
+    let s = setup();
+    let mut m = stored(10, Extra::default());
+    m.pinned_at = 1;
+    m.text = "Meeting time".into();
+    history(&s, vec![m]);
+    s.app.invoke_open_chat(1);
+    s.app.invoke_drag_chat(0, 850., 300., true);
+    assert_eq!(s.app.get_split_pin_count(), 1);
+    assert_eq!(s.app.get_split_pin_text(), "Meeting time");
+    s.app.invoke_action("split-pin".into(), -1);
+    assert_eq!(s.app.get_person().id, 0);
+    assert_eq!(s.app.get_flash_id(), s.row_of(10).id);
+    s.apply(Update::Removed {
+        chat: backend::MIRA.into(),
+        id: 10,
+    });
+    assert_eq!(s.app.get_pinned_count(), 0);
+}

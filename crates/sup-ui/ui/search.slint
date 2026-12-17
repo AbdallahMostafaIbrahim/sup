@@ -39,17 +39,19 @@ component Snippet inherits Rectangle {
 
 component FilterButton inherits Rectangle {
     in property <FilterChip> chip;
+    in property <length> pad: 12px;
     callback toggled();
     height: 28px;
-    width: name.preferred-width + (chip.removable ? 40px : 24px);
+    width: name.preferred-width + pad * 2 + (chip.removable ? 16px : 0px);
     border-radius: 14px;
     background: chip.active ? Theme.mint-deep : area.has-hover ? Theme.hover : Theme.surface;
     animate background { duration: Motion.hover; }
     accessible-role: button;
     accessible-label: chip.removable ? "Remove " + chip.label : chip.label;
     accessible-checked: chip.active;
+    accessible-action-default => { root.toggled(); }
     name := Label {
-        x: 12px; width: self.preferred-width;
+        x: root.pad; width: self.preferred-width;
         text: chip.label; font-size: 12px; font-weight: 600;
         color: chip.active ? Theme.mint : Theme.text-soft;
     }
@@ -116,13 +118,14 @@ export component SearchPanel inherits Rectangle {
 
     TouchArea {}
     Flickable {
-        x: 16px; y: 4px; width: parent.width - 32px; height: 28px;
+        x: root.width < 260px ? 10px : 16px; y: 4px; width: parent.width - 2 * self.x; height: 28px;
         content-width: max(self.width, kinds-row.preferred-width);
         content-height: self.height;
         kinds-row := HorizontalLayout {
-            spacing: 6px; alignment: start;
+            spacing: root.width < 306px ? 4px : 6px; alignment: start;
             for c in root.kinds: FilterButton {
                 chip: c;
+                pad: root.width < 260px ? 5px : root.width < 306px ? 7px : 12px;
                 toggled => { root.index = 0; root.scroll = 0; root.chip(c.key); }
             }
         }

@@ -815,6 +815,45 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             s.guide_capture(app, "search-all");
             s.guide_key(app, "k", true, false, false);
         }
+        "drop-left" | "drop-right" | "drop-tab" => {
+            s.open_in_tab(app, 2);
+            s.activate_tab(app, 0);
+            drop(s);
+            let (x, y) = match name {
+                "drop-tab" => (580., 18.),
+                "drop-left" => (500., 360.),
+                _ => (950., 360.),
+            };
+            app.invoke_drag_chat(1, x, y, false);
+        }
+        "pins" => {
+            let mut rows = Vec::new();
+            for (n, text) in ["Meet at the north gate", "The train leaves at 7:30"]
+                .into_iter()
+                .enumerate()
+            {
+                rows.push(sup_store::StoredMessage {
+                    id: 900_001 + n as i64,
+                    remote_id: format!("demo-pin-{n}"),
+                    text: text.into(),
+                    pinned_at: n as i64 + 1,
+                    ts: sup_protocol::now_ms() - (1 - n as i64) * 60_000,
+                    from_me: n == 1,
+                    ..Default::default()
+                });
+            }
+            let chat = s.chats[s.current].borrow().jid.clone();
+            s.apply(
+                app,
+                sup_engine::Update::History {
+                    chat,
+                    messages: rows,
+                    older: false,
+                },
+            );
+            drop(s);
+            app.invoke_bottom();
+        }
         // The shell: tabs, hover states, split view and chat windows.
         "tabs" | "tabs-hover" | "tabs-narrow" | "split" | "split-left" | "split-narrow" => {
             if name == "tabs-narrow" || name == "split-narrow" {
