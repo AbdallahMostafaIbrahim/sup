@@ -280,6 +280,80 @@ pub struct StoredMessage {
     /// The message `quote` points to, when the archive has it. The UI uses
     /// it when the quoted message is not loaded.
     pub quoted: Option<QuotedPreview>,
+    /// People the text mentions as `@123`, resolved when read: the digits,
+    /// a display name and the phone-number address when known.
+    pub mentions: Vec<Mention>,
+}
+
+/// A `@123` mention resolved to a person.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Mention {
+    pub digits: String,
+    pub name: String,
+    /// The address the digits stand for: a LID or a phone number.
+    pub jid: String,
+    /// The phone-number address, when known. The UI compares it with the
+    /// account to show "@You".
+    pub pn: String,
+}
+
+/// The digits of `@123` mentions, as WhatsApp writes them: an `@` at the
+/// start or after a space or punctuation, then 5 to 20 digits.
+fn mention_digits(text: &str) -> Vec<&str> {
+    let mut out = vec![];
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while let Some(rel) = text[i..].find('@') {
+        let at = i + rel;
+        let starts = at == 0 || {
+            let before = text[..at].chars().next_back().unwrap_or(' ');
+            before.is_whitespace() || (before.is_ascii_punctuation() && before != '@')
+        };
+        let mut end = at + 1;
+        while end < bytes.len() && bytes[end].is_ascii_digit() {
+            end += 1;
+        }
+        let ends = text[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '@');
+        if starts
+            && ends
+            && (5..=20).contains(&(end - at - 1))
+            && !out.contains(&&text[at + 1..end])
+        {
+            out.push(&text[at + 1..end]);
+        }
+        i = end.max(at + 1);
+    }
+    out
+}
+
+/// Resolve one mention. WhatsApp mentions by LID in LID groups and by phone
+/// number elsewhere; both forms are tried.
+fn resolve_mention(digits: &str, names: &Names) -> Option<Mention> {
+    [format!("{digits}@lid"), format!("{digits}@s.whatsapp.net")]
+        .into_iter()
+        .map(|jid| {
+            let name = names.person(&jid, "");
+            let pn = names.pn(&jid).unwrap_or_default().to_owned();
+            (jid, name, pn)
+        })
+        // Only a known person counts: a LID with a known number, or a
+        // number with a name. Bare digits could be either form, so a
+        // guess would show a wrong phone number.
+        .find(|(jid, name, pn)| {
+            name != crate::names::UNKNOWN
+                && (names.book(jid).is_some()
+                    || names.push(jid).is_some()
+                    || (jid.ends_with("@lid") && !pn.is_empty()))
+        })
+        .map(|(jid, name, pn)| Mention {
+            digits: digits.to_owned(),
+            name,
+            jid,
+            pn,
+        })
 }
 
 /// A short copy of a quoted message, resolved when read.
@@ -487,6 +561,7 @@ fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
         votes: vec![],
         pinned_at: r.get(30)?,
         quoted: None,
+        mentions: vec![],
     })
 }
 
@@ -814,6 +889,15 @@ impl Archive {
         }
         let names = self.names()?;
         self.resolve_quotes(rows, &names)?;
+        for m in rows
+            .iter_mut()
+            .filter(|m| !m.deleted && m.text.contains('@'))
+        {
+            m.mentions = mention_digits(&m.text)
+                .into_iter()
+                .filter_map(|d| resolve_mention(d, &names))
+                .collect();
+        }
         for m in rows {
             if !m.from_me {
                 m.sender_name = names.person(&m.sender, &m.sender_name);
@@ -1595,6 +1679,53 @@ impl Archive {
             self.forget_names();
         }
         Ok(changed)
+    }
+
+    /// Merge direct chats kept under both forms of one person. History often
+    /// arrives under a LID before Sup learns the phone number it stands for,
+    /// while live messages use the number, so one person shows twice. The
+    /// LID chat's messages and state move into the phone-number chat, which
+    /// address book names and sends use. Returns `(lid, pn)` for each merge.
+    pub fn merge_twin_chats(&self) -> Result<Vec<(String, String)>> {
+        let mut conn = self.write();
+        let tx = conn.transaction()?;
+        let pairs: Vec<(String, String)> = tx
+            .prepare(
+                "SELECT a.lid, a.pn FROM aliases a
+                 JOIN chats l ON l.jid = a.lid AND l.is_group = 0
+                 JOIN chats p ON p.jid = a.pn AND p.is_group = 0",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (lid, pn) in &pairs {
+            // A message both chats hold stays once, in the number's chat.
+            tx.execute(
+                "DELETE FROM messages WHERE chat = ?1
+                   AND remote_id IN (SELECT remote_id FROM messages WHERE chat = ?2)",
+                params![lid, pn],
+            )?;
+            tx.execute(
+                "UPDATE messages SET chat = ?2 WHERE chat = ?1",
+                params![lid, pn],
+            )?;
+            tx.execute(
+                "UPDATE chats SET
+                     unread = unread + (SELECT unread FROM chats WHERE jid = ?1),
+                     updated_at = max(updated_at, (SELECT updated_at FROM chats WHERE jid = ?1)),
+                     pinned_at = max(pinned_at, (SELECT pinned_at FROM chats WHERE jid = ?1)),
+                     muted_until = CASE WHEN muted_until = -1
+                         OR (SELECT muted_until FROM chats WHERE jid = ?1) = -1 THEN -1
+                         ELSE max(muted_until, (SELECT muted_until FROM chats WHERE jid = ?1)) END,
+                     marked_unread = marked_unread OR (SELECT marked_unread FROM chats WHERE jid = ?1),
+                     name = CASE WHEN name = '' THEN (SELECT name FROM chats WHERE jid = ?1) ELSE name END
+                 WHERE jid = ?2",
+                params![lid, pn],
+            )?;
+            tx.execute("DELETE FROM members WHERE chat = ?1", [lid])?;
+            tx.execute("DELETE FROM chats WHERE jid = ?1", [lid])?;
+        }
+        tx.commit()?;
+        Ok(pairs)
     }
 
     /// Groups that list any of these members.

@@ -527,6 +527,21 @@ impl Inbox {
     }
 
     fn to_message(id: MessageId, m: &StoredMessage, quote: Option<Quote>) -> Message {
+        if !m.mentions.is_empty() {
+            crate::history::MENTIONS.with(|d| {
+                let mut d = d.borrow_mut();
+                for x in &m.mentions {
+                    d.learned.insert(
+                        x.digits.clone(),
+                        (
+                            x.name.clone(),
+                            x.jid.clone(),
+                            sup_protocol::user_part(&x.pn).to_string(),
+                        ),
+                    );
+                }
+            });
+        }
         let time = chrono::DateTime::from_timestamp_millis(m.ts)
             .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
             .unwrap_or_default();

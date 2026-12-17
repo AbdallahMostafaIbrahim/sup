@@ -506,6 +506,10 @@ impl History {
 pub struct Directory {
     pub people: HashMap<String, (String, String)>,
     pub me: Vec<String>,
+    /// Mentions the archive resolved in messages, often by LID: the digits,
+    /// then name, address and phone-number user part. They outlive
+    /// directory refreshes.
+    pub learned: HashMap<String, (String, String, String)>,
 }
 
 thread_local! {
@@ -517,6 +521,17 @@ fn named(digits: &str) -> Option<crate::compose::Named> {
         let d = d.borrow();
         if d.me.iter().any(|m| m == digits) {
             return Some(crate::compose::Named::Me);
+        }
+        if let Some((name, jid, pn)) = d.learned.get(digits) {
+            if !pn.is_empty() && d.me.iter().any(|m| m == pn) {
+                return Some(crate::compose::Named::Me);
+            }
+            // An address book or member name beats the archive's guess.
+            let known = d.people.get(digits).or_else(|| d.people.get(pn));
+            return Some(crate::compose::Named::Person {
+                name: known.map_or_else(|| name.clone(), |(n, _)| n.clone()),
+                jid: jid.clone(),
+            });
         }
         d.people
             .get(digits)

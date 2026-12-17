@@ -520,7 +520,11 @@ impl Inbox {
         if !self.account.is_empty() {
             d.me.push(sup_protocol::user_part(&self.account).to_string());
         }
-        crate::history::MENTIONS.with(|m| *m.borrow_mut() = d);
+        crate::history::MENTIONS.with(|m| {
+            let mut m = m.borrow_mut();
+            d.learned = std::mem::take(&mut m.learned);
+            *m = d;
+        });
     }
 
     /// Check spelling after a pause in typing.

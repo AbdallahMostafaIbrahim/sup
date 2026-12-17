@@ -1430,6 +1430,7 @@ impl<P: Fn(Update)> Worker<P> {
     async fn run(mut self, mut rx: mpsc::Receiver<Request>) {
         self.sweep();
         self.load_switches();
+        self.merge_twins(false);
         self.publish_cache();
         let mut sweep = tokio::time::interval(self.config.sweep);
         sweep.tick().await;
@@ -1545,6 +1546,32 @@ impl<P: Fn(Update)> Worker<P> {
             }
         }
         Some(members)
+    }
+
+    /// Merge direct chats kept under both forms of one person. `live` sends
+    /// the UI the changes; at startup the cache publish covers them.
+    fn merge_twins(&self, live: bool) {
+        let Some(pairs) = self.report(self.store.archive.merge_twin_chats()) else {
+            return;
+        };
+        for (lid, pn) in &pairs {
+            self.report(self.store.media.rename_chat(lid, pn));
+            if live {
+                (self.publish)(Update::ChatRemoved { chat: lid.clone() });
+                if let Some(messages) =
+                    self.report(self.store.archive.messages(pn, None, self.config.page))
+                {
+                    (self.publish)(Update::History {
+                        chat: pn.clone(),
+                        messages,
+                        older: false,
+                    });
+                }
+            }
+        }
+        if live && !pairs.is_empty() {
+            self.publish_chats();
+        }
     }
 
     /// A lookup waits only for its turn.
@@ -1873,8 +1900,25 @@ impl<P: Fn(Update)> Worker<P> {
     /// Store a history page in one transaction, then send the UI only the
     /// newest page of each chat it touched. A first sync can bring tens of
     /// thousands of messages; older ones load when the user scrolls.
-    fn history(&mut self, messages: Vec<Incoming>) {
+    fn history(&mut self, mut messages: Vec<Incoming>) {
         use std::collections::{BTreeMap, HashMap};
+        // One chat per person, as for live messages.
+        let mut seen: HashMap<String, String> = HashMap::new();
+        for m in messages
+            .iter_mut()
+            .filter(|m| !sup_protocol::is_group(&m.chat))
+        {
+            let chat = seen
+                .entry(m.chat.clone())
+                .or_insert_with(|| {
+                    self.store
+                        .archive
+                        .existing_chat(&m.chat)
+                        .unwrap_or_else(|_| m.chat.clone())
+                })
+                .clone();
+            m.chat = chat;
+        }
         let archive = &self.store.archive;
         let mut chats: BTreeMap<String, String> = BTreeMap::new();
         // Push names carried by the messages, newest last.
@@ -1955,6 +1999,15 @@ impl<P: Fn(Update)> Worker<P> {
     fn store_incoming(&self, m: &Incoming) -> Option<StoredMessage> {
         let archive = &self.store.archive;
         let group = sup_protocol::is_group(&m.chat);
+        // One chat per person: a message to the other form of a known
+        // person goes to the chat already kept.
+        let chat = if group {
+            m.chat.clone()
+        } else {
+            self.report(archive.existing_chat(&m.chat))
+                .unwrap_or_else(|| m.chat.clone())
+        };
+        let m = &Incoming { chat, ..m.clone() };
         let chat_name = if group { "" } else { m.chat_name.as_str() };
         self.report(archive.upsert_chat(&m.chat, chat_name, group));
         let stored = self.report(archive.insert(&NewMessage {
@@ -2050,6 +2103,7 @@ impl<P: Fn(Update)> Worker<P> {
                 {
                     let jids = changed.into_iter().flat_map(|(l, p)| [l, p]).collect();
                     self.renamed(&before, jids, true);
+                    self.merge_twins(true);
                 }
             }
             Event::PushNames(list) => {

@@ -1560,3 +1560,63 @@ fn voice_waveforms_and_recent_stickers_come_back() {
     assert!(recent[1].media.as_ref().unwrap().animated);
     assert_eq!(recent[0].media.as_ref().unwrap().thumbnail, [1, 2, 3]);
 }
+
+/// `@123` mentions resolve by LID or phone number when the archive knows
+/// the person; an unknown LID stays as digits.
+#[test]
+fn mentions_resolve_through_aliases() {
+    let root = tempfile::tempdir().unwrap();
+    let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &s.archive;
+    a.upsert_chat("g@g.us", "Group", true).unwrap();
+    a.add_aliases(&[(
+        "106833033314342@lid".into(),
+        "201006000111@s.whatsapp.net".into(),
+    )])
+    .unwrap();
+    a.upsert_contact("201006000111@s.whatsapp.net", "Yassin")
+        .unwrap();
+    a.insert(&note(
+        "g@g.us",
+        "m1",
+        "@106833033314342 transfer 445 @999999999999999",
+    ))
+    .unwrap();
+    let m = a.find("g@g.us", "m1").unwrap().unwrap();
+    assert_eq!(m.mentions.len(), 1);
+    assert_eq!(m.mentions[0].digits, "106833033314342");
+    assert_eq!(m.mentions[0].name, "Yassin");
+    assert_eq!(m.mentions[0].pn, "201006000111@s.whatsapp.net");
+}
+
+/// One person kept under a LID and a phone number becomes one chat once
+/// the alias is known; shared messages stay once.
+#[test]
+fn twin_chats_merge_into_the_phone_number_chat() {
+    let root = tempfile::tempdir().unwrap();
+    let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &s.archive;
+    let (lid, pn) = ("555000111@lid", "201000000005@s.whatsapp.net");
+    a.upsert_chat(lid, "", false).unwrap();
+    a.upsert_chat(pn, "John", false).unwrap();
+    a.insert(&note(lid, "m1", "from history")).unwrap();
+    a.insert(&note(lid, "dup", "both")).unwrap();
+    a.insert(&note(pn, "dup", "both")).unwrap();
+    a.insert(&note(pn, "m2", "live")).unwrap();
+    assert!(a.merge_twin_chats().unwrap().is_empty(), "no alias yet");
+    a.add_aliases(&[(lid.into(), pn.into())]).unwrap();
+    assert_eq!(
+        a.merge_twin_chats().unwrap(),
+        vec![(lid.to_owned(), pn.to_owned())]
+    );
+    let chats = a.chats().unwrap();
+    assert!(chats.iter().all(|c| c.jid != lid));
+    let ids: Vec<String> = a
+        .messages(pn, None, 10)
+        .unwrap()
+        .into_iter()
+        .map(|m| m.remote_id)
+        .collect();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(a.existing_chat(lid).unwrap(), pn);
+}

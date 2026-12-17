@@ -445,6 +445,16 @@ impl MediaCache {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Files of chat `from` now belong to `into`, as when two chats for one
+    /// person merge. A file `into` already has stays as it is.
+    pub fn rename_chat(&self, from: &str, into: &str) -> Result<()> {
+        self.conn().execute(
+            "UPDATE OR IGNORE items SET chat = ?2 WHERE chat = ?1",
+            params![from, into],
+        )?;
+        Ok(())
+    }
+
     /// Drop a file, as when its message is deleted, revoked or expires.
     /// Kept files go too: the message they belong to is gone.
     pub fn remove(&self, chat: &str, remote_id: &str) -> Result<bool> {
