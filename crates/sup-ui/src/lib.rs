@@ -188,7 +188,8 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
         text::emoji_cluster_start(&text, cursor.max(0) as usize).map_or(-1, |s| s as i32)
     });
     app.on_text_rtl(|text| compose::rtl(&text));
-    on!(on_composer_format, |s, app, marker| s.format_draft(&app, &marker));
+    on!(on_composer_format, |s, app, marker| s
+        .format_draft(&app, &marker));
     on!(on_composer_edited, |s, app| s.composer_edited(&app));
     on!(on_mention_key, |s, app, key| s.mention_key(&app, &key));
     on!(on_mention_pick, |s, app, i| s.pick_mention(&app, i));

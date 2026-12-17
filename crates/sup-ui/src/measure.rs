@@ -658,8 +658,18 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             }
         }
         // The composer and settings from the polish pass.
-        "settings" => {
+        "settings" | "settings-privacy" | "settings-storage" | "settings-shortcuts"
+        | "settings-about" => {
             drop(s);
+            let section = [
+                "settings",
+                "",
+                "settings-privacy",
+                "settings-storage",
+                "settings-shortcuts",
+                "settings-about",
+            ];
+            app.set_settings_section(section.iter().position(|n| *n == name).unwrap_or(0) as i32);
             app.set_modal("settings".into());
         }
         "mention" => {
@@ -684,15 +694,36 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             app.invoke_composer_select(18, 22);
             app.invoke_composer_format("*".into());
         }
+        // Hover the chat header's search button until its tooltip shows.
+        "tip" => {
+            let width = app
+                .window()
+                .size()
+                .to_logical(app.window().scale_factor())
+                .width;
+            hover(app, width - 82.0, 72.0);
+        }
+        // Empty states: no matching chats and no matching messages.
+        "empty" => {
+            drop(s);
+            app.set_filter_query("zzzz".into());
+            app.invoke_show_search();
+            app.set_query("zzzz".into());
+            app.invoke_refresh();
+        }
         "composer-arabic" => {
             drop(s);
             app.invoke_type_here();
-            app.set_draft("مرحبا، نلتقي عند البحيرة الساعة ٦
-OK, see you there".into());
+            app.set_draft(
+                "مرحبا، نلتقي عند البحيرة الساعة ٦
+OK, see you there"
+                    .into(),
+            );
         }
         "emoji-text" => {
             drop(s);
-            for text in ["😂🎉❤️👍🏽 🇪🇬", "Sunrise hike 🌄 then coffee ☕ and 🥐"] {
+            for text in ["😂🎉❤️👍🏽 🇪🇬", "Sunrise hike 🌄 then coffee ☕ and 🥐"]
+            {
                 app.set_draft(text.into());
                 app.invoke_send();
             }

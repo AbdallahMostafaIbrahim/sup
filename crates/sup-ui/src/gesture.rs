@@ -130,9 +130,16 @@ impl Gestures {
                 // under it. Slint never sees it, so text under the
                 // pointer does not also select a word.
                 let now = Instant::now();
-                let double = self.state.borrow_mut().last_click.take().is_some_and(|(at, px, py)| {
-                    now.duration_since(at) <= double_click() && (x - px).abs() <= SLOP && (y - py).abs() <= SLOP
-                });
+                let double =
+                    self.state
+                        .borrow_mut()
+                        .last_click
+                        .take()
+                        .is_some_and(|(at, px, py)| {
+                            now.duration_since(at) <= double_click()
+                                && (x - px).abs() <= SLOP
+                                && (y - py).abs() <= SLOP
+                        });
                 if double && app.invoke_hold_target(x, y) && app.get_counts().total == 0 {
                     app.invoke_reply_at(x, y);
                     self.state.borrow_mut().swallow = Some(Button::Left);

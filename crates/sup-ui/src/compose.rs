@@ -62,16 +62,21 @@ pub fn mention_query(text: &str, cursor: usize) -> Option<(usize, &str)> {
 
 /// Members whose name has a word starting with `query`, ignoring case. An
 /// empty query lists everyone. "~" marks push names; it never counts.
-pub fn mention_matches<'a>(members: impl IntoIterator<Item = &'a str>, query: &str, max: usize) -> Vec<&'a str> {
+pub fn mention_matches<'a>(
+    members: impl IntoIterator<Item = &'a str>,
+    query: &str,
+    max: usize,
+) -> Vec<&'a str> {
     let q = query.to_lowercase();
     let mut out: Vec<&str> = members
         .into_iter()
         .filter(|name| {
             q.is_empty()
-                || name
-                    .trim_start_matches('~')
-                    .split_whitespace()
-                    .any(|w| w.trim_start_matches(['~', '+']).to_lowercase().starts_with(&q))
+                || name.trim_start_matches('~').split_whitespace().any(|w| {
+                    w.trim_start_matches(['~', '+'])
+                        .to_lowercase()
+                        .starts_with(&q)
+                })
         })
         .collect();
     // Names that start with the query come first.
@@ -85,7 +90,11 @@ pub fn mention_matches<'a>(members: impl IntoIterator<Item = &'a str>, query: &s
 pub fn insert_mention(text: &str, at: usize, cursor: usize, name: &str) -> (String, usize) {
     let name = name.trim_start_matches('~').trim_start();
     let mention = format!("@{name} ");
-    let out = format!("{}{mention}{}", &text[..at], &text[cursor.min(text.len())..]);
+    let out = format!(
+        "{}{mention}{}",
+        &text[..at],
+        &text[cursor.min(text.len())..]
+    );
     (out, at + mention.len())
 }
 
@@ -192,7 +201,11 @@ fn inline(line: &str, out: &mut String) {
         }
         if let Some(len) = link_at(&line[at..]) {
             let url = &line[at..at + len];
-            let target = if url.starts_with("www.") { format!("https://{url}") } else { url.to_string() };
+            let target = if url.starts_with("www.") {
+                format!("https://{url}")
+            } else {
+                url.to_string()
+            };
             out.push('[');
             escape(url, out);
             out.push_str("](<");
@@ -221,7 +234,9 @@ fn closing(chars: &[(usize, char)], i: usize, c: char) -> Option<usize> {
     (i + 2..chars.len()).find(|&j| {
         chars[j].1 == c
             && !chars[j - 1].1.is_whitespace()
-            && chars.get(j + 1).is_none_or(|n| n.1.is_whitespace() || n.1.is_ascii_punctuation())
+            && chars
+                .get(j + 1)
+                .is_none_or(|n| n.1.is_whitespace() || n.1.is_ascii_punctuation())
     })
 }
 
@@ -258,10 +273,13 @@ fn escape_char(c: char, out: &mut String) {
 /// The length of a web link at the start of `s`, if there is one.
 fn link_at(s: &str) -> Option<usize> {
     let lower = s.get(..8).unwrap_or(s).to_ascii_lowercase();
-    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.")) {
+    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www."))
+    {
         return None;
     }
-    let mut end = s.find(|c: char| c.is_whitespace() || c == '<' || c == '>').unwrap_or(s.len());
+    let mut end = s
+        .find(|c: char| c.is_whitespace() || c == '<' || c == '>')
+        .unwrap_or(s.len());
     // Trailing punctuation usually ends the sentence, not the link.
     while end > 0 && s[..end].ends_with(['.', ',', '!', '?', ':', ';', ')', '\'', '"']) {
         end -= 1;
@@ -301,9 +319,15 @@ mod tests {
         assert_eq!(mention_query("@", 1), Some((0, "")));
         assert_eq!(mention_query("mail me@home", 12), None, "inside a word");
         assert_eq!(mention_query("hi @Nadia S", 11), None, "a space ends it");
-        assert_eq!(mention_query("مرحبا @ن", "مرحبا @ن".len()), Some(("مرحبا ".len(), "ن")));
+        assert_eq!(
+            mention_query("مرحبا @ن", "مرحبا @ن".len()),
+            Some(("مرحبا ".len(), "ن"))
+        );
         let members = ["Nadia Saleh", "~ Omar", "Lina", "Youssef Nabil", "نور"];
-        assert_eq!(mention_matches(members, "na", 6), ["Nadia Saleh", "Youssef Nabil"]);
+        assert_eq!(
+            mention_matches(members, "na", 6),
+            ["Nadia Saleh", "Youssef Nabil"]
+        );
         assert_eq!(mention_matches(members, "om", 6), ["~ Omar"]);
         assert_eq!(mention_matches(members, "ن", 6), ["نور"]);
         assert_eq!(mention_matches(members, "", 2).len(), 2);
@@ -341,7 +365,10 @@ mod tests {
         );
         // Every result parses.
         for s in ["*a", "a*", "``` ```", "~~", "_*x*_", "www.sup.app", "`one`"] {
-            assert!(slint::StyledText::from_markdown(&to_markdown(s)).is_ok(), "{s}");
+            assert!(
+                slint::StyledText::from_markdown(&to_markdown(s)).is_ok(),
+                "{s}"
+            );
         }
     }
 }

@@ -166,6 +166,8 @@ export component App inherits Window {
     in-out property <int> filter;
     in-out property <bool> is-search;
     in-out property <string> modal;
+    // The open section of the settings dialog.
+    in-out property <int> settings-section;
     in-out property <string> notice;
     in-out property <bool> dragging;
     in-out property <bool> history-focus;
@@ -868,6 +870,7 @@ export component App inherits Window {
         if root.modal == "settings": SettingsPanel {
             width: clamp(root.width * 0.8, min(root.width - 32px, 680px), 1100px);
             height: clamp(root.height * 0.8, min(root.height - 32px, 480px), 820px);
+            section <=> root.settings-section;
             close => { root.dismiss(); }
             about => { root.modal = "about"; }
             shortcuts => { root.modal = ""; root.action("shortcuts", -1); }
@@ -943,9 +946,22 @@ export component App inherits Window {
         }
     }
 
+    // A short notice under the chat header. It drops in and fades.
     if root.notice != "": Rectangle {
-        width: min(root.width - 48px, toast.preferred-width + 36px); height: 38px; y: root.bar-h + 78px; background: #36434c; border-radius: 12px;
-        toast := Label { text: root.notice; width: parent.width - 28px; horizontal-alignment: center; }
+        private property <bool> shown;
+        width: min(root.width - 48px, toast.preferred-width + 62px); height: 40px;
+        y: root.bar-h + 80px;
+        accessible-role: text; accessible-label: root.notice;
+        init => { self.shown = true; }
+        Rectangle {
+            y: parent.shown ? 0px : -Motion.rise;
+            opacity: parent.shown ? 1 : 0;
+            animate y, opacity { duration: Motion.slide; easing: Ease.settle; }
+            background: #2f3a41; border-radius: 20px; border-width: 1px; border-color: #ffffff17;
+            drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: #00000080;
+            Image { x: 16px; width: 17px; height: 17px; source: @image-url("../../../assets/icons/info.svg"); colorize: Theme.mint; }
+            toast := Label { x: 42px; text: root.notice; width: parent.width - 58px; }
+        }
     }
 
     if root.onboarding-t > 0 && !Locker.locked: Onboarding {

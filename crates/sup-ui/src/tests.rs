@@ -2305,7 +2305,11 @@ fn formatting_shortcuts_wrap_the_selection() {
         "the word stays selected"
     );
     with(&app, Key::Control, "b");
-    assert_eq!(app.get_draft(), "meet at the lake", "Ctrl+B again removes it");
+    assert_eq!(
+        app.get_draft(),
+        "meet at the lake",
+        "Ctrl+B again removes it"
+    );
     select(0, 4);
     with(&app, Key::Control, "i");
     assert_eq!(app.get_draft(), "_meet_ at the lake");
@@ -2330,7 +2334,10 @@ fn formatting_shortcuts_wrap_the_selection() {
     // Bubbles render the markers as styles.
     app.invoke_send();
     let (_, sent) = find(&app, |r| r.body == "*hi*");
-    assert_eq!(slint::StyledText::from_markdown("**hi**").ok(), Some(sent.styled));
+    assert_eq!(
+        slint::StyledText::from_markdown("**hi**").ok(),
+        Some(sent.styled)
+    );
 }
 
 #[test]
@@ -2345,11 +2352,17 @@ fn mentions_suggest_group_members_and_insert_a_name() {
     key(&app, "Thanks @n");
     let names = |app: &App| -> Vec<String> {
         let m = app.get_mentions();
-        (0..m.row_count()).map(|i| m.row_data(i).unwrap().name.to_string()).collect()
+        (0..m.row_count())
+            .map(|i| m.row_data(i).unwrap().name.to_string())
+            .collect()
     };
     let found = names(&app);
     assert!(found.len() >= 2, "{found:?}");
-    assert!(found.iter().all(|n| n.split(' ').any(|w| w.to_lowercase().starts_with('n'))));
+    assert!(
+        found
+            .iter()
+            .all(|n| n.split(' ').any(|w| w.to_lowercase().starts_with('n')))
+    );
     key(&app, "a");
     let found = names(&app);
     assert!(found.contains(&"Nadia Karim".to_string()), "{found:?}");
@@ -2357,7 +2370,11 @@ fn mentions_suggest_group_members_and_insert_a_name() {
     assert_eq!(app.get_mention_index(), 1 % found.len() as i32);
     key(&app, Key::UpArrow);
     key(&app, Key::Return);
-    assert_eq!(app.get_draft(), format!("Thanks @{} ", found[0]), "Enter picks, not sends");
+    assert_eq!(
+        app.get_draft(),
+        format!("Thanks @{} ", found[0]),
+        "Enter picks, not sends"
+    );
     assert_eq!(app.get_mentions().row_count(), 0);
     assert_eq!(app.get_composer_cursor() as usize, app.get_draft().len());
     // A space ends the mention; Esc closes the list and keeps the text.
@@ -2382,7 +2399,10 @@ fn double_click_on_a_row_band_replies() {
     let (x, y) = (1100.0, 600.0);
     assert!(!g.press(Left, x, y), "the first click reaches Slint");
     g.release(Left);
-    assert!(g.press(Left, x + 2.0, y + 1.0), "the second press is consumed");
+    assert!(
+        g.press(Left, x + 2.0, y + 1.0),
+        "the second press is consumed"
+    );
     assert!(g.release(Left), "and so is its release");
     flush();
     assert_eq!(app.get_reply_request(), 1);

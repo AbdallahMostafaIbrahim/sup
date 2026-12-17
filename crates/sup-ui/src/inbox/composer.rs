@@ -77,7 +77,11 @@ impl Inbox {
             let chat = self.chats[self.current].borrow();
             match compose::mention_query(&text, cursor) {
                 Some((_, query)) if chat.is_group() => {
-                    let names = chat.members.iter().map(|m| member_role(m).0).filter(|n| *n != YOU);
+                    let names = chat
+                        .members
+                        .iter()
+                        .map(|m| member_role(m).0)
+                        .filter(|n| *n != YOU);
                     compose::mention_matches(names, query, MENTIONS)
                         .into_iter()
                         .map(|name| Mention {
@@ -85,7 +89,9 @@ impl Inbox {
                             initials: initials(name).into(),
                             tint: sender_color(name),
                             // Demo photos go by first name, as in details.
-                            photo: self.photos.get(&name.split(' ').next().unwrap_or_default().to_lowercase()),
+                            photo: self
+                                .photos
+                                .get(&name.split(' ').next().unwrap_or_default().to_lowercase()),
                         })
                         .collect()
                 }

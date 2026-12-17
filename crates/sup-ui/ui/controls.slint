@@ -69,18 +69,22 @@ export global Ease {
     out property <easing> soft: cubic-bezier(0.25, 1.35, 0.5, 1);
 }
 
-// A short label under the pointer. It waits a moment, then fades in.
+// A short label under the pointer. It waits a moment, then fades in. The
+// timer sits outside the faded part: Slint skips what is invisible.
 export component Tip inherits Rectangle {
     in property <string> text;
     private property <bool> shown;
-    width: tip.preferred-width + 18px; height: 26px; border-radius: 7px;
-    background: Theme.tooltip; border-width: 1px; border-color: #ffffff12;
-    drop-shadow-blur: 10px; drop-shadow-offset-y: 3px; drop-shadow-color: #00000066;
-    opacity: shown ? 1 : 0;
-    animate opacity { duration: Motion.quick; easing: ease-out; }
+    width: tip.preferred-width + 18px; height: 26px;
     accessible-role: none;
     Timer { interval: Motion.tip-delay; running: !root.shown; triggered => { root.shown = true; } }
-    tip := Text { text: root.text; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+    Rectangle {
+        border-radius: 7px;
+        background: Theme.tooltip; border-width: 1px; border-color: #ffffff12;
+        drop-shadow-blur: 10px; drop-shadow-offset-y: 3px; drop-shadow-color: #00000066;
+        opacity: root.shown ? 1 : 0;
+        animate opacity { duration: Motion.quick; easing: ease-out; }
+        tip := Text { text: root.text; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+    }
 }
 
 export component Label inherits Text {
@@ -224,7 +228,7 @@ export component EmptyState inherits Rectangle {
     in property <string> title;
     in property <string> note;
     private property <bool> shown;
-    Timer { interval: 16ms; running: !root.shown; triggered => { root.shown = true; } }
+    init => { root.shown = true; }
     accessible-role: text;
     accessible-label: root.title + ". " + root.note;
     art := Rectangle {

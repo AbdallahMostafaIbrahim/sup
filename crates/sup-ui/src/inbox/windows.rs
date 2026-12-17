@@ -80,7 +80,10 @@ impl Inbox {
         window.on_format(move |marker| {
             let Some(win) = weak.upgrade() else { return };
             let text = win.get_draft().to_string();
-            let (a, b) = (win.get_anchor().max(0) as usize, win.get_cursor().max(0) as usize);
+            let (a, b) = (
+                win.get_anchor().max(0) as usize,
+                win.get_cursor().max(0) as usize,
+            );
             let (out, a, b) = crate::compose::wrap(&text, a, b, &marker);
             win.set_draft(out.into());
             win.invoke_select(a as i32, b as i32);

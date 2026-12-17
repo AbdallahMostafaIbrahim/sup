@@ -226,9 +226,11 @@ export component SettingsPanel inherits Rectangle {
     in-out property <int> section;
     private property <bool> setting-code;
     private property <bool> shown;
+    // The focus ring shows once the keyboard moves through the list.
+    private property <bool> keyed;
     private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "About"];
     private property <length> nav-w: clamp(self.width * 0.26, 190px, 240px);
-    Timer { interval: 16ms; running: !root.shown; triggered => { root.shown = true; } }
+    init => { root.shown = true; }
     border-radius: 18px; background: Theme.surface; clip: true;
     border-width: 1px; border-color: #ffffff12;
     drop-shadow-blur: 40px; drop-shadow-offset-y: 14px; drop-shadow-color: #000000aa;
@@ -247,8 +249,8 @@ export component SettingsPanel inherits Rectangle {
                 root.close();
                 return accept;
             }
-            if e.text == Key.DownArrow { root.section = mod(root.section + 1, root.names.length); return accept; }
-            if e.text == Key.UpArrow { root.section = mod(root.section + root.names.length - 1, root.names.length); return accept; }
+            if e.text == Key.DownArrow { root.keyed = true; root.section = mod(root.section + 1, root.names.length); return accept; }
+            if e.text == Key.UpArrow { root.keyed = true; root.section = mod(root.section + root.names.length - 1, root.names.length); return accept; }
             return reject;
         }
         init => { self.focus(); }
@@ -261,14 +263,14 @@ export component SettingsPanel inherits Rectangle {
             x: 12px; y: 66px; width: parent.width - 24px; height: self.preferred-height; spacing: 2px;
             for name[i] in root.names: NavItem {
                 label: name; current: root.section == i;
-                focused: keys.has-focus && root.section == i;
+                focused: keys.has-focus && root.keyed && root.section == i;
                 icon: i == 0 ? @image-url("../../../assets/icons/settings.svg")
                     : i == 1 ? @image-url("../../../assets/icons/bell.svg")
                     : i == 2 ? @image-url("../../../assets/icons/lock.svg")
                     : i == 3 ? @image-url("../../../assets/icons/storage.svg")
                     : i == 4 ? @image-url("../../../assets/icons/keyboard.svg")
                     : @image-url("../../../assets/icons/info.svg");
-                picked => { root.section = i; root.setting-code = false; keys.focus(); }
+                picked => { root.section = i; root.keyed = false; root.setting-code = false; keys.focus(); }
             }
         }
         if !Prefs.persists: Text {
