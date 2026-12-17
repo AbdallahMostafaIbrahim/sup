@@ -131,23 +131,24 @@ pub(crate) fn placeholder(message: &wa::Message) -> Option<String> {
 const HANDLE_V1: &str = "wa1";
 
 /// A download handle: everything needed to fetch and decrypt the file
-/// later, without the original message. Empty when the message lacks a
-/// field, so the file cannot be fetched.
+/// later, without the original message. Empty when the message lacks its
+/// key or plaintext hash, so the file cannot be fetched. Old messages from
+/// a history sync may lack the server path or the encrypted hash: the
+/// handle keeps them empty and the file comes back through a re-upload
+/// from the phone.
 pub(crate) fn handle(tag: &str, file: &dyn Downloadable) -> String {
-    let (Some(path), Some(key), Some(sha), Some(enc)) = (
-        file.direct_path()
-            .filter(|p| !p.is_empty() && !p.contains('|')),
-        file.media_key(),
-        file.file_sha256(),
-        file.file_enc_sha256(),
-    ) else {
+    let (Some(key), Some(sha)) = (file.media_key(), file.file_sha256()) else {
         return String::new();
     };
+    let path = file
+        .direct_path()
+        .filter(|p| !p.contains('|'))
+        .unwrap_or_default();
     format!(
         "{HANDLE_V1}|{tag}|{path}|{}|{}|{}|{}",
         hex(key),
         hex(sha),
-        hex(enc),
+        hex(file.file_enc_sha256().unwrap_or_default()),
         file.file_length().unwrap_or_default()
     )
 }
@@ -177,21 +178,76 @@ fn media_type(tag: &str) -> Option<MediaType> {
     })
 }
 
+/// A parsed download handle.
+pub(crate) struct FileRef {
+    pub kind: MediaType,
+    /// Empty when the message carried no server path.
+    pub path: String,
+    pub key: Vec<u8>,
+    pub sha: Vec<u8>,
+    /// Empty when the message carried no encrypted hash.
+    pub enc: Vec<u8>,
+    pub len: u64,
+}
+
+impl FileRef {
+    /// Whether the server copy can be fetched without asking the phone.
+    pub fn direct(&self) -> bool {
+        !self.path.is_empty() && !self.enc.is_empty()
+    }
+
+    /// Parameters to fetch the original upload.
+    pub fn params(&self) -> Result<DownloadParams, String> {
+        DownloadParams::encrypted(
+            self.path.as_str(),
+            &self.key,
+            &self.sha,
+            &self.enc,
+            self.len,
+            self.kind,
+        )
+        .map_err(|_| DAMAGED.to_string())
+    }
+
+    /// Parameters to fetch the phone's re-upload at `path`.
+    pub fn reupload(&self, path: String) -> Result<DownloadParams, String> {
+        DownloadParams::reupload(path, &self.key, &self.sha, self.len, self.kind)
+            .map_err(|_| DAMAGED.to_string())
+    }
+
+    /// The media key, for a re-upload request.
+    pub fn media_key(&self) -> Option<[u8; 32]> {
+        self.key.as_slice().try_into().ok()
+    }
+}
+
+const DAMAGED: &str = "This file reference is damaged";
+
 /// Reads a handle made by [`handle`].
-pub(crate) fn params(handle: &str) -> Result<DownloadParams, String> {
-    let bad = || "This file reference is damaged".to_string();
+pub(crate) fn file_ref(handle: &str) -> Result<FileRef, String> {
+    let bad = || DAMAGED.to_string();
     let parts: Vec<&str> = handle.split('|').collect();
     let [HANDLE_V1, tag, path, key, sha, enc, len] = parts[..] else {
         return Err(bad());
     };
-    let kind = media_type(tag).ok_or_else(bad)?;
-    let (key, sha, enc) = (
-        unhex(key).ok_or_else(bad)?,
-        unhex(sha).ok_or_else(bad)?,
-        unhex(enc).ok_or_else(bad)?,
-    );
-    let len = len.parse().map_err(|_| bad())?;
-    DownloadParams::encrypted(path, &key, &sha, &enc, len, kind).map_err(|_| bad())
+    let file = FileRef {
+        kind: media_type(tag).ok_or_else(bad)?,
+        path: path.to_owned(),
+        key: unhex(key).ok_or_else(bad)?,
+        sha: unhex(sha).ok_or_else(bad)?,
+        enc: unhex(enc).ok_or_else(bad)?,
+        len: len.parse().map_err(|_| bad())?,
+    };
+    if file.media_key().is_none() || file.sha.len() != 32 {
+        return Err(bad());
+    }
+    Ok(file)
+}
+
+/// Download parameters for a handle whose server copy can be fetched.
+#[cfg(test)]
+pub(crate) fn params(handle: &str) -> Result<DownloadParams, String> {
+    file_ref(handle)?.params()
 }
 
 /// The library's upload type for a Sup media kind.
@@ -313,6 +369,9 @@ pub(crate) fn forwarded(handle: &str, now_secs: i64) -> Result<Uploaded, String>
     let [HANDLE_V1, _tag, path, key, sha, enc, len] = parts[..] else {
         return Err(bad());
     };
+    if path.is_empty() || enc.is_empty() {
+        return Err("Open this file once before forwarding it".into());
+    }
     Ok(Uploaded {
         url: format!("https://mmg.whatsapp.net{path}"),
         direct_path: path.to_owned(),
@@ -2335,6 +2394,16 @@ mod tests {
         let location = message(classify(origin(ALICE, ALICE), &msg));
         assert_eq!((location.text.as_str(), location.media), ("", None));
         assert!(matches!(location.extra.rich, Some(Rich::Location(_))));
+    }
+
+    #[test]
+    fn a_handle_without_a_server_path_waits_for_a_reupload() {
+        let handle = format!("wa1|image||{}|{}||5", "01".repeat(32), "02".repeat(32));
+        let file = file_ref(&handle).expect("the handle reads back");
+        assert!(!file.direct());
+        assert!(file.reupload("/v/t62/new".into()).is_ok());
+        assert!(params(&handle).is_err());
+        assert!(forwarded(&handle, 0).is_err());
     }
 
     #[test]

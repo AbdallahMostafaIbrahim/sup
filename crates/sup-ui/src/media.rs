@@ -1106,6 +1106,9 @@ impl MediaStore {
                 ("loading", "Opening".into())
             }
             State::Ready => ("", String::new()),
+            State::Failed(r) if r == sup_protocol::MEDIA_EXPIRED => {
+                ("failed", "Get from phone".into())
+            }
             State::Failed(_) => ("failed", "Download failed. Retry".into()),
             State::Gone(_) => ("gone", "No longer available".into()),
         };

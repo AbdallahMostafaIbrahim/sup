@@ -14,6 +14,10 @@ pub use sup_core::{
 /// A WhatsApp address, such as `name@s.whatsapp.net` or `id@g.us`.
 pub type Jid = String;
 
+/// The reason of a download that failed because WhatsApp's copy expired.
+/// A download with `recover` set asks the phone for the file again.
+pub const MEDIA_EXPIRED: &str = "Expired on WhatsApp. Click to get it from your phone";
+
 pub fn is_group(jid: &str) -> bool {
     jid.ends_with("@g.us")
 }
@@ -174,11 +178,18 @@ pub enum Command {
     },
     /// Fetch the file of message `id`. `handle` comes from the message's
     /// [`MediaInfo`]. The answer is [`Event::Downloaded`] or
-    /// [`Event::DownloadFailed`].
+    /// [`Event::DownloadFailed`]. When WhatsApp's copy has expired and
+    /// `recover` is set, the phone is asked to upload the file again, as
+    /// WhatsApp Web does after a click. Without `recover` the failure says
+    /// [`MEDIA_EXPIRED`] and is not final.
     Download {
         chat: Jid,
         id: String,
         handle: String,
+        /// The author in a group, empty for direct chats and our own.
+        sender: Jid,
+        mine: bool,
+        recover: bool,
     },
     /// Upload a file and send it. `media` describes it. The caption goes
     /// in `caption`. Acks and failures arrive as for text. With empty

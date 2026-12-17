@@ -920,7 +920,9 @@ impl State {
                     preview: None,
                 },
             ),
-            Command::Download { chat, id, handle } => {
+            Command::Download {
+                chat, id, handle, ..
+            } => {
                 self.downloads += 1;
                 let event = if self.take(Fault::ExpireNextDownload)
                     || self.expired.contains(&handle)
@@ -1464,6 +1466,9 @@ mod tests {
             chat: m.chat.clone(),
             id: "p1".into(),
             handle: handle.into(),
+            sender: String::new(),
+            mine: false,
+            recover: true,
         };
         b.commands.send(download(&media.handle)).await.unwrap();
         assert!(matches!(

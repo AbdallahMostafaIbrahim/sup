@@ -1039,7 +1039,23 @@ impl Adapter {
                     self.emit(Event::SendFailed { id, reason }).await;
                 }
             }
-            Command::Download { chat, id, handle } => self.download(chat, id, handle),
+            Command::Download {
+                chat,
+                id,
+                handle,
+                sender,
+                mine,
+                recover,
+            } => self.download(
+                chat,
+                id,
+                handle,
+                FileOrigin {
+                    sender,
+                    mine,
+                    recover,
+                },
+            ),
             Command::Picture { jid, known, full } => self.picture(jid, known, full),
             Command::Profile { jid } => self.profile(jid),
             Command::InviteLink { group } => self.invite_link(group),
@@ -1239,33 +1255,20 @@ impl Adapter {
     }
 
     /// Fetches and decrypts a file on its own task. The engine limits how
-    /// many run at once.
-    fn download(&self, chat: String, id: String, handle: String) {
+    /// many run at once. When WhatsApp's copy has expired and the user
+    /// asked for the file, the phone is asked to upload it again, one file
+    /// at a time, as WhatsApp Web does.
+    fn download(&self, chat: String, id: String, handle: String, origin: FileOrigin) {
         let client = self.client.clone();
         let tx = self.internal.0.clone();
         tokio::spawn(async move {
-            let event = match map::params(&handle) {
-                Err(reason) => Event::DownloadFailed {
+            let event = match fetch(&client, &chat, &id, &handle, &origin).await {
+                Ok(bytes) => Event::Downloaded { chat, id, bytes },
+                Err((reason, gone)) => Event::DownloadFailed {
                     chat,
                     id,
                     reason,
-                    gone: true,
-                },
-                Ok(params) => match client.download(&params, DownloadLimits::default()).await {
-                    Ok(bytes) => Event::Downloaded { chat, id, bytes },
-                    Err(e) => {
-                        let gone = matches!(e, ClientDownloadError::ReferenceRejected(_));
-                        Event::DownloadFailed {
-                            chat,
-                            id,
-                            reason: if gone {
-                                "WhatsApp no longer has this file".into()
-                            } else {
-                                "The download failed. Try again".into()
-                            },
-                            gone,
-                        }
-                    }
+                    gone,
                 },
             };
             let _ = tx.send(Internal::Emit(vec![event]));
@@ -1845,5 +1848,91 @@ mod tests {
         assert_eq!(quotes.order.len(), QUOTE_CACHE);
         assert!(!quotes.map.contains_key("0"));
         assert!(quotes.map.contains_key(&(QUOTE_CACHE + 9).to_string()));
+    }
+}
+
+/// Who wrote a message whose file is fetched, and whether a click asked
+/// for it.
+struct FileOrigin {
+    sender: String,
+    mine: bool,
+    recover: bool,
+}
+
+/// Re-upload requests run one at a time, so a batch of old files never
+/// floods the phone.
+static REUPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
+/// Fetches a file, asking the phone for an expired one when `recover` is
+/// set. The error says why and whether the file is gone for good.
+async fn fetch(
+    client: &Arc<Client>,
+    chat: &str,
+    id: &str,
+    handle: &str,
+    origin: &FileOrigin,
+) -> Result<Vec<u8>, (String, bool)> {
+    let file = map::file_ref(handle).map_err(|reason| (reason, true))?;
+    if file.direct() {
+        let params = file.params().map_err(|reason| (reason, true))?;
+        match client.download(&params, DownloadLimits::default()).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(ClientDownloadError::ReferenceRejected(_)) => {}
+            Err(_) => return Err(("The download failed. Try again".into(), false)),
+        }
+    }
+    if !origin.recover {
+        return Err((sup_protocol::MEDIA_EXPIRED.into(), false));
+    }
+    let path = reupload(client, chat, id, &file, origin).await?;
+    let params = file.reupload(path).map_err(|reason| (reason, true))?;
+    client
+        .download(&params, DownloadLimits::default())
+        .await
+        .map_err(|_| ("The download failed. Try again".to_string(), false))
+}
+
+/// Asks the phone to upload a file again and returns its new server path.
+async fn reupload(
+    client: &Arc<Client>,
+    chat: &str,
+    id: &str,
+    file: &map::FileRef,
+    origin: &FileOrigin,
+) -> Result<String, (String, bool)> {
+    use whatsapp_rust::{MediaRetryResult, MediaReuploadRequest};
+    let damaged = || ("This file reference is damaged".to_string(), true);
+    let key = file.media_key().ok_or_else(damaged)?;
+    let chat: Jid = chat.parse().map_err(|_| damaged())?;
+    let sender: Option<Jid> = if origin.sender.is_empty() {
+        None
+    } else {
+        Some(origin.sender.parse().map_err(|_| damaged())?)
+    };
+    let message = MessageId::new(id).map_err(|_| damaged())?;
+    let target =
+        MessageRef::new(&chat, message, sender.as_ref(), origin.mine).map_err(|_| damaged())?;
+    let _turn = REUPLOADS
+        .acquire()
+        .await
+        .map_err(|_| ("Sup is closing".to_string(), false))?;
+    let asked = client
+        .media_reupload()
+        .request(&MediaReuploadRequest {
+            target,
+            media_key: &key,
+        })
+        .await;
+    match asked {
+        Ok(MediaRetryResult::Success { direct_path, .. }) => Ok(direct_path),
+        Ok(MediaRetryResult::NotFound) => Err(("Your phone no longer has this file".into(), true)),
+        Ok(_) => Err((
+            "Your phone could not send this file. Try again".into(),
+            false,
+        )),
+        Err(_) => Err((
+            "Your phone did not answer. Keep it online and try again".into(),
+            false,
+        )),
     }
 }

@@ -751,6 +751,9 @@ struct Job {
     chat: String,
     remote_id: String,
     handle: String,
+    /// The author in a group, for a re-upload request.
+    sender: String,
+    mine: bool,
     keep: bool,
     /// The user asked for it, as opposed to prefetch.
     explicit: bool,
@@ -872,6 +875,10 @@ impl<P: Fn(Update)> Worker<P> {
                 chat: job.chat.clone(),
                 id: job.remote_id.clone(),
                 handle: job.handle.clone(),
+                sender: job.sender.clone(),
+                mine: job.mine,
+                // Only a click asks the phone to upload an expired file.
+                recover: job.explicit,
             };
             self.active.push(job);
             self.plan_transfers();
@@ -979,6 +986,8 @@ impl<P: Fn(Update)> Worker<P> {
             chat: m.chat,
             remote_id: m.remote_id,
             handle: info.handle.clone(),
+            sender: m.sender,
+            mine: m.from_me,
             keep,
             explicit,
             started: None,
