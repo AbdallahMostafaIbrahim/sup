@@ -267,6 +267,8 @@ pub enum Request {
     /// Drop the connection, as a network failure would. It reconnects.
     Disconnect,
     Connect,
+    /// Ask the phone to send the full history again. Once per session.
+    ResyncHistory,
     Logout,
     Shutdown,
 }
@@ -522,6 +524,8 @@ struct Worker<P> {
     /// Chats whose older history was asked of the phone, with the oldest
     /// stored message the UI had and when the request went out.
     older_asks: std::collections::HashMap<String, (i64, Instant)>,
+    /// The full history was asked of the phone this session.
+    resynced: bool,
 }
 
 /// One file to download.
@@ -593,6 +597,7 @@ impl<P: Fn(Update)> Worker<P> {
             invites: Default::default(),
             cancelled: HashSet::new(),
             older_asks: Default::default(),
+            resynced: false,
         }
     }
 
@@ -2050,6 +2055,23 @@ impl<P: Fn(Update)> Worker<P> {
                 if self.link.is_none() {
                     self.reconnect_at = Some(Instant::now());
                 }
+            }
+            Request::ResyncHistory => {
+                let message = if !self.online {
+                    "Re-syncing needs a connection. Try again when online"
+                } else if self.resynced {
+                    "History was already requested this session"
+                } else if let Some(link) = &self.link {
+                    if link.commands.send(Command::ResyncHistory).await.is_ok() {
+                        self.resynced = true;
+                        "Asked your phone for the full history. It can take a few minutes"
+                    } else {
+                        "Could not reach your phone. Try again"
+                    }
+                } else {
+                    "Re-syncing needs a connection. Try again when online"
+                };
+                (self.publish)(Update::Error(message.into()));
             }
             Request::Logout => {
                 if let Some(link) = &self.link {

@@ -1031,6 +1031,14 @@ impl Adapter {
             Command::Revoke { chat, id } => {
                 let _ = self.revoke(&chat, &id).await;
             }
+            Command::ResyncHistory => {
+                // The phone decides whether to serve it; pages arrive as
+                // ordinary history syncs.
+                let client = self.client.clone();
+                tokio::spawn(async move {
+                    let _ = client.request_full_history_sync(None, None).await;
+                });
+            }
             Command::FetchOlder {
                 chat,
                 oldest_id,

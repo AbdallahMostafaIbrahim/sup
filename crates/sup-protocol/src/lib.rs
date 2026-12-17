@@ -161,6 +161,9 @@ pub enum Command {
         jid: Jid,
         block: bool,
     },
+    /// Ask the phone to send the full history again, as a new link does.
+    /// Messages Sup already has fill in missing details such as media.
+    ResyncHistory,
     /// Ask the phone for up to `count` messages older than the oldest one
     /// stored for `chat`, as WhatsApp Web does when you scroll past local
     /// history. The phone answers, if it can, with [`Event::History`].

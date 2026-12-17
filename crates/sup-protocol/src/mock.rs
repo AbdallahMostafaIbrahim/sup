@@ -90,6 +90,8 @@ struct State {
     lookups: Vec<Jid>,
     /// Older-history requests answered.
     older: usize,
+    /// Full history re-syncs answered.
+    resyncs: usize,
     /// Full-size picture lookups answered, in order.
     full_lookups: Vec<Jid>,
     /// Full-size pictures by address. Without one, the preview serves.
@@ -162,6 +164,11 @@ impl MockServer {
         if let Some(a) = self.state().accounts.get_mut(jid) {
             a.phone = messages;
         }
+    }
+
+    /// How many full history re-syncs the server answered.
+    pub fn resyncs(&self) -> usize {
+        self.state().resyncs
     }
 
     /// How many older-history requests the server answered.
@@ -949,6 +956,21 @@ impl State {
                         );
                     }
                 }
+            }
+            Command::ResyncHistory => {
+                self.resyncs += 1;
+                let history = self
+                    .accounts
+                    .get(&me)
+                    .map(|a| a.history.clone())
+                    .unwrap_or_default();
+                self.reply(
+                    client,
+                    Event::History {
+                        messages: history,
+                        last: true,
+                    },
+                );
             }
             Command::FetchOlder {
                 chat,

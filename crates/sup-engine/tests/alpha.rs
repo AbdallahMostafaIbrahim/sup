@@ -939,3 +939,36 @@ fn older_history_comes_from_the_phone_when_the_archive_runs_out() {
     a.drain(Duration::from_millis(200));
     assert_eq!(s.older_requests(), 1);
 }
+
+/// Re-syncing asks the phone once a session; the repeated history fills in
+/// rows without duplicating them.
+#[test]
+fn history_resyncs_once_a_session() {
+    let s = server();
+    let msg = Incoming {
+        id: "h1".into(),
+        chat: B.into(),
+        sender: B.into(),
+        text: "hello".into(),
+        ts: 1_000,
+        ..Default::default()
+    };
+    s.seed_history(A, vec![msg], 10);
+    let da = tempfile::tempdir().unwrap();
+    let a = start(da.path(), "a", &s);
+    a.pair(&s, A);
+    a.drain(Duration::from_millis(300));
+    a.request(Request::ResyncHistory);
+    a.request(Request::ResyncHistory);
+    let updates = a.drain(Duration::from_millis(300));
+    assert_eq!(s.resyncs(), 1);
+    let notes: Vec<&String> = updates
+        .iter()
+        .filter_map(|u| match u {
+            Update::Error(e) => Some(e),
+            _ => None,
+        })
+        .collect();
+    assert!(notes[0].starts_with("Asked your phone"));
+    assert!(notes[1].starts_with("History was already requested"));
+}

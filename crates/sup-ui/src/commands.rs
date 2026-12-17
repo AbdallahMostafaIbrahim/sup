@@ -279,6 +279,17 @@ pub static ACTIONS: &[Action] = &[
     ),
     alias(
         act(
+            "resync-history",
+            "Re-sync history from phone",
+            Group::General,
+            "",
+            Scope::Global,
+            |c| c.synced,
+        ),
+        "sync restore old photos media missing",
+    ),
+    alias(
+        act(
             "search-all",
             "Search all chats",
             Group::General,
