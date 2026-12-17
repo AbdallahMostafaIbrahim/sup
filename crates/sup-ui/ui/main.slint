@@ -523,6 +523,9 @@ export component App inherits Window {
     function keys(e: KeyEvent) -> EventResult {
         if e.text == Key.Escape { dismiss(); return accept; }
         if root.modal != "" { return accept; }
+        return root.dispatch-shortcut(e, false);
+    }
+    function dispatch-shortcut(e: KeyEvent, history-focused: bool) -> EventResult {
         // Background shortcuts: settings, lock and privacy mode.
         if e.modifiers.control && !e.modifiers.alt {
             if e.text == "," { modal = "settings"; return accept; }
@@ -531,7 +534,7 @@ export component App inherits Window {
             // Ctrl++ on keyboards where + needs Shift, and the number pad.
             if e.text == "+" { root.action("zoom-in", -1); return accept; }
         }
-        if root.shortcut(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, false) { return accept; }
+        if root.shortcut(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, history-focused) { return accept; }
         return reject;
     }
     function close-search() { root.search-open = false; restore-focus(); }
@@ -864,7 +867,7 @@ export component App inherits Window {
                     if e.text == Key.DownArrow { return root.history-key(e.modifiers.shift ? "shift-down" : "down") ? accept : reject; }
                 }
                 // Letters such as R and E work here, and every global shortcut.
-                return root.shortcut(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, true) ? accept : reject;
+                return root.dispatch-shortcut(e, true);
             }
         }
 

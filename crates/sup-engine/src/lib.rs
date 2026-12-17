@@ -417,6 +417,10 @@ pub enum Status {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Update {
+    /// The archive could not read the requested page. Allow another attempt.
+    OlderFailed {
+        chat: String,
+    },
     /// The answer to [`Request::Forward`]: per chat, the copies queued or
     /// why none were.
     Forwarded(Vec<(String, Result<usize, String>)>),
@@ -591,7 +595,7 @@ const JUMP_CAP: usize = 3000;
 const SHARED_CAP: usize = 1500;
 
 pub struct Engine {
-    tx: mpsc::Sender<Request>,
+    tx: Option<mpsc::Sender<Request>>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -631,7 +635,7 @@ impl Engine {
             })
             .expect("engine thread");
         Self {
-            tx,
+            tx: Some(tx),
             thread: Some(thread),
         }
     }
@@ -639,7 +643,9 @@ impl Engine {
     /// Queue a request. Returns false when the queue is full or the engine
     /// stopped.
     pub fn request(&self, request: Request) -> bool {
-        self.tx.try_send(request).is_ok()
+        self.tx
+            .as_ref()
+            .is_some_and(|tx| tx.try_send(request).is_ok())
     }
 
     pub fn shutdown(mut self) {
@@ -648,7 +654,9 @@ impl Engine {
 
     fn stop(&mut self) {
         if let Some(thread) = self.thread.take() {
-            let _ = self.tx.try_send(Request::Shutdown);
+            // Closing the sole sender drains pending saves even when the
+            // queue has no room for a shutdown request.
+            drop(self.tx.take());
             let _ = thread.join();
         }
     }
@@ -1987,9 +1995,7 @@ impl<P: Fn(Update)> Worker<P> {
         {
             (self.publish)(Update::Changed(m));
         }
-        if added == 0 {
-            return;
-        }
+        // Even a page of duplicates completes a pending request.
         // Pages the phone sent on request go above what the UI shows.
         for jid in chats.keys() {
             if let Some((before, _)) = self.older_asks.remove(jid)
@@ -2002,6 +2008,9 @@ impl<P: Fn(Update)> Worker<P> {
                     older: true,
                 });
             }
+        }
+        if added == 0 {
+            return;
         }
         for jid in chats.keys() {
             if let Some(page) = self.report(archive.messages(jid, None, self.config.page)) {
@@ -2157,6 +2166,15 @@ impl<P: Fn(Update)> Worker<P> {
                 {
                     self.forget_media(&chat, &m.remote_id);
                     (self.publish)(Update::Removed { chat, id: m.id });
+                }
+            }
+            Event::NoOlderMessages { chat } => {
+                if self.older_asks.remove(&chat).is_some() {
+                    (self.publish)(Update::History {
+                        chat,
+                        messages: Vec::new(),
+                        older: true,
+                    });
                 }
             }
             Event::History { messages, .. } => self.history(messages),
@@ -2764,7 +2782,9 @@ impl<P: Fn(Update)> Worker<P> {
                     Some(before),
                     self.config.page,
                 )) else {
-                    return;
+                    // End the pending page without treating an archive error
+                    // as the beginning of history or asking the phone.
+                    return (self.publish)(Update::OlderFailed { chat });
                 };
                 // The archive ran out: ask the phone, as WhatsApp Web does.
                 let asked = messages.is_empty() && self.ask_phone_for_older(&chat, before).await;
@@ -3065,4 +3085,34 @@ pub fn forwardable(m: &StoredMessage) -> bool {
         && !m.view_once
         && (m.media.is_some()
             || matches!(m.extra.rich, None | Some(sup_core::Rich::Link(_))) && !m.text.is_empty())
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[test]
+    fn shutdown_drains_a_full_request_queue() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let save = Request::SaveState {
+            key: "test".into(),
+            value: Some("saved".into()),
+        };
+        tx.try_send(save.clone()).unwrap();
+        let (done, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            // Shutdown must close the sender even if it cannot enqueue a command.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !rx.is_closed() && Instant::now() < deadline {
+                std::thread::yield_now();
+            }
+            done.send((rx.is_closed(), rx.try_recv().ok())).unwrap();
+        });
+        Engine {
+            tx: Some(tx),
+            thread: Some(worker),
+        }
+        .shutdown();
+        assert_eq!(result.recv().unwrap(), (true, Some(save)));
+    }
 }

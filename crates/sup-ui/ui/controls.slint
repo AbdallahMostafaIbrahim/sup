@@ -269,6 +269,7 @@ export component IconBtn inherits Rectangle {
     in property <length> glyph: 20px;
     // Over a photo or video: light icons whatever the theme.
     in property <bool> night;
+    private property <color> active-ink: root.night ? Theme.bright : Theme.mint;
     // Where the tooltip goes: below by default, above near the bottom of
     // the window, and right-aligned near its right edge.
     in property <bool> tip-above;
@@ -283,7 +284,7 @@ export component IconBtn inherits Rectangle {
     border-radius: self.height / 2;
     opacity: root.enabled ? 1 : 0.45;
     background: root.pressing ? (root.primary ? Theme.mint-hover : Theme.menu-press) : root.primary ? (area.has-hover ? Theme.mint-hover : Theme.mint)
-        : root.active ? (area.has-hover ? Theme.mint.transparentize(82%) : Theme.mint.transparentize(88%))
+        : root.active ? (area.has-hover ? root.active-ink.transparentize(82%) : root.active-ink.transparentize(88%))
         : area.has-hover && root.enabled ? (root.night ? #ffffff1c : Theme.wash-strong) : transparent;
     animate background { duration: Motion.quick; }
     transform-scale: root.pressing && root.enabled ? Motion.press-small : 1;
@@ -296,7 +297,7 @@ export component IconBtn inherits Rectangle {
         width: root.glyph;
         height: self.width;
         source: root.icon;
-        colorize: root.primary ? Theme.on-accent : root.active ? Theme.mint : root.night ? (area.has-hover ? #ffffff : #d3dbe0) : area.has-hover ? Theme.text : Theme.icon;
+        colorize: root.primary ? Theme.on-accent : root.active ? root.active-ink : root.night ? (area.has-hover ? #ffffff : #d3dbe0) : area.has-hover ? Theme.text : Theme.icon;
         animate colorize { duration: Motion.quick; }
     }
     keys := KeyButton {
@@ -358,6 +359,7 @@ export component SearchBox inherits Rectangle {
 }
 
 export component MenuItem inherits Rectangle {
+    in property <bool> night;
     in property <string> label;
     in property <string> hint;
     in property <image> icon;
@@ -370,9 +372,11 @@ export component MenuItem inherits Rectangle {
     in property <bool> danger;
     callback fired();
     callback hovered();
-    private property <color> ink: root.danger ? Theme.danger-ink : Theme.text;
+    private property <color> ink: root.danger ? Theme.danger-ink : root.night ? #f2f5f5 : Theme.text;
     height: 36px;
-    background: !root.enabled ? transparent : (area.pressed && area.has-hover) || keys.down ? Theme.menu-press : area.has-hover || root.current ? Theme.menu-hover : transparent;
+    background: !root.enabled ? transparent
+        : (area.pressed && area.has-hover) || keys.down ? (root.night ? #3f4b53 : Theme.menu-press)
+        : area.has-hover || root.current ? (root.night ? #37434b : Theme.menu-hover) : transparent;
     animate background { duration: Motion.quick; }
     border-radius: 7px;
     transform-scale: area.pressed ? Motion.press : 1;
@@ -383,11 +387,11 @@ export component MenuItem inherits Rectangle {
     accessible-action-default => { if root.enabled { root.fired(); } }
     Image {
         x: 10px; width: 16px; height: 16px; source: root.icon;
-        colorize: area.has-hover || root.current ? root.ink : root.danger ? Theme.danger-ink : Theme.text-soft;
+        colorize: area.has-hover || root.current ? root.ink : root.danger ? Theme.danger-ink : root.night ? #c3cdd3 : Theme.text-soft;
         animate colorize { duration: Motion.quick; }
     }
     Label { x: 36px; text: root.label; color: root.ink; width: parent.width - 48px - hint-text.preferred-width; }
-    hint-text := Label { x: parent.width - self.preferred-width - 12px; text: root.hint; color: Theme.muted; font-size: 12px; }
+    hint-text := Label { x: parent.width - self.preferred-width - 12px; text: root.hint; color: root.night ? #a0acb4 : Theme.muted; font-size: 12px; }
     keys := KeyButton { enabled: root.tab-stop && root.enabled; radius: root.border-radius; activate => { root.fired(); } }
     area := TouchArea {
         enabled: root.enabled;

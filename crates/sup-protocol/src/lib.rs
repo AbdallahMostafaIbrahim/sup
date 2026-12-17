@@ -329,6 +329,11 @@ pub enum Event {
         name: String,
         members: Vec<(Jid, String)>,
     },
+    /// An empty response to FetchOlder needs a chat ID because there
+    /// is no message to identify the conversation.
+    NoOlderMessages {
+        chat: Jid,
+    },
     /// A page of older messages. It may overlap what is stored and arrive
     /// in any order. `last` marks the final page.
     History {

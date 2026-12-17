@@ -4,12 +4,13 @@
 use std::{
     path::Path,
     sync::{Arc, Mutex, mpsc},
-    time::Duration,
+    time::{Duration, Instant},
 };
 use sup_engine::{Config, Engine, Rename, Request, Update};
 use sup_protocol::{ChatChange, Command, Connector, Contact, Event, Incoming, Link};
 use sup_store::{StoredMessage, Unprotected, names::UNKNOWN};
 
+const TIMEOUT: Duration = Duration::from_secs(30);
 const ME: &str = "15550009999@s.whatsapp.net";
 const GROUP: &str = "120363000000000001@g.us";
 const LID: &str = "100000000000001@lid";
@@ -43,7 +44,8 @@ impl Connector for Scripted {
 
 impl Scripted {
     fn play(&self, event: Event) {
-        for _ in 0..200 {
+        let deadline = Instant::now() + TIMEOUT;
+        while Instant::now() < deadline {
             let tx = self.events.lock().unwrap().clone();
             if let Some(tx) = tx {
                 tx.blocking_send(event).expect("engine listens");
@@ -77,8 +79,6 @@ struct Client {
     engine: Engine,
     updates: mpsc::Receiver<Update>,
     net: Scripted,
-    /// The latest chat list seen by `wait` or `drain`.
-    last_chats: std::cell::RefCell<Option<Vec<sup_store::ChatRecord>>>,
 }
 
 fn start(root: &Path) -> Client {
@@ -99,7 +99,6 @@ fn start(root: &Path) -> Client {
         engine,
         updates,
         net,
-        last_chats: Default::default(),
     }
 }
 
@@ -109,12 +108,11 @@ impl Client {
     }
 
     fn wait<T>(&self, what: &str, mut pick: impl FnMut(&Update) -> Option<T>) -> T {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + TIMEOUT;
         loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let left = deadline.saturating_duration_since(Instant::now());
             match self.updates.recv_timeout(left) {
                 Ok(u) => {
-                    self.see(&u);
                     if let Some(t) = pick(&u) {
                         return t;
                     }
@@ -124,25 +122,29 @@ impl Client {
         }
     }
 
-    fn drain(&self, quiet: Duration) -> Vec<Update> {
-        let mut out = vec![];
-        while let Ok(u) = self.updates.recv_timeout(quiet) {
-            self.see(&u);
-            out.push(u);
-        }
-        out
+    fn chats(
+        &self,
+        what: &str,
+        ready: impl Fn(&[sup_store::ChatRecord]) -> bool,
+    ) -> Vec<sup_store::ChatRecord> {
+        self.wait(what, |u| match u {
+            Update::Chats(c) if ready(c) => Some(c.clone()),
+            _ => None,
+        })
     }
 
-    fn see(&self, u: &Update) {
-        if let Update::Chats(c) = u {
-            *self.last_chats.borrow_mut() = Some(c.clone());
-        }
+    fn renamed(&self, jid: &str) -> Rename {
+        self.wait("rename", |u| match u {
+            Update::Renamed(r) => r.iter().find(|r| r.jid == jid).cloned(),
+            _ => None,
+        })
     }
 
-    /// The chat list once updates settle.
-    fn chats(&self) -> Vec<sup_store::ChatRecord> {
-        self.drain(Duration::from_millis(150));
-        self.last_chats.borrow().clone().expect("a chat list")
+    fn message(&self, id: &str) -> StoredMessage {
+        self.wait(id, |u| match u {
+            Update::Message(m) if m.remote_id == id => Some(m.clone()),
+            _ => None,
+        })
     }
 }
 
@@ -156,17 +158,6 @@ fn incoming(id: &str, chat: &str, sender: &str, push: &str, ts: i64) -> Incoming
         ts,
         ..Default::default()
     }
-}
-
-fn renames(updates: &[Update]) -> Vec<Rename> {
-    updates
-        .iter()
-        .filter_map(|u| match u {
-            Update::Renamed(r) => Some(r.clone()),
-            _ => None,
-        })
-        .flatten()
-        .collect()
 }
 
 #[test]
@@ -187,36 +178,29 @@ fn aliases_and_contacts_rename_lid_senders_everywhere() {
         _ => None,
     });
     assert_eq!(page[0].sender_name, UNKNOWN, "never the raw address");
-    a.drain(Duration::from_millis(150));
-
     a.net.play(Event::Aliases(vec![(LID.into(), SAM.into())]));
-    let updates = a.drain(Duration::from_millis(200));
-    let r = renames(&updates);
-    assert!(
-        r.contains(&Rename {
+    assert_eq!(
+        a.renamed(LID),
+        Rename {
             jid: LID.into(),
             name: "+20 100 123 4567".into(),
             weak: true
-        }),
-        "{r:?}"
+        }
     );
 
     a.net.play(Event::Contacts(vec![Contact {
         jid: SAM.into(),
         name: "Sam Mock".into(),
     }]));
-    let updates = a.drain(Duration::from_millis(200));
-    let r = renames(&updates);
-    assert!(
-        r.iter()
-            .any(|r| r.jid == LID && r.name == "Sam Mock" && !r.weak)
-    );
-    let members = updates.iter().find_map(|u| match u {
+    let rename = a.renamed(LID);
+    assert_eq!(rename.name, "Sam Mock");
+    assert!(!rename.weak);
+    let members = a.wait("member list again", |u| match u {
         Update::Members { chat, members } if chat == GROUP => Some(members.clone()),
         _ => None,
     });
-    assert_eq!(members.expect("member list again")[0].name, "Sam Mock");
-    assert!(updates.iter().any(|u| matches!(u, Update::Chats(_))));
+    assert_eq!(members[0].name, "Sam Mock");
+    a.chats("renamed chat list", |_| true);
 
     // Rows were not rewritten: a restart resolves the same names.
     drop(a);
@@ -237,21 +221,19 @@ fn push_names_fill_in_but_never_replace_address_book_names() {
         messages: vec![incoming("m1", MIRA, MIRA, "", 1_000)],
         last: true,
     });
-    a.drain(Duration::from_millis(150));
     a.net.play(Event::PushNames(vec![Contact {
         jid: MIRA.into(),
         name: "ميرا".into(),
     }]));
-    let r = renames(&a.drain(Duration::from_millis(200)));
-    assert_eq!(r[0].name, "~ ميرا");
-    let chats = a.chats();
+    assert_eq!(a.renamed(MIRA).name, "~ ميرا");
+    let chats = a.chats("push name", |_| true);
     assert_eq!(chats[0].name, "~ ميرا");
 
     a.net.play(Event::Contacts(vec![Contact {
         jid: MIRA.into(),
         name: "Mira Mock".into(),
     }]));
-    a.drain(Duration::from_millis(200));
+    assert_eq!(a.renamed(MIRA).name, "Mira Mock");
     a.net.play(Event::Message(incoming(
         "m2",
         MIRA,
@@ -259,16 +241,23 @@ fn push_names_fill_in_but_never_replace_address_book_names() {
         "Someone else",
         2_000,
     )));
-    let updates = a.drain(Duration::from_millis(200));
-    let stored = updates.iter().find_map(|u| match u {
-        Update::Message(m) => Some(m.clone()),
-        _ => None,
+    // The next event marks the end of all updates for m2.
+    a.net.play(Event::Starred {
+        chat: MIRA.into(),
+        id: "m2".into(),
+        starred: true,
     });
-    assert_eq!(stored.expect("stored").sender_name, "Mira Mock");
-    assert!(
-        renames(&updates).is_empty(),
-        "a push name never replaces an address book name"
-    );
+    let mut stored = None;
+    a.wait("star after push name", |u| {
+        match u {
+            Update::Message(m) if m.remote_id == "m2" => stored = Some(m.sender_name.clone()),
+            Update::Renamed(r) => panic!("push name replaced an address book name: {r:?}"),
+            Update::Changed(m) if m.remote_id == "m2" && m.starred => return Some(()),
+            _ => {}
+        }
+        None
+    });
+    assert_eq!(stored.as_deref(), Some("Mira Mock"));
 }
 
 #[test]
@@ -281,8 +270,7 @@ fn synced_chat_state_applies_without_receipts() {
     });
     a.net
         .play(Event::Message(incoming("l1", MIRA, MIRA, "", 2_000)));
-    a.drain(Duration::from_millis(150));
-
+    a.message("l1");
     for change in [
         ChatChange::Archive(true),
         ChatChange::Pin(true),
@@ -295,17 +283,18 @@ fn synced_chat_state_applies_without_receipts() {
             ts: 5_000,
         });
     }
-    a.drain(Duration::from_millis(150));
+    a.chats("marked unread", |c| {
+        c.iter().any(|c| c.jid == MIRA && c.marked_unread)
+    });
     a.net.play(Event::ChatState {
         chat: MIRA.into(),
         change: ChatChange::Read(true),
         ts: 6_000,
     });
-    let chats = a.chats();
+    let chats = a.chats("read on phone", |_| true);
     let mira = chats.iter().find(|c| c.jid == MIRA).unwrap();
     assert!(mira.archived && mira.pinned_at == 5_000 && mira.muted_until == -1);
     assert!(!mira.marked_unread && mira.unread == 0, "read on the phone");
-    std::thread::sleep(Duration::from_millis(100));
     assert!(
         a.net.reads().is_empty(),
         "the phone read it; Sup sends no receipts"
@@ -317,21 +306,16 @@ fn synced_chat_state_applies_without_receipts() {
         change: ChatChange::Archive(true),
         ts: 7_000,
     });
-    let chats = a.chats();
+    let chats = a.chats("archived before first message", |_| true);
     assert!(chats.iter().all(|c| c.jid != SAM), "no empty chat appears");
     a.net
         .play(Event::Message(incoming("s1", SAM, SAM, "", 8_000)));
-    let updates = a.drain(Duration::from_millis(150));
-    let list_first = updates.iter().position(
-        |u| matches!(u, Update::Chats(c) if c.iter().any(|c| c.jid == SAM && c.archived)),
-    );
-    let message = updates
-        .iter()
-        .position(|u| matches!(u, Update::Message(m) if m.chat == SAM));
-    assert!(
-        list_first.is_some() && list_first < message,
-        "the chat list, with the chat archived, comes before its first message"
-    );
+    a.wait("first archived chat", |u| match u {
+        Update::Message(m) if m.chat == SAM => panic!("message arrived before archived chat"),
+        Update::Chats(c) if c.iter().any(|c| c.jid == SAM && c.archived) => Some(()),
+        _ => None,
+    });
+    a.message("s1");
 
     // A state change addressed by LID finds the chat kept by phone number.
     a.net.play(Event::Aliases(vec![(LID.into(), SAM.into())]));
@@ -340,7 +324,9 @@ fn synced_chat_state_applies_without_receipts() {
         change: ChatChange::Archive(false),
         ts: 9_000,
     });
-    let chats = a.chats();
+    let chats = a.chats("unarchived by LID", |c| {
+        c.iter().any(|c| c.jid == SAM && !c.archived)
+    });
     let sam = chats.iter().find(|c| c.jid == SAM).unwrap();
     assert!(!sam.archived);
     assert!(chats.iter().all(|c| c.jid != LID));
@@ -400,7 +386,7 @@ fn local_changes_stay_local_and_mark_read_sends_receipts_for_new_messages_only()
     }
     a.net
         .play(Event::Message(incoming("new", MIRA, MIRA, "", 5_000)));
-    a.drain(Duration::from_millis(150));
+    a.message("new");
 
     a.request(Request::ChangeChats {
         chats: vec![MIRA.into(), SAM.into()],
@@ -414,16 +400,9 @@ fn local_changes_stay_local_and_mark_read_sends_receipts_for_new_messages_only()
         chats: jids[..3].iter().map(|j| j.to_string()).collect(),
         change: ChatChange::Pin(true),
     });
-    let chats = a.chats();
-    let chats = {
-        let mut last = chats;
-        for u in a.drain(Duration::from_millis(150)) {
-            if let Update::Chats(c) = u {
-                last = c;
-            }
-        }
-        last
-    };
+    let chats = a.chats("three pins", |c| {
+        c.iter().filter(|c| c.pinned_at > 0).count() == 3
+    });
     let mira = chats.iter().find(|c| c.jid == MIRA).unwrap();
     assert!(mira.archived && mira.muted_until == -1 && mira.pinned_at > 0);
     assert_eq!(chats.iter().filter(|c| c.pinned_at > 0).count(), 3);
@@ -443,12 +422,17 @@ fn local_changes_stay_local_and_mark_read_sends_receipts_for_new_messages_only()
         chats: vec![SAM.into()],
         change: ChatChange::Read(false),
     });
-    let chats = a.chats();
+    let chats = a.chats("marked unread", |c| {
+        c.iter().any(|c| c.jid == SAM && c.marked_unread)
+    });
     assert!(chats.iter().find(|c| c.jid == SAM).unwrap().marked_unread);
 
     a.request(Request::MarkRead(MIRA.into()));
     a.request(Request::MarkRead(SAM.into()));
-    std::thread::sleep(Duration::from_millis(200));
+    let deadline = Instant::now() + TIMEOUT;
+    while a.net.reads().is_empty() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let reads = a.net.reads();
     assert_eq!(
         reads,
@@ -468,7 +452,7 @@ fn local_changes_stay_local_and_mark_read_sends_receipts_for_new_messages_only()
         Update::ChatRemoved { chat } if chat == SAM => Some(()),
         _ => None,
     });
-    let chats = a.chats();
+    let chats = a.chats("deleted chat", |c| c.iter().all(|c| c.jid != SAM));
     assert!(chats.iter().all(|c| c.jid != SAM));
 }
 
@@ -486,7 +470,6 @@ fn a_jump_loads_everything_between_the_target_and_the_loaded_page() {
         engine,
         updates,
         net,
-        last_chats: Default::default(),
     };
     a.net.play(Event::Connected {
         account: ME.into(),

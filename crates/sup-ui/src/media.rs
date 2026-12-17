@@ -357,7 +357,10 @@ impl MediaStore {
         self.entries.borrow_mut().remove(&id);
         self.thumbs.borrow_mut().remove(&id);
         self.decoded.borrow_mut().retain(|d| *d != id);
-        self.pending.borrow_mut().remove(&id);
+        self.cancelled(id);
+        if self.decoding.get() == Some(id) {
+            self.decoding.set(None);
+        }
         self.photos.remove(&key(id));
         self.frames.borrow_mut().retain(|(f, _)| *f != id);
         if self.playback.borrow().id == Some(id) {
@@ -457,7 +460,7 @@ impl MediaStore {
         }
         self.repaint(id);
         if !self.ask(Request::Download { id, keep }) {
-            self.pending.borrow_mut().remove(&id);
+            // fail also wakes the waiting viewer and finishes batch items.
             self.fail(id, "Sup is busy. Try again in a moment".into(), false);
         }
     }
@@ -720,7 +723,15 @@ impl MediaStore {
             e.state = State::Remote;
             e.explicit = false;
         }
-        self.pending.borrow_mut().remove(&id);
+        let pending = self.pending.borrow_mut().remove(&id).unwrap_or_default();
+        if pending.contains(&After::Batch) {
+            self.batch_done(id, Err("Cancelled"));
+        }
+        if pending.contains(&After::Video)
+            && let Some(app) = self.app.borrow().upgrade()
+        {
+            crate::video::fail(&app, id, "Download cancelled");
+        }
         self.repaint(id);
     }
 
@@ -895,6 +906,8 @@ impl MediaStore {
         VIEWING.store(id, Ordering::Relaxed);
         if self.playback.borrow().playing {
             self.stop();
+        } else {
+            self.cancel_pending_playback();
         }
         let Some(app) = self.app.borrow().upgrade() else {
             return;
@@ -952,6 +965,8 @@ impl MediaStore {
             None => {
                 if self.playback.borrow().id.is_some() {
                     self.stop();
+                } else {
+                    self.cancel_pending_playback();
                 }
                 self.fetch(id, false, Some(After::Play));
             }
@@ -1062,7 +1077,30 @@ impl MediaStore {
         self.played.borrow().contains(&id)
     }
 
+    pub fn shutdown(&self) {
+        self.stop();
+        self.speaker.replace(Default::default());
+    }
+
+    // A response can arrive after lock, recording, or a newer Play.
+    // Keep unrelated work (such as saving the same file) intact.
+    fn cancel_pending_playback(&self) {
+        let mut changed = Vec::new();
+        self.pending.borrow_mut().retain(|id, actions| {
+            if actions.contains(&After::Play) {
+                actions.retain(|a| *a != After::Play);
+                changed.push(*id);
+            }
+            !actions.is_empty()
+        });
+        changed.extend(self.decoding.take());
+        for id in changed {
+            self.repaint(id);
+        }
+    }
+
     pub fn stop(&self) {
+        self.cancel_pending_playback();
         self.speaker.borrow_mut().stop();
         self.play_timer.stop();
         let (speed, start_at) = {
@@ -1085,6 +1123,7 @@ impl MediaStore {
 
     /// Pause whatever plays, keeping its place, as when recording starts.
     pub fn pause_playback(&self) {
+        self.cancel_pending_playback();
         let id = {
             let p = self.playback.borrow();
             p.id.filter(|_| p.playing)
@@ -1186,7 +1225,9 @@ impl MediaStore {
     fn finish(&self, done: Done) {
         match done {
             Done::Thumb(id, pixels) => {
-                if let Some(pixels) = pixels {
+                if let Some(pixels) = pixels
+                    && self.entries.borrow().contains_key(&id)
+                {
                     self.set_thumb(id, pixels, true);
                 }
             }
@@ -1266,6 +1307,7 @@ impl MediaStore {
                 Some(Err(e)) => self.say(&format!("Could not copy the image: {e}")),
                 None => self.say("This image could not be opened"),
             },
+            Done::Audio(id, _) if self.decoding.get() != Some(id) => {}
             Done::Audio(id, pcm) => match pcm {
                 Ok(pcm) => {
                     self.decoding.set(None);
@@ -1776,4 +1818,44 @@ pub fn dropped(path: PathBuf) {
             f(path);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_media_cannot_restart_playback_or_restore_deleted_images() {
+        i_slint_backend_testing::init_no_event_loop();
+        let media = MediaStore::new(Photos::default());
+        *media.ask.borrow_mut() = Some(Box::new(|_| true));
+        media.register(
+            7,
+            &MediaInfo {
+                kind: MediaKind::Voice,
+                ..Default::default()
+            },
+        );
+        media.toggle_play(7);
+        assert!(media.row_view(7).unwrap().preparing);
+        media.stop();
+        media.downloaded(7, audio::tone_wav(2.0, 8000));
+        assert!(media.playback.borrow().pcm.is_none());
+        // A lock can also land while the decoder holds the file.
+        media.decoding.set(Some(7));
+        media.stop();
+        media.finish(decode(Job::Audio(7, audio::tone_wav(2.0, 8000))));
+        assert!(media.playback.borrow().pcm.is_none());
+
+        media.register(
+            8,
+            &MediaInfo {
+                kind: MediaKind::Photo,
+                ..Default::default()
+            },
+        );
+        media.forget(8);
+        media.finish(Done::Thumb(8, Some(SharedPixelBuffer::new(16, 16))));
+        assert!(!media.thumbs.borrow().contains_key(&8));
+    }
 }

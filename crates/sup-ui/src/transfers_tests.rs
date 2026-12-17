@@ -186,6 +186,11 @@ fn downloads_join_the_list_and_move_through_their_states() {
     let rows = s.transfers();
     assert_eq!(rows[1].state, "done");
     assert_eq!(rows[0].state, "failed");
+    let summary = s.app.global::<Transfers>().get_summary();
+    assert!(
+        summary.contains("1 finished") && summary.contains("1 failed"),
+        "{summary}"
+    );
     assert!(rows[0].note.contains("timed out"));
     // Retry from the panel asks the engine again.
     s.requests();

@@ -69,7 +69,7 @@ component TransferLine inherits Rectangle {
     Label {
         x: 64px; y: 33px; height: 18px; width: parent.width - 64px - actions.width - 16px;
         text: item.note != "" ? item.detail + "  ·  " + item.note : item.detail;
-        font-size: 12px; color: root.bad ? #f0a39a : Theme.muted;
+        font-size: 12px; color: root.bad ? Theme.danger-ink : Theme.muted;
     }
     actions := HorizontalLayout {
         x: parent.width - self.width - 10px; width: self.preferred-width;
@@ -113,8 +113,8 @@ export component DownloadsPanel inherits Rectangle {
         if top + 66px > -list.content-y + list.visible-height { list.content-y = -(top + 66px - list.visible-height); }
     }
     border-radius: 18px; background: Theme.surface; clip: true;
-    border-width: 1px; border-color: #ffffff12;
-    drop-shadow-blur: 40px; drop-shadow-offset-y: 14px; drop-shadow-color: #000000aa;
+    border-width: 1px; border-color: Theme.line;
+    drop-shadow-blur: 40px; drop-shadow-offset-y: 14px; drop-shadow-color: Theme.shadow;
     opacity: root.shown ? 1 : 0;
     transform-scale: root.shown || Motion.reduce ? 1 : 0.96;
     transform-origin: { x: self.width / 2, y: self.height / 2 };

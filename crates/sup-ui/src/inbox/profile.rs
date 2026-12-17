@@ -406,6 +406,8 @@ impl Inbox {
             state.viewing = state.jid == jid;
         }
         self.viewer.clear();
+        self.viewer_at = 0;
+        app.set_viewer_strip(Default::default());
         app.set_from_w(0.0);
         app.set_shown(Shown {
             picture: picture.clone(),

@@ -146,9 +146,8 @@ impl Inbox {
 
     /// An older page arrived or the request ended.
     pub(super) fn older_loaded(&mut self, app: &App) {
-        if self.asked_phone {
-            return;
-        }
+        self.asked_phone = false;
+        self.older_timer.stop();
         app.set_loading_older(false);
         app.set_older_label("Loading older messages".into());
     }
@@ -171,19 +170,10 @@ impl Inbox {
                 if let Ok(mut s) = state.try_borrow_mut()
                     && s.asked_phone
                 {
-                    s.asked_phone = false;
                     s.older_loaded(&app);
                     s.notify(&app, "Your phone sent no older messages");
                 }
             });
-    }
-
-    /// The phone's page arrived.
-    pub(super) fn phone_answered(&mut self, app: &App) {
-        if std::mem::take(&mut self.asked_phone) {
-            self.older_timer.stop();
-            self.older_loaded(app);
-        }
     }
 }
 

@@ -486,15 +486,16 @@ impl Inbox {
         if self.loading_before == Some(oldest) {
             return;
         }
-        self.loading_before = Some(oldest);
-        app.set_loading_older(true);
-        self.ask(
+        if self.enqueue(
             app,
             Request::LoadOlder {
                 chat: jid,
                 before: oldest,
             },
-        );
+        ) {
+            self.loading_before = Some(oldest);
+            app.set_loading_older(true);
+        }
     }
 
     /// The window came forward: send receipts held back while it was not.
@@ -515,11 +516,19 @@ impl Inbox {
     }
 
     fn ask(&self, app: &App, request: Request) {
-        // The offline demo has no engine; there is nothing to tell.
-        let Some(backend) = &self.backend else { return };
-        if !backend.request(request) {
-            self.notify(app, "Sup is busy. Try again in a moment");
+        self.enqueue(app, request);
+    }
+
+    fn enqueue(&self, app: &App, request: Request) -> bool {
+        // The offline demo has no engine.
+        let Some(backend) = &self.backend else {
+            return false;
+        };
+        if backend.request(request) {
+            return true;
         }
+        self.notify(app, "Sup is busy. Try again in a moment");
+        false
     }
 
     fn chat_index(&mut self, jid: &str, name: &str, group: bool) -> usize {
@@ -633,6 +642,16 @@ impl Inbox {
     }
 
     fn apply_update(&mut self, app: &App, update: Update) {
+        // Filters store positions. A prepend, edit or deletion can change
+        // which message a position refers to before the next keypress.
+        let refilter = self.history.is_filtered()
+            && match &update {
+                Update::History { chat, .. } | Update::Removed { chat, .. } => {
+                    *chat == self.current_jid()
+                }
+                Update::Message(m) | Update::Changed(m) => m.chat == self.current_jid(),
+                _ => false,
+            };
         match update {
             Update::Typing { .. } | Update::Presence { .. } => {
                 return self.apply_activity(app, update);
@@ -668,9 +687,6 @@ impl Inbox {
                 }
                 let i = self.chat_index(&chat, "", sup_protocol::is_group(&chat));
                 if older && i == self.current {
-                    if !messages.is_empty() {
-                        self.phone_answered(app);
-                    }
                     self.older_loaded(app);
                 }
                 let thread = self.chats[i].clone();
@@ -830,6 +846,9 @@ impl Inbox {
                 };
                 let (id, chips) = id;
                 if i == self.current {
+                    if m.deleted {
+                        self.remove_from_viewer(app, id);
+                    }
                     // Reactions from the engine animate like local ones.
                     if let Some((before, after)) = chips.filter(|(b, a)| b != a) {
                         self.animate_chips(app, id, &before, &after);
@@ -842,15 +861,16 @@ impl Inbox {
                 let Some(i) = self.chats.iter().position(|c| c.borrow().jid == chat) else {
                     return;
                 };
-                let position = {
+                let (mid, position) = {
                     let mut c = self.chats[i].borrow_mut();
                     let Some(mid) = c.by_store_id(id) else { return };
-                    c.remove(mid)
+                    (mid, c.remove(mid))
                 };
                 self.held.remove(&id);
                 self.media.forget(id);
                 if let (true, Some(p)) = (i == self.current, position) {
                     self.history.removed(p);
+                    self.remove_from_viewer(app, mid);
                 }
                 if let Some(p) = position {
                     self.mirror(i, |h| h.removed(p));
@@ -1004,6 +1024,12 @@ impl Inbox {
             Update::Downloaded { id, bytes, .. } => self.media.downloaded(id, bytes),
             Update::Pictures(pictures) => self.pictures_arrived(pictures),
             Update::AskedPhone { chat } => self.asked_phone(app, &chat),
+            Update::OlderFailed { chat } => {
+                if self.current_jid() == chat {
+                    self.loading_before = None;
+                    self.older_loaded(app);
+                }
+            }
             Update::DownloadFailed {
                 id, reason, gone, ..
             } => self.media.failed(id, reason, gone),
@@ -1022,7 +1048,11 @@ impl Inbox {
             Update::Forwarded(results) => self.forwarded(app, results),
             Update::Error(e) => self.notify(app, &e),
         }
-        self.render(app);
+        if refilter {
+            self.refresh(app);
+        } else {
+            self.render(app);
+        }
     }
 
     fn quote_for(chat: &Chat, m: &StoredMessage) -> Option<Quote> {
@@ -1394,15 +1424,17 @@ impl Inbox {
             if !queued && self.live_blocked(app) {
                 return;
             }
-            if let (Some(id), false) = (target, text.is_empty()) {
-                self.ask(
+            if let (Some(id), false) = (target, text.is_empty())
+                && !self.enqueue(
                     app,
                     if queued {
                         Request::EditPending { id, text }
                     } else {
                         Request::Edit { id, text }
                     },
-                );
+                )
+            {
+                return;
             }
             let draft = {
                 let mut c = self.chat();
@@ -1448,7 +1480,7 @@ impl Inbox {
         }
         let preview = self.preview_for(self.current, &text);
         let text = self.wire_text(self.current, &text);
-        self.ask(
+        if !self.enqueue(
             app,
             match preview {
                 Some(preview) => Request::SendWithPreview {
@@ -1463,7 +1495,9 @@ impl Inbox {
                     quote,
                 },
             },
-        );
+        ) {
+            return;
+        }
         self.composer_sent(app, self.current);
         {
             let mut c = self.chat();
@@ -1484,6 +1518,9 @@ impl Inbox {
 
     /// Open a chat from the list or the command menu. Back returns here.
     pub fn open(&mut self, app: &App, id: usize) {
+        if id >= self.chats.len() {
+            return;
+        }
         if id == self.current {
             app.invoke_type_here();
             return;
@@ -1518,10 +1555,8 @@ impl Inbox {
         self.save_draft(self.current);
         self.current = id;
         // A request for the last chat's older messages no longer shows.
-        self.asked_phone = false;
-        self.older_timer.stop();
-        app.set_loading_older(false);
-        app.set_older_label("Loading older messages".into());
+        self.loading_before = None;
+        self.older_loaded(app);
         self.want_sender_pictures(id);
         self.tab_shows(id);
         self.before_search = None;
@@ -1947,6 +1982,34 @@ impl Inbox {
         self.render_strip(app);
     }
 
+    /// A deletion or expiry can arrive while the viewer is open.
+    fn remove_from_viewer(&mut self, app: &App, id: MessageId) {
+        if app.get_modal() != "viewer" {
+            return;
+        }
+        let Some(index) = self.viewer.iter().position(|v| *v == id) else {
+            return;
+        };
+        if index == self.viewer_at {
+            self.viewer.clear();
+            self.viewer_at = 0;
+            app.set_modal("".into());
+            app.set_shown(Shown::default());
+            app.set_viewer_strip(Default::default());
+            self.viewer_closed(app);
+            return;
+        }
+        self.viewer.remove(index);
+        if index < self.viewer_at {
+            self.viewer_at -= 1;
+        }
+        let mut shown = app.get_shown();
+        shown.position = self.viewer_at as i32 + 1;
+        shown.count = self.viewer.len() as i32;
+        app.set_shown(shown);
+        self.render_strip(app);
+    }
+
     pub fn viewer_step(&mut self, app: &App, delta: i32) {
         let next = self.viewer_at as i64 + delta as i64;
         if next < 0 || next >= self.viewer.len() as i64 {
@@ -2109,13 +2172,17 @@ impl Inbox {
                     return;
                 };
                 match m.store_id.filter(|_| self.synced(self.current)) {
-                    Some(store_id) => self.ask(
-                        app,
-                        Request::Star {
-                            id: store_id,
-                            starred: action == "star",
-                        },
-                    ),
+                    Some(store_id) => {
+                        if !self.enqueue(
+                            app,
+                            Request::Star {
+                                id: store_id,
+                                starred: action == "star",
+                            },
+                        ) {
+                            return;
+                        }
+                    }
                     None => {
                         if let Some(msg) = self.chat().get_mut(m.id) {
                             msg.starred = action == "star";
@@ -2442,7 +2509,7 @@ impl Inbox {
                     if let Some(p) = position {
                         self.history.removed(p);
                     }
-                    self.render(app);
+                    self.refresh(app);
                 }
                 self.refocus(app);
                 return;

@@ -185,7 +185,7 @@ export component ChoiceRow inherits FocusScope {
         property <length> cell: (self.width - 4px) / max(1, root.options.length);
         Rectangle {
             x: 2px + track.cell * root.current; y: 2px; width: track.cell; height: parent.height - 4px;
-            border-radius: 7px; background: root.enabled ? Theme.mint-deep : Theme.raised;
+            border-radius: 7px; background: root.enabled ? Theme.mint.transparentize(82%) : Theme.raised;
             animate x { duration: Motion.menu; easing: Ease.settle; }
         }
         for option[i] in root.options: Rectangle {

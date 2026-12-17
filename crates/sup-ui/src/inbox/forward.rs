@@ -109,7 +109,7 @@ impl Inbox {
         let Some(f) = self.forward.as_mut() else {
             return;
         };
-        let Some(&chat) = f.shown.get(index.max(0) as usize) else {
+        let Some(&chat) = usize::try_from(index).ok().and_then(|i| f.shown.get(i)) else {
             return;
         };
         let note = if let Some(at) = f.picked.iter().position(|&c| c == chat) {
@@ -184,7 +184,6 @@ impl Inbox {
             return;
         }
         let f = self.forward.take().expect("picker");
-        app.set_modal("".into());
         let count = f.items.len();
         let names: Vec<String> = f
             .picked
@@ -204,7 +203,10 @@ impl Inbox {
                 .iter()
                 .map(|&i| self.chats[i].borrow().jid.clone())
                 .collect();
-            self.ask(app, Request::Forward { ids, to });
+            if !self.enqueue(app, Request::Forward { ids, to }) {
+                self.forward = Some(f);
+                return;
+            }
             self.notify(
                 app,
                 &format!(
@@ -224,6 +226,7 @@ impl Inbox {
                 ),
             );
         }
+        app.set_modal("".into());
         self.set_selection(sup_core::Chat::clear_selection);
         self.counts(app);
         self.render(app);

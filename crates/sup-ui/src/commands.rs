@@ -264,6 +264,39 @@ fn never(_: &Ctx) -> bool {
 /// Every action, in context menu order within each menu.
 pub static ACTIONS: &[Action] = &[
     // General
+    // main.slint handles these before dispatching to the keymap.
+    shown(act(
+        "settings",
+        "Settings",
+        Group::General,
+        "Ctrl+,",
+        Scope::Fixed,
+        always,
+    )),
+    shown(act(
+        "lock-now",
+        "Lock Sup",
+        Group::General,
+        "Ctrl+L",
+        Scope::Fixed,
+        always,
+    )),
+    shown(act(
+        "privacy",
+        "Toggle privacy mode",
+        Group::General,
+        "Ctrl+Shift+H",
+        Scope::Fixed,
+        always,
+    )),
+    shown(act(
+        "zoom-plus",
+        "Make text bigger",
+        Group::General,
+        "Ctrl++",
+        Scope::Fixed,
+        always,
+    )),
     alias(
         act(
             "palette",
@@ -1296,6 +1329,14 @@ pub fn is_modifier(text: &str) -> bool {
     .any(|k| slint::SharedString::from(k) == text)
 }
 
+/// The guide displays these nine fixed shortcuts as one range.
+pub fn tab_number(combo: &str) -> Option<usize> {
+    match combo.strip_prefix("Ctrl+")?.as_bytes() {
+        [n @ b'1'..=b'9'] => Some(usize::from(n - b'0')),
+        _ => None,
+    }
+}
+
 /// A key event as a shortcut name, such as `Ctrl+Shift+F` or `Alt+Left`.
 /// Shift is part of a symbol already, so Shift+/ on a layout that needs it
 /// reads `Ctrl+/`. Returns `None` for modifiers alone and empty keys.
@@ -1469,17 +1510,11 @@ impl Keymap {
     /// Global shortcuts work in the history too, so they clash with
     /// history shortcuts.
     pub fn conflict(&self, id: &str, combo: &str) -> Option<&'static Action> {
-        let me = action(id)?;
+        action(id)?;
         ACTIONS.iter().find(|a| {
-            a.id != me.id
-                && self.keys(a.id) == combo
-                && match (me.scope, a.scope) {
-                    (Scope::Fixed, _) | (_, Scope::Fixed) => {
-                        // Fixed keys still occupy their combination.
-                        a.keys == combo
-                    }
-                    _ => true,
-                }
+            a.id != id
+                && (self.keys(a.id) == combo
+                    || (a.id == "tab-number" && tab_number(combo).is_some()))
         })
     }
 
@@ -1517,6 +1552,10 @@ impl Keymap {
     pub fn load(&mut self, id: &str, combo: &str) {
         if let Some(a) = action(id)
             && a.scope != Scope::Fixed
+            && (combo.is_empty()
+                || self
+                    .conflict(id, combo)
+                    .is_none_or(|other| other.scope != Scope::Fixed))
         {
             self.custom.insert(a.id, combo.to_string());
         }
@@ -1611,6 +1650,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn global_shortcuts_are_unique_and_do_not_shadow_window_keys() {
+        let mut map = Keymap::default();
+        let mut owners = HashMap::new();
+        for action in ACTIONS
+            .iter()
+            .filter(|a| a.scope == Scope::Global && !a.keys.is_empty())
+        {
+            let previous = owners.insert(action.keys, action.id);
+            assert_eq!(previous, None, "{} also uses {}", action.id, action.keys);
+            assert_eq!(
+                map.lookup(action.keys, false).map(|a| a.id),
+                Some(action.id)
+            );
+        }
+        for key in [
+            "Ctrl+,",
+            "Ctrl+L",
+            "Ctrl+Shift+H",
+            "Ctrl++",
+            "Ctrl+1",
+            "Ctrl+9",
+        ] {
+            assert!(
+                matches!(map.check("downloads", key), Err(Refusal::Taken(_))),
+                "{key}"
+            );
+            map.load("downloads", key);
+            assert_eq!(map.keys("downloads"), "Ctrl+J");
+        }
+        assert_eq!(tab_number("Ctrl+0"), None);
     }
 
     #[test]

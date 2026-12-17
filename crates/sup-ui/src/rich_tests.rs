@@ -319,6 +319,42 @@ fn downloads_show_a_ring_cancel_and_go_back_to_waiting() {
 }
 
 #[test]
+fn a_failed_page_can_be_requested_again_at_the_same_row() {
+    struct Busy;
+    impl backend::Backend for Busy {
+        fn request(&self, _: Request) -> bool {
+            false
+        }
+    }
+
+    let s = setup();
+    history(&s, vec![stored(100, Extra::default())]);
+    let top = s.row_of(100).id;
+    s.state.borrow_mut().set_backend(Box::new(Busy));
+    s.app.invoke_top_changed(top);
+    assert!(!s.app.get_loading_older());
+
+    s.state
+        .borrow_mut()
+        .set_backend(Box::new(Log(s.log.clone())));
+    s.app.invoke_top_changed(top);
+    assert!(s.app.get_loading_older());
+    s.apply(Update::OlderFailed {
+        chat: backend::MIRA.into(),
+    });
+    assert!(!s.app.get_loading_older());
+    s.app.invoke_top_changed(top);
+    assert!(s.app.get_loading_older());
+    assert_eq!(
+        s.requests()
+            .iter()
+            .filter(|r| matches!(r, Request::LoadOlder { before: 100, .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
 fn pins_older_pages_and_sync_progress_show_their_rows() {
     let s = setup();
     let messages: Vec<_> = (100..160)
@@ -349,6 +385,26 @@ fn pins_older_pages_and_sync_progress_show_their_rows() {
     });
     assert!(!s.app.get_loading_older(), "an empty page ends it too");
 
+    s.apply(Update::AskedPhone {
+        chat: backend::MIRA.into(),
+    });
+    assert!(s.app.get_loading_older());
+    s.apply(Update::History {
+        chat: backend::GROUP.into(),
+        messages: vec![],
+        older: true,
+    });
+    assert!(
+        s.app.get_loading_older(),
+        "another chat cannot end the wait"
+    );
+    s.apply(Update::History {
+        chat: backend::MIRA.into(),
+        messages: vec![],
+        older: true,
+    });
+    assert!(!s.app.get_loading_older(), "the phone has no more messages");
+
     s.apply(Update::Syncing {
         chats: 12,
         percent: Some(40),
@@ -363,4 +419,39 @@ fn pins_older_pages_and_sync_progress_show_their_rows() {
         done: true,
     });
     assert!(!s.app.get_syncing());
+}
+
+#[test]
+fn filtered_rows_follow_the_same_message_across_history_changes() {
+    let s = setup();
+    let message = |id, body: &str| sup_store::StoredMessage {
+        text: body.into(),
+        ..stored(id, Extra::default())
+    };
+    history(
+        &s,
+        vec![
+            message(2, "before"),
+            message(3, "match"),
+            message(4, "after"),
+        ],
+    );
+    s.app.set_query("match".into());
+    s.app.invoke_refresh();
+    let id = s.rows()[0].id;
+    s.apply(Update::History {
+        chat: backend::MIRA.into(),
+        older: true,
+        messages: vec![message(1, "older")],
+    });
+    assert_eq!(s.rows()[0].id, id);
+    s.apply(Update::Removed {
+        chat: backend::MIRA.into(),
+        id: 2,
+    });
+    assert_eq!(s.rows()[0].id, id);
+    s.apply(Update::Changed(message(3, "edited")));
+    assert!(s.rows().is_empty());
+    s.apply(Update::Message(message(5, "new match")));
+    assert_eq!(s.rows()[0].body, "new match");
 }

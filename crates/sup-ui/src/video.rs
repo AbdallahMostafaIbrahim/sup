@@ -856,6 +856,16 @@ pub fn close(app: &App) {
     p.set_chrome(true);
 }
 
+/// Release the audio device while its Windows worker can still join.
+/// The thread-local viewer otherwise outlives the event loop.
+pub fn shutdown() {
+    with_view(|v| {
+        v.pending = None;
+        v.end_session();
+        v.speaker = Default::default();
+    });
+}
+
 /// Pause the video, as when the window hides.
 pub fn pause() {
     with_view(|v| {
@@ -1376,15 +1386,21 @@ mod tests {
         assert_eq!(speed_text(1.0), "1x");
     }
 
-    /// Wait for the workers, up to five seconds.
+    const TIMEOUT: Duration = Duration::from_secs(30);
     fn until(decoder: &Decoder, ok: impl Fn(&Status) -> bool) -> Status {
         let start = Instant::now();
         loop {
             let s = decoder.status();
             assert!(s.error.is_none(), "{:?}", s.error);
-            if ok(&s) || start.elapsed() > Duration::from_secs(5) {
+            if ok(&s) {
                 return s;
             }
+            assert!(
+                start.elapsed() < TIMEOUT,
+                "decoder timed out with {} frames and {} samples",
+                s.frames,
+                s.samples
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -1460,7 +1476,7 @@ mod tests {
         // Garbage reports an error instead of hanging.
         let broken = Decoder::open(b"not a video".to_vec(), "video/mp4", true);
         let start = Instant::now();
-        while broken.status().error.is_none() && start.elapsed() < Duration::from_secs(5) {
+        while broken.status().error.is_none() && start.elapsed() < TIMEOUT {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(broken.status().error.is_some());

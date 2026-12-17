@@ -688,6 +688,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Closing the window can leave Sup in the tray, so the loop runs until
     // Quit, not until the last window hides.
     slint::run_event_loop_until_quit()?;
+    video::shutdown();
     state.borrow_mut().save_open_draft(&app);
     // The engine finishes queued saves, then stops.
     state.borrow_mut().shutdown();
