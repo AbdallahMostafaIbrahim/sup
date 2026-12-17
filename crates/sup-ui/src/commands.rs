@@ -268,6 +268,17 @@ pub static ACTIONS: &[Action] = &[
     ),
     alias(
         act(
+            "downloads",
+            "Downloads",
+            Group::General,
+            "Ctrl+J",
+            Scope::Global,
+            always,
+        ),
+        "files transfers saved history",
+    ),
+    alias(
+        act(
             "about",
             "About Sup",
             Group::General,
@@ -554,6 +565,18 @@ pub static ACTIONS: &[Action] = &[
         }),
         Menu::Message,
         "download",
+    ),
+    menu(
+        act(
+            "save-as",
+            "Save as",
+            Group::Messages,
+            "Shift+S",
+            Scope::History,
+            |c| c.message && c.file,
+        ),
+        Menu::Message,
+        "floppy-disk",
     ),
     menu(
         alias(

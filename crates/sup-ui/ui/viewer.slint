@@ -1,6 +1,9 @@
 import {Theme, Label, IconBtn, Avatar, Motion, Ease} from "controls.slint";
+import {ContextMenu, MenuEntry} from "menu.slint";
 
 export struct Shown { picture:image, caption:string, sender:string, time:string, position:int, count:int, avatar:image }
+// One item in the viewer's filmstrip.
+export struct Thumb { picture:image, video:bool }
 
 // The video player's state. Rust's video module sets it and handles the
 // callbacks.
@@ -149,7 +152,14 @@ export component Viewer inherits Rectangle {
     in property <length> from-w;
     in property <length> from-h;
     in-out property <bool> open;
+    // Photos and videos around the current one, and its place among them.
+    in property <[Thumb]> strip;
+    in property <int> strip-at;
     callback step(int);
+    // Go to the filmstrip item at this index.
+    callback jump(int);
+    // "copy-image", "save-as" or "forward" on the current item.
+    callback act(string);
     callback closed();
     callback show-in-chat();
 
@@ -164,19 +174,43 @@ export component Viewer inherits Rectangle {
     private property <float> t: open ? 1 : 0;
     animate t { duration: Motion.photo; easing: cubic-bezier(0.16, 1, 0.3, 1); }
     // A picture that is not decoded yet takes a video's usual shape.
-    private property <float> ratio: pic.width > 0 && pic.height > 0 ? pic.width / pic.height : 16 / 9;
+    private property <float> natural: pic.width > 0 && pic.height > 0 ? pic.width / pic.height : 16 / 9;
+    // A sideways photo fits with its edges swapped.
+    private property <float> ratio: root.sideways ? 1 / root.natural : root.natural;
     // A video sits between the header and the controls, with its caption
     // just above the controls.
     private property <bool> has-caption: root.shown.caption != "";
+    // Quarter turns clockwise. Stepping to another item resets them.
+    private property <int> turns;
+    private property <bool> sideways: mod(root.turns, 2) == 1;
+    // The filmstrip shows when there is more than one item.
+    private property <bool> has-strip: root.strip.length > 1 && !root.full;
+    private property <length> strip-h: root.has-strip ? 72px : 0px;
     private property <length> area-top: root.full ? 0px : root.player ? 68px : 75px;
-    private property <length> area-bottom: root.full ? 0px : root.player ? 108px + (root.has-caption ? 52px : 0px) : 75px;
+    private property <length> area-bottom: root.full ? 0px : (root.player ? 108px + (root.has-caption ? 52px : 0px) : 75px) + root.strip-h;
     private property <length> max-w: root.full ? root.width : root.width - 160px;
     private property <length> max-h: root.height - root.area-top - root.area-bottom;
     private property <length> fit-w: min(max-w, max-h * ratio);
     private property <length> fit-h: fit-w / ratio;
-    private property <float> zoom: 1;
-    private property <length> pan-x;
-    private property <length> pan-y;
+    // Zoom and pan go to these targets; what is drawn eases toward them.
+    // A drag follows the pointer exactly, and reduced motion jumps.
+    private property <float> tz: 1;
+    private property <length> tx;
+    private property <length> ty;
+    private property <bool> dragging;
+    private property <duration> glide: 140ms;
+    private property <float> zoom: root.tz;
+    private property <length> pan-x: root.tx;
+    private property <length> pan-y: root.ty;
+    animate zoom { duration: Motion.reduce ? 0ms : 140ms; easing: ease-out; }
+    animate pan-x, pan-y { duration: root.dragging || Motion.reduce ? 0ms : root.glide; easing: ease-out; }
+    // 100% shows one decoded pixel per screen pixel.
+    private property <float> actual: (root.sideways ? root.pic.height : root.pic.width) * 1phx / max(1px, root.fit-w);
+    private property <float> zoom-max: max(6, root.actual * 2);
+    // The viewer's own menu, opened with a right click.
+    private property <bool> menu-open;
+    private property <length> menu-x;
+    private property <length> menu-y;
     private property <bool> thumb: from-w > 0;
     // Photos sit a little above center, as before.
     private property <length> lift: root.player || root.full ? 0px : 20px;
@@ -190,11 +224,54 @@ export component Viewer inherits Rectangle {
     private property <length> end-x: (root.width - end-w) / 2 + pan-x;
     private property <length> end-y: root.mid-y - end-h / 2 + pan-y;
 
-    public function reset() { zoom = 1; pan-x = 0; pan-y = 0; }
+    public function reset() { root.fit(); turns = 0; menu-open = false; }
+    function fit() { glide = 140ms; tz = 1; tx = 0; ty = 0; }
     function zoom-by(f: float) {
+        root.zoom-at(f, root.width / 2 + root.tx, root.mid-y + root.ty);
+    }
+    // How far the photo may move before an edge comes inside the window.
+    function room-x(z: float) -> length { return max(0px, (root.fit-w * z - root.width) / 2); }
+    function room-y(z: float) -> length { return max(0px, (root.fit-h * z - root.height) / 2); }
+    function hold-edges() {
+        tx = clamp(tx, -root.room-x(tz), root.room-x(tz));
+        ty = clamp(ty, -root.room-y(tz), root.room-y(tz));
+    }
+    // Zoom so the point under (px, py) stays where it is.
+    function zoom-at(f: float, px: length, py: length) {
         if root.is-video { return; }
-        zoom = clamp(zoom * f, 1, 6);
-        if zoom == 1 { pan-x = 0; pan-y = 0; }
+        let old = tz;
+        let z = clamp(tz * f, 1, root.zoom-max);
+        if z == old { return; }
+        glide = 140ms;
+        if z == 1 { root.fit(); return; }
+        let cx = root.width / 2 + tx;
+        let cy = root.mid-y + ty;
+        tz = z;
+        tx = px - (px - cx) * z / old - root.width / 2;
+        ty = py - (py - cy) * z / old - root.mid-y;
+        root.hold-edges();
+    }
+    // Double-click: fit, or 100% at the pointer. A photo smaller than the
+    // window zooms to twice its fitted size instead.
+    function toggle-actual(px: length, py: length) {
+        if tz > 1.01 { root.fit(); return; }
+        root.zoom-at(root.actual > 1.05 ? root.actual : 2, px, py);
+    }
+    function rotate() {
+        if root.is-video { return; }
+        turns = mod(turns + 1, 4);
+        root.fit();
+    }
+    // Follow a left-button drag on a zoomed photo.
+    function drag-to(x: length, y: length) {
+        if !area.left || !root.dragging { return; }
+        let dt = max(1, (animation-tick() - area.last-t) / 1ms);
+        // Speed in pixels per millisecond, smoothed over recent moves.
+        area.vx = area.vx * 0.6 + (x - area.last-x) / 1px / dt * 0.4;
+        area.vy = area.vy * 0.6 + (y - area.last-y) / 1px / dt * 0.4;
+        area.last-x = x; area.last-y = y; area.last-t = animation-tick();
+        root.tx = clamp(area.base-x + x - area.down-x, -root.room-x(root.tz), root.room-x(root.tz));
+        root.ty = clamp(area.base-y + y - area.down-y, -root.room-y(root.tz), root.room-y(root.tz));
     }
     public function dismiss() {
         if Motion.reduce { open = false; root.closed(); } else { open = false; closer.running = true; }
@@ -216,33 +293,69 @@ export component Viewer inherits Rectangle {
     area := TouchArea {
         property <length> base-x;
         property <length> base-y;
+        property <length> down-x;
+        property <length> down-y;
+        // Only the left button pans. Speed is tracked for the glide after.
+        property <bool> left;
+        property <length> last-x;
+        property <length> last-y;
+        property <duration> last-t;
+        property <float> vx;
+        property <float> vy;
         property <bool> on-media: self.mouse-x >= root.end-x && self.mouse-x < root.end-x + root.end-w
             && self.mouse-y >= root.end-y && self.mouse-y < root.end-y + root.end-h;
-        mouse-cursor: root.chrome ? default : none;
-        changed mouse-x => { if root.is-video { Player.wake(); } }
-        changed mouse-y => { if root.is-video { Player.wake(); } }
-        pointer-event(e) => {
-            if e.kind == PointerEventKind.down { base-x = root.pan-x; base-y = root.pan-y; }
+        mouse-cursor: !root.chrome ? none : root.tz > 1 ? (self.left ? MouseCursor.grabbing : MouseCursor.grab) : default;
+        changed mouse-x => {
+            if root.is-video { Player.wake(); }
+            root.drag-to(self.mouse-x, self.mouse-y);
         }
-        moved => {
-            if root.zoom > 1 {
-                root.pan-x = base-x + self.mouse-x - self.pressed-x;
-                root.pan-y = base-y + self.mouse-y - self.pressed-y;
+        changed mouse-y => {
+            if root.is-video { Player.wake(); }
+            root.drag-to(self.mouse-x, self.mouse-y);
+        }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                left = true; base-x = root.tx; base-y = root.ty;
+                down-x = self.mouse-x; down-y = self.mouse-y;
+                last-x = self.mouse-x; last-y = self.mouse-y; last-t = animation-tick();
+                vx = 0; vy = 0;
+                root.dragging = root.tz > 1;
+            }
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && left {
+                left = false;
+                if root.dragging {
+                    root.dragging = false;
+                    // A flick glides on; a drag that stopped does not.
+                    let still = (animation-tick() - last-t) / 1ms > 80;
+                    if !Motion.reduce && !still {
+                        root.glide = 360ms;
+                        root.tx = root.tx + clamp(vx, -3, 3) * 160px;
+                        root.ty = root.ty + clamp(vy, -3, 3) * 160px;
+                    }
+                    root.hold-edges();
+                }
+            }
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                root.menu-x = self.mouse-x; root.menu-y = self.mouse-y; root.menu-open = true;
             }
         }
         clicked => {
-            if root.zoom == 1 && abs(self.mouse-x - self.pressed-x) < 4px && abs(self.mouse-y - self.pressed-y) < 4px {
+            if root.tz == 1 && abs(self.mouse-x - down-x) < 4px && abs(self.mouse-y - down-y) < 4px {
                 if root.player && root.ready && self.on-media { Player.toggle(); } else { root.dismiss(); }
             }
         }
         double-clicked => {
             if root.player { if self.on-media { Player.toggle-fullscreen(); } }
-            else if root.zoom > 1 { root.reset(); } else { root.zoom-by(2.5); }
+            else { root.toggle-actual(self.mouse-x, self.mouse-y); }
         }
         scroll-event(e) => {
             if root.player {
                 if e.delta-y > 0 { Player.volume-by(0.05); } else if e.delta-y < 0 { Player.volume-by(-0.05); }
-            } else if e.delta-y > 0 { root.zoom-by(1.2); } else if e.delta-y < 0 { root.zoom-by(1 / 1.2); }
+            } else if e.delta-y != 0 {
+                // Proportional steps: a notch zooms about 13%, a touchpad
+                // scroll a little at a time.
+                root.zoom-at(clamp(pow(1.002, e.delta-y / 1px), 0.6, 1.6), self.mouse-x, self.mouse-y);
+            }
             return accept;
         }
 
@@ -256,7 +369,14 @@ export component Viewer inherits Rectangle {
             clip: true;
             accessible-role: image;
             accessible-label: root.is-video ? (Player.gif ? "GIF" : "Video") + " from " + root.shown.sender : "Photo from " + root.shown.sender;
-            Image { width: parent.width; height: parent.height; source: root.pic; image-fit: cover; }
+            Image {
+                width: root.sideways ? parent.height : parent.width;
+                height: root.sideways ? parent.width : parent.height;
+                x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+                source: root.pic; image-fit: cover;
+                transform-rotation: root.turns * 90deg;
+                transform-origin: { x: self.width / 2, y: self.height / 2 };
+            }
             // The poster dims while the video loads or fails.
             if root.is-video && !Player.has-frame: Rectangle { background: #0a0d0f80; }
         }
@@ -339,17 +459,21 @@ export component Viewer inherits Rectangle {
             visible: self.opacity > 0.01;
             background: root.full ? @linear-gradient(180deg, #000000b0 0%, #00000000 100%) : transparent;
             Avatar { x: 20px; width: 36px; height: 36px; photo: root.shown.avatar; }
-            Label { x: 66px; y: 12px; height: 20px; width: parent.width - 330px; text: root.shown.sender; font-weight: 600; }
-            Label { x: 66px; y: 32px; height: 18px; width: parent.width - 330px; text: root.shown.time + "  ·  " + root.shown.position + " of " + root.shown.count; color: Theme.muted; font-size: 12px; }
-            HorizontalLayout {
+            Label { x: 66px; y: 12px; height: 20px; width: max(0px, tools.x - 80px); text: root.shown.sender; font-weight: 600; }
+            Label { x: 66px; y: 32px; height: 18px; width: max(0px, tools.x - 80px); text: root.shown.time + "  ·  " + root.shown.position + " of " + root.shown.count; color: Theme.muted; font-size: 12px; }
+            tools := HorizontalLayout {
                 x: parent.width - self.preferred-width - 20px; y: 14px; height: 36px;
-                spacing: 8px;
+                spacing: 4px;
                 IconBtn { icon: @image-url("../../../assets/icons/arrow-left.svg"); label: "Show in chat"; fired => { root.show-in-chat(); } }
-                if !root.is-video: IconBtn { icon: @image-url("../../../assets/icons/zoom-out.svg"); label: "Zoom out (-)"; enabled: root.zoom > 1; fired => { root.zoom-by(1 / 1.5); } }
-                if !root.is-video: IconBtn { icon: @image-url("../../../assets/icons/zoom-in.svg"); label: "Zoom in (+)"; enabled: root.zoom < 6; fired => { root.zoom-by(1.5); } }
-                IconBtn { icon: @image-url("../../../assets/icons/download.svg"); label: "Save (S)"; fired => { Player.save(); } }
-                Rectangle { width: 4px; }
-                IconBtn { icon: @image-url("../../../assets/icons/x.svg"); label: root.full ? "Exit full screen (Esc)" : "Close (Esc)"; fired => { if root.full { Player.toggle-fullscreen(); } else { root.dismiss(); } } }
+                if !root.is-video: IconBtn { icon: @image-url("../../../assets/icons/zoom-out.svg"); label: "Zoom out (-)"; enabled: root.tz > 1; fired => { root.zoom-by(1 / 1.5); } }
+                if !root.is-video: IconBtn { icon: @image-url("../../../assets/icons/zoom-in.svg"); label: "Zoom in (+)"; enabled: root.tz < root.zoom-max; fired => { root.zoom-by(1.5); } }
+                if !root.is-video: IconBtn { icon: @image-url("../../../assets/icons/rotate-cw.svg"); label: "Rotate (R)"; fired => { root.rotate(); } }
+                if !root.is-video: IconBtn { icon: @image-url("../../../assets/icons/copy.svg"); label: "Copy image (Ctrl+C)"; fired => { root.act("copy-image"); } }
+                IconBtn { icon: @image-url("../../../assets/icons/forward.svg"); label: "Forward"; fired => { root.act("forward"); } }
+                IconBtn { icon: @image-url("../../../assets/icons/download.svg"); label: "Save to downloads (S)"; fired => { Player.save(); } }
+                IconBtn { icon: @image-url("../../../assets/icons/floppy-disk.svg"); label: "Save as (Shift+S)"; tip-end: true; fired => { root.act("save-as"); } }
+                Rectangle { width: 6px; }
+                IconBtn { icon: @image-url("../../../assets/icons/x.svg"); label: root.full ? "Exit full screen (Esc)" : "Close (Esc)"; tip-end: true; fired => { if root.full { Player.toggle-fullscreen(); } else { root.dismiss(); } } }
             }
         }
 
@@ -371,7 +495,7 @@ export component Viewer inherits Rectangle {
         }
 
         if root.has-caption: Rectangle {
-            y: parent.height - (root.player ? 152px : 64px); height: 44px;
+            y: parent.height - (root.player ? 152px : 64px) - root.strip-h; height: 44px;
             opacity: root.t * (root.chrome ? 1 : 0);
             animate opacity { duration: Motion.side; }
             width: min(parent.width - 80px, caption.preferred-width + 32px);
@@ -381,7 +505,7 @@ export component Viewer inherits Rectangle {
 
         // Player controls: seek bar, play, time, speed, volume and full screen.
         if root.player && root.ready: TouchArea {
-            y: parent.height - 112px; height: 112px;
+            y: parent.height - 112px - root.strip-h; height: 112px;
             opacity: root.chrome ? 1 : 0;
             animate opacity { duration: Motion.side; }
             visible: self.opacity > 0.01;
@@ -451,6 +575,81 @@ export component Viewer inherits Rectangle {
                 }
             }
         }
+
+        // The filmstrip: nearby photos and videos, the current one centered.
+        if root.has-strip: Rectangle {
+            y: parent.height - root.strip-h; height: root.strip-h;
+            opacity: root.t * (root.chrome ? 1 : 0);
+            animate opacity { duration: Motion.side; }
+            visible: self.opacity > 0.01;
+            clip: true;
+            accessible-role: list;
+            accessible-label: "Filmstrip, " + root.shown.position + " of " + root.shown.count;
+            Rectangle {
+                x: parent.width / 2 - root.strip-at * 56px - 24px; y: 10px;
+                width: root.strip.length * 56px; height: 48px;
+                animate x { duration: Motion.slide; easing: Ease.settle; }
+                for item[i] in root.strip: Rectangle {
+                    x: i * 56px; width: 48px; height: 48px;
+                    border-radius: 8px; clip: true;
+                    background: #ffffff10;
+                    opacity: i == root.strip-at ? 1 : cell.has-hover ? 0.9 : 0.55;
+                    animate opacity { duration: Motion.quick; }
+                    transform-scale: cell.pressed ? Motion.press-small : 1;
+                    transform-origin: { x: self.width / 2, y: self.height / 2 };
+                    animate transform-scale { duration: cell.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+                    accessible-role: button;
+                    accessible-label: (item.video ? "Video " : "Photo ") + (i + root.shown.position - root.strip-at);
+                    accessible-item-selected: i == root.strip-at;
+                    accessible-action-default => { root.jump(i); }
+                    Image { width: parent.width; height: parent.height; source: item.picture; image-fit: cover; }
+                    if item.video: Rectangle {
+                        x: 4px; y: parent.height - 20px; width: 16px; height: 16px; border-radius: 8px; background: #0b0e10b8;
+                        Image { width: 9px; height: 9px; source: @image-url("../../../assets/icons/play.svg"); colorize: Theme.text; }
+                    }
+                    if i == root.strip-at: Rectangle { border-radius: 8px; border-width: 2px; border-color: Theme.mint; }
+                    cell := TouchArea { mouse-cursor: pointer; clicked => { if i != root.strip-at { root.jump(i); } } }
+                }
+            }
+        }
+    }
+
+    // Right click: the viewer's own menu, at the pointer.
+    if root.menu-open: TouchArea {
+        clicked => { root.menu-open = false; keys.focus(); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.menu-open = false; keys.focus(); }
+        }
+        ContextMenu {
+            x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
+            y: clamp(root.menu-y, 8px, root.height - self.height - 8px);
+            origin-x: root.menu-x - self.x; origin-y: root.menu-y - self.y;
+            entries: root.is-video ? [
+                { action: "save", label: "Save to downloads", hint: "S", icon: @image-url("../../../assets/icons/download.svg") },
+                { action: "save-as", label: "Save as", hint: "Shift+S", icon: @image-url("../../../assets/icons/floppy-disk.svg") },
+                { action: "forward", label: "Forward", hint: "", icon: @image-url("../../../assets/icons/forward.svg") },
+                { action: "show", label: "Show in chat", hint: "", icon: @image-url("../../../assets/icons/arrow-left.svg") },
+            ] : [
+                { action: "copy-image", label: "Copy image", hint: "Ctrl+C", icon: @image-url("../../../assets/icons/copy.svg") },
+                { action: "save", label: "Save to downloads", hint: "S", icon: @image-url("../../../assets/icons/download.svg") },
+                { action: "save-as", label: "Save as", hint: "Shift+S", icon: @image-url("../../../assets/icons/floppy-disk.svg") },
+                { action: "forward", label: "Forward", hint: "", icon: @image-url("../../../assets/icons/forward.svg") },
+                { action: "rotate", label: "Rotate", hint: "R", icon: @image-url("../../../assets/icons/rotate-cw.svg") },
+                { action: root.tz > 1.01 ? "fit" : "actual", label: root.tz > 1.01 ? "Fit to window" : "Actual size", hint: "", icon: @image-url("../../../assets/icons/zoom-in.svg") },
+                { action: "show", label: "Show in chat", hint: "", icon: @image-url("../../../assets/icons/arrow-left.svg") },
+            ];
+            run(a) => {
+                root.menu-open = false;
+                keys.focus();
+                if a == "save" { Player.save(); }
+                else if a == "rotate" { root.rotate(); }
+                else if a == "fit" { root.fit(); }
+                else if a == "actual" { root.toggle-actual(root.width / 2, root.mid-y); }
+                else if a == "show" { root.show-in-chat(); }
+                else { root.act(a); }
+            }
+            close => { root.menu-open = false; keys.focus(); }
+        }
     }
 
     keys := FocusScope {
@@ -462,6 +661,8 @@ export component Viewer inherits Rectangle {
             if e.text == Key.PageUp { root.step(-1); return accept; }
             if e.text == Key.PageDown { root.step(1); return accept; }
             if e.text == "f" || e.text == "F" { if root.is-video { Player.toggle-fullscreen(); } return accept; }
+            if e.modifiers.control && (e.text == "c" || e.text == "C") { if !root.is-video { root.act("copy-image"); } return accept; }
+            if e.text == "S" && e.modifiers.shift { root.act("save-as"); return accept; }
             if e.text == "s" || e.text == "S" { Player.save(); return accept; }
             if root.player {
                 Player.wake();
@@ -483,7 +684,8 @@ export component Viewer inherits Rectangle {
             if e.text == Key.RightArrow { root.step(1); return accept; }
             if e.text == "+" || e.text == "=" { root.zoom-by(1.5); return accept; }
             if e.text == "-" { root.zoom-by(1 / 1.5); return accept; }
-            if e.text == "0" { root.reset(); return accept; }
+            if e.text == "0" { root.fit(); return accept; }
+            if e.text == "r" || e.text == "R" { root.rotate(); return accept; }
             return accept;
         }
     }

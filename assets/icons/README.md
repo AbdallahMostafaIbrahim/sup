@@ -43,6 +43,8 @@ Files keep the names the UI already used, so some differ from Phosphor's. Button
 | file.svg | file |
 | flag.svg | flag |
 | flip.svg | flip-horizontal |
+| floppy-disk.svg | floppy-disk |
+| folder-open.svg | folder-open |
 | forward.svg | share-fat |
 | globe.svg | globe |
 | grid.svg | checkerboard |
@@ -77,6 +79,7 @@ Files keep the names the UI already used, so some differ from Phosphor's. Button
 | pin.svg | push-pin |
 | play.svg | play |
 | plus.svg | plus |
+| pulse.svg | pulse |
 | radio.svg | broadcast |
 | redo.svg | arrow-u-up-right |
 | reply.svg | arrow-bend-up-left |

@@ -1,0 +1,464 @@
+// Settings → Storage and Diagnostics. Rust fills the Storage global and
+// handles Storage.act. See src/storage.rs and src/inbox/transfers.rs.
+import { Label, Theme, Motion, Ease, IconBtn } from "controls.slint";
+
+export struct ChatUse { key: string, name: string, size: string, files: string, share: float, excluded: bool }
+export struct KindUse { kind: string, label: string, size: string, files: string, checked: bool }
+export struct DiagLine { label: string, value: string }
+
+export global Storage {
+    // "" for the overview, "chats" for usage by chat, "chat" for one chat.
+    in-out property <string> page;
+    in property <bool> ready;
+    in property <string> total;
+    in property <string> summary;
+    // Cache bytes and kept bytes as fractions of the budget.
+    in property <float> cache-share;
+    in property <float> kept-share;
+    in property <string> budget;
+    in property <int> budget-step;
+    in property <int> budget-steps: 9;
+    in property <string> cache-path;
+    in property <string> saves-path;
+    // Where the archive and settings live.
+    in property <string> data-path;
+    in property <bool> moving;
+    in property <float> move-progress;
+    in property <string> move-note;
+    in property <string> duplicates;
+    // photos, audio, videos, documents: "always", "wifi" or "never".
+    in property <[string]> auto: ["always", "always", "never", "never"];
+    in property <[ChatUse]> chats;
+    in property <[ChatUse]> excluded;
+    in property <string> review-name;
+    in property <string> review-size;
+    in property <[KindUse]> review-kinds;
+    in property <string> min-size: "Any size";
+    in property <string> plan;
+    in property <bool> plan-empty: true;
+    in property <bool> review-excluded;
+    in property <[DiagLine]> diag;
+    // "refresh", "budget" with "+" or "-", "auto:<group>" with a rule,
+    // "review" with a chat, "kind" with a kind, "min" with "+" or "-",
+    // "delete", "exclude" or "include" with a chat, "clear", "dedupe",
+    // "move", "saves", "open-saves", "open-data", "downloads", "open-log" and
+    // "copy-diag".
+    callback act(string, string);
+}
+
+component Heading inherits Rectangle {
+    in property <string> text;
+    height: 38px;
+    Label { x: 12px; width: parent.width - 24px; height: parent.height - 6px; text: root.text; font-size: 12px; font-weight: 700; color: Theme.mint; vertical-alignment: bottom; }
+}
+
+component Group inherits Rectangle {
+    border-radius: 12px; background: #ffffff06; border-width: 1px; border-color: #ffffff0a;
+    height: inner.preferred-height;
+    inner := VerticalLayout { padding: 4px; spacing: 2px; @children }
+}
+
+component Note inherits Rectangle {
+    in property <string> text;
+    height: note.preferred-height + 10px;
+    note := Text { x: 12px; y: 6px; width: parent.width - 24px; text: root.text; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+}
+
+// A button: plain, primary or destructive.
+export component Btn inherits FocusScope {
+    in property <string> label;
+    in property <bool> primary;
+    in property <bool> danger;
+    callback fired();
+    width: text.preferred-width + 28px; height: 34px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.fired(); } }
+    key-pressed(e) => {
+        if root.enabled && (e.text == " " || e.text == Key.Return) { root.fired(); return accept; }
+        return reject;
+    }
+    Rectangle {
+        border-radius: 8px;
+        opacity: root.enabled ? 1 : 0.45;
+        background: root.primary ? (area.has-hover ? #8df2d0 : Theme.mint)
+            : root.danger ? (area.has-hover ? #ff6b6b40 : #ff6b6b26)
+            : area.has-hover ? Theme.hover : Theme.raised;
+        animate background { duration: Motion.hover; }
+        border-width: root.has-focus ? 2px : 0;
+        border-color: root.primary ? Theme.text : Theme.mint;
+        transform-scale: area.pressed && root.enabled ? Motion.press : 1;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        animate transform-scale { duration: area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+    }
+    text := Label {
+        text: root.label; font-weight: 600; horizontal-alignment: center;
+        color: root.primary ? #0f3028 : root.danger ? #ffb3ab : Theme.text;
+    }
+    area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.focus(); root.fired(); } } }
+}
+
+// Three choices in one control. Left and Right move between them.
+component Segments inherits FocusScope {
+    in property <string> value;
+    in property <string> label;
+    callback picked(string);
+    private property <[string]> keys: ["always", "wifi", "never"];
+    private property <[string]> names: ["Always", "Wi-Fi", "Never"];
+    private property <int> at: value == "always" ? 0 : value == "wifi" ? 1 : 2;
+    width: 246px; height: 32px;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-value: root.names[root.at];
+    key-pressed(e) => {
+        if e.text == Key.LeftArrow && root.at > 0 { root.picked(root.keys[root.at - 1]); return accept; }
+        if e.text == Key.RightArrow && root.at < 2 { root.picked(root.keys[root.at + 1]); return accept; }
+        return reject;
+    }
+    Rectangle {
+        border-radius: 9px; background: Theme.base;
+        border-width: root.has-focus ? 2px : 1px; border-color: root.has-focus ? Theme.mint : Theme.line;
+    }
+    Rectangle {
+        x: 3px + root.at * (parent.width - 6px) / 3; y: 3px;
+        width: (parent.width - 6px) / 3; height: parent.height - 6px;
+        border-radius: 7px; background: Theme.mint-deep;
+        animate x { duration: Motion.menu; easing: Ease.settle; }
+    }
+    for name[i] in root.names: Rectangle {
+        x: 3px + i * (parent.width - 6px) / 3; y: 3px;
+        width: (parent.width - 6px) / 3; height: parent.height - 6px;
+        Label {
+            text: name; font-size: 13px; horizontal-alignment: center;
+            font-weight: i == root.at ? 600 : 400;
+            color: i == root.at ? Theme.mint : seg.has-hover ? Theme.text : Theme.muted;
+        }
+        seg := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.picked(root.keys[i]); } }
+    }
+}
+
+component RuleRow inherits Rectangle {
+    in property <string> label;
+    in property <string> group;
+    in property <string> value;
+    height: 48px;
+    Label { x: 12px; width: parent.width - 280px; text: root.label; }
+    Segments {
+        x: parent.width - self.width - 8px; y: 8px;
+        value: root.value; label: "Auto-download " + root.label;
+        picked(v) => { Storage.act("auto:" + root.group, v); }
+    }
+}
+
+// The cache limit: steps on a track, moved with the mouse or arrows.
+component BudgetSlider inherits FocusScope {
+    private property <float> f: Storage.budget-step / max(1, Storage.budget-steps - 1);
+    height: 36px;
+    accessible-role: slider;
+    accessible-label: "Cache limit";
+    accessible-value: Storage.budget;
+    accessible-action-increment => { Storage.act("budget", "+"); }
+    accessible-action-decrement => { Storage.act("budget", "-"); }
+    key-pressed(e) => {
+        if e.text == Key.RightArrow || e.text == Key.UpArrow { Storage.act("budget", "+"); return accept; }
+        if e.text == Key.LeftArrow || e.text == Key.DownArrow { Storage.act("budget", "-"); return accept; }
+        return reject;
+    }
+    track := Rectangle {
+        y: (parent.height - 6px) / 2; height: 6px; border-radius: 3px; background: Theme.base;
+        Rectangle { x: 0; width: parent.width * root.f; border-radius: 3px; background: Theme.mint; animate width { duration: Motion.menu; } }
+        for i in Storage.budget-steps: Rectangle {
+            x: parent.width * i / max(1, Storage.budget-steps - 1) - 1px; y: 1px; width: 2px; height: 4px;
+            background: #ffffff30;
+        }
+    }
+    Rectangle {
+        x: track.width * root.f - self.width / 2; y: (parent.height - self.height) / 2;
+        width: 18px; height: 18px; border-radius: 9px; background: Theme.text;
+        border-width: root.has-focus ? 3px : 0; border-color: Theme.mint;
+        drop-shadow-blur: 4px; drop-shadow-color: #00000066;
+        animate x { duration: Motion.menu; easing: Ease.settle; }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        // Each drag or click moves one step toward the pointer.
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down { root.focus(); }
+        }
+        moved => { root.toward(self.mouse-x); }
+        clicked => { root.toward(self.mouse-x); }
+    }
+    function toward(x: length) {
+        let target = round(clamp(x / max(1px, track.width), 0, 1) * (Storage.budget-steps - 1));
+        if target > Storage.budget-step { Storage.act("budget", "+"); }
+        if target < Storage.budget-step { Storage.act("budget", "-"); }
+    }
+}
+
+// A path with its buttons, elided in the middle by Rust.
+component PlaceRow inherits Rectangle {
+    in property <string> label;
+    in property <string> path;
+    height: 60px;
+    Label { x: 12px; y: 9px; height: 20px; text: root.label; }
+    Label { x: 12px; y: 31px; height: 18px; width: parent.width - buttons.width - 36px; font-size: 12px; color: Theme.muted; text: root.path; }
+    buttons := HorizontalLayout {
+        x: parent.width - self.width - 12px; width: self.preferred-width;
+        alignment: end; spacing: 8px; padding-top: 13px; padding-bottom: 13px;
+        @children
+    }
+}
+
+export component StoragePane inherits VerticalLayout {
+    private property <bool> confirm-clear;
+    spacing: 4px;
+    Timer { interval: 4s; running: root.confirm-clear; triggered => { root.confirm-clear = false; } }
+    Heading { text: "Space used"; }
+    Group {
+        Rectangle {
+            height: 108px;
+            accessible-role: text;
+            accessible-label: "Sup uses " + Storage.total + ". " + Storage.summary;
+            Label { x: 12px; y: 12px; height: 32px; text: Storage.ready ? Storage.total : "Measuring"; font-size: 26px; font-weight: 700; }
+            Label { x: 12px; y: 44px; height: 18px; width: parent.width - 24px; text: "on this PC"; font-size: 12px; color: Theme.muted; }
+            bar := Rectangle {
+                x: 12px; y: 70px; width: parent.width - 24px; height: 8px; border-radius: 4px; background: Theme.base; clip: true;
+                Rectangle { x: 0; width: parent.width * min(1, Storage.cache-share); background: Theme.mint; animate width { duration: Motion.slide; easing: Ease.settle; } }
+                Rectangle { x: 0; width: parent.width * min(1, Storage.kept-share); background: #3fae8d; animate width { duration: Motion.slide; easing: Ease.settle; } }
+            }
+            Label { x: 12px; y: 84px; height: 18px; width: parent.width - 24px; text: Storage.summary; font-size: 12px; color: Theme.muted; }
+        }
+        Rectangle {
+            height: 56px;
+            Label { x: 12px; width: 120px; text: "Cache limit"; }
+            BudgetSlider { x: 140px; width: parent.width - 140px - 90px; y: 10px; }
+            Label { x: parent.width - 78px; width: 66px; horizontal-alignment: right; text: Storage.budget; font-weight: 600; }
+        }
+    }
+    Note { text: "When the cache is full, Sup removes the files it can download again, oldest first. Saved, opened and sent files stay."; }
+    HorizontalLayout {
+        padding-left: 4px; padding-top: 6px; padding-bottom: 6px; spacing: 8px; alignment: start;
+        Btn { label: "Review by chat"; primary: true; fired => { Storage.act("review", ""); } }
+        Btn { label: "Remove duplicates"; fired => { Storage.act("dedupe", ""); } }
+        Btn {
+            label: root.confirm-clear ? "Clear the cache? Press again" : "Clear cache"; danger: true;
+            fired => {
+                if root.confirm-clear { root.confirm-clear = false; Storage.act("clear", ""); }
+                else { root.confirm-clear = true; }
+            }
+        }
+        Btn { label: "Downloads"; fired => { Storage.act("downloads", ""); } }
+    }
+    if Storage.duplicates != "": Note { text: Storage.duplicates; }
+
+    Heading { text: "Auto-download"; }
+    Group {
+        RuleRow { label: "Photos"; group: "photos"; value: Storage.auto[0]; }
+        RuleRow { label: "Voice notes and audio"; group: "audio"; value: Storage.auto[1]; }
+        RuleRow { label: "Videos"; group: "videos"; value: Storage.auto[2]; }
+        RuleRow { label: "Documents"; group: "documents"; value: Storage.auto[3]; }
+    }
+    Note { text: "Wi-Fi covers any connection Windows does not mark as metered. Stickers follow photos. Two files download at a time; videos and documents over 16 MB wait for a click."; }
+
+    Heading { text: "Chats that never auto-download"; }
+    Group {
+        if Storage.excluded.length == 0: Rectangle {
+            height: 44px;
+            Label { x: 12px; width: parent.width - 24px; text: "None. Turn it off for a chat under Review by chat."; color: Theme.muted; font-size: 13px; }
+        }
+        for c in Storage.excluded: Rectangle {
+            height: 44px;
+            Label { x: 12px; width: parent.width - 70px; text: c.name; }
+            IconBtn {
+                x: parent.width - 44px; y: 4px; icon: @image-url("../../../assets/icons/x.svg");
+                label: "Allow auto-download in " + c.name; tip-end: true;
+                fired => { Storage.act("include", c.key); }
+            }
+        }
+    }
+
+    Heading { text: "Locations"; }
+    Group {
+        PlaceRow {
+            label: "Messages and settings"; path: Storage.data-path;
+            Btn { label: "Open"; fired => { Storage.act("open-data", ""); } }
+        }
+        PlaceRow {
+            label: "Saved files"; path: Storage.saves-path;
+            Btn { label: "Change"; fired => { Storage.act("saves", ""); } }
+            Btn { label: "Open"; fired => { Storage.act("open-saves", ""); } }
+        }
+        PlaceRow {
+            label: "Media cache"; path: Storage.moving ? Storage.move-note : Storage.cache-path;
+            Btn { label: "Move"; enabled: !Storage.moving; fired => { Storage.act("move", ""); } }
+        }
+        if Storage.moving: Rectangle {
+            height: 22px;
+            accessible-role: progress-indicator;
+            accessible-label: Storage.move-note;
+            accessible-value: round(Storage.move-progress * 100) + "%";
+            Rectangle {
+                x: 12px; y: 4px; width: parent.width - 24px; height: 6px; border-radius: 3px; background: Theme.base; clip: true;
+                Rectangle { x: 0; width: parent.width * Storage.move-progress; background: Theme.mint; }
+            }
+        }
+    }
+    Note { text: "The cache stays encrypted wherever it goes. Downloads pause while it moves."; }
+}
+
+// Usage by chat, largest first, then one chat's files by kind.
+export component ReviewPane inherits VerticalLayout {
+    private property <bool> confirm;
+    spacing: 4px;
+    Timer { interval: 4s; running: root.confirm; triggered => { root.confirm = false; } }
+    HorizontalLayout {
+        height: 44px; spacing: 6px; alignment: start;
+        IconBtn {
+            y: 4px; icon: @image-url("../../../assets/icons/arrow-left.svg");
+            label: Storage.page == "chat" ? "Back to chats" : "Back to storage";
+            fired => { root.confirm = false; Storage.page = Storage.page == "chat" ? "chats" : ""; }
+        }
+        Label {
+            text: Storage.page == "chat" ? Storage.review-name : "Usage by chat";
+            font-size: 16px; font-weight: 700;
+            horizontal-stretch: 1;
+        }
+        if Storage.page == "chat": Label { text: Storage.review-size; color: Theme.muted; }
+    }
+    if Storage.page == "chats" && Storage.chats.length == 0: Note { text: "No cached files yet."; }
+    if Storage.page == "chats": Group {
+        for c in Storage.chats: Rectangle {
+            height: 56px; border-radius: 8px;
+            background: row.has-hover ? Theme.wash : transparent;
+            animate background { duration: Motion.quick; }
+            accessible-role: button;
+            accessible-label: c.name + ", " + c.size + ", " + c.files;
+            accessible-action-default => { Storage.act("review", c.key); }
+            Label { x: 12px; y: 8px; height: 20px; width: parent.width - 150px; text: c.name; font-weight: 600; }
+            Label { x: 12px; y: 29px; height: 16px; width: parent.width - 150px; text: c.files + (c.excluded ? "  ·  No auto-download" : ""); font-size: 12px; color: Theme.muted; }
+            Rectangle {
+                x: parent.width - 128px; y: 14px; width: 84px; height: 4px; border-radius: 2px; background: Theme.base;
+                Rectangle { x: 0; width: parent.width * c.share; border-radius: 2px; background: Theme.mint; }
+            }
+            Label { x: parent.width - 128px; y: 24px; height: 18px; width: 84px; text: c.size; font-size: 12px; }
+            Image { x: parent.width - 32px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/chevron-right.svg"); colorize: Theme.muted; }
+            row := TouchArea { mouse-cursor: pointer; clicked => { Storage.act("review", c.key); } }
+        }
+    }
+    if Storage.page == "chat": VerticalLayout {
+        spacing: 4px;
+        Heading { text: "Files to delete"; }
+        Group {
+            for k in Storage.review-kinds: FocusScope {
+                height: 48px;
+                accessible-role: checkbox;
+                accessible-checkable: true;
+                accessible-checked: k.checked;
+                accessible-label: k.label + ", " + k.size;
+                accessible-action-default => { Storage.act("kind", k.kind); }
+                key-pressed(e) => {
+                    if e.text == " " || e.text == Key.Return { Storage.act("kind", k.kind); return accept; }
+                    return reject;
+                }
+                Rectangle {
+                    border-radius: 8px;
+                    background: box-area.has-hover ? Theme.wash : transparent;
+                    border-width: parent.has-focus ? 2px : 0; border-color: Theme.mint;
+                }
+                Rectangle {
+                    x: 12px; width: 20px; height: 20px; border-radius: 6px;
+                    background: k.checked ? Theme.mint : transparent;
+                    border-width: k.checked ? 0 : 2px; border-color: Theme.edge;
+                    animate background { duration: Motion.quick; }
+                    if k.checked: Image { width: 14px; height: 14px; source: @image-url("../../../assets/icons/check.svg"); colorize: #0f3028; }
+                }
+                Label { x: 44px; width: parent.width - 210px; text: k.label; }
+                Label { x: parent.width - 160px; width: 72px; text: k.files; font-size: 12px; color: Theme.muted; horizontal-alignment: right; }
+                Label { x: parent.width - 80px; width: 68px; text: k.size; horizontal-alignment: right; }
+                box-area := TouchArea { mouse-cursor: pointer; clicked => { parent.focus(); Storage.act("kind", k.kind); } }
+            }
+            FocusScope {
+                height: 48px;
+                accessible-role: spinbox;
+                accessible-label: "Only files larger than";
+                accessible-value: Storage.min-size;
+                accessible-action-increment => { Storage.act("min", "+"); }
+                accessible-action-decrement => { Storage.act("min", "-"); }
+                key-pressed(e) => {
+                    if e.text == Key.LeftArrow { Storage.act("min", "-"); return accept; }
+                    if e.text == Key.RightArrow { Storage.act("min", "+"); return accept; }
+                    return reject;
+                }
+                Rectangle { border-radius: 8px; border-width: parent.has-focus ? 2px : 0; border-color: Theme.mint; }
+                Label { x: 12px; width: parent.width - 200px; text: "Only files larger than"; }
+                IconBtn { x: parent.width - 148px; y: 6px; glyph: 16px; label: ""; icon: @image-url("../../../assets/icons/chevron-left.svg"); fired => { Storage.act("min", "-"); } }
+                Label { x: parent.width - 112px; width: 68px; horizontal-alignment: center; text: Storage.min-size; }
+                IconBtn { x: parent.width - 44px; y: 6px; glyph: 16px; label: ""; icon: @image-url("../../../assets/icons/chevron-right.svg"); fired => { Storage.act("min", "+"); } }
+            }
+        }
+        HorizontalLayout {
+            padding-left: 4px; padding-top: 8px; spacing: 12px; alignment: start;
+            Btn {
+                label: root.confirm ? "Delete " + Storage.plan + "? Press again" : "Delete " + Storage.plan;
+                danger: true; enabled: !Storage.plan-empty;
+                fired => {
+                    if root.confirm { root.confirm = false; Storage.act("delete", ""); }
+                    else { root.confirm = true; }
+                }
+            }
+        }
+        Note { text: "Deleted files download again when you open them, while WhatsApp still has them. Files waiting to send stay."; }
+        Heading { text: "This chat"; }
+        Group {
+            FocusScope {
+                height: 60px;
+                accessible-role: checkbox;
+                accessible-checkable: true;
+                accessible-checked: !Storage.review-excluded;
+                accessible-label: "Auto-download in this chat";
+                accessible-action-default => { Storage.act(Storage.review-excluded ? "include" : "exclude", ""); }
+                key-pressed(e) => {
+                    if e.text == " " || e.text == Key.Return { Storage.act(Storage.review-excluded ? "include" : "exclude", ""); return accept; }
+                    return reject;
+                }
+                Rectangle { border-radius: 8px; background: tog.has-hover ? Theme.wash : transparent; border-width: parent.has-focus ? 2px : 0; border-color: Theme.mint; }
+                Label { x: 12px; y: 9px; height: 20px; text: "Auto-download in this chat"; }
+                Label { x: 12px; y: 31px; height: 18px; width: parent.width - 80px; text: "Off means files wait for a click, whatever the rules say"; font-size: 12px; color: Theme.muted; }
+                Rectangle {
+                    x: parent.width - 50px; width: 38px; height: 22px; border-radius: 11px;
+                    background: Storage.review-excluded ? #3a454c : Theme.mint;
+                    animate background { duration: Motion.hover; }
+                    Rectangle {
+                        x: Storage.review-excluded ? 3px : parent.width - self.width - 3px; y: 3px;
+                        width: 16px; height: 16px; border-radius: 8px;
+                        background: Storage.review-excluded ? Theme.text : #0f3028;
+                        animate x { duration: Motion.menu; easing: ease-out; }
+                    }
+                }
+                tog := TouchArea { mouse-cursor: pointer; clicked => { parent.focus(); Storage.act(Storage.review-excluded ? "include" : "exclude", ""); } }
+            }
+        }
+    }
+}
+
+export component DiagnosticsPane inherits VerticalLayout {
+    spacing: 4px;
+    Heading { text: "This session"; }
+    Group {
+        for line in Storage.diag: Rectangle {
+            height: 40px;
+            accessible-role: text;
+            accessible-label: line.label + ": " + line.value;
+            Label { x: 12px; width: 180px; text: line.label; color: Theme.muted; }
+            Label { x: 200px; width: parent.width - 212px; text: line.value; horizontal-alignment: right; }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 4px; padding-top: 10px; spacing: 8px; alignment: start;
+        Btn { label: "Open log folder"; fired => { Storage.act("open-log", ""); } }
+        Btn { label: "Copy details"; fired => { Storage.act("copy-diag", ""); } }
+        Btn { label: "Refresh"; fired => { Storage.act("refresh", ""); } }
+    }
+    Note { text: "The live test writes a local log. It never holds message text, phone numbers or keys. Nothing leaves this PC."; }
+}

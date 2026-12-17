@@ -152,6 +152,45 @@ Photos and videos browse together in the viewer. A video plays inside Sup as it 
 
 In the photo viewer, Left and Right move between items, as before. The mouse wheel zooms a photo and sets a video's volume.
 
+### Viewer tools
+
+A filmstrip of the chat's photos and videos runs along the bottom, with the current item centered. Click a thumbnail to go to it. Downloaded videos show a sharp frame from about one second in, in the bubble and the filmstrip.
+
+The wheel zooms around the pointer in small, eased steps. Left-drag pans a zoomed photo; a flick glides a little further, and the photo never leaves a gap at its edges. Double-click toggles between fit and 100% at the pointer. Right-click opens the viewer's menu: copy image, save, save as, forward, rotate, fit or actual size, and show in chat. Reduced motion turns the easing and the glide off.
+
+| Key in the photo viewer | Action |
+| --- | --- |
+| + or - | Zoom in or out |
+| 0 | Fit to the window |
+| R | Rotate a quarter turn clockwise |
+| Ctrl+C | Copy the image |
+| S | Save to the save folder |
+| Shift+S | Save as |
+
+Forward opens the forward flow; until the forward picker lands it says forwarding needs a connection. Dragging a photo out to Explorer is not supported: winit 0.30 cannot start a drag from the window, and Slint 1.19 has no drag source.
+
+Large photos decode on the media thread. A photo over twice the viewer's 4096 px edge shrinks with a fast box filter first. Files claiming more than 30,000 px a side or 1 GiB of pixels are refused. Stepping quickly skips decodes for photos no longer on screen.
+
+### Downloads
+
+Ctrl+J or "Downloads" in the command menu opens the downloads panel. It lists files the user downloaded, opened, saved or played as video, newest first: name, chat, size, state and a spinner while running. Rows offer cancel, retry, open, "Show in folder" and "Go to message". Up and Down move, Enter opens a finished file or goes to the message, R retries and Delete removes a row. Prefetches and voice notes stay out of the list. Finished entries survive a restart; the list keeps 200.
+
+Save (S) writes straight to the save folder, `Downloads\Sup` by default, under a free name. Save as asks where. Saved and opened files are kept in the cache and never evicted.
+
+A download running 15 seconds is marked slow. One running two minutes fails with "The download timed out" and frees its slot; a file that arrives later still lands. A cache write that would leave less than 256 MiB free fails the download with a clear reason. A cached file whose size or hash no longer matches is dropped and downloads again.
+
+### Storage and diagnostics
+
+Settings → Storage shows the archive and cache sizes, a cache limit slider from 1 GB to 50 GB (5 GB by default), and buttons for "Review by chat", "Remove duplicates", "Clear cache" and Downloads. Clear cache asks for a second press and keeps saved, opened and sent files. Identical files are stored once, so a photo forwarded to five chats costs one file.
+
+Review by chat lists chats by cached size. One chat's screen ticks kinds to delete, sets "Only files larger than" and asks for a second press. Files waiting to send stay. The same screen turns auto-download off for that chat; such chats appear under "Chats that never auto-download".
+
+Auto-download has a rule each for photos (stickers follow), voice notes and audio, videos and documents: Always, Wi-Fi or Never. Wi-Fi means any connection Windows does not mark as metered. The defaults keep the old behavior: photos and audio always, videos and documents never. Two files download at a time; photos and audio over 4 MB and videos or documents over 16 MB wait for a click.
+
+The media cache can move to another folder. Downloads pause while it copies, with progress; files that arrive during the copy start it again.
+
+Settings → Diagnostics shows the version, connection, memory, decoded photos, downloads, cache and archive sizes, free space, damaged files found and the connection cost. "Open log folder" opens the live test's log folder. The log drops phone numbers, the user part of addresses and anything past 400 characters per line; Sup logs no message text.
+
 Audio files show a card with the title, a seek bar, the time and a speed control. Voice notes keep their waveform. Click or drag either one to jump; a note that is not playing starts from there.
 
 ## Background behavior

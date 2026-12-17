@@ -3,8 +3,6 @@
 
 use super::*;
 
-const MB: u64 = 1024 * 1024;
-
 fn cache(budget: u64) -> (tempfile::TempDir, MediaCache) {
     let dir = tempfile::tempdir().unwrap();
     let c = MediaCache::open(

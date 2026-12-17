@@ -150,6 +150,7 @@ mod pictures;
 mod profile;
 mod rich;
 mod tabbar;
+pub mod transfers;
 mod windows;
 pub use tabbar::TABS_KEY;
 
@@ -763,6 +764,7 @@ impl Inbox {
             }
             Update::State(values) => {
                 self.load_keys(&values);
+                self.load_storage_states(app, &values);
                 self.render_palette_keys(app);
                 if let Some((_, recent)) = values.iter().find(|(k, _)| k == "emoji.recent") {
                     self.emoji.load(recent);
@@ -857,6 +859,11 @@ impl Inbox {
                 id, reason, gone, ..
             } => self.media.failed(id, reason, gone),
             Update::DownloadCancelled { id, .. } => self.media.cancelled(id),
+            other @ (Update::DownloadSlow { .. }
+            | Update::Storage(_)
+            | Update::MediaRemoved(_)
+            | Update::Cleaned { .. }
+            | Update::CacheMove(_)) => self.storage_update(app, other),
             Update::Syncing {
                 chats,
                 percent,
@@ -909,7 +916,7 @@ impl Inbox {
     fn register_media(&self, messages: &[StoredMessage]) {
         for m in messages {
             if let (Some(info), false) = (&m.media, m.deleted) {
-                self.media.register(m.id, info);
+                self.media.register_in(m.id, info, &m.chat);
             }
         }
     }
@@ -1692,6 +1699,8 @@ impl Inbox {
             count: self.viewer.len() as i32,
             avatar,
         });
+        drop(chat);
+        self.render_strip(app);
     }
 
     pub fn viewer_step(&mut self, app: &App, delta: i32) {
@@ -2014,7 +2023,23 @@ impl Inbox {
                 self.open_modal(app, "emoji");
                 return;
             }
+            // Save goes straight to the save folder; Save as asks where.
             "save" if synced_media.is_some() => {
+                let sid = synced_media.expect("synced media");
+                self.media.fetch(sid, true, Some(After::SaveIn));
+                return;
+            }
+            "copy-image" => {
+                if let Some(id) = id {
+                    self.copy_image(app, id);
+                }
+                return;
+            }
+            "downloads" => {
+                self.open_downloads(app);
+                return;
+            }
+            "save-as" if synced_media.is_some() => {
                 let sid = synced_media.expect("synced media");
                 let name = self
                     .media
@@ -2040,10 +2065,10 @@ impl Inbox {
                 self.refocus(app);
                 return;
             }
-            "save" | "save-selection" => {
+            "save" | "save-as" | "save-selection" => {
                 let rows: Vec<_> = {
                     let chat = self.chat();
-                    if action == "save" {
+                    if action != "save-selection" {
                         id.and_then(|id| chat.get(id))
                             .into_iter()
                             .cloned()

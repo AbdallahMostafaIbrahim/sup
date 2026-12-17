@@ -11,6 +11,7 @@ mod backend;
 mod background;
 mod commands;
 mod compose;
+mod downloads;
 mod edit;
 mod emoji;
 mod fonts;
@@ -25,6 +26,7 @@ mod notify;
 mod privacy;
 mod rich;
 mod settings;
+mod storage;
 mod tabs;
 mod text;
 mod video;
@@ -41,6 +43,8 @@ mod rich_tests;
 mod shell_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod transfers_tests;
 
 fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     app.global::<Motion>()
@@ -119,6 +123,10 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_viewer_step, |s, app, delta| s.viewer_step(&app, delta));
     on!(on_viewer_closed, |s, app| s.viewer_closed(&app));
     on!(on_viewer_show, |s, app| s.viewer_show(&app));
+    on!(on_viewer_jump, |s, app, index| s.viewer_jump(&app, index));
+    on!(on_viewer_act, |s, app, action| s
+        .viewer_action(&app, &action));
+    transfer_hooks(app, &state);
     {
         // Save and "Open in system player" act on the viewer's item.
         let weak = app.as_weak();
@@ -247,6 +255,63 @@ fn about(app: &App, state: &Rc<RefCell<Inbox>>) {
             s.notify(&app, "Could not open the third-party notices");
         }
     });
+}
+
+/// The downloads panel and Settings → Storage. Their callbacks can fire
+/// while the inbox is busy, such as when a section opens during a render;
+/// those retry on the next turn of the event loop.
+fn transfer_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
+    type Job = Box<dyn FnOnce(&App, &mut Inbox)>;
+    fn later(
+        weak: slint::Weak<App>,
+        data: std::rc::Weak<RefCell<Inbox>>,
+        f: impl FnOnce(&App, &mut Inbox) + 'static,
+    ) {
+        let run = move |f: Job| {
+            if let (Some(app), Some(data)) = (weak.upgrade(), data.upgrade())
+                && let Ok(mut s) = data.try_borrow_mut()
+            {
+                f(&app, &mut s);
+                return None;
+            }
+            Some(f)
+        };
+        if let Some(f) = run(Box::new(f)) {
+            Timer::single_shot(Duration::ZERO, move || {
+                run(f);
+            });
+        }
+    }
+    let (weak, data) = (app.as_weak(), Rc::downgrade(state));
+    app.global::<Transfers>().on_act(move |action, id| {
+        later(weak.clone(), data.clone(), move |app, s| {
+            s.downloads_act(app, &action, id as i64)
+        });
+    });
+    let (weak, data) = (app.as_weak(), Rc::downgrade(state));
+    app.global::<Storage>().on_act(move |action, value| {
+        later(weak.clone(), data.clone(), move |app, s| {
+            s.storage_act(app, &action, &value)
+        });
+    });
+    // The downloads list redraws and saves once per turn, however many
+    // files changed in it.
+    let (weak, data) = (app.as_weak(), Rc::downgrade(state));
+    let due = Rc::new(std::cell::Cell::new(false));
+    *state.borrow().media.transfers_changed.borrow_mut() = Some(Box::new(move || {
+        if due.replace(true) {
+            return;
+        }
+        let (weak, data, due) = (weak.clone(), data.clone(), due.clone());
+        Timer::single_shot(Duration::ZERO, move || {
+            due.set(false);
+            if let (Some(app), Some(data)) = (weak.upgrade(), data.upgrade())
+                && let Ok(s) = data.try_borrow()
+            {
+                s.transfers_changed(&app);
+            }
+        });
+    }));
 }
 
 /// Attachments and media: the tray, paste, dropped files and files

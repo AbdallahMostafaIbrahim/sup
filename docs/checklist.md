@@ -16,7 +16,7 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Chat management | In progress | Archive, pin, mute, read state, clear, delete and stars sync in from other devices. The chat menu and Ctrl or Shift selection change them on this PC only. [Scripted engine tests](../crates/sup-engine/tests/chats.rs) and UI tests. Sending app state waits for a live check |
 | Names | In progress | Address book names, then push names, then phone numbers. LID senders resolve through aliases at read time. Measure the share that resolves after the next live connection |
 | Rich content | Mock tested | Locations, contacts, polls, link previews, GIFs, albums, events, business cards, notices, calls, pins, forwards and headers map, store and draw. See [structured messages](protocol.md#structured-messages). Each type needs a live check |
-| Media and downloads | Mock tested | Encrypted 5 GB cache, thumbnails, on-demand downloads with retry, prefetch near the viewport, voice playback with seek and speed, document save and open, paste, drop and picker attachments. Add recording, progress, cancel and a downloads manager |
+| Media and downloads | Mock tested | Encrypted 5 GB cache, thumbnails, on-demand downloads with retry, prefetch near the viewport, voice playback with seek and speed, document save and open, paste, drop and picker attachments, a downloads panel with cancel, retry and history, auto-download rules, storage cleanup and a viewer filmstrip. Add recording and byte progress |
 | Selection | Prototype | Mixed counts and per-file save failures pass. Drag in the margin selects a live range and Esc cancels. Check the drag with a real mouse |
 | Group details | Prototype | Show members. Add member search and filter shared content by sender |
 | Commands | Prototype | Show shortcuts. Add rebinding and context filters |
@@ -153,3 +153,7 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 ### December 17, 2026. Visual polish
 
 - Built: Phosphor Bold icons, Noto Color Emoji as the emoji font, press and hover motion from one set of tokens, tooltips, a shared composer with a focus ring, a microphone, a sliding reply bar, WhatsApp formatting shortcuts, @mentions and a character hint, formatted and selectable bubble text, double-click to reply on the whole row, an 80% settings dialog with sections, empty states, drafts and ticks in the chat list, member names in group headers and a jump-to-latest button with a count. Synthetic data only; nothing connected to WhatsApp.
+
+### December 17, 2026. Downloads, viewer and storage
+
+- Built: a downloads panel (Ctrl+J), Save to `Downloads\Sup` and Save as, auto-download rules, slow and stalled downloads, a full-disk guard, shared copies of identical files, Settings → Storage with review by chat and cache moves, Diagnostics, a scrubbed log, and a viewer filmstrip, rotate, copy, eased zoom and sharp video stills. Mock and synthetic results only; nothing connected to WhatsApp. Stages: `downloads`, `viewer-strip`, `viewer-zoom`, `viewer-menu`, `settings-storage`, `storage-chats`, `storage-chat`, `settings-diagnostics` and `video-poster`.

@@ -3,7 +3,9 @@ import {Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, MenuItem, Tip, E
 import {Bubble, Row, Chip} from "bubble.slint";
 import {ContextMenu, EmojiPicker, MenuEntry, EmojiPane} from "menu.slint";
 import {AboutPanel, AboutInfo} from "about.slint";
-import {Viewer, Shown, Player} from "viewer.slint";
+import {Viewer, Shown, Player, Thumb} from "viewer.slint";
+import {DownloadsPanel, Transfers, TransferRow} from "downloads.slint";
+import {Storage, ChatUse, KindUse, DiagLine} from "storage.slint";
 import {Entry, ChatRow, ArchivedRow, ListHeader, ConfirmDialog} from "chats.slint";
 import {SearchPanel, SearchHit, FilterChip} from "search.slint";
 import {Palette, PaletteItem, Guide, GuideRow} from "palette.slint";
@@ -23,6 +25,7 @@ export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, Filt
 export { TabItem, Cap, Member, Shared, ChatWindow, Mention, Context }
 export { EditorView, EditOverlay, EditItem }
 export { Player }
+export { Thumb, Transfers, TransferRow, Storage, ChatUse, KindUse, DiagLine }
 export struct Counts { total:int, files:int, text:int, forward:int }
 
 export component App inherits Window {
@@ -266,6 +269,11 @@ export component App inherits Window {
     callback viewer-step(int);
     callback viewer-closed();
     callback viewer-show();
+    callback viewer-jump(int);
+    callback viewer-act(string);
+    // The viewer's filmstrip and the current item's place in it.
+    in property <[Thumb]> viewer-strip;
+    in property <int> viewer-strip-at;
     callback back();
     // A key with modifiers. Returns true when it ran an action. `history`
     // is true while the message history has focus.
@@ -940,7 +948,7 @@ export component App inherits Window {
     }
 
     if root.modal != "" && root.modal != "viewer" && root.modal != "editor" && !Locker.locked: Rectangle {
-        background: root.modal == "shortcuts" || root.modal == "palette" || root.modal == "settings" || root.modal == "about" ? #00000090 : transparent;
+        background: root.modal == "shortcuts" || root.modal == "palette" || root.modal == "settings" || root.modal == "about" || root.modal == "downloads" ? #00000090 : transparent;
         TouchArea { clicked => { root.dismiss(); } }
         if root.modal == "menu": ContextMenu {
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
@@ -973,6 +981,11 @@ export component App inherits Window {
             close => { root.dismiss(); }
             about => { root.modal = "about"; }
             shortcuts => { root.modal = ""; root.action("shortcuts", -1); }
+        }
+        if root.modal == "downloads": DownloadsPanel {
+            width: clamp(root.width * 0.6, min(root.width - 32px, 560px), 760px);
+            height: clamp(root.height * 0.78, min(root.height - 32px, 420px), 760px);
+            close => { root.dismiss(); }
         }
         if root.modal == "about": AboutPanel {
             close => { root.dismiss(); }
@@ -1017,7 +1030,10 @@ export component App inherits Window {
         shown: root.shown;
         from-x: root.from-x; from-y: root.from-y - root.bar-h; from-w: root.from-w; from-h: root.from-h;
         open <=> root.viewer-open;
+        strip: root.viewer-strip; strip-at: root.viewer-strip-at;
         step(d) => { self.reset(); root.viewer-step(d); }
+        jump(i) => { self.reset(); root.viewer-jump(i); }
+        act(a) => { root.viewer-act(a); }
         closed => { root.modal = ""; root.viewer-closed(); }
         show-in-chat => { root.viewer-show(); }
     }

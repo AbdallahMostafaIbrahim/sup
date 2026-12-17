@@ -7,6 +7,10 @@
 //!   photos stay in memory; older ones fall back to their thumbnails.
 //! - Save, open, play and view wait for the file when it is not here yet.
 //!   Each failure is reported once.
+//! - Files the user asks for, except voice notes and photos opened in the
+//!   viewer, join the downloads list. See [`crate::downloads`].
+//! - Large photos decode within limits on the worker. A viewer decode that
+//!   is no longer on screen is skipped, so stepping fast never queues up.
 
 use crate::{App, assets::Photos, audio};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
@@ -15,6 +19,7 @@ use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
+    sync::atomic::{AtomicI64, Ordering},
     time::Duration,
 };
 use sup_core::{MediaInfo, MediaKind, duration, file_size};
@@ -30,6 +35,21 @@ pub const VIEWER_EDGE: u32 = 4096;
 /// Thumbnails are scaled down this far, so they look soft until the photo
 /// arrives.
 const BLUR_EDGE: u32 = 24;
+/// The long edge of a photo copied to the clipboard.
+pub const COPY_EDGE: u32 = 8192;
+/// Decoding refuses images wider or taller than this, or needing more
+/// memory than [`MAX_DECODE`]: a crafted file cannot exhaust memory.
+pub const MAX_SIDE: u32 = 30_000;
+pub const MAX_DECODE: u64 = 1 << 30;
+
+/// Video stills kept in memory: a frame near one second, sharp in the
+/// bubble and the filmstrip once the video is here.
+pub const POSTERS: usize = 64;
+/// The long edge of a video still.
+pub const POSTER_EDGE: u32 = 960;
+
+/// The archive ID the viewer shows, read by the decode thread. -1 for none.
+static VIEWING: AtomicI64 = AtomicI64::new(-1);
 
 /// The image key of a synced media message.
 pub fn key(store_id: i64) -> String {
@@ -60,10 +80,29 @@ pub enum After {
     Video,
     /// Part of a multi-file save.
     Batch,
+    /// Save into the save folder under a free name.
+    SaveIn,
+    /// Save into the save folder if needed, then show it in Explorer.
+    Reveal,
+    /// Copy the photo to the clipboard.
+    Copy,
+}
+
+impl After {
+    /// Whether a fetch for this joins the downloads list even when the
+    /// file is here: the user saved something.
+    fn saves(&self) -> bool {
+        matches!(
+            self,
+            After::Save(_) | After::SaveIn | After::Reveal | After::Batch
+        )
+    }
 }
 
 struct Entry {
     info: MediaInfo,
+    /// The chat's address, for the downloads list.
+    chat: String,
     state: State,
     /// The thumbnail was decoded, or there is none.
     thumb_done: bool,
@@ -73,6 +112,8 @@ struct Entry {
     asked: bool,
     /// The user asked for it, so a ring with cancel shows while it loads.
     explicit: bool,
+    /// A sharp still from the video replaced its blurred thumbnail.
+    poster: bool,
 }
 
 /// A multi-file save in progress.
@@ -114,6 +155,8 @@ enum Job {
     Full(i64, Vec<u8>, u32),
     Viewer(i64, Vec<u8>),
     Audio(i64, Vec<u8>),
+    Copy(Vec<u8>),
+    Poster(i64, Vec<u8>, String),
 }
 
 enum Done {
@@ -121,6 +164,10 @@ enum Done {
     Full(i64, Option<SharedPixelBuffer<Rgba8Pixel>>),
     Viewer(i64, Option<SharedPixelBuffer<Rgba8Pixel>>),
     Audio(i64, Result<audio::Pcm, String>),
+    Copy(Option<SharedPixelBuffer<Rgba8Pixel>>),
+    Poster(i64, Option<SharedPixelBuffer<Rgba8Pixel>>),
+    /// A viewer decode skipped because the viewer moved on.
+    Skipped,
 }
 
 type AskHook = Box<dyn Fn(Request) -> bool>;
@@ -137,6 +184,8 @@ pub struct MediaStore {
     thumbs: RefCell<HashMap<i64, Image>>,
     /// Store IDs with a decoded photo, oldest first.
     decoded: RefCell<VecDeque<i64>>,
+    /// Store IDs with a video still, oldest first.
+    posters: RefCell<VecDeque<i64>>,
     seen: RefCell<Vec<i64>>,
     prefetch_due: Cell<bool>,
     pending: RefCell<HashMap<i64, Vec<After>>>,
@@ -154,6 +203,12 @@ pub struct MediaStore {
     pub ask: RefCell<Option<AskHook>>,
     pub changed: RefCell<Option<RowHook>>,
     pub notice: RefCell<Option<NoticeHook>>,
+    /// Files the user asked for. See [`crate::downloads`].
+    pub transfers: RefCell<crate::downloads::Transfers>,
+    /// The downloads list changed: redraw it and save it.
+    pub transfers_changed: RefCell<Option<Box<dyn Fn()>>>,
+    /// Where "Save" puts files: `Downloads\Sup` unless the user chose.
+    pub saves: RefCell<PathBuf>,
 }
 
 impl MediaStore {
@@ -163,6 +218,7 @@ impl MediaStore {
             photos,
             thumbs: Default::default(),
             decoded: Default::default(),
+            posters: Default::default(),
             seen: Default::default(),
             prefetch_due: Cell::new(false),
             pending: Default::default(),
@@ -180,6 +236,9 @@ impl MediaStore {
             ask: Default::default(),
             changed: Default::default(),
             notice: Default::default(),
+            transfers: Default::default(),
+            transfers_changed: Default::default(),
+            saves: RefCell::new(crate::storage::default_saves()),
         });
         STORE.with(|s| *s.borrow_mut() = Rc::downgrade(&store));
         store
@@ -207,19 +266,29 @@ impl MediaStore {
 
     /// Learn a media message's details. Called whenever the archive sends it.
     pub fn register(&self, id: i64, info: &MediaInfo) {
+        self.register_in(id, info, "");
+    }
+
+    /// [`MediaStore::register`] with the chat's address.
+    pub fn register_in(&self, id: i64, info: &MediaInfo, chat: &str) {
         let mut entries = self.entries.borrow_mut();
         let entry = entries.entry(id).or_insert_with(|| Entry {
+            chat: String::new(),
             info: MediaInfo::default(),
             state: State::Remote,
             thumb_done: info.thumbnail.is_empty(),
             full: false,
             asked: false,
             explicit: false,
+            poster: false,
         });
         entry.info = MediaInfo {
             handle: String::new(),
             ..info.clone()
         };
+        if !chat.is_empty() {
+            entry.chat = chat.into();
+        }
         // Our own sends have no handle: their file is already in the cache.
     }
 
@@ -304,6 +373,14 @@ impl MediaStore {
 
     /// Ask for a file, then run `after` with it.
     pub fn fetch(&self, id: i64, keep: bool, after: Option<After>) {
+        let track = match &after {
+            Some(After::Play | After::View) => false,
+            Some(a) if a.saves() => true,
+            _ => !matches!(self.state(id), Some(State::Ready)),
+        };
+        if track {
+            self.track(id);
+        }
         if let Some(after) = after {
             self.pending.borrow_mut().entry(id).or_default().push(after);
         }
@@ -324,8 +401,94 @@ impl MediaStore {
         }
     }
 
+    /// Add a file to the downloads list as running.
+    fn track(&self, id: i64) {
+        let Some((info, chat)) = self
+            .entries
+            .borrow()
+            .get(&id)
+            .map(|e| (e.info.clone(), e.chat.clone()))
+        else {
+            return;
+        };
+        self.transfers
+            .borrow_mut()
+            .start(crate::downloads::Transfer {
+                id,
+                chat,
+                name: info.save_name(&format!("Sup-{id}")),
+                size: info.size,
+                kind: info.kind,
+                state: crate::downloads::State::Running,
+                slow: false,
+                saved: None,
+                at: sup_protocol::now_ms(),
+            });
+        self.transfers_moved();
+    }
+
+    fn transfers_moved(&self) {
+        if let Some(f) = &*self.transfers_changed.borrow() {
+            f();
+        }
+    }
+
+    /// The engine says a download is slow.
+    pub fn slow(&self, id: i64) {
+        if self.transfers.borrow_mut().slow(id) {
+            self.transfers_moved();
+        }
+    }
+
+    /// A cleanup removed these files from the cache. Their rows go back to
+    /// waiting for a tap; decoded photos stay until they scroll away.
+    pub fn removed(&self, ids: &[i64]) {
+        for id in ids {
+            let full = {
+                let mut entries = self.entries.borrow_mut();
+                let Some(e) = entries.get_mut(id) else {
+                    continue;
+                };
+                e.asked = false;
+                if !e.full {
+                    e.state = State::Remote;
+                }
+                e.full
+            };
+            if !full {
+                self.repaint(*id);
+            }
+        }
+    }
+
+    /// Write a file into the save folder under a free name.
+    fn save_in_folder(&self, id: i64, bytes: &[u8]) -> std::io::Result<PathBuf> {
+        let folder = self.saves.borrow().clone();
+        std::fs::create_dir_all(&folder)?;
+        let name = self
+            .info(id)
+            .map(|i| i.save_name(&format!("Sup-{id}")))
+            .unwrap_or_else(|| format!("Sup-{id}"));
+        let path = save_named(&folder, &name, bytes)?;
+        self.transfers.borrow_mut().saved(id, path.clone());
+        self.transfers_moved();
+        Ok(path)
+    }
+
+    /// Where a file was saved, if it is still there.
+    pub fn saved_path(&self, id: i64) -> Option<PathBuf> {
+        self.transfers
+            .borrow()
+            .get(id)
+            .and_then(|t| t.saved.clone())
+            .filter(|p| p.is_file())
+    }
+
     /// The engine sent a file.
     pub fn downloaded(&self, id: i64, bytes: Vec<u8>) {
+        if self.transfers.borrow_mut().done(id, sup_protocol::now_ms()) {
+            self.transfers_moved();
+        }
         let kind = {
             let mut entries = self.entries.borrow_mut();
             let Some(e) = entries.get_mut(&id) else {
@@ -339,6 +502,12 @@ impl MediaStore {
             e.info.kind
         };
         let afters = self.pending.borrow_mut().remove(&id).unwrap_or_default();
+        let wants_poster =
+            kind == MediaKind::Video && !self.entries.borrow().get(&id).is_some_and(|e| e.poster);
+        if wants_poster {
+            let mime = self.info(id).map(|i| i.mime).unwrap_or_default();
+            self.run(Job::Poster(id, bytes.clone(), mime));
+        }
         let decode_bubble = matches!(kind, MediaKind::Photo | MediaKind::Sticker)
             && !self.entries.borrow().get(&id).is_some_and(|e| e.full);
         if decode_bubble {
@@ -355,10 +524,40 @@ impl MediaStore {
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
                     match result {
-                        Ok(()) => self.say(&format!("Saved {name}")),
+                        Ok(()) => {
+                            self.transfers.borrow_mut().saved(id, path.clone());
+                            self.transfers_moved();
+                            self.say(&format!("Saved {name}"));
+                        }
                         Err(e) => self.say(&format!("Could not save {name}: {e}")),
                     }
                 }
+                After::SaveIn => match self.save_in_folder(id, &bytes) {
+                    Ok(path) => {
+                        let folder = path
+                            .parent()
+                            .and_then(|p| p.file_name())
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        self.say(&format!("Saved {name} to {folder}"));
+                    }
+                    Err(e) => self.say(&format!("Could not save the file: {e}")),
+                },
+                After::Reveal => {
+                    let path = match self.saved_path(id) {
+                        Some(p) => Ok(p),
+                        None => self.save_in_folder(id, &bytes),
+                    };
+                    match path.and_then(|p| reveal(&p)) {
+                        Ok(()) => {}
+                        Err(e) => self.say(&format!("Could not show the file: {e}")),
+                    }
+                }
+                After::Copy => self.run(Job::Copy(bytes.clone())),
                 After::Open => {
                     let info = self.info(id).unwrap_or_default();
                     if let Err(e) = open_external(&info.save_name(&format!("Sup-{id}")), &bytes) {
@@ -416,6 +615,13 @@ impl MediaStore {
 
     /// The engine stopped a download.
     pub fn cancelled(&self, id: i64) {
+        if self
+            .transfers
+            .borrow_mut()
+            .cancelled(id, sup_protocol::now_ms())
+        {
+            self.transfers_moved();
+        }
         if let Some(e) = self.entries.borrow_mut().get_mut(&id)
             && matches!(e.state, State::Loading)
         {
@@ -427,6 +633,13 @@ impl MediaStore {
     }
 
     fn fail(&self, id: i64, reason: String, gone: bool) {
+        if self
+            .transfers
+            .borrow_mut()
+            .failed(id, &reason, sup_protocol::now_ms())
+        {
+            self.transfers_moved();
+        }
         if let Some(e) = self.entries.borrow_mut().get_mut(&id) {
             e.explicit = false;
             e.state = if gone {
@@ -496,6 +709,7 @@ impl MediaStore {
     /// conversation copy when it arrives.
     pub fn view(&self, id: Option<i64>) {
         self.viewing.set(id);
+        VIEWING.store(id.unwrap_or(-1), Ordering::Relaxed);
         if crate::video::active()
             && let Some(app) = self.app.borrow().upgrade()
         {
@@ -512,6 +726,7 @@ impl MediaStore {
     /// playback stops.
     pub fn view_video(&self, id: i64) {
         self.viewing.set(Some(id));
+        VIEWING.store(id, Ordering::Relaxed);
         if self.playback.borrow().playing {
             self.stop();
         }
@@ -788,6 +1003,14 @@ impl MediaStore {
                     app.set_shown(shown);
                 }
             }
+            Done::Skipped => {}
+            Done::Poster(id, Some(pixels)) => self.set_poster(id, Image::from_rgba8(pixels)),
+            Done::Poster(..) => {}
+            Done::Copy(pixels) => match pixels.map(|p| copy_pixels(&p)) {
+                Some(Ok(())) => self.say("Image copied"),
+                Some(Err(e)) => self.say(&format!("Could not copy the image: {e}")),
+                None => self.say("This image could not be opened"),
+            },
             Done::Audio(id, pcm) => match pcm {
                 Ok(pcm) => {
                     {
@@ -806,10 +1029,59 @@ impl MediaStore {
         }
     }
 
+    /// Show a video's still in its bubble. The oldest still past
+    /// [`POSTERS`] falls back to its thumbnail.
+    fn set_poster(&self, id: i64, image: Image) {
+        match self.entries.borrow_mut().get_mut(&id) {
+            Some(e) => e.poster = true,
+            None => return,
+        }
+        self.photos.insert(key(id), image);
+        let old: Vec<i64> = {
+            let mut posters = self.posters.borrow_mut();
+            posters.retain(|p| *p != id);
+            posters.push_back(id);
+            let mut out = vec![];
+            while posters.len() > POSTERS {
+                out.extend(posters.pop_front());
+            }
+            out
+        };
+        for old in old {
+            if let Some(e) = self.entries.borrow_mut().get_mut(&old) {
+                e.poster = false;
+            }
+            match self.thumbs.borrow().get(&old).cloned() {
+                Some(t) => self.photos.insert(key(old), t),
+                None => self.photos.remove(&key(old)),
+            }
+            self.repaint(old);
+        }
+        // The viewer shows this video's poster until it plays.
+        if self.viewing.get() == Some(id)
+            && let Some(app) = self.app.borrow().upgrade()
+        {
+            let mut shown = app.get_shown();
+            shown.picture = crate::privacy::picture(&key(id), || self.photos.get(&key(id)));
+            app.set_shown(shown);
+        }
+        self.repaint(id);
+    }
+
+    /// Whether video `id` shows a sharp still.
+    pub fn has_poster(&self, id: i64) -> bool {
+        self.entries.borrow().get(&id).is_some_and(|e| e.poster)
+    }
+
     fn set_thumb(&self, id: i64, pixels: SharedPixelBuffer<Rgba8Pixel>, repaint: bool) {
         let image = Image::from_rgba8(pixels);
         self.thumbs.borrow_mut().insert(id, image.clone());
-        if !self.entries.borrow().get(&id).is_some_and(|e| e.full) {
+        if !self
+            .entries
+            .borrow()
+            .get(&id)
+            .is_some_and(|e| e.full || e.poster)
+        {
             self.photos.insert(key(id), image.clone());
         }
         // The viewer opened before the thumbnail was decoded.
@@ -843,6 +1115,22 @@ impl MediaStore {
         self.repaint(id);
     }
 
+    /// A small picture for the viewer's filmstrip: the decoded photo, or
+    /// its thumbnail decoded now. Thumbnails are a few kilobytes.
+    pub fn thumb_now(&self, id: i64) -> Option<Image> {
+        let (full, bytes) = {
+            let entries = self.entries.borrow();
+            let e = entries.get(&id)?;
+            (e.full || e.poster, e.info.thumbnail.clone())
+        };
+        let image = if full {
+            self.photos.get(&key(id))
+        } else {
+            Image::from_rgba8(pixels(&bytes, 96)?)
+        };
+        Some(crate::privacy::picture(&key(id), || image))
+    }
+
     /// How many decoded photos are in memory.
     pub fn decoded_count(&self) -> usize {
         self.decoded.borrow().len()
@@ -859,16 +1147,35 @@ fn decode(job: Job) -> Done {
     match job {
         Job::Thumb(id, bytes) => Done::Thumb(id, pixels(&bytes, BLUR_EDGE)),
         Job::Full(id, bytes, edge) => Done::Full(id, pixels(&bytes, edge)),
+        Job::Viewer(id, _) if VIEWING.load(Ordering::Relaxed) != id => Done::Skipped,
         Job::Viewer(id, bytes) => Done::Viewer(id, pixels(&bytes, VIEWER_EDGE)),
         Job::Audio(id, bytes) => Done::Audio(id, audio::decode(&bytes)),
+        Job::Copy(bytes) => Done::Copy(pixels(&bytes, COPY_EDGE)),
+        Job::Poster(id, bytes, mime) => {
+            Done::Poster(id, crate::video::poster(&bytes, &mime, POSTER_EDGE))
+        }
     }
 }
 
 /// Decode an image and fit its long edge within `edge`. Animated stickers
-/// show their first frame.
+/// show their first frame. Images past [`MAX_SIDE`] or [`MAX_DECODE`] are
+/// refused before any pixels are allocated. A photo more than twice the
+/// edge shrinks with a fast box filter first, so a 20 MP photo takes a
+/// fraction of the time a filtered resize would.
 pub fn pixels(bytes: &[u8], edge: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
-    let image = image::load_from_memory(bytes).ok()?;
-    let image = if image.width().max(image.height()) > edge {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_DECODE);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    let long = image.width().max(image.height());
+    let image = if long > edge * 2 {
+        image.thumbnail(edge, edge)
+    } else if long > edge {
         image.resize(edge, edge, image::imageops::FilterType::Triangle)
     } else {
         image
@@ -963,6 +1270,55 @@ thread_local! {
 #[cfg(test)]
 fn launch_url(url: &str) -> std::io::Result<()> {
     OPENED.with(|o| o.borrow_mut().push(url.to_owned()));
+    Ok(())
+}
+
+/// Show a file selected in Explorer.
+#[cfg(all(windows, not(test)))]
+pub fn reveal(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    // Explorer reads `/select,` and the quoted path as one raw argument.
+    std::process::Command::new("explorer")
+        .raw_arg(format!("/select,\"{}\"", path.display()))
+        .spawn()?;
+    Ok(())
+}
+
+#[cfg(all(not(windows), not(test)))]
+pub fn reveal(path: &Path) -> std::io::Result<()> {
+    open_path(path.parent().unwrap_or(path))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Files tests showed in Explorer, and the size of the last image
+    /// they copied.
+    pub static REVEALED: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
+    pub static COPIED: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
+}
+
+#[cfg(test)]
+pub fn reveal(path: &Path) -> std::io::Result<()> {
+    REVEALED.with(|r| r.borrow_mut().push(path.to_path_buf()));
+    Ok(())
+}
+
+/// Put decoded pixels on the clipboard.
+#[cfg(not(test))]
+pub fn copy_pixels(p: &SharedPixelBuffer<Rgba8Pixel>) -> Result<(), String> {
+    let data = arboard::ImageData {
+        width: p.width() as usize,
+        height: p.height() as usize,
+        bytes: std::borrow::Cow::Borrowed(p.as_bytes()),
+    };
+    arboard::Clipboard::new()
+        .and_then(|mut c| c.set_image(data))
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+pub fn copy_pixels(p: &SharedPixelBuffer<Rgba8Pixel>) -> Result<(), String> {
+    COPIED.with(|c| c.set((p.width(), p.height())));
     Ok(())
 }
 

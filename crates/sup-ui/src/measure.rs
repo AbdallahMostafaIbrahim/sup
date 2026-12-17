@@ -380,7 +380,10 @@ mod process {
 /// `editor-confirm` or `editor-narrow`. With `--mock`: `profile`,
 /// `profile-business`, `profile-unsaved`, `profile-block`, `group-unsaved`,
 /// `group-details`, `scroll-panel`, `video`, `video-loading`, `video-full`,
-/// `gif` and `audio`. Rich content: `rich-cards`, `rich-business`,
+/// `gif` and `audio`. Downloads and storage: `downloads`, `viewer-strip`,
+/// `viewer-zoom`, `viewer-menu`, `settings-storage`, `storage-chats`,
+/// `storage-chat`, `settings-diagnostics` and, with `--mock`,
+/// `video-poster`. Rich content: `rich-cards`, `rich-business`,
 /// `rich-system`, `rich-media`, `rich-loading` and `bottom`. `a+b`
 /// runs b two seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
@@ -467,6 +470,71 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             if name == "video-full" {
                 app.global::<crate::Player>().invoke_toggle_fullscreen();
             }
+        }
+        // The downloads panel with a running, a slow, a finished and a
+        // failed file. Synthetic entries; nothing downloads.
+        "downloads" => {
+            downloads_stage(&s);
+            s.open_downloads(app);
+        }
+        // The viewer with its filmstrip, zoomed at the pointer, or with
+        // its right-click menu.
+        "viewer-strip" | "viewer-zoom" | "viewer-menu" => {
+            let target = (0..rows.row_count())
+                .rev()
+                .filter_map(|i| rows.row_data(i))
+                .find(|r| r.kind == "photo" && r.media_state != "gone")
+                .map_or_else(|| find("photo"), |r| r.id);
+            s.open_photo(app, id(target), None);
+            drop(s);
+            if name != "viewer-strip" {
+                let weak = app.as_weak();
+                let zoom = name == "viewer-zoom";
+                slint::Timer::single_shot(std::time::Duration::from_millis(400), move || {
+                    let Some(app) = weak.upgrade() else { return };
+                    let size = app.window().size().to_logical(app.window().scale_factor());
+                    let at = slint::LogicalPosition::new(size.width * 0.56, size.height * 0.42);
+                    hover(&app, at.x, at.y);
+                    if zoom {
+                        for _ in 0..4 {
+                            app.window().dispatch_event(WindowEvent::PointerScrolled {
+                                position: at,
+                                delta_x: 0.0,
+                                delta_y: 120.0,
+                            });
+                        }
+                    } else {
+                        let button = slint::platform::PointerEventButton::Right;
+                        app.window().dispatch_event(WindowEvent::PointerPressed {
+                            position: at,
+                            button,
+                        });
+                        app.window().dispatch_event(WindowEvent::PointerReleased {
+                            position: at,
+                            button,
+                        });
+                    }
+                });
+            }
+        }
+        // Usage by chat, then one chat's review screen. Run after
+        // settings-storage so the engine's report has arrived.
+        "storage-chats" | "storage-chat" => {
+            app.set_settings_section(3);
+            app.set_modal("settings".into());
+            let chat = crate::inbox::transfers::MODEL.with(|m| {
+                m.borrow()
+                    .report
+                    .as_ref()
+                    .and_then(|r| r.chats.first().map(|c| c.chat.clone()))
+            });
+            let target = if name == "storage-chat" { chat } else { None };
+            s.storage_act(app, "review", target.as_deref().unwrap_or(""));
+        }
+        // A downloaded video in Mira's mock chat shows a sharp still.
+        "video-poster" => {
+            let target = mira_media(app, &mut s, "video");
+            s.act(app, "download", target);
         }
         // An audio file playing in the conversation.
         "audio" => {
@@ -735,7 +803,11 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             }
         }
         // The composer and settings from the polish pass.
-        "settings" | "settings-privacy" | "settings-storage" | "settings-shortcuts"
+        "settings"
+        | "settings-privacy"
+        | "settings-storage"
+        | "settings-shortcuts"
+        | "settings-diagnostics"
         | "settings-about" => {
             drop(s);
             let section = [
@@ -744,6 +816,7 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
                 "settings-privacy",
                 "settings-storage",
                 "settings-shortcuts",
+                "settings-diagnostics",
                 "settings-about",
             ];
             app.set_settings_section(section.iter().position(|n| *n == name).unwrap_or(0) as i32);
@@ -826,6 +899,79 @@ fn mira_media(app: &App, s: &mut Inbox, kind: &str) -> i32 {
         .find(|r| r.kind == kind)
         .map(|r| r.id)
         .unwrap_or_default()
+}
+
+/// Fill the downloads list with synthetic entries from the open chat.
+fn downloads_stage(s: &Inbox) {
+    use crate::downloads::{State, Transfer};
+    use sup_core::MediaKind;
+    let chat = s.current_jid();
+    let now = sup_protocol::now_ms();
+    let entries = [
+        (
+            "Quarterly plan.pdf",
+            2_400_000,
+            MediaKind::Document,
+            State::Running,
+            false,
+        ),
+        (
+            "Beach day.mp4",
+            48_000_000,
+            MediaKind::Video,
+            State::Running,
+            true,
+        ),
+        (
+            "صور الرحلة.jpg",
+            3_100_000,
+            MediaKind::Photo,
+            State::Done,
+            false,
+        ),
+        (
+            "Voice memo.ogg",
+            210_000,
+            MediaKind::Audio,
+            State::Done,
+            false,
+        ),
+        (
+            "Site survey.pdf",
+            9_800_000,
+            MediaKind::Document,
+            State::Failed("The download timed out. Check the connection and try again".into()),
+            false,
+        ),
+    ];
+    let mut list = s.media.transfers.borrow_mut();
+    for (i, (name, size, kind, state, slow)) in entries.into_iter().enumerate().rev() {
+        list.start(Transfer {
+            id: 900_000 + i as i64,
+            chat: chat.clone(),
+            name: name.into(),
+            size,
+            kind,
+            state: State::Running,
+            slow: false,
+            saved: None,
+            at: now - i as i64 * 600_000,
+        });
+        let id = 900_000 + i as i64;
+        match state {
+            State::Done => {
+                list.done(id, now - i as i64 * 600_000);
+                list.saved(id, crate::storage::default_saves().join(name));
+            }
+            State::Failed(r) => {
+                list.failed(id, &r, now);
+            }
+            _ if slow => {
+                list.slow(id);
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Move the pointer to a window point, for hover screenshots.
