@@ -1462,7 +1462,8 @@ fn search_filters_chips_and_arabic() {
     let (app, _) = wide();
     app.invoke_action("search-all".into(), -1);
     let photos = search_for(&app, "has:image");
-    assert_eq!(photos.len(), 6, "every demo photo");
+    // Six in the first chats, and six in the photo walk demo.
+    assert_eq!(photos.len(), 12, "every demo photo");
     assert!(app.get_search_kinds().row_data(0).unwrap().active);
     app.invoke_search_chip("has:image".into());
     assert_eq!(app.get_search_query(), "");
@@ -1470,9 +1471,9 @@ fn search_filters_chips_and_arabic() {
     app.invoke_search_chip("has:document".into());
     assert_eq!(app.get_search_query(), "has:document");
     let docs = hits(&app);
-    assert_eq!(docs.len(), 1);
-    assert_eq!(docs[0].post, "Print proofs.pdf");
-    assert_eq!(docs[0].chat, "Studio crew");
+    assert_eq!(docs.len(), 2, "the proofs and the photo walk's trail map");
+    let proofs = docs.iter().find(|d| d.post == "Print proofs.pdf").unwrap();
+    assert_eq!(proofs.chat, "Studio crew");
 
     let arabic = search_for(&app, "المنظر");
     assert_eq!(arabic.len(), 1);
@@ -1495,8 +1496,8 @@ fn search_filters_chips_and_arabic() {
 
     assert_eq!(
         search_for(&app, "from:me").len(),
-        23,
-        "our own demo messages"
+        28,
+        "our own demo messages, five of them in the structured demo chats"
     );
     assert!(search_for(&app, "is:starred").is_empty());
     assert_eq!(

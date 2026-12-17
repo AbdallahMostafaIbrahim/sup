@@ -21,6 +21,7 @@ pub mod measure;
 mod media;
 mod notify;
 mod privacy;
+mod rich;
 mod settings;
 mod tabs;
 mod text;
@@ -32,6 +33,8 @@ use inbox::Inbox;
 mod editor_tests;
 #[cfg(test)]
 mod media_tests;
+#[cfg(test)]
+mod rich_tests;
 #[cfg(test)]
 mod shell_tests;
 #[cfg(test)]

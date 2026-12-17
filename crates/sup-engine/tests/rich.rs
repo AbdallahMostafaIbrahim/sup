@@ -1,0 +1,277 @@
+//! Structured messages against Sup's in-process mock server: rich content,
+//! poll votes, pins, sync progress and cancelled downloads. Synthetic data
+//! only. These are mock results, not live WhatsApp results.
+
+use std::{
+    path::Path,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
+use sup_core::rich::{Location, Poll};
+use sup_core::{Extra, MediaInfo, MediaKind, Rich, Vote};
+use sup_engine::{Config, Engine, Request, Status, Update};
+use sup_protocol::{Event, Incoming, mock::MockServer};
+use sup_store::Unprotected;
+
+const A: &str = "mock-a@s.whatsapp.net";
+const B: &str = "mock-b@s.whatsapp.net";
+
+struct Client {
+    engine: Option<Engine>,
+    updates: mpsc::Receiver<Update>,
+}
+
+fn server() -> MockServer {
+    let s = MockServer::new();
+    s.register(A, "Ada Mock");
+    s.register(B, "Bo Mock");
+    s
+}
+
+fn start(root: &Path, account: &str, server: &MockServer) -> Client {
+    let (tx, updates) = mpsc::channel();
+    let mut config = Config::new(root.to_path_buf(), account, Arc::new(Unprotected));
+    config.backoff = Duration::from_millis(30);
+    config.max_backoff = Duration::from_millis(120);
+    config.send_gap = Duration::ZERO;
+    let engine = Engine::start(config, Arc::new(server.clone()), move |u| {
+        let _ = tx.send(u);
+    });
+    Client {
+        engine: Some(engine),
+        updates,
+    }
+}
+
+impl Client {
+    fn request(&self, r: Request) {
+        assert!(self.engine.as_ref().unwrap().request(r));
+    }
+
+    fn wait<T>(&self, what: &str, mut pick: impl FnMut(&Update) -> Option<T>) -> T {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            match self.updates.recv_timeout(left) {
+                Ok(u) => {
+                    if let Some(t) = pick(&u) {
+                        return t;
+                    }
+                }
+                Err(_) => panic!("timed out waiting for {what}"),
+            }
+        }
+    }
+
+    fn pair(&self, server: &MockServer, jid: &str) {
+        let code = self.wait("pairing code", |u| match u {
+            Update::Status(Status::Pairing(c)) => Some(c.clone()),
+            _ => None,
+        });
+        assert!(server.scan(&code, jid));
+        self.online();
+    }
+
+    fn online(&self) {
+        self.wait("online", |u| {
+            matches!(u, Update::Status(Status::Online { .. })).then_some(())
+        });
+    }
+
+    fn drain(&self, d: Duration) -> Vec<Update> {
+        let mut out = vec![];
+        let deadline = std::time::Instant::now() + d;
+        while let Ok(u) = self
+            .updates
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        {
+            out.push(u);
+        }
+        out
+    }
+
+    fn stop(&mut self) {
+        self.engine.take().unwrap().shutdown();
+    }
+}
+
+fn incoming(id: &str, rich: Rich) -> Event {
+    Event::Message(Incoming {
+        id: id.into(),
+        chat: A.into(),
+        sender: A.into(),
+        sender_name: "Ada Mock".into(),
+        ts: 1_765_000_000_000,
+        extra: Extra {
+            rich: Some(rich),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+
+#[test]
+fn rich_messages_votes_pins_and_sync_progress_reach_the_ui() {
+    let s = server();
+    let db = tempfile::tempdir().unwrap();
+    let mut b = start(db.path(), "b", &s);
+    b.pair(&s, B);
+
+    let place = Rich::Location(Location {
+        lat: 30.0459,
+        lon: 31.2243,
+        name: "Cairo Tower".into(),
+        ..Default::default()
+    });
+    s.push(B, incoming("loc-1", place.clone()));
+    let stored = b.wait("the location", |u| match u {
+        Update::Message(m) if m.remote_id == "loc-1" => Some(m.clone()),
+        _ => None,
+    });
+    assert_eq!(stored.extra.rich, Some(place.clone()));
+    // A repeated delivery is stored once.
+    s.push(B, incoming("loc-1", place.clone()));
+    assert!(
+        !b.drain(Duration::from_millis(200))
+            .iter()
+            .any(|u| matches!(u, Update::Message(m) if m.remote_id == "loc-1"))
+    );
+
+    let poll = Rich::Poll(Poll {
+        question: "Lunch?".into(),
+        options: vec!["Pizza".into(), "Salad".into()],
+        selectable: 1,
+    });
+    s.push(B, incoming("poll-1", poll));
+    b.wait("the poll", |u| {
+        matches!(u, Update::Message(m) if m.remote_id == "poll-1").then_some(())
+    });
+    let vote = |voter: &str, options: &[&str], ts: i64| Event::PollVote {
+        chat: A.into(),
+        id: "poll-1".into(),
+        voter: voter.into(),
+        options: options.iter().map(|o| o.to_string()).collect(),
+        ts,
+    };
+    s.push(B, vote(A, &["Pizza"], 10));
+    s.push(B, vote(sup_core::ME, &["Salad"], 11));
+    s.push(B, vote(A, &["Salad"], 12));
+    let votes = b.wait("three votes", |u| match u {
+        Update::Changed(m)
+            if m.remote_id == "poll-1" && m.votes.len() == 2 && m.votes[0].options == ["Salad"] =>
+        {
+            Some(m.votes.clone())
+        }
+        _ => None,
+    });
+    assert_eq!(
+        votes,
+        [
+            Vote {
+                voter: sup_core::ME.into(),
+                options: vec!["Salad".into()]
+            },
+            Vote {
+                voter: A.into(),
+                options: vec!["Salad".into()]
+            },
+        ]
+    );
+
+    s.push(
+        B,
+        Event::Pinned {
+            chat: A.into(),
+            id: "loc-1".into(),
+            pinned: true,
+            ts: 1_765_000_100_000,
+        },
+    );
+    b.wait("the pin", |u| match u {
+        Update::Changed(m) if m.remote_id == "loc-1" && m.pinned_at > 0 => Some(()),
+        _ => None,
+    });
+
+    s.push(
+        B,
+        Event::Syncing {
+            chats: 7,
+            percent: Some(35),
+            done: false,
+        },
+    );
+    b.wait("sync progress", |u| match u {
+        Update::Syncing {
+            chats: 7,
+            percent: Some(35),
+            done: false,
+        } => Some(()),
+        _ => None,
+    });
+
+    // A restart reads the same content, votes and pin from the archive.
+    b.stop();
+    let b = start(db.path(), "b", &s);
+    let page = b.wait("cached history", |u| match u {
+        Update::History { chat, messages, .. } if chat == A => Some(messages.clone()),
+        _ => None,
+    });
+    let loc = page.iter().find(|m| m.remote_id == "loc-1").unwrap();
+    assert_eq!(loc.extra.rich, Some(place));
+    assert!(loc.pinned_at > 0);
+    let poll = page.iter().find(|m| m.remote_id == "poll-1").unwrap();
+    assert_eq!(poll.votes.len(), 2);
+}
+
+#[test]
+fn a_cancelled_download_is_dropped_when_it_arrives() {
+    let s = server();
+    let db = tempfile::tempdir().unwrap();
+    let b = start(db.path(), "b", &s);
+    b.pair(&s, B);
+    let bytes: Vec<u8> = (0..500).map(|i| (i % 251) as u8).collect();
+    s.send_as(
+        A,
+        B,
+        "",
+        Some((
+            MediaInfo {
+                kind: MediaKind::Video,
+                mime: "video/mp4".into(),
+                size: 500,
+                ..Default::default()
+            },
+            bytes,
+        )),
+    );
+    let id = b.wait("a video", |u| match u {
+        Update::Message(m) if m.media.is_some() => Some(m.id),
+        _ => None,
+    });
+    s.hold_downloads(true);
+    b.request(Request::Download { id, keep: false });
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while s.parked_downloads() < 1 && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    b.request(Request::CancelDownload(id));
+    b.wait("the cancel", |u| match u {
+        Update::DownloadCancelled { id: got, .. } if *got == id => Some(()),
+        _ => None,
+    });
+    s.hold_downloads(false);
+    assert!(
+        !b.drain(Duration::from_millis(300))
+            .iter()
+            .any(|u| matches!(u, Update::Downloaded { id: got, .. } if *got == id)),
+        "the file that arrives after a cancel is dropped"
+    );
+    // A new tap downloads it again.
+    b.request(Request::Download { id, keep: false });
+    let got = b.wait("the file", |u| match u {
+        Update::Downloaded { id: got, bytes, .. } if *got == id => Some(bytes.len()),
+        _ => None,
+    });
+    assert_eq!(got, 500);
+    assert_eq!(s.downloads(), 2);
+}

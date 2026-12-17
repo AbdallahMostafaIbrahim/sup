@@ -64,7 +64,7 @@ export component MediaBadge inherits Rectangle {
             source: root.state == "remote" ? @image-url("../../../assets/icons/download.svg")
                 : root.state == "loading" ? @image-url("../../../assets/icons/clock.svg")
                 : root.state == "gone" ? @image-url("../../../assets/icons/x.svg")
-                : @image-url("../../../assets/icons/circle-alert.svg");
+                : @image-url("../../../assets/icons/rotate-cw.svg");
             colorize: root.state == "failed" ? #ff8a8a : Theme.text;
         }
         Label { text: root.note; font-size: 12px; font-weight: 600; }

@@ -92,7 +92,7 @@ pub fn chats() -> Vec<Chat> {
         &[("07:08", "Lina Osman", "Sunday works for everyone!")],
     );
 
-    vec![
+    let mut list = vec![
         nadia,
         busy_group(),
         youssef,
@@ -102,7 +102,9 @@ pub fn chats() -> Vec<Chat> {
         sara,
         road,
         beach,
-    ]
+    ];
+    list.extend(rich_chats());
+    list
 }
 
 /// Three photos, one PDF and two texts, followed by a voice note and a
@@ -251,4 +253,347 @@ pub fn history_row(id: MessageId, index: usize) -> Message {
         index % 3 == 1,
         "08:30",
     )
+}
+
+/// Names of the demo chats that show structured messages. Screenshot
+/// stages open them by name.
+pub const RICH_CHATS: [&str; 4] = ["Weekend plans", "Corner bakery", "Family", "Photo walk"];
+
+/// A demo message at a time of day, for chats whose rows need real times,
+/// such as albums.
+fn at(id: MessageId, sender: &str, text: &str, mine: bool, minutes: i64) -> Message {
+    // 17 December 2026, 09:00 UTC, plus the offset.
+    let ts = 1_797_498_000_000 + minutes * 60_000;
+    let time = format!("{:02}:{:02}", 9 + minutes / 60, minutes % 60);
+    let mut m = Message::new(id, sender, text, mine, &time);
+    m.ts = ts;
+    m
+}
+
+/// Structured messages, one demo chat per group of types, all synthetic.
+pub fn rich_chats() -> Vec<Chat> {
+    use crate::rich::*;
+    let mut plans = Chat::new(
+        RICH_CHATS[0],
+        "dune",
+        &["Nadia Karim", "Omar Nabil", "Sara Zaki", YOU],
+    );
+    plans.push(|id| {
+        Message::new(
+            id,
+            "Nadia Karim",
+            "Meet here at 9 — نتقابل هنا",
+            false,
+            "08:02",
+        )
+        .with_rich(Rich::Location(Location {
+            lat: 30.045_92,
+            lon: 31.224_31,
+            name: "Cairo Tower".into(),
+            address: "Zamalek, Cairo · الزمالك، القاهرة".into(),
+            ..Default::default()
+        }))
+    });
+    plans.push(|id| {
+        Message::new(id, "Omar Nabil", "", false, "08:05").with_rich(Rich::Location(Location {
+            lat: 30.0626,
+            lon: 31.2497,
+            live: true,
+            ..Default::default()
+        }))
+    });
+    plans.push(|id| {
+        Message::new(id, YOU, "", true, "08:07").with_rich(Rich::Contacts(vec![ContactCard {
+            name: "Karim Fathy".into(),
+            phones: vec![Phone {
+                number: "+20 100 555 0101".into(),
+                label: "Mobile".into(),
+                wa: "201005550101".into(),
+            }],
+        }]))
+    });
+    plans.push(|id| {
+        Message::new(id, "Sara Zaki", "", false, "08:09").with_rich(Rich::Contacts(vec![
+            ContactCard {
+                name: "Mona Adel".into(),
+                phones: vec![Phone {
+                    number: "+20 122 555 0144".into(),
+                    wa: "201225550144".into(),
+                    ..Default::default()
+                }],
+            },
+            ContactCard {
+                name: "Bus office · مكتب الأتوبيس".into(),
+                phones: vec![Phone {
+                    number: "+20 2 2555 0190".into(),
+                    label: "Work".into(),
+                    ..Default::default()
+                }],
+            },
+        ]))
+    });
+    let poll = plans.push(|id| {
+        Message::new(id, "Nadia Karim", "", false, "08:12").with_rich(Rich::Poll(Poll {
+            question: "Which trail on Saturday? أي طريق؟".into(),
+            options: vec![
+                "Lakeside path".into(),
+                "Ridge loop".into(),
+                "Old quarry road".into(),
+            ],
+            selectable: 1,
+        }))
+    });
+    let p = plans.get_mut(poll).unwrap();
+    p.votes = vec![
+        Vote {
+            voter: "a".into(),
+            options: vec!["Lakeside path".into()],
+        },
+        Vote {
+            voter: "b".into(),
+            options: vec!["Lakeside path".into()],
+        },
+        Vote {
+            voter: crate::ME.into(),
+            options: vec!["Lakeside path".into()],
+        },
+        Vote {
+            voter: "c".into(),
+            options: vec!["Ridge loop".into()],
+        },
+    ];
+    plans.push(|id| {
+        Message::new(
+            id,
+            "Omar Nabil",
+            "Trail notes here: https://example.com/trails/lakeside",
+            false,
+            "08:15",
+        )
+        .with_rich(Rich::Link(LinkPreview {
+            url: "https://example.com/trails/lakeside".into(),
+            title: "Lakeside path · 9 km loop".into(),
+            description: "An easy loop with shade most of the way and a café at the halfway point."
+                .into(),
+            thumbnail: include_bytes!("../../../assets/demo/hills.jpg").to_vec(),
+        }))
+    });
+
+    let mut shop = Chat::new(RICH_CHATS[1], "city", &[]);
+    shop.push(|id| {
+        Message::new(id, RICH_CHATS[1], "", false, "10:00").with_rich(Rich::Card(Card {
+            kind: "Event".into(),
+            title: "Bread tasting night".into(),
+            body: "Try five new loaves and vote for the next one we bake.".into(),
+            footer: "Corner bakery, Zamalek".into(),
+            time: 1_797_782_400_000,
+            ..Default::default()
+        }))
+    });
+    shop.push(|id| {
+        Message::new(id, RICH_CHATS[1], "", false, "10:02")
+            .with_rich(Rich::Unsupported("Payment request".into()))
+    });
+    shop.push(|id| {
+        Message::new(id, YOU, "", true, "10:04").with_rich(Rich::Card(Card {
+            kind: "Order".into(),
+            title: "Saturday breakfast box".into(),
+            body: "2 sourdough loaves, 6 croissants".into(),
+            footer: "8 items · EGP 420.00".into(),
+            ..Default::default()
+        }))
+    });
+    shop.push(|id| {
+        Message::new(id, RICH_CHATS[1], "", false, "10:06").with_rich(Rich::Card(Card {
+            kind: "Message with buttons".into(),
+            body: "Your box is ready. When will you pick it up?".into(),
+            footer: "Replies go to the bakery".into(),
+            options: vec!["Today".into(), "Tomorrow morning".into()],
+            ..Default::default()
+        }))
+    });
+    shop.push(|id| {
+        Message::new(id, RICH_CHATS[1], "", false, "10:08").with_rich(Rich::Card(Card {
+            kind: "Event".into(),
+            title: "Baking class".into(),
+            body: "Sorry, this class will not run this week.".into(),
+            note: "Cancelled".into(),
+            time: 1_797_868_800_000,
+            ..Default::default()
+        }))
+    });
+
+    let mut family = Chat::new(
+        RICH_CHATS[2],
+        "sea",
+        &["Youssef Ali", "Lina Osman", "Hany Samir", YOU],
+    );
+    let notice = |kind, actor: &str, targets: &[&str], value: &str| {
+        Rich::Notice(Notice {
+            kind,
+            actor: actor.into(),
+            targets: targets.iter().map(|t| t.to_string()).collect(),
+            value: value.into(),
+        })
+    };
+    let pill = |id, rich: Rich, mine| {
+        let mut m = Message::new(id, "", "", mine, "07:00").with_rich(rich);
+        m.text = m
+            .extra
+            .rich
+            .as_ref()
+            .map(|r| r.label(mine, &|j| j.to_owned()))
+            .unwrap_or_default();
+        m
+    };
+    family.push(|id| pill(id, notice(NoticeKind::Encrypted, "", &[], ""), false));
+    family.push(|id| {
+        pill(
+            id,
+            notice(NoticeKind::Created, "Youssef Ali", &[], "Family"),
+            false,
+        )
+    });
+    family.push(|id| {
+        pill(
+            id,
+            notice(
+                NoticeKind::Added,
+                "Youssef Ali",
+                &["Lina Osman", crate::ME],
+                "",
+            ),
+            false,
+        )
+    });
+    family.push(|id| {
+        pill(
+            id,
+            notice(NoticeKind::Subject, "Lina Osman", &[], "Family 🏡 العيلة"),
+            false,
+        )
+    });
+    family.push(|id| {
+        pill(
+            id,
+            notice(NoticeKind::Ephemeral, crate::ME, &[], "604800"),
+            true,
+        )
+    });
+    family.push(|id| {
+        let mut m = Message::new(
+            id,
+            "Hany Samir",
+            "Grandma's recipe, finally 🍲",
+            false,
+            "07:20",
+        );
+        m.extra.forward = Forward::Many;
+        m
+    });
+    family.push(|id| {
+        let mut m = Message::new(id, "Lina Osman", "Can't wait for Friday!", false, "07:22");
+        m.extra.header = Some(Header {
+            channel: false,
+            title: "Status".into(),
+            text: "Beach day ☀️".into(),
+        });
+        m
+    });
+    family.push(|id| {
+        let mut m = Message::new(
+            id,
+            "Youssef Ali",
+            "Roads close early on Friday. الطرق هتقفل بدري",
+            false,
+            "07:25",
+        );
+        m.extra.forward = Forward::Once;
+        m.extra.header = Some(Header {
+            channel: true,
+            title: "Cairo traffic updates".into(),
+            text: String::new(),
+        });
+        m.pinned = true;
+        m
+    });
+    family.push(|id| {
+        pill(
+            id,
+            Rich::Call(Call {
+                video: false,
+                outcome: CallOutcome::Missed,
+                ..Default::default()
+            }),
+            false,
+        )
+    });
+    family.push(|id| {
+        pill(
+            id,
+            Rich::Call(Call {
+                video: true,
+                outcome: CallOutcome::Answered,
+                seconds: 754,
+                group: true,
+            }),
+            true,
+        )
+    });
+    family.push(|id| pill(id, notice(NoticeKind::Left, "", &["Hany Samir"], ""), false));
+    family.push(|id| {
+        pill(
+            id,
+            notice(NoticeKind::Promoted, "Youssef Ali", &["Lina Osman"], ""),
+            false,
+        )
+    });
+
+    let mut walk = Chat::new(RICH_CHATS[3], "hills", &[]);
+    for (i, key) in ["city", "sea", "hills", "dune", "city", "sea"]
+        .iter()
+        .enumerate()
+    {
+        walk.push(|id| {
+            let mut m = at(id, RICH_CHATS[3], "", false, i as i64).with_media(if i == 3 {
+                Media::Video {
+                    key: key.to_string(),
+                    seconds: 14,
+                }
+            } else {
+                Media::Photo {
+                    key: key.to_string(),
+                }
+            });
+            m.aspect = 1.5;
+            m
+        });
+    }
+    walk.push(|id| {
+        let mut m = at(id, YOU, "", true, 20).with_media(Media::Video {
+            key: "sea".into(),
+            seconds: 4,
+        });
+        m.gif = true;
+        m.aspect = 1.0;
+        m
+    });
+    walk.push(|id| {
+        let mut m =
+            at(id, RICH_CHATS[3], "Still downloading…", false, 25).with_media(Media::Photo {
+                key: "missing".into(),
+            });
+        m.aspect = 0.75;
+        m
+    });
+    walk.push(|id| {
+        let mut m = at(id, RICH_CHATS[3], "", false, 26).with_media(Media::Document {
+            name: "Trail map.pdf".into(),
+            bytes: 1_843_200,
+        });
+        m.pages = 12;
+        m
+    });
+
+    vec![plans, shop, family, walk]
 }

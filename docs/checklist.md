@@ -15,7 +15,7 @@ Mark a row verified only after recording the check. A prototype covers part of a
 | Chat actions | In progress | Replies, reactions, edits within 15 minutes and delete for me or everyone go through the engine and mock server. Stars are local. Add forwards, mentions and link previews |
 | Chat management | In progress | Archive, pin, mute, read state, clear, delete and stars sync in from other devices. The chat menu and Ctrl or Shift selection change them on this PC only. [Scripted engine tests](../crates/sup-engine/tests/chats.rs) and UI tests. Sending app state waits for a live check |
 | Names | In progress | Address book names, then push names, then phone numbers. LID senders resolve through aliases at read time. Measure the share that resolves after the next live connection |
-| Rich content | Pending | Verify each [message type](../PRODUCT.md#v1-scope), including events and restricted media |
+| Rich content | Mock tested | Locations, contacts, polls, link previews, GIFs, albums, events, business cards, notices, calls, pins, forwards and headers map, store and draw. See [structured messages](protocol.md#structured-messages). Each type needs a live check |
 | Media and downloads | Mock tested | Encrypted 5 GB cache, thumbnails, on-demand downloads with retry, prefetch near the viewport, voice playback with seek and speed, document save and open, paste, drop and picker attachments. Add recording, progress, cancel and a downloads manager |
 | Selection | Prototype | Mixed counts and per-file save failures pass. Drag in the margin selects a live range and Esc cancels. Check the drag with a real mouse |
 | Group details | Prototype | Show members. Add member search and filter shared content by sender |
@@ -145,3 +145,7 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 ### December 17, 2026. Video player and audio cards
 
 - Built: an in-app video player on Media Foundation, read from memory, with sound through rodio as the clock; GIFs that loop muted; audio file cards; scrubbable waveforms. 213 workspace tests pass, including a synthetic MP4 played from the keyboard. Stages: `video`, `video-loading`, `video-full`, `gif` and `audio`. Open: sound sync, speed pitch and full screen need a real desktop check. See [interactions](interactions.md#search-and-media).
+
+### December 17, 2026. Message types and loading states
+
+- Built: every WhatsApp message type maps to a card, pill or album, with shimmer, download ring, retry, older-history and sync rows. Unit, store, engine and UI tests use synthetic data; nothing connected to WhatsApp.

@@ -25,6 +25,7 @@ Each account lives in `%LOCALAPPDATA%\Sup\accounts\<id>\` with `history.db`, `se
 - SQLCipher encrypts the pages, the write-ahead log and the FTS5 index. Tests search the files for a plaintext marker and the SQLite header.
 - The archive deduplicates messages by chat and message ID. Receipts only move a message forward.
 - Media details live on the message row: kind, MIME type, size, file name, length, dimensions, the inline thumbnail and the adapter's download handle. File names are searchable. A revoke clears them with the text. View-once media is never stored.
+- Structured content lives on the row too (step 9): `rich` holds it in a length-prefixed text form, `rich_thumb` its small image, `header` a status or channel header, and `flags` the forward labels and GIF and animated sticker marks. `media_pages` counts document pages and `pinned_at` marks a pin. Poll votes keep one row per voter in `poll_votes`; a newer vote replaces an older one. Place names, contact names, poll questions and card text are searchable. A revoke clears all of it.
 
 ### Media cache
 
@@ -72,6 +73,10 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 20. Report a failed download once. Prefetch never retries it; only the user's tap does. A file the server deleted is marked as gone.
 21. Store a media send with its file in the cache first, then send it like text: paced, held while sending is locked, retried after a restart from the cache.
 22. Look up a profile's about text, username and business details, a full-size picture or a group's invite link only when the user opens it. Serve the cache when it is under a day old. Run one lookup at a time, a second apart, and each at most once a session. A rate limit pauses these and picture lookups for at least five minutes. Blocking needs the user's confirmation and waits while sending is locked.
+
+22. Apply a poll vote only when it is newer than the voter's stored one. An empty vote withdraws it.
+23. A download the user cancels leaves the queue. A file already on its way is dropped when it arrives, and its slot frees at once.
+24. Notices name people when the archive is read, like senders.
 
 ## Names and aliases
 
@@ -127,6 +132,8 @@ State that syncs before a chat has messages is kept out of sight. The chat appea
 | Two downloads run at once | `downloads_run_two_at_a_time` |
 | Prefetch skips documents and large files | `prefetch_skips_documents_and_large_files` |
 | Media sends wait for unlock and survive a restart | `media_sends_wait_for_unlock_and_survive_a_restart` |
+| Rich content, poll votes, pins and sync progress arrive, store once and survive a restart | `rich_messages_votes_pins_and_sync_progress_reach_the_ui` |
+| A cancelled download is dropped when it arrives and a new tap fetches it again | `a_cancelled_download_is_dropped_when_it_arrives` |
 | Deleted, revoked and expired files leave the cache | `deleted_revoked_and_expired_files_leave_the_cache` |
 
 ### Checked with a scripted connection
@@ -156,7 +163,8 @@ State that syncs before a chat has messages is kept out of sight. The chat appea
 What it maps, checked by offline unit tests on hand-built messages:
 
 - Text and quoted replies. View-once content is never kept.
-- Photos, videos, round videos, voice notes, audio, documents and stickers become media details: kind, MIME type, size, name, length, dimensions and the inline thumbnail. The caption becomes the text. Locations, contacts, polls and events keep a placeholder such as "Location".
+- Photos, videos, round videos, voice notes, audio, documents and stickers become media details: kind, MIME type, size, name, length, dimensions and the inline thumbnail. The caption becomes the text. GIFs, animated stickers and document page counts are marked.
+- Every other visible type becomes structured content. See [structured messages](#structured-messages).
 - A download handle holds the direct path, media key, both hashes and length as text, so a file can be fetched later through `DownloadParams` without the original message. It lives only in the encrypted archive and never appears in logs.
 - Downloads and uploads run on their own tasks. A CDN rejection reports the file as gone. Sends upload through `Client::upload`, then send the media message with Sup's ID, caption, thumbnail and quote.
 - Reactions, edits and deletes, both ways. An edit counts only when the original author sent it.
@@ -180,6 +188,37 @@ Known gaps:
 - Downloads and uploads hold the whole file in memory. Sup refuses attachments over 100 MB.
 - The library's user query drops the time the about text was set, so profiles do not show it. Its query also asks for devices and the LID, and runs in its background context; WhatsApp Web's contact info asks for the about text in its interactive context.
 - Sup knows only the blocks it made. Blocks made on the phone do not show.
+
+### Structured messages
+
+Status on December 17, 2026. Offline unit tests on hand-built messages, store, engine and UI tests with synthetic data. None are live results.
+
+| Type | Source | Shown as |
+| --- | --- | --- |
+| Location, live location | `locationMessage`, `liveLocationMessage` | A card with the sender's map image or a drawn stand-in, name, address, coordinates and "Open in maps". The link is built from the coordinates. Sup fetches no tiles |
+| Contacts | `contactMessage`, `contactsArrayMessage` (vCard) | Names and numbers. "Message" opens or starts the chat when the card gives a WhatsApp ID |
+| Poll | `pollCreationMessage` v1 to v6 | Question, options, counts and our vote. Read-only |
+| Poll votes | History `pollUpdates`; live `pollUpdateMessage` | History votes arrive decrypted. Live votes decrypt with the poll's secret from the adapter's memory, trying phone-number and LID pairs (`wacore::poll`). whatsapp-rust does not decrypt votes on its own |
+| Link preview | `extendedTextMessage` with a title or description | A card above the text. Opens in the default browser, `http` and `https` only |
+| Event, order, product, buttons, list, template, interactive, group invite, payments | Their messages | Read-only cards with title, body, footer and button labels |
+| Other visible types | Invoice, scheduled call, sticker pack and others | "Open on your phone to see this message", naming the type |
+| Group and system events | History stubs; live `w:gp2` and picture notifications | Centered pills: created, added, removed, left, joined by link, name, description, icon, admins, number change, security code, encryption notice and disappearing-message changes |
+| Calls | `callLogMesssage`; missed-call stubs | Pills with an icon. Missed calls stand out |
+| Pins | `pinInChatMessage`; history `pinInChat` | A bar under the chat header. A click jumps to the message |
+| Forwards, status replies, channel forwards | `contextInfo` | "Forwarded" or "Forwarded many times" (score 5 or more), and a quote-style header |
+| Albums | Four or more photos and videos from one sender, at most 3 minutes apart | One grid; the fourth tile counts the rest |
+
+Loading states: a shimmer at the photo's own shape while it downloads, a ring with cancel for a download the user asked for, retry on failure, a "Loading older messages" row and "Syncing chats…" with a count during the first history sync. Photos reserve their size from the stored width and height.
+
+Gaps:
+
+- Votes on a poll created before this session, and not in history, stay uncounted: the poll's secret is only in memory. Voting from Sup is off.
+- Live group notices and icon changes are built from library events that unit tests cannot construct. They need a live check.
+- Live missed calls without a call log message (`MissedCall` events) are not mapped.
+- The pinned bar covers loaded messages. A pin on an older message shows once that page loads.
+- Albums group by sender and time, not by WhatsApp's album key. Selecting an album selects its first item.
+- Animated stickers show their first frame.
+- Download progress is a turning ring, not a percentage: the library returns a file in one piece.
 
 ### Blocked
 

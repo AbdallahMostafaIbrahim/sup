@@ -63,6 +63,18 @@ impl Photos {
 }
 
 pub fn icon(name: &str) -> Image {
+    thread_local! {
+        static ICONS: RefCell<HashMap<String, Image>> = RefCell::new(HashMap::new());
+    }
+    if let Some(found) = ICONS.with(|c| c.borrow().get(name).cloned()) {
+        return found;
+    }
+    let image = load_icon(name);
+    ICONS.with(|c| c.borrow_mut().insert(name.to_owned(), image.clone()));
+    image
+}
+
+fn load_icon(name: &str) -> Image {
     macro_rules! svg {
         ($name:literal) => {
             include_bytes!(concat!("../../../assets/icons/", $name, ".svg")).as_slice()
@@ -87,6 +99,21 @@ pub fn icon(name: &str) -> Image {
         "play" => svg!("play"),
         "external-link" => svg!("external-link"),
         "paperclip" => svg!("paperclip"),
+        "smartphone" => svg!("smartphone"),
+        "calendar" => svg!("calendar"),
+        "shopping-bag" => svg!("shopping-bag"),
+        "list" => svg!("list"),
+        "users" => svg!("users"),
+        "message-circle" => svg!("message-circle"),
+        "video" => svg!("video"),
+        "phone" => svg!("phone"),
+        "phone-missed" => svg!("phone-missed"),
+        "phone-incoming" => svg!("phone-incoming"),
+        "phone-outgoing" => svg!("phone-outgoing"),
+        "lock" => svg!("lock"),
+        "timer" => svg!("timer"),
+        "info" => svg!("info"),
+        "map-pin" => svg!("map-pin"),
         _ => svg!("x"),
     };
     Image::load_from_svg_data(bytes).unwrap_or_default()

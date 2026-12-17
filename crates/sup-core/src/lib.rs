@@ -4,6 +4,13 @@ use std::collections::{BTreeSet, HashMap};
 
 pub mod demo;
 pub mod query;
+pub mod rich;
+
+pub use rich::{Extra, Forward, Header, Rich, Vote};
+
+/// The address that stands for this account in stored reactions, votes
+/// and notices.
+pub const ME: &str = "me";
 
 /// Fold Arabic variants, diacritics and digits so queries match the stored text.
 pub fn search_key(text: &str) -> String {
@@ -117,11 +124,15 @@ pub struct MediaInfo {
     pub height: u32,
     /// A small inline preview, usually JPEG, when the sender included one.
     pub thumbnail: Vec<u8>,
-    /// A video sent as a GIF: it loops muted.
-    pub gif: bool,
     /// How the protocol adapter finds the file again. Opaque to everything
     /// above the adapter. Empty for our own sends.
     pub handle: String,
+    /// A video that plays as a looping GIF.
+    pub gif: bool,
+    /// An animated sticker.
+    pub animated: bool,
+    /// Pages of a document, when the sender counted them.
+    pub pages: u32,
 }
 
 impl std::fmt::Debug for MediaInfo {
@@ -136,8 +147,10 @@ impl std::fmt::Debug for MediaInfo {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("thumbnail", &self.thumbnail.len())
-            .field("gif", &self.gif)
             .field("handle", &(!self.handle.is_empty()))
+            .field("gif", &self.gif)
+            .field("animated", &self.animated)
+            .field("pages", &self.pages)
             .finish()
     }
 }
@@ -332,6 +345,19 @@ pub struct Message {
     /// `sender`. Empty for demo messages.
     pub sender_jid: String,
     pub starred: bool,
+    /// Structured content, forward labels and status or channel headers.
+    pub extra: Extra,
+    /// Poll votes, one per voter.
+    pub votes: Vec<Vote>,
+    /// Pinned in the chat.
+    pub pinned: bool,
+    /// A video that loops like a GIF.
+    pub gif: bool,
+    /// Pages of a document. 0 when unknown.
+    pub pages: u32,
+    /// Width over height of a photo or video, from the sender's numbers.
+    /// 0 when unknown.
+    pub aspect: f32,
 }
 
 impl Message {
@@ -354,7 +380,23 @@ impl Message {
             deleted: false,
             sender_jid: String::new(),
             starred: false,
+            extra: Extra::default(),
+            votes: vec![],
+            pinned: false,
+            gif: false,
+            pages: 0,
+            aspect: 0.0,
         }
+    }
+
+    pub fn with_rich(mut self, rich: Rich) -> Self {
+        self.extra.rich = Some(rich);
+        self
+    }
+
+    /// A centered system row: a notice or a call.
+    pub fn is_system(&self) -> bool {
+        self.extra.rich.as_ref().is_some_and(Rich::is_system)
     }
 
     pub fn with_media(mut self, media: Media) -> Self {
@@ -363,10 +405,19 @@ impl Message {
     }
 
     pub fn preview(&self) -> String {
-        match (&self.media, self.text.lines().next()) {
-            (Some(m), None | Some("")) => m.label(),
-            (_, Some(line)) => line.into(),
-            (None, None) => String::new(),
+        let rich = self
+            .extra
+            .rich
+            .as_ref()
+            .filter(|r| !matches!(r, Rich::Link(_)));
+        match (&self.media, rich, self.text.lines().next()) {
+            (_, Some(r @ (Rich::Notice(_) | Rich::Call(_))), _) if self.text.is_empty() => {
+                r.label(self.mine, &|j| j.to_owned())
+            }
+            (Some(m), _, None | Some("")) => m.label(),
+            (None, Some(r), None | Some("")) => r.label(self.mine, &|j| j.to_owned()),
+            (_, _, Some(line)) => line.into(),
+            (None, None, None) => String::new(),
         }
     }
 

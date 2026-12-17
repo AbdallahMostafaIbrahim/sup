@@ -1,5 +1,7 @@
 import {Theme, Label, Motion, Ease} from "controls.slint";
 import {MediaBadge} from "media.slint";
+import {CardLine, Tile, Shimmer, ProgressRing, LocationCard, ContactsCard, PollCard, LinkCard, InfoCard, AlbumGrid} from "cards.slint";
+export {CardLine, Tile}
 
 // `fresh` chips grow in. `leaving` chips shrink away before the row drops them.
 export struct Chip { emoji:string, count:int, mine:bool, who:string, fresh:bool, leaving:bool }
@@ -21,6 +23,27 @@ export struct Row {
     // or gone, with a short note. Voice notes add playback state.
     media-state:string, media-note:string,
     playing:bool, progress:float, play-time:string, speed:string,
+    // The user asked for this download: a ring with cancel shows while
+    // it runs. Prefetch shows only the shimmer.
+    asked:bool,
+    // Width over height of a photo or video, so its place is reserved
+    // before the file arrives. 0 when unknown.
+    aspect:float, gif:bool, pinned:bool,
+    // "Forwarded" or "Forwarded many times".
+    forward:string,
+    // A status reply or a channel forward shows a quote-style header.
+    header-title:string, header-text:string, header-channel:bool,
+    // Structured content: "", location, contacts, poll, link, card or
+    // unsupported. The card fields hold its text; `card-lines` its
+    // options, contacts or buttons.
+    card:string, card-kind:string, card-icon:image, card-title:string, card-body:string,
+    card-footer:string, card-note:string, card-alert:bool, card-image:image, has-card-image:bool,
+    card-lines:[CardLine],
+    // A centered system pill instead of a bubble: group changes, notices
+    // and calls. `system-alert` marks a missed call.
+    system:bool, system-icon:image, system-alert:bool,
+    // An album: the first message shows the grid, the rest stay hidden.
+    hidden:bool, tiles:[Tile],
 }
 
 export component Bubble inherits Rectangle {
@@ -57,10 +80,26 @@ export component Bubble inherits Rectangle {
     callback align-to(length);
     callback key(KeyEvent) -> EventResult;
 
-    private property <bool> photo-kind: msg.kind == "photo" || msg.kind == "video" || msg.kind == "gif";
-    private property <bool> moving: msg.kind == "video" || msg.kind == "gif";
+    private property <bool> album: msg.tiles.length > 0;
+    private property <bool> photo-kind: (msg.kind == "photo" || msg.kind == "video" || msg.kind == "gif") && !album;
+    private property <bool> moving: (msg.kind == "video" || msg.kind == "gif") && !album;
     private property <bool> sticker: msg.kind == "sticker";
     private property <bool> quoted: msg.quote-id >= 0;
+    // Photos keep their shape: wide ones fill the bubble, tall ones narrow it.
+    private property <float> ratio: msg.aspect > 0 ? clamp(msg.aspect, 0.5, 2.2) : 1.6;
+    private property <length> photo-w: ratio >= 1 ? 344px : max(220px, 380px * ratio);
+    private property <bool> doc-preview: msg.kind == "document" && msg.picture.width > 0;
+    private property <bool> carded: msg.card != "";
+    // Set by the card once it knows its height. Until then a close guess
+    // keeps the list from jumping when the card lays out.
+    private property <length> card-h: msg.card == "location" ? 204px + (msg.card-title != "" ? 22px : 0px) + (msg.card-body != "" ? 20px : 0px)
+        : msg.card == "contacts" ? msg.card-lines.length * 60px + 4px
+        : msg.card == "poll" ? 92px + msg.card-lines.length * 48px
+        : msg.card == "link" ? (msg.has-card-image ? 104px : 84px)
+        : 50px + (msg.card-title != "" ? 24px : 0px) + (msg.card-body != "" ? 40px : 0px)
+            + (msg.card-footer != "" ? 18px : 0px) + (msg.card-note != "" ? 26px : 0px) + msg.card-lines.length * 40px;
+    private property <length> fwd-h: msg.forward != "" ? 20px : 0px;
+    private property <length> head-h: msg.header-title == "" ? 0px : msg.header-text != "" ? 50px : 34px;
     // Incoming group messages leave room for the sender's photo.
     private property <length> lead: msg.indent ? 38px : 0px;
     // Messages in one sender's run sit 2 px apart. A new sender gets 8 px.
@@ -93,11 +132,20 @@ export component Bubble inherits Rectangle {
     changed align-request => {
         if root.msg.id == root.align-id { root.align-to(root.align-offset - root.y); }
     }
+    // A click on a card or tile while selecting toggles the message.
+    function card-action(a: string) {
+        if root.held { return; }
+        if root.selecting { root.action("select"); } else { root.action(a); }
+    }
 
     // A quote jump flashes the row, then fades.
     background: msg.id == flash-id ? #2c5d51 : transparent;
     animate background { duration: msg.id == flash-id ? 0ms : (Motion.reduce ? 0ms : 700ms); easing: ease-out; }
-    height: gap + bubble.height + (msg.reactions.length > 0 ? 22px : 0px);
+    height: msg.hidden ? 0px
+        : msg.system ? gap + pill.height + (msg.reactions.length > 0 ? 22px : 0px)
+        : gap + bubble.height + (msg.reactions.length > 0 ? 22px : 0px);
+    // A hidden album item keeps its row but draws nothing.
+    clip: msg.hidden;
 
     // The selection tint spans the row below any date pill, so a run of
     // selected rows reads as one band. While selecting, the row under the
@@ -123,13 +171,59 @@ export component Bubble inherits Rectangle {
         Text { text: msg.unread-mark; color: Theme.mint; font-size: 12px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; }
     }
     accessible-role: list-item;
-    accessible-label: (msg.mine ? "You" : msg.sender) + ", " + msg.time + ". " + (msg.body != "" ? msg.body : msg.file-name);
+    accessible-label: msg.system ? msg.body + ", " + msg.time
+        : (msg.mine ? "You" : msg.sender) + ", " + msg.time + ". " + (msg.forward != "" ? msg.forward + ". " : "")
+            + (msg.card-title != "" ? msg.card-kind + ": " + msg.card-title + ". " : "")
+            + (msg.body != "" ? msg.body : msg.file-name);
+
+    // Group changes, notices and calls sit in a centered pill.
+    pill := Rectangle {
+        visible: msg.system;
+        y: root.gap;
+        width: min(root.width * 0.82, pill-text.preferred-width + 46px, 560px);
+        x: (parent.width - self.width) / 2;
+        height: msg.system ? max(28px, pill-text.preferred-height + 12px) : 0px;
+        border-radius: 14px;
+        background: pill-zone.has-hover && !root.selecting ? #263036 : #1f272c;
+        animate background { duration: Motion.hover; }
+        accessible-role: text;
+        accessible-label: msg.body;
+        Image {
+            x: 14px; y: (min(parent.height, 28px) - self.height) / 2 + (parent.height > 30px ? 4px : 0px);
+            width: 14px; height: 14px;
+            source: msg.system-icon;
+            colorize: msg.system-alert ? #ff8a8a : Theme.muted;
+        }
+        pill-text := Text {
+            x: 34px; width: parent.width - 46px; y: 6px;
+            text: msg.system ? msg.body : "";
+            font-size: 12.5px; wrap: word-wrap;
+            color: msg.system-alert ? #ffb3b3 : #c3cdd3;
+            horizontal-alignment: parent.height > 30px ? left : center;
+        }
+        pill-zone := TouchArea {
+            mouse-cursor: root.selecting ? pointer : default;
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.has-hover && !root.held {
+                    if e.modifiers.shift { root.action("range"); }
+                    else if root.selecting || e.modifiers.control { root.action("select"); }
+                }
+                if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
+    }
 
     bubble := Rectangle {
+        visible: !msg.system;
         y: root.gap;
         x: root.msg.mine ? parent.width - self.width - root.margin : root.margin + root.lead;
         width: sticker ? 150px : min(root.max-w, max(64px,
-            photo-kind ? 344px : 0px,
+            photo-kind ? root.photo-w : 0px,
+            album ? 330px : 0px,
+            carded ? (msg.card == "poll" ? 320px : msg.card == "link" ? 300px : msg.card == "unsupported" ? 280px : 300px) : 0px,
+            msg.header-title != "" ? 245px : 0px,
             msg.kind == "document" ? 300px : 0px,
             msg.kind == "voice" || msg.kind == "audio" ? 330px : 0px,
             root.inline ? body.preferred-width + root.stamp-w + 36px : body.preferred-width + 28px,
@@ -178,8 +272,37 @@ export component Bubble inherits Rectangle {
             unsaved-text := Text { text: "Not in contacts"; font-size: 10px; font-weight: 600; color: #e9bf6b; vertical-alignment: center; horizontal-alignment: center; }
         }
 
+        // "Forwarded" above the content.
+        if msg.forward != "": HorizontalLayout {
+            x: 12px; y: name.y + name.height + (msg.show-sender ? 1px : 3px); height: 18px;
+            spacing: 4px; alignment: start;
+            Image { y: 3px; width: 13px; height: 13px; source: @image-url("../../../assets/icons/forward.svg"); colorize: root.msg.mine ? #9ccbbd : Theme.muted; }
+            Text { text: msg.forward; font-size: 12px; font-italic: true; color: root.msg.mine ? #9ccbbd : Theme.muted; vertical-alignment: center; }
+        }
+
+        // A status reply or channel forward: a quote-style header.
+        if msg.header-title != "": Rectangle {
+            x: 5px; y: name.y + name.height + (msg.show-sender ? 2px : 0px) + root.fwd-h; width: parent.width - 10px;
+            height: msg.header-text != "" ? 46px : 30px;
+            background: #00000024; border-radius: 8px;
+            accessible-role: text;
+            accessible-label: (msg.header-channel ? "Forwarded from " : "Reply to ") + msg.header-title + ". " + msg.header-text;
+            Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: msg.header-channel ? #53bdeb : #f0b45b; }
+            Image {
+                x: 13px; y: msg.header-text != "" ? 8px : 9px; width: 13px; height: 13px;
+                source: msg.header-channel ? @image-url("../../../assets/icons/radio.svg") : @image-url("../../../assets/icons/clock.svg");
+                colorize: msg.header-channel ? #53bdeb : #f0b45b;
+            }
+            Label {
+                x: 31px; y: msg.header-text != "" ? 6px : 7px; height: 17px; width: parent.width - self.x - 8px;
+                text: msg.header-channel ? msg.header-title : "Status";
+                font-size: 12px; font-weight: 600; color: msg.header-channel ? #7fd0f2 : #f5c780;
+            }
+            if msg.header-text != "": Label { x: 13px; y: 23px; height: 17px; width: parent.width - self.x - 8px; text: msg.header-text; font-size: 13px; color: #c9d6d2; }
+        }
+
         if quoted: Rectangle {
-            x: 5px; y: name.y + name.height + (msg.show-sender ? 2px : 0px); width: parent.width - 10px; height: 46px;
+            x: 5px; y: name.y + name.height + (msg.show-sender ? 2px : 0px) + root.fwd-h + root.head-h; width: parent.width - 10px; height: 46px;
             background: quote-area.has-hover ? #00000038 : #00000024; border-radius: 8px;
             Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: Theme.mint; }
             Label { x: 13px; y: 6px; height: 17px; width: parent.width - self.x - (msg.has-quote-thumb ? 50px : 8px); text: msg.quote-sender; font-size: 12px; font-weight: 600; color: Theme.mint; }
@@ -196,13 +319,22 @@ export component Bubble inherits Rectangle {
 
         media := Rectangle {
             x: sticker ? 0px : 5px;
-            y: name.y + name.height + (msg.show-sender ? 2px : 0px) + (quoted ? 50px : 0px) - (sticker ? 5px : 0px);
+            y: name.y + name.height + (msg.show-sender ? 2px : 0px) + root.fwd-h + root.head-h + (quoted ? 50px : 0px) - (sticker ? 5px : 0px);
             width: parent.width - self.x * 2;
-            height: photo-kind ? self.width * 0.62 : sticker ? 150px : msg.kind == "document" || msg.kind == "voice" ? 56px : msg.kind == "audio" ? 64px : 0px;
+            height: photo-kind ? min(self.width / root.ratio, 400px)
+                : album ? (msg.tiles.length > 2 ? self.width : (self.width - 3px) / 2)
+                : carded ? root.card-h
+                : sticker ? 150px
+                : msg.kind == "document" ? (root.doc-preview ? 186px : 56px)
+                : msg.kind == "voice" ? 56px
+                : msg.kind == "audio" ? 64px : 0px;
             clip: true;
             border-radius: 10px;
 
-            if (photo-kind || sticker) && msg.picture.width == 0 && !sticker: Rectangle { background: #00000033; }
+            // No preview yet: a shimmer at the photo's own shape.
+            if photo-kind && msg.picture.width == 0: Shimmer {
+                running: msg.media-state == "loading" || msg.media-state == "remote";
+            }
             if photo-kind || sticker: Image {
                 source: msg.picture; width: parent.width; height: parent.height;
                 image-fit: sticker ? contain : cover;
@@ -230,28 +362,79 @@ export component Bubble inherits Rectangle {
             }
 
             // A video plays in the viewer. A GIF loops there, muted.
-            if msg.kind == "video" && msg.media-state == "": Rectangle {
+            if photo-kind && msg.kind == "video" && msg.media-state == "": Rectangle {
                 width: 48px; height: 48px; border-radius: 24px; background: #0b0e10b0;
                 accessible-role: button; accessible-label: "Play video";
                 Image { x: 17px; width: 18px; height: 18px; source: @image-url("../../../assets/icons/play.svg"); colorize: Theme.text; }
             }
-            if msg.kind == "gif" && msg.media-state == "": Rectangle {
+            if photo-kind && msg.kind == "gif" && msg.media-state == "": Rectangle {
                 width: 48px; height: 48px; border-radius: 24px; background: #0b0e10b0;
                 border-width: 1.5px; border-color: #ffffffcc;
                 accessible-role: button; accessible-label: "Play GIF";
                 Label { text: "GIF"; font-size: 13px; font-weight: 800; horizontal-alignment: center; }
             }
-            if root.moving: Rectangle {
+            if photo-kind && msg.kind == "video": Rectangle {
                 x: 8px; y: parent.height - 26px; height: 20px; width: video-time.preferred-width + 14px;
                 border-radius: 10px; background: #0b0e10a0;
                 video-time := Label { text: msg.file-meta; font-size: 11px; }
             }
-            if (photo-kind || sticker) && msg.media-state != "": MediaBadge {
+            if (photo-kind || sticker) && msg.media-state != "" && !(msg.asked && msg.media-state == "loading"): MediaBadge {
                 state: msg.media-state; note: msg.media-note;
+            }
+            if (photo-kind || sticker) && msg.asked && msg.media-state == "loading": ProgressRing {
+                cancel => { root.action("cancel-download"); }
+            }
+
+            if album: AlbumGrid {
+                tiles: msg.tiles;
+                label: "Album, " + msg.tiles.length + " items";
+                open(id) => { root.card-action("tile:" + id); }
+            }
+
+            if msg.card == "location": LocationCard {
+                name: msg.card-title; address: msg.card-body; coords: msg.card-footer;
+                map: msg.card-image; has-map: msg.has-card-image; live: msg.card-note == "live";
+                mine: root.msg.mine;
+                init => { root.card-h = self.want; }
+                changed want => { root.card-h = self.want; }
+                open => { root.card-action("open-maps"); }
+            }
+            if msg.card == "contacts": ContactsCard {
+                lines: msg.card-lines; mine: root.msg.mine;
+                init => { root.card-h = self.want; }
+                changed want => { root.card-h = self.want; }
+                message(i) => { root.card-action("contact:" + i); }
+            }
+            if msg.card == "poll": PollCard {
+                question: msg.card-title; hint: msg.card-note; total: msg.card-footer;
+                lines: msg.card-lines; mine: root.msg.mine;
+                init => { root.card-h = self.want; }
+                changed want => { root.card-h = self.want; }
+            }
+            if msg.card == "link": LinkCard {
+                title: msg.card-title; description: msg.card-body; host: msg.card-footer;
+                thumb: msg.card-image; has-thumb: msg.has-card-image; mine: root.msg.mine;
+                init => { root.card-h = self.want; }
+                changed want => { root.card-h = self.want; }
+                open => { root.card-action("open-link"); }
+            }
+            if msg.card == "card" || msg.card == "unsupported": InfoCard {
+                kind: msg.card-kind; icon: msg.card-icon; title: msg.card-title; body: msg.card-body;
+                footer: msg.card-footer; note: msg.card-note; alert: msg.card-alert;
+                lines: msg.card-lines; mine: root.msg.mine;
+                init => { root.card-h = self.want; }
+                changed want => { root.card-h = self.want; }
+            }
+
+            // A document's first page, when the sender included one.
+            if root.doc-preview: Image {
+                y: 0; width: parent.width; height: 130px;
+                source: msg.picture; image-fit: cover;
             }
 
             if msg.kind == "document": Rectangle {
                 property <bool> waiting: msg.media-state == "loading";
+                y: root.doc-preview ? 130px : 0px; height: 56px;
                 background: #00000022;
                 Rectangle {
                     x: 8px; width: 40px; height: 40px; border-radius: 8px; background: #ffffff33;
@@ -264,7 +447,12 @@ export component Bubble inherits Rectangle {
                     font-size: 12px;
                     color: msg.media-state == "failed" ? #ff8a8a : root.msg.mine ? #add2c8 : Theme.muted;
                 }
+                if waiting && msg.asked: ProgressRing {
+                    x: parent.width - 48px; y: 6px; width: 44px; height: 44px; border-radius: 22px;
+                    cancel => { root.action("cancel-download"); }
+                }
                 for icon[i] in [@image-url("../../../assets/icons/download.svg"), @image-url("../../../assets/icons/external-link.svg")]: Rectangle {
+                    visible: !(waiting && msg.asked);
                     x: parent.width - 72px + i * 36px; y: 10px; width: 32px; height: 32px; border-radius: 8px;
                     background: doc-area.has-hover ? #ffffff26 : transparent;
                     opacity: waiting || msg.media-state == "gone" ? 0.45 : 1;
@@ -419,7 +607,7 @@ export component Bubble inherits Rectangle {
             x: parent.width - self.preferred-width - (root.msg.mine ? 30px : 10px);
             y: root.inline ? body.y + body.height - 16px : body.y + body.height - (msg.body == "" ? 2px : 0px);
             height: 15px;
-            text: (msg.edited ? "Edited  " : "") + root.msg.time; font-size: 11px;
+            text: (msg.pinned ? "📌 " : "") + (msg.edited ? "Edited  " : "") + root.msg.time; font-size: 11px;
             color: sticker ? Theme.muted : root.msg.mine ? #add2c8 : Theme.muted;
         }
         // Delivery: clock while pending, one check when sent, two when
@@ -449,8 +637,9 @@ export component Bubble inherits Rectangle {
 
     // Reaction chips, grouped by emoji.
     chips := HorizontalLayout {
-        x: root.msg.mine ? bubble.x + bubble.width - self.preferred-width - 10px : bubble.x + 10px;
-        y: bubble.y + bubble.height - 4px; height: 24px;
+        x: msg.system ? pill.x + pill.width - self.preferred-width - 10px
+            : root.msg.mine ? bubble.x + bubble.width - self.preferred-width - 10px : bubble.x + 10px;
+        y: msg.system ? pill.y + pill.height - 4px : bubble.y + bubble.height - 4px; height: 24px;
         spacing: 4px;
         for chip in msg.reactions: Rectangle {
             // Rust adds a chip as fresh and clears the flag a frame later, and
@@ -487,7 +676,7 @@ export component Bubble inherits Rectangle {
 
     // Hover control for the reaction strip.
     Rectangle {
-        property <bool> live: root.hot && !root.selecting && !sticker;
+        property <bool> live: root.hot && !root.selecting && !sticker && !msg.system;
         visible: self.opacity > 0;
         x: root.msg.mine ? bubble.x - 38px : bubble.x + bubble.width + 6px;
         y: bubble.y + (bubble.height - 30px) / 2;
@@ -504,7 +693,7 @@ export component Bubble inherits Rectangle {
     react-area := TouchArea {
         x: root.msg.mine ? bubble.x - 38px : bubble.x + bubble.width + 6px;
         y: bubble.y + (bubble.height - 30px) / 2;
-        width: root.hot && !root.selecting && !sticker ? 30px : 0px; height: 30px;
+        width: root.hot && !root.selecting && !sticker && !msg.system ? 30px : 0px; height: 30px;
         mouse-cursor: pointer;
         clicked => { root.react-menu(self.absolute-position.x, self.absolute-position.y + 34px); }
     }

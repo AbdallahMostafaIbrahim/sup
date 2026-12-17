@@ -380,7 +380,8 @@ mod process {
 /// `editor-confirm` or `editor-narrow`. With `--mock`: `profile`,
 /// `profile-business`, `profile-unsaved`, `profile-block`, `group-unsaved`,
 /// `group-details`, `scroll-panel`, `video`, `video-loading`, `video-full`,
-/// `gif` and `audio`. `a+b`
+/// `gif` and `audio`. Rich content: `rich-cards`, `rich-business`,
+/// `rich-system`, `rich-media`, `rich-loading` and `bottom`. `a+b`
 /// runs b two seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
 pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
@@ -706,6 +707,14 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             s.open_guide(app);
             app.set_guide_query("tab".into());
             s.guide_changed(app);
+        }
+        "rich-cards" | "rich-business" | "rich-system" | "rich-media" | "rich-loading" => {
+            s.stage_rich(app, name);
+        }
+        // Scroll the history to the newest message, as after `rich-cards`.
+        "bottom" => {
+            drop(s);
+            app.invoke_bottom();
         }
         "window" => {
             s.open_window(app, 1);

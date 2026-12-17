@@ -1,0 +1,366 @@
+//! Structured messages in a synced chat: cards, system pills, albums,
+//! their actions and the loading rows. Synthetic engine updates only.
+
+use super::*;
+use slint::Model;
+use sup_core::rich::{
+    Call, CallOutcome, ContactCard, Forward, Header, LinkPreview, Location, Notice, NoticeKind,
+    Phone, Poll,
+};
+use sup_core::{Extra, MediaInfo, MediaKind, Rich, Vote};
+use sup_engine::{Request, Update};
+
+struct Log(Rc<RefCell<Vec<Request>>>);
+
+impl backend::Backend for Log {
+    fn request(&self, r: Request) -> bool {
+        self.0.borrow_mut().push(r);
+        true
+    }
+}
+
+struct Setup {
+    app: App,
+    state: Rc<RefCell<Inbox>>,
+    log: Rc<RefCell<Vec<Request>>>,
+}
+
+fn setup() -> Setup {
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    let log = Rc::new(RefCell::new(vec![]));
+    state.borrow_mut().set_backend(Box::new(Log(log.clone())));
+    app.show().unwrap();
+    Setup { app, state, log }
+}
+
+impl Setup {
+    fn apply(&self, u: Update) {
+        self.state.borrow_mut().apply(&self.app, u);
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let rows = self.app.get_messages();
+        (0..rows.row_count())
+            .map(|i| rows.row_data(i).unwrap())
+            .collect()
+    }
+
+    fn row_of(&self, store_id: i64) -> Row {
+        let id = {
+            let s = self.state.borrow();
+            let c = s.chats[s.current].borrow();
+            c.by_store_id(store_id).unwrap()
+        };
+        self.rows().into_iter().find(|r| r.id == id.ui()).unwrap()
+    }
+
+    fn act(&self, action: &str, store_id: i64) {
+        let id = self.row_of(store_id).id;
+        self.state.borrow_mut().act(&self.app, action, id);
+    }
+
+    fn requests(&self) -> Vec<Request> {
+        std::mem::take(&mut *self.log.borrow_mut())
+    }
+}
+
+fn stored(id: i64, extra: Extra) -> sup_store::StoredMessage {
+    sup_store::StoredMessage {
+        id,
+        chat: backend::MIRA.into(),
+        remote_id: format!("r{id}"),
+        sender: backend::MIRA.into(),
+        sender_name: "Mira (mock)".into(),
+        ts: 1_765_000_000_000 + id * 1000,
+        extra,
+        ..Default::default()
+    }
+}
+
+fn rich(id: i64, rich: Rich) -> sup_store::StoredMessage {
+    stored(
+        id,
+        Extra {
+            rich: Some(rich),
+            ..Default::default()
+        },
+    )
+}
+
+fn photo(id: i64) -> sup_store::StoredMessage {
+    sup_store::StoredMessage {
+        media: Some(MediaInfo {
+            kind: MediaKind::Photo,
+            width: 800,
+            height: 600,
+            size: 9_000_000,
+            handle: "h".into(),
+            ..Default::default()
+        }),
+        ..stored(id, Extra::default())
+    }
+}
+
+fn history(s: &Setup, messages: Vec<sup_store::StoredMessage>) {
+    s.apply(Update::History {
+        chat: backend::MIRA.into(),
+        messages,
+        older: false,
+    });
+}
+
+#[test]
+fn structured_messages_draw_cards_pills_and_albums() {
+    let s = setup();
+    let mut poll = rich(
+        2,
+        Rich::Poll(Poll {
+            question: "Lunch?".into(),
+            options: vec!["Pizza".into(), "كشري".into()],
+            selectable: 1,
+        }),
+    );
+    poll.votes = vec![
+        Vote {
+            voter: "a@s".into(),
+            options: vec!["Pizza".into()],
+        },
+        Vote {
+            voter: sup_core::ME.into(),
+            options: vec!["كشري".into()],
+        },
+    ];
+    let mut notice = rich(
+        3,
+        Rich::Notice(Notice {
+            kind: NoticeKind::Encrypted,
+            ..Default::default()
+        }),
+    );
+    notice.text = sup_core::rich::ENCRYPTED_TEXT.into();
+    let mut call = rich(
+        4,
+        Rich::Call(Call {
+            outcome: CallOutcome::Missed,
+            ..Default::default()
+        }),
+    );
+    call.text = "Missed voice call".into();
+    let mut forwarded = stored(
+        5,
+        Extra {
+            forward: Forward::Many,
+            header: Some(Header {
+                channel: true,
+                title: "Daily news".into(),
+                text: String::new(),
+            }),
+            ..Default::default()
+        },
+    );
+    forwarded.text = "Read this".into();
+    let mut rows = vec![
+        rich(
+            1,
+            Rich::Location(Location {
+                lat: 30.0,
+                lon: 31.0,
+                name: "Cairo Tower".into(),
+                ..Default::default()
+            }),
+        ),
+        poll,
+        notice,
+        call,
+        forwarded,
+    ];
+    // Five photos a second apart form one album.
+    rows.extend((10..15).map(photo));
+    history(&s, rows);
+
+    let location = s.row_of(1);
+    assert_eq!(location.card, "location");
+    assert_eq!(location.card_title, "Cairo Tower");
+    assert_eq!(location.card_footer, "30.00000° N, 31.00000° E");
+
+    let poll = s.row_of(2);
+    assert_eq!(poll.card, "poll");
+    assert_eq!(poll.card_footer, "2 votes");
+    let lines: Vec<_> = poll.card_lines.iter().collect();
+    assert_eq!((lines[0].count, lines[0].mine), (1, false));
+    assert_eq!((lines[1].count, lines[1].mine), (1, true));
+
+    let notice = s.row_of(3);
+    assert!(notice.system && !notice.system_alert);
+    assert!(!notice.show_sender && !notice.show_avatar);
+    let call = s.row_of(4);
+    assert!(call.system && call.system_alert, "a missed call stands out");
+    assert_eq!(call.body, "Missed voice call");
+
+    let forwarded = s.row_of(5);
+    assert_eq!(forwarded.forward, "Forwarded many times");
+    assert_eq!(forwarded.header_title, "Daily news");
+    assert!(forwarded.header_channel);
+    assert!(!forwarded.grouped, "a row after a pill starts a new run");
+
+    let lead = s.row_of(10);
+    assert_eq!(lead.tiles.row_count(), 4);
+    assert_eq!(lead.tiles.row_data(3).unwrap().more, 1);
+    assert_eq!(lead.aspect, 800.0 / 600.0);
+    assert!(!lead.hidden);
+    assert!((11..15).all(|id| s.row_of(id).hidden));
+}
+
+#[test]
+fn card_actions_open_maps_links_and_contacts() {
+    let s = setup();
+    history(
+        &s,
+        vec![
+            rich(
+                1,
+                Rich::Location(Location {
+                    lat: 30.5,
+                    lon: -1.25,
+                    url: "javascript:alert(1)".into(),
+                    ..Default::default()
+                }),
+            ),
+            rich(
+                2,
+                Rich::Link(LinkPreview {
+                    url: "https://example.com/a".into(),
+                    title: "Example".into(),
+                    ..Default::default()
+                }),
+            ),
+            rich(
+                3,
+                Rich::Link(LinkPreview {
+                    url: "file:///C:/Windows/notepad.exe".into(),
+                    title: "Not a web link".into(),
+                    ..Default::default()
+                }),
+            ),
+            rich(
+                4,
+                Rich::Contacts(vec![ContactCard {
+                    name: "Karim".into(),
+                    phones: vec![Phone {
+                        number: "+20 100 555 0101".into(),
+                        wa: "201005550101".into(),
+                        ..Default::default()
+                    }],
+                }]),
+            ),
+        ],
+    );
+    media::OPENED.with(|o| o.borrow_mut().clear());
+    s.act("open-maps", 1);
+    s.act("open-link", 2);
+    s.act("open-link", 3);
+    let opened = media::OPENED.with(|o| o.borrow().clone());
+    assert_eq!(
+        opened,
+        [
+            "https://www.google.com/maps/search/?api=1&query=30.500000,-1.250000",
+            "https://example.com/a",
+        ],
+        "the map link comes from the coordinates; other schemes never open"
+    );
+    // Enter on a card runs its main action.
+    s.act("open", 2);
+    assert_eq!(media::OPENED.with(|o| o.borrow().len()), 3);
+
+    assert_eq!(
+        s.row_of(4).card_lines.row_data(0).unwrap().action,
+        "message"
+    );
+    s.requests();
+    s.act("contact:0", 4);
+    assert!(s.requests().contains(&Request::OpenChat {
+        jid: "201005550101@s.whatsapp.net".into(),
+        name: "Karim".into(),
+        group: false,
+    }));
+    assert_eq!(s.app.get_person().name, "Karim");
+}
+
+#[test]
+fn downloads_show_a_ring_cancel_and_go_back_to_waiting() {
+    let s = setup();
+    history(&s, vec![photo(1)]);
+    assert_eq!(s.row_of(1).media_state, "remote");
+    s.requests();
+    s.act("download", 1);
+    assert!(
+        s.requests()
+            .contains(&Request::Download { id: 1, keep: false })
+    );
+    let row = s.row_of(1);
+    assert_eq!(row.media_state, "loading");
+    assert!(
+        row.asked,
+        "the ring shows for a download the user asked for"
+    );
+    s.act("cancel-download", 1);
+    assert!(s.requests().contains(&Request::CancelDownload(1)));
+    let row = s.row_of(1);
+    assert_eq!(row.media_state, "remote");
+    assert!(!row.asked);
+    // The engine's answer changes nothing more.
+    s.apply(Update::DownloadCancelled {
+        chat: backend::MIRA.into(),
+        id: 1,
+    });
+    assert_eq!(s.row_of(1).media_state, "remote");
+}
+
+#[test]
+fn pins_older_pages_and_sync_progress_show_their_rows() {
+    let s = setup();
+    let messages: Vec<_> = (100..160)
+        .map(|i| {
+            let mut m = stored(i, Extra::default());
+            m.text = format!("message {i}");
+            m
+        })
+        .collect();
+    history(&s, messages);
+    assert_eq!(s.app.get_pinned_id(), -1);
+    let mut pinned = stored(120, Extra::default());
+    pinned.text = "Pinned: meet at 9".into();
+    pinned.pinned_at = 5;
+    s.apply(Update::Changed(pinned));
+    assert_eq!(s.app.get_pinned_id(), s.row_of(120).id);
+    assert_eq!(s.app.get_pinned_text(), "Pinned: meet at 9");
+    assert!(s.row_of(120).pinned);
+
+    // Scrolling near the top asks for older history and shows the row
+    // until the page arrives.
+    s.app.invoke_top_changed(s.rows()[3].id);
+    assert!(s.app.get_loading_older());
+    s.apply(Update::History {
+        chat: backend::MIRA.into(),
+        messages: vec![],
+        older: true,
+    });
+    assert!(!s.app.get_loading_older(), "an empty page ends it too");
+
+    s.apply(Update::Syncing {
+        chats: 12,
+        percent: Some(40),
+        done: false,
+    });
+    assert!(s.app.get_syncing());
+    assert_eq!(s.app.get_sync_text(), "Syncing chats… 12 chats");
+    assert_eq!(s.app.get_sync_progress(), 0.4);
+    s.apply(Update::Syncing {
+        chats: 30,
+        percent: Some(100),
+        done: true,
+    });
+    assert!(!s.app.get_syncing());
+}

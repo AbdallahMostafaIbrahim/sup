@@ -163,6 +163,10 @@ pub enum Request {
         id: i64,
         keep: bool,
     },
+    /// Stop waiting for a file the user asked for. A file already on its
+    /// way is dropped when it arrives. Answers with
+    /// [`Update::DownloadCancelled`].
+    CancelDownload(i64),
     /// People and groups on screen, closest first. Missing or day-old
     /// pictures queue for a lookup; cached ones went out at startup. A new
     /// list goes ahead of the earlier ones.
@@ -363,6 +367,18 @@ pub enum Update {
         chat: String,
         link: Option<String>,
     },
+    /// A download stopped at the user's request.
+    DownloadCancelled {
+        chat: String,
+        id: i64,
+    },
+    /// The first history sync after linking. `chats` counts the
+    /// conversations received so far; `done` ends it.
+    Syncing {
+        chats: usize,
+        percent: Option<u32>,
+        done: bool,
+    },
     Status(Status),
     Error(String),
 }
@@ -491,6 +507,9 @@ struct Worker<P> {
     profile_open: Option<String>,
     /// Invite links WhatsApp gave this session.
     invites: std::collections::HashMap<String, String>,
+    /// Downloads the user cancelled while they were on the way, by chat
+    /// and remote ID.
+    cancelled: HashSet<(String, String)>,
 }
 
 /// One file to download.
@@ -560,6 +579,7 @@ impl<P: Fn(Update)> Worker<P> {
             lookup_seen: HashSet::new(),
             profile_open: None,
             invites: Default::default(),
+            cancelled: HashSet::new(),
         }
     }
 
@@ -1097,6 +1117,7 @@ impl<P: Fn(Update)> Worker<P> {
                 expires_at: m.expires_at,
                 view_once: m.view_once,
                 media: m.media.as_ref(),
+                extra: Some(&m.extra),
             })
             .collect();
         let added = self.report(archive.insert_many(&rows)).unwrap_or(0);
@@ -1139,6 +1160,7 @@ impl<P: Fn(Update)> Worker<P> {
             expires_at: m.expires_at,
             view_once: m.view_once,
             media: m.media.as_ref(),
+            extra: Some(&m.extra),
         }));
         match stored {
             Some(Inserted::New(stored)) => Some(stored),
@@ -1307,6 +1329,48 @@ impl<P: Fn(Update)> Worker<P> {
                     (self.publish)(Update::Changed(m));
                 }
             }
+            Event::Downloaded { chat, id, .. } | Event::DownloadFailed { chat, id, .. }
+                if self.cancelled.remove(&(chat.clone(), id.clone())) =>
+            {
+                self.take_active(&chat, &id);
+                self.pump().await;
+            }
+            Event::PollVote {
+                chat,
+                id,
+                voter,
+                options,
+                ts,
+            } => {
+                if let Some(Some(m)) = self.report(
+                    self.store
+                        .archive
+                        .set_vote(&chat, &id, &voter, &options, ts),
+                ) {
+                    (self.publish)(Update::Changed(m));
+                }
+            }
+            Event::Pinned {
+                chat,
+                id,
+                pinned,
+                ts,
+            } => {
+                if let Some(Some(m)) =
+                    self.report(self.store.archive.pin_message(&chat, &id, pinned, ts))
+                {
+                    (self.publish)(Update::Changed(m));
+                }
+            }
+            Event::Syncing {
+                chats,
+                percent,
+                done,
+            } => (self.publish)(Update::Syncing {
+                chats,
+                percent,
+                done,
+            }),
             Event::Downloaded { chat, id, bytes } => {
                 let job = self.take_active(&chat, &id);
                 let message = self.report(self.store.archive.find(&chat, &id)).flatten();
@@ -1604,6 +1668,20 @@ impl<P: Fn(Update)> Worker<P> {
             }
             Request::Download { id, keep } => {
                 self.download(id, keep, true).await;
+            }
+            Request::CancelDownload(id) => {
+                let before = self.queued.len();
+                self.queued.retain(|j| j.id != id);
+                let mut stopped = self.queued.len() != before;
+                if let Some(i) = self.active.iter().position(|j| j.id == id) {
+                    let job = self.active.remove(i);
+                    self.cancelled.insert((job.chat, job.remote_id));
+                    stopped = true;
+                }
+                if stopped && let Some(Some(m)) = self.report(self.store.archive.get(id)) {
+                    (self.publish)(Update::DownloadCancelled { chat: m.chat, id });
+                }
+                self.pump().await;
             }
             Request::Pictures(jids) => self.want_pictures(jids).await,
             Request::OpenProfile(jid) => self.open_profile(jid).await,

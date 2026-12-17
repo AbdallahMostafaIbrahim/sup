@@ -106,7 +106,7 @@ fn restart_restores_history_and_session() {
         s.session.set("token", b"t-1").unwrap();
     }
     let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
-    assert_eq!(s.archive.version().unwrap(), 9);
+    assert_eq!(s.archive.version().unwrap(), 10);
     assert_eq!(s.archive.message_count().unwrap(), 50);
     assert_eq!(s.archive.chats().unwrap()[0].unread, 50);
     let page = s.archive.messages("c1", None, 20).unwrap();
@@ -1025,7 +1025,7 @@ fn version_five_archive_migrates_through_names_and_media() {
     }
     let a = Archive::open(&path, &key, 1).unwrap();
     assert_eq!(a.version().unwrap(), archive::STEPS.len() as u32);
-    assert_eq!(a.version().unwrap(), 9);
+    assert_eq!(a.version().unwrap(), 10);
     assert!(a.picture("mock-2@s").unwrap().is_none());
 
     // Both steps added their tables and columns.
@@ -1167,7 +1167,7 @@ fn version_eight_archive_migrates_to_profiles() {
         .unwrap();
     }
     let a = Archive::open(&path, &key, 1).unwrap();
-    assert_eq!(a.version().unwrap(), 9);
+    assert_eq!(a.version().unwrap(), 10);
     assert_eq!(a.picture("p1@s.whatsapp.net").unwrap().unwrap().checked, 5);
     assert!(a.profile("p1@s.whatsapp.net").unwrap().is_none());
     assert!(a.group_info("g@g.us").unwrap().is_none());
@@ -1276,4 +1276,188 @@ fn common_groups_and_media_counts_come_from_the_archive() {
     ])
     .unwrap();
     assert_eq!(a.media_count("c1").unwrap(), 1);
+}
+
+#[test]
+fn version_nine_archive_migrates_to_rich_content() {
+    use sup_core::rich::{Forward, Location, Notice, NoticeKind, Poll};
+    use sup_core::{Extra, MediaInfo, MediaKind, Rich, Vote};
+    const GROUP: &str = "g1@g.us";
+    const BOB: &str = "15550002222@s.whatsapp.net";
+    let root = tempfile::tempdir().unwrap();
+    let key = Key::random().unwrap();
+    let path = root.path().join("old.db");
+    {
+        let mut conn = open_keyed(&path, &key).unwrap();
+        assert_eq!(migrate(&mut conn, &archive::STEPS[..9]).unwrap(), 9);
+        conn.execute_batch(&format!(
+            "INSERT INTO chats (jid, name, is_group, updated_at) VALUES ('{GROUP}', 'Trip', 1, 1000);
+             INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery)
+                 VALUES ('{GROUP}', 'loc-1', '{BOB}', 'Bob', 0, 'Location', ' location ', 1000, 0);
+             INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery,
+                     media_kind, media_width, media_height)
+                 VALUES ('{GROUP}', 'pic-1', '{BOB}', 'Bob', 0, '', '', 1001, 0, 'photo', 800, 600);"
+        ))
+        .unwrap();
+    }
+    let a = Archive::open(&path, &key, 1).unwrap();
+    assert_eq!(a.version().unwrap(), archive::STEPS.len() as u32);
+    assert_eq!(a.version().unwrap(), 10);
+
+    // Old rows read back with no rich content, flags or pins.
+    let old = a.find(GROUP, "loc-1").unwrap().unwrap();
+    assert_eq!(old.extra, Extra::default());
+    assert_eq!(old.pinned_at, 0);
+    assert!(old.votes.is_empty());
+    let pic = a.find(GROUP, "pic-1").unwrap().unwrap().media.unwrap();
+    assert_eq!(
+        (pic.width, pic.height, pic.gif, pic.pages),
+        (800, 600, false, 0)
+    );
+
+    // History sends the location again: the label row gets its card,
+    // thumbnail and forward label, and search finds the place.
+    let place = Extra {
+        rich: Some(Rich::Location(Location {
+            lat: 30.0459,
+            lon: 31.2243,
+            name: "Cairo Tower".into(),
+            address: "الزمالك".into(),
+            thumbnail: vec![1, 2, 3],
+            ..Default::default()
+        })),
+        forward: Forward::Many,
+        header: None,
+    };
+    let again = NewMessage {
+        extra: Some(&place),
+        ..note(GROUP, "loc-1", "")
+    };
+    let changed = a.backfill_media(std::slice::from_ref(&again)).unwrap();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(changed[0].extra, place);
+    assert!(a.backfill_media(&[again]).unwrap().is_empty());
+    assert_eq!(a.search("tower", 5).unwrap().len(), 1);
+    assert_eq!(a.search("الزمالك", 5).unwrap().len(), 1);
+
+    // Polls keep one vote per voter. An older vote never replaces a newer
+    // one, and an empty vote withdraws it.
+    let poll = Extra {
+        rich: Some(Rich::Poll(Poll {
+            question: "Lunch?".into(),
+            options: vec!["Pizza".into(), "Salad".into()],
+            selectable: 1,
+        })),
+        ..Default::default()
+    };
+    a.insert(&NewMessage {
+        extra: Some(&poll),
+        ts: 2_000,
+        ..note(GROUP, "poll-1", "")
+    })
+    .unwrap();
+    a.set_vote(GROUP, "poll-1", BOB, &["Pizza".into()], 10)
+        .unwrap()
+        .unwrap();
+    a.set_vote(GROUP, "poll-1", ME, &["Salad".into()], 11)
+        .unwrap()
+        .unwrap();
+    assert!(
+        a.set_vote(GROUP, "poll-1", ME, &["Pizza".into()], 5)
+            .unwrap()
+            .is_none()
+    );
+    let voted = a.set_vote(GROUP, "poll-1", BOB, &[], 12).unwrap().unwrap();
+    assert_eq!(
+        voted.votes,
+        [Vote {
+            voter: ME.into(),
+            options: vec!["Salad".into()]
+        }]
+    );
+    assert!(
+        a.set_vote(GROUP, "loc-1", BOB, &["x".into()], 1)
+            .unwrap()
+            .is_none(),
+        "not a poll"
+    );
+
+    // Pins come and go; a revoke clears content, votes and the pin.
+    assert_eq!(
+        a.pin_message(GROUP, "poll-1", true, 50)
+            .unwrap()
+            .unwrap()
+            .pinned_at,
+        50
+    );
+    assert!(
+        a.pin_message(GROUP, "poll-1", true, 50).unwrap().is_none(),
+        "no change"
+    );
+    assert_eq!(a.pinned_messages(GROUP).unwrap().len(), 1);
+    let gone = a.revoke(GROUP, "poll-1").unwrap().unwrap();
+    assert_eq!(gone.extra, Extra::default());
+    assert!(gone.votes.is_empty());
+    assert_eq!(gone.pinned_at, 0);
+    assert!(a.pinned_messages(GROUP).unwrap().is_empty());
+
+    // Notices name people when read, so a later contact name applies.
+    let added = Extra {
+        rich: Some(Rich::Notice(Notice {
+            kind: NoticeKind::Added,
+            actor: BOB.into(),
+            targets: vec![ME.into()],
+            value: String::new(),
+        })),
+        ..Default::default()
+    };
+    a.insert(&NewMessage {
+        extra: Some(&added),
+        ts: 3_000,
+        ..note(GROUP, "n-1", "")
+    })
+    .unwrap();
+    a.upsert_contact(BOB, "Bob Book").unwrap();
+    assert_eq!(
+        a.find(GROUP, "n-1").unwrap().unwrap().text,
+        "Bob Book added you"
+    );
+
+    // GIF and animated sticker marks and page counts round-trip.
+    let gif = MediaInfo {
+        kind: MediaKind::Video,
+        gif: true,
+        ..Default::default()
+    };
+    let doc = MediaInfo {
+        kind: MediaKind::Document,
+        pages: 12,
+        ..Default::default()
+    };
+    a.insert(&NewMessage {
+        media: Some(&gif),
+        extra: Some(&Extra {
+            forward: Forward::Once,
+            ..Default::default()
+        }),
+        ..note(GROUP, "gif-1", "")
+    })
+    .unwrap();
+    a.insert(&NewMessage {
+        media: Some(&doc),
+        ..note(GROUP, "doc-1", "")
+    })
+    .unwrap();
+    let gif = a.find(GROUP, "gif-1").unwrap().unwrap();
+    assert!(gif.media.unwrap().gif);
+    assert_eq!(gif.extra.forward, Forward::Once);
+    assert_eq!(
+        a.find(GROUP, "doc-1")
+            .unwrap()
+            .unwrap()
+            .media
+            .unwrap()
+            .pages,
+        12
+    );
 }
