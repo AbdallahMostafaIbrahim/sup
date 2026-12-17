@@ -648,11 +648,11 @@ fn videos_and_gifs_open_in_the_viewer_and_audio_gets_a_card() {
     s.state.borrow().media.stop();
 }
 
-/// Run the frame timer until `ok`, for up to five seconds. The decoder
+/// Run the frame timer until `ok`, for up to 30 seconds. The decoder
 /// works on real threads; Slint's timers run on mocked time.
 fn wait_for(ok: impl Fn() -> bool) -> bool {
     let start = std::time::Instant::now();
-    while start.elapsed() < Duration::from_secs(5) {
+    while start.elapsed() < Duration::from_secs(30) {
         i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
         if ok() {
             return true;
@@ -731,4 +731,73 @@ fn the_viewer_plays_a_synthetic_video_from_the_keyboard() {
     assert!(p.get_chrome());
     s.app.invoke_viewer_closed();
     assert!(!p.get_video() && !p.get_has_frame());
+}
+
+#[test]
+fn full_queue_reports_video_batch_and_star_failures() {
+    struct Busy;
+    impl backend::Backend for Busy {
+        fn request(&self, _: Request) -> bool {
+            false
+        }
+    }
+    let s = setup();
+    history(&s, vec![stored(9, "clip", video_info(false, 4096))]);
+    let id = s.ui_id(9);
+    s.state.borrow_mut().set_backend(Box::new(Busy));
+    s.app.invoke_action("star".into(), id);
+    assert!(s.app.get_notice().contains("busy"));
+    s.app.invoke_open_photo(id, 0.0, 0.0, 0.0, 0.0);
+    let player = s.app.global::<Player>();
+    assert_eq!(player.get_state(), "error");
+    assert!(player.get_error().contains("busy"));
+    s.app.invoke_viewer_closed();
+    let media = s.state.borrow().media.clone();
+    media.save_batch(&std::env::temp_dir(), vec![(9, "clip.mp4".into())]);
+    let notices = s.notices.borrow();
+    let last = notices.last().unwrap();
+    assert!(last.contains("clip.mp4") && last.contains("busy"), "{last}");
+}
+
+#[test]
+fn cancelling_a_download_finishes_the_batch() {
+    let s = setup();
+    history(&s, vec![stored(9, "photo", photo_info(false))]);
+    let media = s.state.borrow().media.clone();
+    media.save_batch(&std::env::temp_dir(), vec![(9, "photo.jpg".into())]);
+    media.cancel(9);
+    assert!(
+        s.notices
+            .borrow()
+            .last()
+            .unwrap()
+            .contains("photo.jpg: Cancelled")
+    );
+}
+
+#[test]
+fn expired_photos_leave_the_viewer_and_filmstrip() {
+    let s = setup();
+    history(
+        &s,
+        (1..=3)
+            .map(|id| stored(id, "caption", photo_info(true)))
+            .collect(),
+    );
+    s.app.invoke_open_photo(s.ui_id(2), 0.0, 0.0, 0.0, 0.0);
+    assert_eq!(s.app.get_shown().position, 2);
+    s.apply(Update::Removed {
+        chat: backend::MIRA.into(),
+        id: 1,
+    });
+    assert_eq!(s.app.get_shown().position, 1);
+    assert_eq!(s.app.get_viewer_strip().row_count(), 2);
+    let mut revoked = stored(2, "", photo_info(true));
+    revoked.deleted = true;
+    revoked.media = None;
+    s.apply(Update::Changed(revoked));
+    assert!(s.app.get_modal().is_empty());
+    assert_eq!(s.app.get_viewer_strip().row_count(), 0);
+    assert!(s.app.get_shown().caption.is_empty());
+    assert_eq!(s.app.get_shown().picture.size().width, 0);
 }

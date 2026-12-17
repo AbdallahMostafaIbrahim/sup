@@ -896,38 +896,25 @@ fn older_history_comes_from_the_phone_when_the_archive_runs_out() {
     let da = tempfile::tempdir().unwrap();
     let a = start(da.path(), "a", &s);
     a.pair(&s, A);
-    let updates = a.drain(Duration::from_millis(300));
-    let oldest = updates
-        .iter()
-        .filter_map(|u| match u {
-            Update::History { chat, messages, .. } if chat == B => messages.first().map(|m| m.id),
-            _ => None,
-        })
-        .min()
-        .unwrap();
+    let oldest = a.wait("first page", |u| match u {
+        Update::History { chat, messages, .. } if chat == B => messages.first().map(|m| m.id),
+        _ => None,
+    });
     a.request(Request::LoadOlder {
         chat: B.into(),
         before: oldest,
     });
-    let updates = a.drain(Duration::from_millis(400));
-    assert!(
-        updates
-            .iter()
-            .any(|u| matches!(u, Update::AskedPhone { chat } if chat == B))
-    );
-    let older: Vec<String> = updates
-        .iter()
-        .filter_map(|u| match u {
-            Update::History {
-                chat,
-                messages,
-                older: true,
-            } if chat == B && !messages.is_empty() => Some(messages.clone()),
-            _ => None,
-        })
-        .flatten()
-        .map(|m| m.remote_id)
-        .collect();
+    a.wait("phone request", |u| {
+        matches!(u, Update::AskedPhone { chat } if chat == B).then_some(())
+    });
+    let older: Vec<String> = a.wait("older messages", |u| match u {
+        Update::History {
+            chat,
+            messages,
+            older: true,
+        } if chat == B => Some(messages.iter().map(|m| m.remote_id.clone()).collect()),
+        _ => None,
+    });
     assert_eq!(older.len(), 9, "the phone's page goes above");
     assert_eq!(older.first().map(String::as_str), Some("p1"));
     assert_eq!(s.older_requests(), 1);
@@ -936,7 +923,9 @@ fn older_history_comes_from_the_phone_when_the_archive_runs_out() {
         chat: B.into(),
         before: oldest,
     });
-    a.drain(Duration::from_millis(200));
+    a.wait("cached page", |u| {
+        matches!(u, Update::History { chat, older: true, .. } if chat == B).then_some(())
+    });
     assert_eq!(s.older_requests(), 1);
 }
 

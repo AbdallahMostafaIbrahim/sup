@@ -93,6 +93,18 @@ impl Client {
     }
 }
 
+fn wait_for_lookups(server: &MockServer, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while server.picture_lookups().len() < count {
+        assert!(
+            Instant::now() < deadline,
+            "expected {count} lookups, got {:?}",
+            server.picture_lookups()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 // A fresh address after the ones under test marks the end of this batch.
 // The engine starts each lookup only after processing the previous answer.
 fn check_batch(c: &Client, server: &MockServer, jids: &[&str], marker: &str) {
@@ -122,10 +134,7 @@ fn pictures_are_looked_up_once_and_cached_for_a_day() {
         assert_eq!(c.picture(B), vec![1, 2, 3]);
         assert_eq!(c.picture(G), vec![9, 9]);
         // C has no picture. Wait for its lookup before queuing another batch.
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while server.picture_lookups().len() < 3 && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        wait_for_lookups(&server, 3);
         assert_eq!(server.picture_lookups(), vec![B, G, C]);
         check_batch(&c, &server, &[B, C], "first@s.whatsapp.net");
         assert_eq!(
@@ -181,11 +190,11 @@ fn lookups_are_paced_and_pause_on_a_rate_limit() {
         cfg.picture_gap = Duration::from_millis(400)
     });
     c.pair(&server);
+    let start = Instant::now();
     c.request(Request::Pictures(vec![B.into(), G.into()]));
     c.picture(B);
-    // The second lookup waits for the gap.
-    assert_eq!(server.picture_lookups(), vec![B]);
     assert_eq!(c.picture(G), vec![9, 9]);
+    assert!(start.elapsed() >= Duration::from_millis(400));
 
     // A rate limit stops lookups for minutes, not milliseconds.
     server.inject(Fault::SlowNextPicture);
@@ -193,7 +202,13 @@ fn lookups_are_paced_and_pause_on_a_rate_limit() {
         C.into(),
         "mock-d@s.whatsapp.net".into(),
     ]));
-    std::thread::sleep(Duration::from_millis(1200));
+    wait_for_lookups(&server, 3);
+    // Observe two ordinary gaps after the rate limit. A new request
+    // during either gap means the engine ignored the backoff.
+    let deadline = Instant::now() + Duration::from_millis(800);
+    while Instant::now() < deadline && server.picture_lookups().len() == 3 {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(server.picture_lookups(), vec![B, G, C]);
 }
 

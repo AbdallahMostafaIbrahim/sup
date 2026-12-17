@@ -801,6 +801,9 @@ impl Inbox {
                 };
                 let (id, chips) = id;
                 if i == self.current {
+                    if m.deleted {
+                        self.remove_from_viewer(app, id);
+                    }
                     // Reactions from the engine animate like local ones.
                     if let Some((before, after)) = chips.filter(|(b, a)| b != a) {
                         self.animate_chips(app, id, &before, &after);
@@ -813,15 +816,16 @@ impl Inbox {
                 let Some(i) = self.chats.iter().position(|c| c.borrow().jid == chat) else {
                     return;
                 };
-                let position = {
+                let (mid, position) = {
                     let mut c = self.chats[i].borrow_mut();
                     let Some(mid) = c.by_store_id(id) else { return };
-                    c.remove(mid)
+                    (mid, c.remove(mid))
                 };
                 self.held.remove(&id);
                 self.media.forget(id);
                 if let (true, Some(p)) = (i == self.current, position) {
                     self.history.removed(p);
+                    self.remove_from_viewer(app, mid);
                 }
                 if let Some(p) = position {
                     self.mirror(i, |h| h.removed(p));
@@ -1931,6 +1935,34 @@ impl Inbox {
         self.render_strip(app);
     }
 
+    /// A deletion or expiry can arrive while the viewer is open.
+    fn remove_from_viewer(&mut self, app: &App, id: MessageId) {
+        if app.get_modal() != "viewer" {
+            return;
+        }
+        let Some(index) = self.viewer.iter().position(|v| *v == id) else {
+            return;
+        };
+        if index == self.viewer_at {
+            self.viewer.clear();
+            self.viewer_at = 0;
+            app.set_modal("".into());
+            app.set_shown(Shown::default());
+            app.set_viewer_strip(Default::default());
+            self.viewer_closed(app);
+            return;
+        }
+        self.viewer.remove(index);
+        if index < self.viewer_at {
+            self.viewer_at -= 1;
+        }
+        let mut shown = app.get_shown();
+        shown.position = self.viewer_at as i32 + 1;
+        shown.count = self.viewer.len() as i32;
+        app.set_shown(shown);
+        self.render_strip(app);
+    }
+
     pub fn viewer_step(&mut self, app: &App, delta: i32) {
         let next = self.viewer_at as i64 + delta as i64;
         if next < 0 || next >= self.viewer.len() as i64 {
@@ -2093,13 +2125,17 @@ impl Inbox {
                     return;
                 };
                 match m.store_id.filter(|_| self.synced(self.current)) {
-                    Some(store_id) => self.ask(
-                        app,
-                        Request::Star {
-                            id: store_id,
-                            starred: action == "star",
-                        },
-                    ),
+                    Some(store_id) => {
+                        if !self.enqueue(
+                            app,
+                            Request::Star {
+                                id: store_id,
+                                starred: action == "star",
+                            },
+                        ) {
+                            return;
+                        }
+                    }
                     None => {
                         if let Some(msg) = self.chat().get_mut(m.id) {
                             msg.starred = action == "star";
