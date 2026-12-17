@@ -104,7 +104,19 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
         let data = state.clone();
         app.on_action(move |action, target| {
             let app = weak.unwrap();
+            if app.get_modal() == "menu" {
+                app.invoke_restore_selection();
+            }
             match action.as_str() {
+                // Cut and paste emit edited synchronously, which borrows the inbox.
+                "composer-copy"
+                | "composer-cut"
+                | "composer-paste"
+                | "composer-paste-plain"
+                | "composer-select-all" => {
+                    app.set_modal("".into());
+                    app.invoke_composer_clip(action.trim_start_matches("composer-").into());
+                }
                 "live-accept" => {
                     // The code screen shows at once; the code follows.
                     app.set_onboarding("pairing".into());
@@ -284,19 +296,29 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_emoji_hint_pick, |s, app, i| s.pick_emoji_hint(&app, i));
     on!(on_composer_history, |s, app, redo| s
         .composer_history(&app, redo));
-    on!(on_composer_paste_plain, |s, app| s.paste_plain(&app));
+    on!(on_composer_checkpoint, |s, app| s.record_undo(&app, true));
+    let weak = app.as_weak();
+    app.on_menu_step(move |index, delta| {
+        use slint::Model;
+        let entries = weak.unwrap().get_menu_entries();
+        let count = entries.row_count() as i32;
+        (1..=count)
+            .map(|n| (index + n * delta).rem_euclid(count))
+            .find(|&i| entries.row_data(i as usize).is_some_and(|e| !e.disabled))
+            .unwrap_or(-1)
+    });
     {
         // A right-click moves the cursor first, as Windows fields do: a
         // left click at the same point, sent after the release, outside
         // any borrow of the inbox.
         let weak = app.as_weak();
         let data = state.clone();
-        app.on_composer_menu(move |x, y| {
+        app.on_composer_menu(move |x, y, pointer| {
             let (weak, data) = (weak.clone(), data.clone());
             Timer::single_shot(Duration::ZERO, move || {
                 use slint::platform::{PointerEventButton, WindowEvent};
                 let Some(app) = weak.upgrade() else { return };
-                if app.get_composer_anchor() == app.get_composer_cursor() {
+                if pointer && app.get_composer_anchor() == app.get_composer_cursor() {
                     let position = slint::LogicalPosition::new(x, y);
                     for event in [
                         WindowEvent::PointerPressed {

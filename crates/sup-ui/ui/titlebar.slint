@@ -1,7 +1,7 @@
 // Sup's own title bar: back and forward, the command field, tabs and the
 // window buttons. Empty space moves the window; a double-click maximizes.
 // See src/frame.rs for the native side and src/tabs.rs for tab order.
-import {Label, Avatar, Theme, Motion, Ease, Tip} from "controls.slint";
+import {KeyButton, Label, Avatar, Theme, Motion, Ease, Tip} from "controls.slint";
 import {KeyCombo, Cap} from "keys.slint";
 
 // One tab. `other-*` is the second chat of a split tab.
@@ -27,6 +27,7 @@ component NavBtn inherits Rectangle {
         width: 16px; height: 16px; source: root.icon;
         colorize: !root.enabled ? Theme.muted.transparentize(45%) : area.has-hover ? Theme.text : Theme.icon;
     }
+    KeyButton { enabled: root.enabled; activate => { root.fired(); } }
     area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.fired(); } } }
     if area.has-hover && !area.pressed && root.label != "": Tip { y: parent.height + 6px; x: 0; text: root.label; }
 }
@@ -62,7 +63,8 @@ component CaptionBtn inherits Rectangle {
         commands: "M 0 0 L 10 10 M 10 0 L 0 10";
         stroke: root.ink; stroke-width: 1px;
     }
-    area := TouchArea { clicked => { root.fired(); } }
+    KeyButton { activate => { root.fired(); } }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
 }
 
 component TabChip inherits Rectangle {
@@ -105,6 +107,7 @@ component TabChip inherits Rectangle {
             width: 8px; height: 8px; viewbox-width: 8; viewbox-height: 8;
             commands: "M 0 0 L 8 8 M 8 0 L 0 8"; stroke: x-area.has-hover ? Theme.text : Theme.muted; stroke-width: 1.4px;
         }
+        KeyButton { activate => { root.close(); } }
         x-area := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
     }
 }
@@ -199,6 +202,7 @@ export component TitleBar inherits Rectangle {
             x: parent.width - self.width - 6px; visible: root.wide-search;
             caps: root.palette-caps; size: 18px; dim: true;
         }
+        KeyButton { activate => { root.search(); } }
         field := TouchArea { mouse-cursor: pointer; clicked => { root.search(); } }
     }
 
@@ -224,6 +228,7 @@ export component TitleBar inherits Rectangle {
             accessible-item-selected: i == root.active;
             accessible-action-default => { root.select-tab(i); }
             close => { root.close-tab(i); }
+            KeyButton { activate => { root.select-tab(i); } }
             grab := TouchArea {
                 // Under the close button, which sits later in the chip.
                 mouse-cursor: pointer;
@@ -232,12 +237,13 @@ export component TitleBar inherits Rectangle {
                     if e.button == PointerEventButton.middle && e.kind == PointerEventKind.up { root.close-tab(i); }
                     if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
                         root.drag-from = i; root.dragged = false; root.drag-dx = 0;
-                        root.select-tab(i);
                     }
                     if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && root.drag-from == i {
                         if root.dragged {
                             if root.split-hint { root.split-tab(i); }
                             else if root.drag-to != i { root.move-tab(i, root.drag-to); }
+                        } else if self.mouse-x >= 0px && self.mouse-x < self.width && self.mouse-y >= 0px && self.mouse-y < self.height {
+                            root.select-tab(i);
                         }
                         root.drag-from = -1; root.dragged = false; root.drag-dx = 0; root.split-hint = false;
                     }

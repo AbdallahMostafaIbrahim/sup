@@ -2,7 +2,7 @@
 // list; see src/inbox/folders.rs. Enter saves, Esc closes, Up and Down
 // move through the chats and Space ticks one.
 import { ListView } from "std-widgets.slint";
-import { Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem } from "controls.slint";
+import {KeyButton, SingleLine, Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem} from "controls.slint";
 
 export struct FolderPick { id:int, name:string, detail:string, initials:string, tint:color, photo:image, picked:bool }
 
@@ -21,12 +21,11 @@ component Field inherits Rectangle {
     border-color: input.has-focus ? Theme.mint.transparentize(30%) : Theme.edge;
     animate border-color { duration: Motion.base; easing: ease-out; }
     Image { x: 12px; width: 16px; height: 16px; source: root.icon; colorize: input.has-focus ? Theme.mint : Theme.muted; }
-    if input.text == "": Label { x: 38px; width: parent.width - 50px; text: root.hint; color: Theme.muted; font-size: 14px; }
-    input := TextInput {
+    if input.empty: Label { x: 38px; width: parent.width - 50px; text: root.hint; color: Theme.muted; font-size: 14px; }
+    input := SingleLine {
         x: 38px; width: parent.width - 50px; height: parent.height;
-        font-size: 14px; color: Theme.text; vertical-alignment: center; single-line: true;
-        selection-background-color: Theme.selection;
-        accessible-label: root.hint;
+        font-size: 14px; ink: Theme.text;
+        label: root.hint;
         edited => { root.edited(); }
         accepted => { root.accepted(); }
         key-pressed(e) => { return root.key(e); }
@@ -115,7 +114,6 @@ export component FolderEditor inherits Rectangle {
             if e.text == Key.PageUp { root.step(-6); return accept; }
             if e.text == " " { if root.index < root.rows.length { root.toggle(root.rows[root.index].id); } return accept; }
             if e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift) { find.focus(); return accept; }
-            if e.text == Key.Tab { name-field.focus(); return accept; }
             return root.common(e);
         }
         list := ListView {
@@ -169,9 +167,10 @@ export component FolderEditor inherits Rectangle {
             transform-origin: { x: self.width / 2, y: self.height / 2 };
             animate transform-scale { duration: save-area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
             accessible-role: button; accessible-label: "Save folder (Enter)"; accessible-enabled: root.name != "";
-            accessible-action-default => { root.save(); }
+            accessible-action-default => { if root.name != "" { root.save(); } }
             Label { text: "Save"; font-weight: 600; color: root.name == "" ? Theme.muted : Theme.on-accent; horizontal-alignment: center; }
-            save-area := TouchArea { mouse-cursor: root.name == "" ? default : pointer; clicked => { root.save(); } }
+            KeyButton { enabled: root.name != ""; ink: Theme.on-accent; activate => { root.save(); } }
+            save-area := TouchArea { enabled: root.name != ""; mouse-cursor: pointer; clicked => { root.save(); } }
         }
     }
 }

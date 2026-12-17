@@ -2,7 +2,7 @@
 // card with its focus ring, the input row with emoji, attach and a send
 // button that turns into a microphone, the reply and edit bar, and the
 // @mention list. See docs/interactions.md, Composer.
-import {Label, Avatar, Theme, Motion, Ease, IconBtn, Tip, Density} from "controls.slint";
+import {KeyButton, Label, Avatar, Theme, Motion, Ease, IconBtn, Tip, Density} from "controls.slint";
 import {RecordBar, Recording} from "voice.slint";
 
 export struct Mention { name:string, initials:string, tint:color, photo:image }
@@ -97,9 +97,6 @@ export component ComposerField inherits Rectangle {
     // Characters left before WhatsApp's limit. Negative hides the hint
     // until the count nears the limit; see src/compose.rs.
     in property <int> left: 100000;
-    // Misspelled words, underlined over the text. See src/draft.rs.
-    in property <styled-text> spell;
-    in property <bool> spell-on;
     out property <bool> focused: input.has-focus;
     out property <int> cursor: input.cursor-position-byte-offset;
     out property <int> anchor: input.anchor-position-byte-offset;
@@ -122,13 +119,14 @@ export component ComposerField inherits Rectangle {
     // Ctrl+V: attach a clipboard image, or paste formatted text. False
     // lets the field paste plain text.
     callback paste-image() -> bool;
-    // Ctrl+Shift+V: paste the clipboard as plain text.
-    callback paste-plain();
+    // Chat windows use the native undo stack.
+    in property <bool> custom-history: true;
     // Ctrl+Z is false, Ctrl+Y and Ctrl+Shift+Z are true. Sup keeps its own
     // history, since Slint's empties whenever Rust sets the text.
     callback history-step(bool);
-    // A right-click on the text, in window coordinates.
-    callback context-menu(length, length);
+    callback checkpoint();
+    // Window coordinates and whether to place the caret at the pointer.
+    callback context-menu(length, length, bool);
     pure callback emoji-backspace(string, int) -> int;
     forward-focus: input;
     private property <bool> voicing: root.recording.phase != "";
@@ -136,13 +134,19 @@ export component ComposerField inherits Rectangle {
     private property <length> lead: (root.show-emoji ? 40px : 0px) + (root.show-attach ? 40px : 0px) + 10px;
     // How far a held microphone press slid left.
     private property <length> slide;
-    height: root.voicing ? 48px : clamp(input.preferred-height + 24px, 48px, 172px);
+    private property <length> line-height: max(20px, line.preferred-height);
+    height: root.voicing ? 48px : clamp(input.preferred-height + 24px, 48px, root.line-height * 7 + 24px);
     animate height { duration: Motion.base; easing: Ease.settle; }
 
     public function select(a: int, b: int) { input.set-selection-offsets(a, b); }
     public function focus-input() { input.focus(); }
     public function clipboard(kind: string) {
-        if kind == "cut" { input.cut(); } else if kind == "copy" { input.copy(); } else if kind == "paste" { input.paste(); }
+        if kind == "copy" { input.copy(); return; }
+        if kind == "select-all" { input.select-all(); return; }
+        if kind == "paste" && root.paste-image() { return; }
+        root.checkpoint();
+        if kind == "cut" { input.cut(); } else { input.paste(); }
+        root.checkpoint();
     }
 
     // The buttons keep to the bottom line as the text grows.
@@ -161,67 +165,90 @@ export component ComposerField inherits Rectangle {
         width: parent.width - root.lead - 58px;
         text: root.placeholder; color: Theme.muted; font-size: Density.px(15px);
         horizontal-alignment: root.rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
-        opacity: root.text != "" || root.voicing ? 0 : input.has-focus ? 0.6 : 1;
-        animate opacity, x { duration: Motion.quick; easing: ease-out; }
+        visible: root.text == "" && input.preedit-text == "" && !root.voicing;
+        animate x { duration: Motion.quick; easing: ease-out; }
         accessible-role: none;
     }
-    // Right-clicks pass through the text to this area underneath.
-    TouchArea {
-        x: input.x; y: input.y; width: input.width; height: input.height;
-        mouse-cursor: MouseCursor.text;
-        pointer-event(e) => {
-            if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
-                root.context-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+    line := Text { visible: false; text: "Ag"; font-size: Density.px(15px); }
+    out property <length> text-x: viewport.absolute-position.x;
+    out property <length> text-y: viewport.absolute-position.y;
+    out property <length> scroll-offset: viewport.offset;
+    // Keep the native text item in charge of pointer grabs. A Flickable
+    // would intercept a selection drag once it passes the drag threshold.
+    viewport := Rectangle {
+        x: root.lead; y: 6px; width: parent.width - root.lead - 58px; height: parent.height - 12px;
+        clip: true; visible: !root.voicing;
+        property <length> limit: max(0px, input.height - self.height);
+        property <length> offset;
+        changed limit => { self.offset = min(self.offset, self.limit); }
+        TouchArea {
+            mouse-cursor: MouseCursor.text;
+            scroll-event(e) => {
+                viewport.offset = clamp(viewport.offset - e.delta-y, 0px, viewport.limit);
+                return accept;
+            }
+            pointer-event(e) => {
+                if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                    root.context-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, true);
+                }
             }
         }
-    }
-    input := TextInput {
-        x: root.lead; y: 12px; width: parent.width - root.lead - 58px; height: parent.height - 24px;
-        visible: !root.voicing;
-        font-size: Density.px(15px); color: Theme.text;
-        vertical-alignment: center; single-line: false; wrap: word-wrap;
-        horizontal-alignment: root.rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
-        selection-background-color: Theme.selection;
-        accessible-label: root.placeholder;
-        edited => { root.edited(); }
-        key-pressed(e) => {
-            if root.capture(e) { return accept; }
-            if e.modifiers.control && !e.modifiers.alt {
-                let k = e.text.to-lowercase();
-                if !e.modifiers.shift && k == "v" && root.paste-image() { return accept; }
-                if e.modifiers.shift && k == "v" { root.paste-plain(); return accept; }
-                if !e.modifiers.shift && k == "z" { root.history-step(false); return accept; }
-                if (!e.modifiers.shift && k == "y") || (e.modifiers.shift && k == "z") { root.history-step(true); return accept; }
-                if !e.modifiers.shift && k == "b" { root.format("*"); return accept; }
-                // Ctrl+I keeps opening chat details when nothing is selected.
-                if !e.modifiers.shift && k == "i" && self.has-selection { root.format("_"); return accept; }
-                if e.modifiers.shift && k == "x" { root.format("~"); return accept; }
-                if e.modifiers.shift && k == "m" { root.format("```"); return accept; }
+        if !root.custom-history: ContextMenuArea {
+            Menu {
+                MenuItem { title: "Undo"; activated => { input.undo(); } }
+                MenuItem { title: "Redo"; activated => { input.redo(); } }
+                MenuSeparator {}
+                MenuItem { title: "Cut"; enabled: input.has-selection; activated => { input.cut(); } }
+                MenuItem { title: "Copy"; enabled: input.has-selection; activated => { input.copy(); } }
+                MenuItem { title: "Paste"; activated => { input.paste(); } }
+                MenuItem { title: "Paste as plain text"; activated => { input.paste(); } }
+                MenuItem { title: "Select all"; enabled: root.text != ""; activated => { input.select-all(); } }
             }
-            if e.text == Key.Return && !e.modifiers.shift { root.send(); return accept; }
-            if e.text == Key.Backspace && !self.has-selection {
-                // Delete multi-part emoji whole. See src/text.rs.
-                let start = root.emoji-backspace(self.text, self.cursor-position-byte-offset);
-                if start >= 0 { self.set-selection-offsets(start, self.cursor-position-byte-offset); }
-                return reject;
-            }
-            return root.key(e);
         }
-    }
-    // Misspelled words. It lays out like the text under it and draws only
-    // the marked words. It hides once the text scrolls inside the field.
-    // 148 px is the tallest the text gets before it scrolls: the field's
-    // 172 px limit less its padding.
-    if root.spell-on && input.preferred-height <= 148px: StyledText {
-        x: input.x; y: input.y; width: input.width; height: input.height;
-        text: root.spell;
-        default-font-size: 15px;
-        // Slint skips text whose color is fully transparent, which would
-        // skip the marked words too. One step of alpha draws nothing seen.
-        default-color: #ffffff01;
-        vertical-alignment: center;
-        horizontal-alignment: input.horizontal-alignment;
-        accessible-role: none;
+        input := TextInput {
+            x: 0; y: -min(viewport.offset, viewport.limit); width: parent.width;
+            height: max(parent.height, self.preferred-height);
+            page-height: parent.height;
+            enabled: !root.voicing;
+            font-size: Density.px(15px); color: Theme.text;
+            vertical-alignment: center; single-line: false; wrap: word-wrap;
+            horizontal-alignment: root.rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+            selection-background-color: Theme.selection;
+            selection-foreground-color: Theme.text;
+            accessible-label: root.placeholder;
+            cursor-position-changed(p) => {
+                viewport.offset = clamp(viewport.offset, max(0px, p.y + root.line-height - viewport.height), min(viewport.limit, p.y));
+            }
+            edited => { root.edited(); }
+            key-pressed(e) => {
+                if self.preedit-text != "" { return reject; }
+                if root.custom-history && (e.text == Key.Menu || (e.text == Key.F10 && e.modifiers.shift)) {
+                    root.context-menu(root.text-x, root.text-y, false);
+                    return accept;
+                }
+                if root.capture(e) { return accept; }
+                if e.modifiers.control && !e.modifiers.alt {
+                    let k = e.text.to-lowercase();
+                    if k == "v" { root.clipboard(e.modifiers.shift ? "paste-plain" : "paste"); return accept; }
+                    if k == "x" && !e.modifiers.shift { root.clipboard("cut"); return accept; }
+                    if root.custom-history && (k == "z" || k == "y") { root.history-step(k == "y" || e.modifiers.shift); return accept; }
+                    if k == "a" || k == "c" || k == "z" || k == "y" { return reject; }
+                    if !e.modifiers.shift && k == "b" { root.format("*"); return accept; }
+                    // Ctrl+I keeps opening chat details when nothing is selected.
+                    if !e.modifiers.shift && k == "i" && self.has-selection { root.format("_"); return accept; }
+                    if e.modifiers.shift && k == "x" { root.format("~"); return accept; }
+                    if e.modifiers.shift && k == "m" { root.format("```"); return accept; }
+                }
+                if e.text == Key.Return && !e.modifiers.shift { root.send(); return accept; }
+                if e.text == Key.Backspace && !e.modifiers.control && !self.has-selection {
+                    // Delete multi-part emoji whole. See src/text.rs.
+                    let start = root.emoji-backspace(self.text, self.cursor-position-byte-offset);
+                    if start >= 0 { self.set-selection-offsets(start, self.cursor-position-byte-offset); }
+                    return reject;
+                }
+                return root.key(e);
+            }
+        }
     }
     // Characters left, once the text nears WhatsApp's limit.
     if root.left < 500: Label {
@@ -241,7 +268,7 @@ export component ComposerField inherits Rectangle {
         x: parent.width - 46px; y: parent.height - 44px; width: 40px; height: 40px; border-radius: 20px;
         background: root.empty ? (send-area.has-hover ? Theme.wash-strong : transparent) : send-area.has-hover && !self.held ? Theme.mint-hover : Theme.mint;
         animate background { duration: Motion.quick; }
-        transform-scale: self.held ? (Motion.reduce ? 1 : 1.2) : send-area.pressed ? Motion.press-small : 1;
+        transform-scale: self.held ? (Motion.reduce ? 1 : 1.2) : send-key.down || (send-area.pressed && send-area.has-hover) ? Motion.press-small : 1;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         animate transform-scale { duration: self.held ? Motion.pop : send-area.pressed ? Motion.press-in : Motion.press-out; easing: self.held ? Ease.spring : Ease.soft; }
         accessible-role: button;
@@ -265,6 +292,15 @@ export component ComposerField inherits Rectangle {
             transform-origin: { x: self.width / 2, y: self.height / 2 };
             animate opacity { duration: Motion.quick; }
             animate transform-scale, transform-rotation { duration: Motion.pop; easing: Ease.spring; }
+        }
+        send-key := KeyButton {
+            radius: parent.border-radius;
+            ink: root.empty ? Theme.mint : Theme.on-accent;
+            activate => {
+                if root.empty { root.record("click"); }
+                else if root.voicing { root.record("send"); }
+                else { root.send(); }
+            }
         }
         send-area := TouchArea {
             // This press started a recording, so its click is not a send.
@@ -340,19 +376,19 @@ export component EmojiHintPopup inherits Rectangle {
     width: 280px;
     height: root.items.length * 40px + 12px;
     border-radius: 14px; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
-    drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: #00000066;
+    drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow;
     clip: true;
     accessible-role: list;
     accessible-label: "Emoji suggestions";
     TouchArea {}
     for e[i] in root.items: Rectangle {
         x: 6px; y: 6px + i * 40px; width: parent.width - 12px; height: 40px; border-radius: 9px;
-        background: i == root.index ? #37434b : transparent;
+        background: i == root.index ? Theme.menu-hover : transparent;
         animate background { duration: Motion.quick; }
         accessible-role: list-item;
         accessible-label: e.code;
         Text { x: 10px; width: 26px; text: e.emoji; font-size: 20px; vertical-alignment: center; horizontal-alignment: center; }
-        Label { x: 46px; width: parent.width - 56px; text: e.code; font-size: 14px; color: i == root.index ? Theme.text : #c3cdd3; }
+        Label { x: 46px; width: parent.width - 56px; text: e.code; font-size: 14px; color: i == root.index ? Theme.text : Theme.text-soft; }
         TouchArea {
             mouse-cursor: pointer;
             clicked => { root.pick(i); }
@@ -377,15 +413,15 @@ export component LinkBar inherits Rectangle {
     Rectangle {
         x: 8px; y: 8px + (1 - root.t) * Motion.rise; width: parent.width - 16px; height: 66px;
         opacity: root.t;
-        background: #00000030; border-radius: 12px; clip: true;
-        Rectangle { x: 0; width: 4px; height: parent.height; background: #7fd8ff; }
+        background: Theme.inset; border-radius: 12px; clip: true;
+        Rectangle { x: 0; width: 4px; height: parent.height; background: Theme.info-ink; }
         if root.card.has-thumb: Rectangle {
             x: 12px; y: 8px; width: 50px; height: 50px; border-radius: 8px; clip: true;
             Image { width: parent.width; height: parent.height; source: root.card.thumb; image-fit: cover; }
         }
         if !root.card.has-thumb: Image {
             x: 16px; y: (parent.height - 18px) / 2; width: 18px; height: 18px;
-            source: @image-url("../../../assets/icons/link.svg"); colorize: #7fd8ff;
+            source: @image-url("../../../assets/icons/link.svg"); colorize: Theme.info-ink;
         }
         property <length> text-x: root.card.has-thumb ? 74px : 46px;
         if root.card.state == "loading": Label {
@@ -393,7 +429,7 @@ export component LinkBar inherits Rectangle {
             text: "Loading a preview of " + root.card.host + "…"; font-size: 13px; color: Theme.muted;
         }
         if root.card.state == "ready": Label { x: parent.text-x; y: 8px; height: 18px; width: parent.width - self.x - 52px; text: root.card.title; font-size: 13px; font-weight: 600; }
-        if root.card.state == "ready": Label { x: parent.text-x; y: 26px; height: 16px; width: parent.width - self.x - 52px; text: root.card.text; font-size: 12px; color: #c3cdd3; }
+        if root.card.state == "ready": Label { x: parent.text-x; y: 26px; height: 16px; width: parent.width - self.x - 52px; text: root.card.text; font-size: 12px; color: Theme.text-soft; }
         if root.card.state == "ready": Label { x: parent.text-x; y: 43px; height: 15px; width: parent.width - self.x - 52px; text: root.card.host; font-size: 11px; color: Theme.muted; }
         IconBtn {
             x: parent.width - 42px; y: 7px; width: 36px; height: 36px; glyph: 16px;

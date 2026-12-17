@@ -1,6 +1,6 @@
 // Settings → Storage and Diagnostics. Rust fills the Storage global and
 // handles Storage.act. See src/storage.rs and src/inbox/transfers.rs.
-import { Label, Theme, Motion, Ease, IconBtn } from "controls.slint";
+import {KeyButton, Label, Theme, Motion, Ease, IconBtn} from "controls.slint";
 
 export struct ChatUse { key: string, name: string, size: string, files: string, share: float, excluded: bool }
 export struct KindUse { kind: string, label: string, size: string, files: string, checked: bool }
@@ -38,7 +38,7 @@ export global Storage {
     in property <bool> plan-empty: true;
     in property <bool> review-excluded;
     in property <[DiagLine]> diag;
-    // "refresh", "budget" with "+" or "-", "auto:<group>" with a rule,
+    // "refresh", "budget" with "+", "-" or a step index, "auto:<group>" with a rule,
     // "review" with a chat, "kind" with a kind, "min" with "+" or "-",
     // "delete", "exclude" or "include" with a chat, "clear", "dedupe",
     // "move", "saves", "open-saves", "open-data", "downloads", "open-log" and
@@ -66,6 +66,7 @@ component Note inherits Rectangle {
 
 // A button: plain, primary or destructive.
 export component Btn inherits FocusScope {
+    focus-on-click: false;
     in property <string> label;
     in property <bool> primary;
     in property <bool> danger;
@@ -96,11 +97,12 @@ export component Btn inherits FocusScope {
         text: root.label; font-weight: 600; horizontal-alignment: center;
         color: root.primary ? #0f3028 : root.danger ? #ffb3ab : Theme.text;
     }
-    area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.focus(); root.fired(); } } }
+    area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.fired(); } } }
 }
 
 // Three choices in one control. Left and Right move between them.
 component Segments inherits FocusScope {
+    focus-on-click: false;
     in property <string> value;
     in property <string> label;
     callback picked(string);
@@ -134,7 +136,7 @@ component Segments inherits FocusScope {
             font-weight: i == root.at ? 600 : 400;
             color: i == root.at ? Theme.mint : seg.has-hover ? Theme.text : Theme.muted;
         }
-        seg := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.picked(root.keys[i]); } }
+        seg := TouchArea { mouse-cursor: pointer; clicked => { root.picked(root.keys[i]); } }
     }
 }
 
@@ -153,6 +155,7 @@ component RuleRow inherits Rectangle {
 
 // The cache limit: steps on a track, moved with the mouse or arrows.
 component BudgetSlider inherits FocusScope {
+    focus-on-click: false;
     private property <float> f: Storage.budget-step / max(1, Storage.budget-steps - 1);
     height: 36px;
     accessible-role: slider;
@@ -161,6 +164,8 @@ component BudgetSlider inherits FocusScope {
     accessible-action-increment => { Storage.act("budget", "+"); }
     accessible-action-decrement => { Storage.act("budget", "-"); }
     key-pressed(e) => {
+        if e.text == Key.Home { root.toward(0px); return accept; }
+        if e.text == Key.End { root.toward(track.width); return accept; }
         if e.text == Key.RightArrow || e.text == Key.UpArrow { Storage.act("budget", "+"); return accept; }
         if e.text == Key.LeftArrow || e.text == Key.DownArrow { Storage.act("budget", "-"); return accept; }
         return reject;
@@ -182,17 +187,12 @@ component BudgetSlider inherits FocusScope {
     }
     TouchArea {
         mouse-cursor: pointer;
-        // Each drag or click moves one step toward the pointer.
-        pointer-event(e) => {
-            if e.kind == PointerEventKind.down { root.focus(); }
-        }
-        moved => { root.toward(self.mouse-x); }
+        moved => { if self.pressed { root.toward(self.mouse-x); } }
         clicked => { root.toward(self.mouse-x); }
     }
     function toward(x: length) {
         let target = round(clamp(x / max(1px, track.width), 0, 1) * (Storage.budget-steps - 1));
-        if target > Storage.budget-step { Storage.act("budget", "+"); }
-        if target < Storage.budget-step { Storage.act("budget", "-"); }
+        if target != Storage.budget-step { Storage.act("budget", target + ""); }
     }
 }
 
@@ -344,6 +344,7 @@ export component ReviewPane inherits VerticalLayout {
             }
             Label { x: parent.width - 128px; y: 24px; height: 18px; width: 84px; text: c.size; font-size: 12px; }
             Image { x: parent.width - 32px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/chevron-right.svg"); colorize: Theme.muted; }
+            KeyButton { activate => { Storage.act("review", c.key); } }
             row := TouchArea { mouse-cursor: pointer; clicked => { Storage.act("review", c.key); } }
         }
     }
@@ -377,7 +378,7 @@ export component ReviewPane inherits VerticalLayout {
                 Label { x: 44px; width: parent.width - 210px; text: k.label; }
                 Label { x: parent.width - 160px; width: 72px; text: k.files; font-size: 12px; color: Theme.muted; horizontal-alignment: right; }
                 Label { x: parent.width - 80px; width: 68px; text: k.size; horizontal-alignment: right; }
-                box-area := TouchArea { mouse-cursor: pointer; clicked => { parent.focus(); Storage.act("kind", k.kind); } }
+                box-area := TouchArea { mouse-cursor: pointer; clicked => { Storage.act("kind", k.kind); } }
             }
             FocusScope {
                 height: 48px;
@@ -437,7 +438,7 @@ export component ReviewPane inherits VerticalLayout {
                         animate x { duration: Motion.menu; easing: ease-out; }
                     }
                 }
-                tog := TouchArea { mouse-cursor: pointer; clicked => { parent.focus(); Storage.act(Storage.review-excluded ? "include" : "exclude", ""); } }
+                tog := TouchArea { mouse-cursor: pointer; clicked => { Storage.act(Storage.review-excluded ? "include" : "exclude", ""); } }
             }
         }
     }

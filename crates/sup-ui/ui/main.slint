@@ -1,5 +1,5 @@
 import {ListView} from "std-widgets.slint";
-import {Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, MenuItem, Tip, EmptyState, Density, Wall, Wallpaper, Clip} from "controls.slint";
+import {KeyButton, Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, MenuItem, Tip, EmptyState, Density, Wall, Wallpaper, Clip} from "controls.slint";
 import {Bubble, Row, Chip} from "bubble.slint";
 import {ContextMenu, EmojiPicker, MenuEntry, EmojiPane, StickerPane, StickerCell} from "menu.slint";
 import {NowPlayingBar, NowPlaying, Recording} from "voice.slint";
@@ -227,6 +227,9 @@ export component App inherits Window {
     // Byte offsets of the composer cursor and selection anchor.
     out property <int> composer-cursor: field.cursor;
     out property <int> composer-anchor: field.anchor;
+    out property <length> composer-x: field.text-x;
+    out property <length> composer-y: field.text-y;
+    out property <length> composer-scroll: field.scroll-offset;
     out property <bool> composer-focused: field.focused;
     // Characters left before WhatsApp's limit; see src/compose.rs.
     in property <int> composer-left: 100000;
@@ -236,9 +239,6 @@ export component App inherits Window {
     // `:emoji` suggestions while typing. See src/draft.rs.
     in property <[EmojiHint]> emoji-hints;
     in-out property <int> emoji-hint-index;
-    // Misspelled words over the composer text, and whether to show them.
-    in property <styled-text> spell;
-    in property <bool> spell-on;
     // The link preview the next send carries.
     in property <LinkCard> link-card;
     // The forward picker. See src/inbox/forward.rs.
@@ -403,8 +403,9 @@ export component App inherits Window {
     // Composer undo (false) and redo (true), plain paste and its right-click
     // menu, in window coordinates.
     callback composer-history(bool);
-    callback composer-paste-plain();
-    callback composer-menu(length, length);
+    callback composer-checkpoint();
+    pure callback menu-step(int, int) -> int;
+    callback composer-menu(length, length, bool);
     callback forward-changed();
     callback forward-toggle(int);
     callback forward-send();
@@ -446,6 +447,22 @@ export component App inherits Window {
     public function type-here() { history-focus = false; field.focus-input(); }
     // Select bytes a to b in the composer.
     public function composer-select(a: int, b: int) { field.select(a, b); }
+    // The context menu and emoji picker take focus. TextInput clears its anchor on focus loss.
+    private property <bool> editing-menu;
+    private property <int> saved-anchor;
+    private property <int> saved-cursor;
+    public function save-selection() {
+        editing-menu = true;
+        saved-anchor = field.anchor;
+        saved-cursor = field.cursor;
+    }
+    public function restore-selection() {
+        if editing-menu {
+            editing-menu = false;
+            root.type-here();
+            field.select(saved-anchor, saved-cursor);
+        }
+    }
     public function composer-clip(kind: string) { field.clipboard(kind); }
     // Reply to the message whose row is under (x, y).
     public function reply-at(x: length, y: length) { reply-x = x; reply-y = y; reply-request += 1; }
@@ -488,7 +505,7 @@ export component App inherits Window {
         if root.onboarding-up { return; }
         // The photo editor asks before it drops edits.
         if modal == "editor" { EditorView.act("escape"); return; }
-        if modal != "" { modal = ""; restore-focus(); return; }
+        if modal != "" { modal = ""; if editing-menu { restore-selection(); } else { restore-focus(); } return; }
         else if root.bulk.count > 0 { root.bulk-act("bulk-clear", 0, 0); }
         else if root.side-view != "" { root.action("side-main", 0); }
         else if root.counts.total > 0 { root.action("clear", 0); }
@@ -532,11 +549,11 @@ export component App inherits Window {
         Image { x: slim ? (parent.width - self.width) / 2 : 17px; y: 17px; width: 30px; height: 30px; source: @image-url("../../../assets/icon.svg"); visible: slim || header-full || !header-title; }
         // Plain text: an elided label reports almost no preferred width.
         title := Text { x: header-full ? 57px : 17px; y: 14px; height: 34px; text: "Chats"; font-size: 23px; font-weight: 700; color: Theme.text; vertical-alignment: center; visible: header-title && !slim; }
-        if !slim: IconBtn { x: parent.width - 51px; y: 13px; icon: @image-url("../../../assets/icons/keyboard.svg"); label: "Keyboard shortcuts (Ctrl+/)"; tip-end: true; fired => { root.action("shortcuts", -1); } }
-        if !slim: IconBtn { x: parent.width - 89px; y: 13px; icon: @image-url("../../../assets/icons/search.svg"); label: "Search all chats (Ctrl+Shift+F)"; active: root.search-open; fired => { if root.search-open { root.close-search(); } else { root.action("search-all", -1); } } }
-        if !slim: IconBtn { x: parent.width - 127px; y: 13px; icon: @image-url("../../../assets/icons/star.svg"); label: "Starred messages"; active: root.side-view == "starred"; fired => { root.action(root.side-view == "starred" ? "side-main" : "show-starred", -1); } }
-        if !slim: IconBtn { x: parent.width - 165px; y: 13px; icon: @image-url("../../../assets/icons/settings.svg"); label: "Settings (Ctrl+,)"; fired => { root.modal = "settings"; } }
         if Prefs.privacy && !slim: IconBtn { x: parent.width - 203px; y: 13px; active: true; icon: @image-url("../../../assets/icons/eye-off.svg"); label: "Privacy mode is on (Ctrl+Shift+H)"; fired => { Prefs.set("privacy", "off"); } }
+        if !slim: IconBtn { x: parent.width - 165px; y: 13px; icon: @image-url("../../../assets/icons/settings.svg"); label: "Settings (Ctrl+,)"; fired => { root.modal = "settings"; } }
+        if !slim: IconBtn { x: parent.width - 127px; y: 13px; icon: @image-url("../../../assets/icons/star.svg"); label: "Starred messages"; active: root.side-view == "starred"; fired => { root.action(root.side-view == "starred" ? "side-main" : "show-starred", -1); } }
+        if !slim: IconBtn { x: parent.width - 89px; y: 13px; icon: @image-url("../../../assets/icons/search.svg"); label: "Search all chats (Ctrl+Shift+F)"; active: root.search-open; fired => { if root.search-open { root.close-search(); } else { root.action("search-all", -1); } } }
+        if !slim: IconBtn { x: parent.width - 51px; y: 13px; icon: @image-url("../../../assets/icons/keyboard.svg"); label: "Keyboard shortcuts (Ctrl+/)"; tip-end: true; fired => { root.action("shortcuts", -1); } }
         // Collapsed: search opens the command menu, which finds chats.
         if slim: IconBtn { x: (parent.width - self.width) / 2; y: 61px; icon: @image-url("../../../assets/icons/search.svg"); label: "Find a chat (Ctrl+K)"; fired => { root.action("palette", -1); } }
         find := SearchBox {
@@ -743,6 +760,7 @@ export component App inherits Window {
                 // Groups list their members, as WhatsApp does.
                 detail-label := Label { x: 61px; y: 27px; height: 18px; width: parent.width - self.x - 8px; text: root.detail; color: root.detail-live ? Theme.mint : Theme.muted; font-size: 12px; }
             }
+            KeyButton { x: 0; width: parent.width - 120px; activate => { root.action("header", -1); } }
             profile := TouchArea { x: 0; width: parent.width - 120px; mouse-cursor: pointer; clicked => { root.action("header", -1); } }
             IconBtn { x: parent.width - 100px; icon: @image-url("../../../assets/icons/search.svg"); label: "Search this chat (Ctrl+F)"; tip-end: true; active: root.is-search; fired => { if root.is-search { root.dismiss(); } else { root.show-search(); } } }
             IconBtn { x: parent.width - 56px; icon: @image-url("../../../assets/icons/panel-right.svg"); label: "Chat details (Ctrl+I)"; tip-end: true; active: root.info; fired => { root.toggle-info(); } }
@@ -863,6 +881,7 @@ export component App inherits Window {
             accessible-role: button; accessible-label: "Back to where you were";
             Image { x: 14px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/arrow-left.svg"); colorize: Theme.mint; }
             back-label := Label { x: 38px; text: "Back to where you were"; font-size: 13px; }
+            KeyButton { activate => { root.back(); } }
             back-area := TouchArea { mouse-cursor: pointer; clicked => { root.back(); } }
         }
         // Jump to the newest message. It pops in when the reader scrolls up
@@ -884,6 +903,7 @@ export component App inherits Window {
             accessible-label: root.new-count > 0 ? root.new-count + " new messages. Jump to latest" : "Jump to latest";
             accessible-action-default => { root.bottom(); }
             Image { width: 20px; height: 20px; source: @image-url("../../../assets/icons/arrow-down.svg"); colorize: down-area.has-hover ? Theme.text : Theme.text-soft; }
+            KeyButton { activate => { root.bottom(); } }
             down-area := TouchArea { mouse-cursor: pointer; clicked => { root.bottom(); } }
             if root.new-count > 0: Rectangle {
                 x: parent.width - self.width + 4px; y: -6px; height: 20px;
@@ -944,6 +964,7 @@ export component App inherits Window {
                 font-size: 12px; font-weight: 600; color: Theme.mint;
             }
             Label { x: root.gap + 40px; y: 22px; height: 18px; width: parent.width - self.x - root.gap; text: root.pinned-text; font-size: 13px; color: Theme.text-soft; }
+            KeyButton { activate => { root.action("pinned-jump", root.pinned-id); } }
             pin-area := TouchArea { mouse-cursor: pointer; clicked => { root.action("pinned-jump", root.pinned-id); } }
             Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
         }
@@ -1002,11 +1023,9 @@ export component App inherits Window {
                 ready: root.attachments.length > 0;
                 rtl: root.text-rtl(self.text);
                 left: root.composer-left;
-                spell: root.spell;
-                spell-on: root.spell-on;
-                paste-plain => { root.composer-paste-plain(); }
                 history-step(redo) => { root.composer-history(redo); }
-                context-menu(x, y) => { root.composer-menu(x, y); }
+                checkpoint => { root.composer-checkpoint(); }
+                context-menu(x, y, pointer) => { root.composer-menu(x, y, pointer); }
                 send-label: root.mode == "Offline demo" ? "Send locally" : "Send";
                 send => { root.send(); }
                 attach => { root.action("attach", 0); }
@@ -1018,6 +1037,7 @@ export component App inherits Window {
                 paste-image => { return root.paste-image(); }
                 emoji-backspace(t, i) => { return root.emoji-backspace(t, i); }
                 capture(e) => {
+                    if e.modifiers.shift { return false; }
                     if root.emoji-hints.length > 0 && !e.modifiers.control && !e.modifiers.alt {
                         if e.text == Key.UpArrow { return root.emoji-hint-key("up"); }
                         if e.text == Key.DownArrow { return root.emoji-hint-key("down"); }
@@ -1036,7 +1056,7 @@ export component App inherits Window {
                     return false;
                 }
                 key(e) => {
-                    if e.text == Key.UpArrow && !e.modifiers.alt && !e.modifiers.control && field.text == "" && root.counts.total == 0 { root.action("edit-last", 0); return accept; }
+                    if e.text == Key.UpArrow && !e.modifiers.alt && !e.modifiers.control && !e.modifiers.shift && field.text == "" && root.counts.total == 0 { root.action("edit-last", 0); return accept; }
                     return root.keys(e);
                 }
             }
@@ -1176,12 +1196,20 @@ export component App inherits Window {
         shortcut(e) => { return root.keys(e); }
     }
 
-    if root.modal != "" && root.modal != "viewer" && root.modal != "editor" && !Locker.locked: Rectangle {
-        background: root.modal == "shortcuts" || root.modal == "palette" || root.modal == "settings" || root.modal == "about" || root.modal == "chat-notify" || root.modal == "forward" || root.modal == "downloads" || root.modal == "folder" ? Theme.scrim : transparent;
+    if root.modal != "" && root.modal != "viewer" && root.modal != "editor" && !Locker.locked: FocusScope {
+        focus-on-click: false; focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.dismiss(); return accept; }
+            return reject;
+        }
+        Rectangle { background: root.modal == "shortcuts" || root.modal == "palette" || root.modal == "settings" || root.modal == "about" || root.modal == "chat-notify" || root.modal == "forward" || root.modal == "downloads" || root.modal == "folder" ? Theme.scrim : transparent; }
         TouchArea { clicked => { root.dismiss(); } }
         if root.modal == "menu": ContextMenu {
+            width: root.editing-menu ? 304px : 236px;
+            editing: root.editing-menu;
+            step(index, delta) => { return root.menu-step(index, delta); }
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
-            y: clamp(root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
+            y: clamp(root.editing-menu ? root.menu-y - self.height - 8px : root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
             origin-x: root.menu-x - self.x; origin-y: root.menu-y - self.y;
             open: root.menu-open;
             entries: root.menu-entries; strip: root.menu-strip; current-reaction: root.menu-reaction;
@@ -1195,7 +1223,7 @@ export component App inherits Window {
             // menu it takes the menu's corner and grows from its + button.
             property <length> menu-left: clamp(root.menu-x, 8px, root.width - 236px - 8px);
             x: clamp(root.picker-up ? root.menu-x : menu-left, 8px, root.width - self.width - 8px);
-            y: clamp(root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
+            y: clamp(root.editing-menu ? root.menu-y - self.height - 8px : root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
             open: root.menu-open;
             origin-x: root.picker-up ? 26px : menu-left + 214px - self.x;
             origin-y: root.picker-up ? self.height : root.menu-y + 26px - self.y;
@@ -1356,6 +1384,7 @@ export component App inherits Window {
                 accessible-role: button; accessible-label: "Undo";
                 accessible-action-default => { root.action("undo-chats", 0); }
                 undo-text := Text { text: "Undo"; color: Theme.mint; font-weight: 700; font-size: 13px; vertical-alignment: center; horizontal-alignment: center; }
+                KeyButton { activate => { root.action("undo-chats", 0); } }
                 undo-area := TouchArea { mouse-cursor: pointer; clicked => { root.action("undo-chats", 0); } }
             }
         }

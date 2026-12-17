@@ -98,8 +98,18 @@ component Track inherits Rectangle {
     callback released(float);
     private property <float> at: clamp(area.mouse-x / max(1px, root.width), 0, 1);
     private property <float> shown: area.pressed ? at : value;
-    private property <bool> hot: area.has-hover || area.pressed;
+    private property <bool> hot: area.has-hover || area.pressed || slider-keys.has-focus;
     height: 24px;
+    slider-keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Home { root.released(0); return accept; }
+            if e.text == Key.End { root.released(1); return accept; }
+            if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.released(max(0, root.value - root.step)); return accept; }
+            if e.text == Key.RightArrow || e.text == Key.UpArrow { root.released(min(1, root.value + root.step)); return accept; }
+            return reject;
+        }
+    }
     accessible-role: slider;
     accessible-label: label;
     accessible-value: round(value * 100) + "%";
@@ -120,6 +130,7 @@ component Track inherits Rectangle {
         x: parent.width * root.shown - self.width / 2; y: (parent.height - self.height) / 2;
         width: 14px; height: 14px; border-radius: 7px; background: #f2f5f5;
         drop-shadow-blur: 4px; drop-shadow-color: #00000066;
+        border-width: slider-keys.has-focus ? 2px : 0; border-color: Theme.bright;
         transform-scale: root.hot ? 1 : 0;
         animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
     }
@@ -131,7 +142,7 @@ component Track inherits Rectangle {
     }
     area := TouchArea {
         mouse-cursor: pointer;
-        moved => { root.moved(root.at); }
+        moved => { if self.pressed { root.moved(root.at); } }
         pointer-event(e) => {
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.down { root.moved(root.at); }
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.up { root.released(root.at); }
@@ -147,7 +158,8 @@ component Track inherits Rectangle {
 // Media viewer for photos and videos. A photo grows out of its thumbnail and
 // shrinks back when it closes. Arrow keys stay within the list it opened
 // from; on a video they seek.
-export component Viewer inherits Rectangle {
+export component Viewer inherits FocusScope {
+    focus-on-click: false;
     in property <Shown> shown;
     // Thumbnail rectangle in window coordinates. Width zero means none.
     in property <length> from-x;
@@ -279,8 +291,7 @@ export component Viewer inherits Rectangle {
     public function dismiss() {
         if Motion.reduce { open = false; root.closed(); } else { open = false; closer.running = true; }
     }
-    forward-focus: keys;
-    init => { keys.focus(); }
+    init => { root.focus(); }
 
     closer := Timer {
         interval: Motion.photo + 20ms;
@@ -619,9 +630,9 @@ export component Viewer inherits Rectangle {
 
     // Right click: the viewer's own menu, at the pointer.
     if root.menu-open: TouchArea {
-        clicked => { root.menu-open = false; keys.focus(); }
+        clicked => { root.menu-open = false; root.focus(); }
         pointer-event(e) => {
-            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.menu-open = false; keys.focus(); }
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.menu-open = false; root.focus(); }
         }
         ContextMenu {
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
@@ -643,7 +654,7 @@ export component Viewer inherits Rectangle {
             ];
             run(a) => {
                 root.menu-open = false;
-                keys.focus();
+                root.focus();
                 if a == "save" { Player.save(); }
                 else if a == "rotate" { root.rotate(); }
                 else if a == "fit" { root.fit(); }
@@ -651,45 +662,44 @@ export component Viewer inherits Rectangle {
                 else if a == "show" { root.show-in-chat(); }
                 else { root.act(a); }
             }
-            close => { root.menu-open = false; keys.focus(); }
+            close => { root.menu-open = false; root.focus(); }
         }
     }
 
-    keys := FocusScope {
-        key-pressed(e) => {
-            if e.text == Key.Escape {
-                if root.full { Player.toggle-fullscreen(); } else { root.dismiss(); }
-                return accept;
-            }
-            if e.text == Key.PageUp { root.step(-1); return accept; }
-            if e.text == Key.PageDown { root.step(1); return accept; }
-            if e.text == "f" || e.text == "F" { if root.is-video { Player.toggle-fullscreen(); } return accept; }
-            if e.modifiers.control && (e.text == "c" || e.text == "C") { if !root.is-video { root.act("copy-image"); } return accept; }
-            if e.text == "S" && e.modifiers.shift { root.act("save-as"); return accept; }
-            if e.text == "s" || e.text == "S" { Player.save(); return accept; }
-            if root.player {
-                Player.wake();
-                if !root.ready { return accept; }
-                if e.text == " " || e.text == "k" || e.text == "K" { Player.toggle(); }
-                if e.text == Key.LeftArrow { Player.seek-by(-5); }
-                if e.text == Key.RightArrow { Player.seek-by(5); }
-                if e.text == "j" || e.text == "J" { Player.seek-by(-10); }
-                if e.text == "l" || e.text == "L" { Player.seek-by(10); }
-                if e.text == Key.UpArrow { Player.volume-by(0.1); }
-                if e.text == Key.DownArrow { Player.volume-by(-0.1); }
-                if e.text == "m" || e.text == "M" { Player.mute(); }
-                if e.text == "<" { Player.next-speed(-1); }
-                if e.text == ">" { Player.next-speed(1); }
-                if e.text == Key.Home { Player.seek(0); }
-                return accept;
-            }
-            if e.text == Key.LeftArrow { root.step(-1); return accept; }
-            if e.text == Key.RightArrow { root.step(1); return accept; }
-            if e.text == "+" || e.text == "=" { root.zoom-by(1.5); return accept; }
-            if e.text == "-" { root.zoom-by(1 / 1.5); return accept; }
-            if e.text == "0" { root.fit(); return accept; }
-            if e.text == "r" || e.text == "R" { root.rotate(); return accept; }
+    key-pressed(e) => {
+        if e.text == Key.Tab || e.text == Key.Backtab { return reject; }
+        if e.text == Key.Escape {
+            if root.full { Player.toggle-fullscreen(); } else { root.dismiss(); }
             return accept;
         }
+        if e.text == Key.PageUp { root.step(-1); return accept; }
+        if e.text == Key.PageDown { root.step(1); return accept; }
+        if e.text == "f" || e.text == "F" { if root.is-video { Player.toggle-fullscreen(); } return accept; }
+        if e.modifiers.control && (e.text == "c" || e.text == "C") { if !root.is-video { root.act("copy-image"); } return accept; }
+        if e.text == "S" && e.modifiers.shift { root.act("save-as"); return accept; }
+        if e.text == "s" || e.text == "S" { Player.save(); return accept; }
+        if root.player {
+            Player.wake();
+            if !root.ready { return accept; }
+            if e.text == " " || e.text == "k" || e.text == "K" { Player.toggle(); }
+            if e.text == Key.LeftArrow { Player.seek-by(-5); }
+            if e.text == Key.RightArrow { Player.seek-by(5); }
+            if e.text == "j" || e.text == "J" { Player.seek-by(-10); }
+            if e.text == "l" || e.text == "L" { Player.seek-by(10); }
+            if e.text == Key.UpArrow { Player.volume-by(0.1); }
+            if e.text == Key.DownArrow { Player.volume-by(-0.1); }
+            if e.text == "m" || e.text == "M" { Player.mute(); }
+            if e.text == "<" { Player.next-speed(-1); }
+            if e.text == ">" { Player.next-speed(1); }
+            if e.text == Key.Home { Player.seek(0); }
+            return accept;
+        }
+        if e.text == Key.LeftArrow { root.step(-1); return accept; }
+        if e.text == Key.RightArrow { root.step(1); return accept; }
+        if e.text == "+" || e.text == "=" { root.zoom-by(1.5); return accept; }
+        if e.text == "-" { root.zoom-by(1 / 1.5); return accept; }
+        if e.text == "0" { root.fit(); return accept; }
+        if e.text == "r" || e.text == "R" { root.rotate(); return accept; }
+        return accept;
     }
 }

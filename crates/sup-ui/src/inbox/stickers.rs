@@ -185,6 +185,7 @@ impl Inbox {
             return;
         }
         app.set_modal("".into());
+        app.invoke_restore_selection();
         let (jid, quote) = {
             let mut c = self.chat();
             let quote = c

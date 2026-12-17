@@ -942,7 +942,6 @@ impl Background {
         }
         self.sync_ui();
         if let (Some(app), Ok(inbox)) = (self.app(), self.inbox.try_borrow()) {
-            inbox.spell_refresh(&app);
             inbox.want_received_previews(&app);
         }
         self.refresh_tray();

@@ -1,4 +1,4 @@
-import {Theme, Label, IconBtn, Motion} from "controls.slint";
+import {KeyButton, Theme, Label, IconBtn, Motion} from "controls.slint";
 
 // A file waiting in the composer.
 export struct Attachment { name:string, meta:string, thumb:image, has-thumb:bool }
@@ -25,6 +25,7 @@ export component AttachTray inherits Rectangle {
             accessible-role: list-item;
             accessible-label: item.name + ", " + item.meta;
             if item.has-thumb: Image { width: parent.width; height: parent.height; source: item.thumb; image-fit: cover; }
+            KeyButton { enabled: item.has-thumb; activate => { root.open(i); } }
             if item.has-thumb: TouchArea { mouse-cursor: pointer; clicked => { root.open(i); } }
             if !item.has-thumb: Rectangle {
                 Rectangle {
@@ -39,7 +40,8 @@ export component AttachTray inherits Rectangle {
                 background: close.has-hover ? #000000c0 : #00000088;
                 accessible-role: button; accessible-label: "Remove " + item.name;
                 accessible-action-default => { root.remove(i); }
-                Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/x.svg"); colorize: Theme.text; }
+                Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/x.svg"); colorize: white; }
+                KeyButton { radius: 11px; activate => { root.remove(i); } }
                 close := TouchArea { mouse-cursor: pointer; clicked => { root.remove(i); } }
             }
         }

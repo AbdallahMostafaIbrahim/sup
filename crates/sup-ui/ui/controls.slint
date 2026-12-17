@@ -1,3 +1,4 @@
+import {TextField} from "text-field.slint";
 // Colors. The values here are the dark theme. Rust sets every token when
 // the theme or accent changes; see src/appearance.rs, which also holds the
 // light palette. Keep the two lists in step.
@@ -228,6 +229,36 @@ export component Avatar inherits Rectangle {
     if photo.width == 0: Label { text: root.initials; color: Theme.light ? root.tint.darker(50%) : root.tint; font-weight: 700; font-size: root.height * 0.36; horizontal-alignment: center; }
 }
 
+// Keep pointer focus in the editor. Only Tab enters this scope.
+// The ring never intercepts pointer events or changes the target size.
+export component KeyButton inherits FocusScope {
+    focus-on-click: false;
+    in property <length> radius: 8px;
+    in property <color> ink: Theme.mint;
+    callback activate();
+    out property <bool> down;
+    changed has-focus => { if !self.has-focus { self.down = false; } }
+    key-pressed(e) => {
+        if !e.modifiers.control && !e.modifiers.alt && (e.text == " " || e.text == Key.Return) {
+            root.down = true;
+            return accept;
+        }
+        return reject;
+    }
+    key-released(e) => {
+        if root.down && (e.text == " " || e.text == Key.Return) {
+            root.down = false;
+            if root.enabled { root.activate(); }
+            return accept;
+        }
+        return reject;
+    }
+    if root.has-focus && root.enabled: Rectangle {
+        border-radius: root.radius;
+        border-width: 2px; border-color: root.ink;
+    }
+}
+
 export component IconBtn inherits Rectangle {
     callback fired();
     in property <image> icon;
@@ -243,15 +274,19 @@ export component IconBtn inherits Rectangle {
     in property <bool> tip-above;
     in property <bool> tip-end;
     out property <bool> hovered: area.has-hover;
+    in property <bool> tab-stop: true;
+    private property <bool> pressing: (area.pressed && area.has-hover) || keys.down;
+    accessible-enabled: root.enabled;
+    forward-focus: keys;
     width: 36px;
     height: 36px;
     border-radius: self.height / 2;
     opacity: root.enabled ? 1 : 0.45;
-    background: root.primary ? (area.has-hover ? Theme.mint-hover : Theme.mint)
+    background: root.pressing ? (root.primary ? Theme.mint-hover : Theme.menu-press) : root.primary ? (area.has-hover ? Theme.mint-hover : Theme.mint)
         : root.active ? (area.has-hover ? Theme.mint.transparentize(82%) : Theme.mint.transparentize(88%))
         : area.has-hover && root.enabled ? (root.night ? #ffffff1c : Theme.wash-strong) : transparent;
     animate background { duration: Motion.quick; }
-    transform-scale: area.pressed && root.enabled ? Motion.press-small : 1;
+    transform-scale: root.pressing && root.enabled ? Motion.press-small : 1;
     transform-origin: { x: self.width / 2, y: self.height / 2 };
     animate transform-scale { duration: area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
     accessible-role: button;
@@ -264,12 +299,23 @@ export component IconBtn inherits Rectangle {
         colorize: root.primary ? Theme.on-accent : root.active ? Theme.mint : root.night ? (area.has-hover ? #ffffff : #d3dbe0) : area.has-hover ? Theme.text : Theme.icon;
         animate colorize { duration: Motion.quick; }
     }
-    area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.fired(); } } }
+    keys := KeyButton {
+        enabled: root.enabled && root.tab-stop; radius: root.border-radius;
+        ink: root.primary ? Theme.on-accent : Theme.mint;
+        activate => { root.fired(); }
+    }
+    area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.fired(); } }
     if area.has-hover && !area.pressed && root.label != "": Tip {
         y: root.tip-above ? -self.height - 6px : parent.height + 6px;
         x: root.tip-end ? parent.width - self.width : (parent.width - self.width) / 2;
         text: root.label;
     }
+}
+
+export component SingleLine inherits TextField {
+    highlight: Theme.selection;
+    highlighted-text: Theme.text;
+    ink: Theme.text;
 }
 
 export component SearchBox inherits Rectangle {
@@ -294,20 +340,19 @@ export component SearchBox inherits Rectangle {
     }
     Label {
         x: input.has-focus ? 41px : 37px; width: parent.width - 46px; text: root.hint; color: Theme.muted; font-size: 13px;
-        opacity: input.text != "" ? 0 : input.has-focus ? 0.6 : 1;
-        animate opacity, x { duration: Motion.base; easing: ease-out; }
+        visible: input.empty;
+        animate x { duration: Motion.base; easing: ease-out; }
     }
-    input := TextInput {
+    input := SingleLine {
+        label: root.hint;
         x:37px; width:parent.width - 72px; height:parent.height;
-        font-size:14px; color:Theme.text; vertical-alignment:center;
-        single-line: true;
-        selection-background-color: Theme.selection;
+        font-size: 14px;
         accepted => { root.submit(); }
         edited => { root.changed-query(); }
         key-pressed(e) => { if e.text == Key.Escape { root.close(); return accept; } return root.shortcut(e); }
     }
     if input.text != "": IconBtn {
-        x:parent.width - 37px; label:""; icon:@image-url("../../../assets/icons/x.svg");
+        x:parent.width - 37px; label:"Clear search"; icon:@image-url("../../../assets/icons/x.svg");
         fired => {root.query="";root.changed-query();input.focus();}
     }
 }
@@ -317,13 +362,17 @@ export component MenuItem inherits Rectangle {
     in property <string> hint;
     in property <image> icon;
     in property <bool> current;
+    in property <bool> enabled: true;
+    in property <bool> tab-stop: true;
+    accessible-enabled: root.enabled;
+    opacity: root.enabled ? 1 : 0.5;
     // Destructive actions, such as delete, draw in red.
     in property <bool> danger;
     callback fired();
     callback hovered();
     private property <color> ink: root.danger ? Theme.danger-ink : Theme.text;
     height: 36px;
-    background: area.pressed ? Theme.menu-press : area.has-hover || root.current ? Theme.menu-hover : transparent;
+    background: !root.enabled ? transparent : (area.pressed && area.has-hover) || keys.down ? Theme.menu-press : area.has-hover || root.current ? Theme.menu-hover : transparent;
     animate background { duration: Motion.quick; }
     border-radius: 7px;
     transform-scale: area.pressed ? Motion.press : 1;
@@ -331,7 +380,7 @@ export component MenuItem inherits Rectangle {
     animate transform-scale { duration: area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
     accessible-role: button;
     accessible-label: label;
-    accessible-action-default => { root.fired(); }
+    accessible-action-default => { if root.enabled { root.fired(); } }
     Image {
         x: 10px; width: 16px; height: 16px; source: root.icon;
         colorize: area.has-hover || root.current ? root.ink : root.danger ? Theme.danger-ink : Theme.text-soft;
@@ -339,7 +388,9 @@ export component MenuItem inherits Rectangle {
     }
     Label { x: 36px; text: root.label; color: root.ink; width: parent.width - 48px - hint-text.preferred-width; }
     hint-text := Label { x: parent.width - self.preferred-width - 12px; text: root.hint; color: Theme.muted; font-size: 12px; }
+    keys := KeyButton { enabled: root.tab-stop && root.enabled; radius: root.border-radius; activate => { root.fired(); } }
     area := TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
         clicked => { root.fired(); }
         changed has-hover => { if self.has-hover { root.hovered(); } }
@@ -410,6 +461,7 @@ export component CopyButton inherits Rectangle {
     accessible-label: "Copy " + root.what.to-lowercase();
     accessible-action-default => { Clip.copy(root.what, root.text); }
     Image { width: 14px; height: 14px; source: @image-url("../../../assets/icons/copy.svg"); colorize: area.has-hover ? Theme.text : Theme.icon; }
+    KeyButton { activate => { Clip.copy(root.what, root.text); } }
     area := TouchArea { mouse-cursor: pointer; clicked => { Clip.copy(root.what, root.text); } }
     if area.has-hover && !area.pressed: Tip { y: -self.height - 4px; x: parent.width - self.width; text: "Copy"; }
 }

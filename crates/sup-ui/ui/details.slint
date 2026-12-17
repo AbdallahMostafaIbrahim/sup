@@ -1,7 +1,7 @@
 // Chat details on the right: the profile, chat state, members and what
 // was shared. Opens from the chat header or Ctrl+I.
 import {ListView} from "std-widgets.slint";
-import {Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, Copyable, CopyButton} from "controls.slint";
+import {KeyButton, Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, Copyable, CopyButton} from "controls.slint";
 import {Entry} from "chats.slint";
 import {UnsavedTag} from "profile.slint";
 import {Spinner} from "cards.slint";
@@ -65,10 +65,11 @@ component Toggle inherits Rectangle {
     Image {
         y: 11px; width: 18px; height: 18px; source: root.icon;
         colorize: root.on ? Theme.mint : Theme.text-soft;
-        transform-scale: area.pressed ? 0.86 : 1;
+        transform-scale: area.pressed && !Motion.reduce ? 0.86 : 1;
         animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
     }
     Label { y: 35px; height: 16px; width: parent.width - 8px; horizontal-alignment: center; text: root.label; font-size: 12px; color: root.on ? Theme.mint : Theme.text-soft; }
+    KeyButton { radius: 12px; activate => { root.fired(); } }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
 }
 
@@ -117,7 +118,8 @@ export component Details inherits Rectangle {
         x: (parent.width - self.width) / 2; y: 64px; width: 104px; height: 104px;
         photo: root.person.photo; initials: root.person.initials; tint: root.person.tint;
         accessible-role: button; accessible-label: "Show profile photo";
-        TouchArea { mouse-cursor: root.person.photo.width > 0 ? pointer : default; clicked => { root.photo(); } }
+        KeyButton { enabled: root.person.photo.width > 0; radius: 52px; activate => { root.photo(); } }
+        TouchArea { enabled: root.person.photo.width > 0; mouse-cursor: pointer; clicked => { root.photo(); } }
     }
     Copyable {
         x: 20px; y: 178px; width: parent.width - 40px; height: 30px;
@@ -138,6 +140,7 @@ export component Details inherits Rectangle {
         text: root.description; font-size: 13px; color: Theme.text-soft; wrap: word-wrap; overflow: elide;
         horizontal-alignment: center;
         accessible-role: text; accessible-label: "Group description: " + root.description;
+        KeyButton { enabled: desc.preferred-height > 54px; activate => { root.desc-open = !root.desc-open; } }
         desc-area := TouchArea { mouse-cursor: desc.preferred-height > 54px ? pointer : default; clicked => { root.desc-open = !root.desc-open; } }
     }
     if root.group && root.description != "" && desc-area.has-hover: CopyButton {
@@ -165,7 +168,7 @@ export component Details inherits Rectangle {
         for t[i] in root.tabs: Rectangle {
             x: 3px + i * (parent.width - 6px) / root.tabs.length; y: 3px;
             width: (parent.width - 6px) / root.tabs.length; height: 26px; border-radius: 7px;
-            background: root.shown == t ? Theme.surface : seg.has-hover ? Theme.wash : transparent;
+            background: seg.pressed ? Theme.menu-press : root.shown == t ? Theme.surface : seg.has-hover ? Theme.wash : transparent;
             animate background { duration: Motion.hover; }
             accessible-role: AccessibleRole.tab; accessible-item-selected: root.shown == t;
             accessible-label: name.text;
@@ -174,6 +177,7 @@ export component Details inherits Rectangle {
                 text: t == "members" ? "Members" : t == "media" ? "Media" : t == "files" ? "Files" : "Links";
                 font-size: 12px; font-weight: 600; color: root.shown == t ? Theme.text : Theme.muted;
             }
+            KeyButton { activate => { root.tab = t; } }
             seg := TouchArea { mouse-cursor: pointer; clicked => { root.tab = t; } }
         }
     }
@@ -197,6 +201,7 @@ export component Details inherits Rectangle {
                 color: root.invite != "" || root.invite-state == "" ? Theme.mint : Theme.muted;
             }
             if root.invite != "": Image { x: parent.width - 28px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/copy.svg"); colorize: Theme.muted; }
+            KeyButton { activate => { root.act(root.invite != "" ? "copy-invite" : "invite", -1); } }
             invite-area := TouchArea { mouse-cursor: pointer; clicked => { root.act(root.invite != "" ? "copy-invite" : "invite", -1); } }
         }
         SearchBox {
@@ -232,6 +237,7 @@ export component Details inherits Rectangle {
                     border-radius: 6px; background: Theme.mint-deep;
                     role-text := Text { text: m.role; font-size: 11px; font-weight: 600; color: Theme.mint; vertical-alignment: center; }
                 }
+                KeyButton { enabled: !m.you; activate => { root.act("member", i); } }
                 row := TouchArea { mouse-cursor: m.you ? default : pointer; clicked => { if !m.you { root.act("member", i); } } }
                 if row.has-hover: CopyButton {
                     x: parent.width - role.width - self.width - (m.role != "" ? 16px : 10px); y: (parent.height - self.height) / 2;
@@ -267,7 +273,7 @@ export component Details inherits Rectangle {
                         width: parent.width; height: parent.height; image-fit: cover;
                         source: item.picture;
                         opacity: item.state == "gone" ? 0.5 : 1;
-                        transform-scale: cell-area.pressed ? 0.97 : cell-area.has-hover ? 1.04 : 1;
+                        transform-scale: Motion.reduce ? 1 : cell-area.pressed ? 0.97 : cell-area.has-hover ? 1.04 : 1;
                         animate transform-scale { duration: Motion.side; easing: Ease.settle; }
                     }
                     // Files not on this PC: a veil, then the icon and note.
@@ -275,7 +281,7 @@ export component Details inherits Rectangle {
                     if waiting: Rectangle {
                         width: 36px; height: 36px; y: (parent.height - self.height) / 2 - (note.visible ? 8px : 0px);
                         border-radius: 18px; background: #000000a0;
-                        transform-scale: cell-area.pressed ? 0.9 : 1;
+                        transform-scale: cell-area.pressed && !Motion.reduce ? 0.9 : 1;
                         animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
                         FileState { state: item.state; edge: 17px; }
                     }
@@ -288,6 +294,7 @@ export component Details inherits Rectangle {
                         x: 6px; y: parent.height - 24px; height: 18px; width: dur.preferred-width + 12px; border-radius: 5px; background: #000000a0;
                         dur := Text { text: item.meta; font-size: 11px; color: white; vertical-alignment: center; horizontal-alignment: center; }
                     }
+                    KeyButton { enabled: k < root.media.length; activate => { root.act("media", k); } }
                     cell-area := TouchArea {
                         mouse-cursor: item.state == "loading" || item.state == "gone" ? default : pointer;
                         clicked => { if k < root.media.length { root.act("media", k); } }
@@ -317,7 +324,7 @@ export component Details inherits Rectangle {
                 Rectangle {
                     x: 10px; width: 36px; height: 36px; border-radius: 9px;
                     background: f.state == "" ? Theme.mint-deep : f.state == "gone" ? Theme.badge-muted : Theme.mint;
-                    transform-scale: hit.pressed ? 0.92 : 1;
+                    transform-scale: hit.pressed && !Motion.reduce ? 0.92 : 1;
                     animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
                     if f.state == "": Image {
                         width: 17px; height: 17px; colorize: Theme.mint;
@@ -332,6 +339,7 @@ export component Details inherits Rectangle {
                     text: f.note != "" && f.state != "remote" ? f.note + "  ·  " + f.meta : f.meta;
                     color: f.state == "expired" ? Theme.mint : f.state == "failed" ? Theme.danger-ink : Theme.muted;
                 }
+                KeyButton { activate => { if f.kind == "file" { root.act("file", i); } else { root.act("open", f.msg); } } }
                 hit := TouchArea {
                     mouse-cursor: f.state == "loading" || f.state == "gone" ? default : pointer;
                     clicked => { if f.kind == "file" { root.act("file", i); } else { root.act("open", f.msg); } }

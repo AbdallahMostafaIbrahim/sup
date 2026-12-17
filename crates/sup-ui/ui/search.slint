@@ -1,5 +1,5 @@
 import {ListView} from "std-widgets.slint";
-import {Label, Theme, Motion, IconBtn, SearchBox} from "controls.slint";
+import {KeyButton, Label, Theme, Motion, IconBtn, SearchBox} from "controls.slint";
 
 export struct SearchHit { chat:string, sender:string, pre:string, hit:string, post:string, time:string, rtl:bool }
 export struct FilterChip { key:string, label:string, active:bool, removable:bool }
@@ -43,7 +43,7 @@ component FilterButton inherits Rectangle {
     height: 28px;
     width: name.preferred-width + (chip.removable ? 40px : 24px);
     border-radius: 14px;
-    background: chip.active ? Theme.mint-deep : area.has-hover ? Theme.hover : Theme.surface;
+    background: area.pressed ? Theme.menu-press : chip.active ? Theme.mint-deep : area.has-hover ? Theme.hover : Theme.surface;
     animate background { duration: Motion.hover; }
     accessible-role: button;
     accessible-label: chip.removable ? "Remove " + chip.label : chip.label;
@@ -57,6 +57,8 @@ component FilterButton inherits Rectangle {
         x: parent.width - 22px; width: 12px; height: 12px;
         source: @image-url("../../../assets/icons/x.svg"); colorize: Theme.mint;
     }
+    accessible-action-default => { root.toggled(); }
+    KeyButton { radius: 14px; activate => { root.toggled(); } }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
 }
 
