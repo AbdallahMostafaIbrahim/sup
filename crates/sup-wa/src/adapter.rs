@@ -1022,6 +1022,29 @@ impl Adapter {
             Command::Revoke { chat, id } => {
                 let _ = self.revoke(&chat, &id).await;
             }
+            Command::FetchOlder {
+                chat,
+                oldest_id,
+                oldest_from_me,
+                oldest_ts,
+                count,
+            } => {
+                // The phone answers later with an on-demand history sync.
+                if let Ok(jid) = chat.parse::<Jid>() {
+                    let client = self.client.clone();
+                    tokio::spawn(async move {
+                        let _ = client
+                            .fetch_message_history(
+                                &jid,
+                                &oldest_id,
+                                oldest_from_me,
+                                oldest_ts,
+                                count.min(50) as i32,
+                            )
+                            .await;
+                    });
+                }
+            }
             Command::Logout => {
                 let _ = self.client.logout().await;
                 if !self.logged_out {

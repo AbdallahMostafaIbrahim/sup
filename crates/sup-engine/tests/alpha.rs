@@ -877,3 +877,65 @@ fn read_receipts_for_a_burst_go_together() {
     assert_eq!(reads, 5, "every message is read");
     assert_eq!(s.read_commands(), 1, "one receipt command for the burst");
 }
+
+/// Scrolling past the archive asks the phone for older messages, once per
+/// gap, and the phone's page lands above what the UI shows.
+#[test]
+fn older_history_comes_from_the_phone_when_the_archive_runs_out() {
+    let s = server();
+    let msg = |i: i64, ts: i64| Incoming {
+        id: format!("p{i}"),
+        chat: B.into(),
+        sender: B.into(),
+        text: format!("phone {i}"),
+        ts,
+        ..Default::default()
+    };
+    s.seed_history(A, vec![msg(10, 10_000), msg(11, 11_000)], 10);
+    s.seed_phone_history(A, (1..=9).map(|i| msg(i, i * 1_000)).collect());
+    let da = tempfile::tempdir().unwrap();
+    let a = start(da.path(), "a", &s);
+    a.pair(&s, A);
+    let updates = a.drain(Duration::from_millis(300));
+    let oldest = updates
+        .iter()
+        .filter_map(|u| match u {
+            Update::History { chat, messages, .. } if chat == B => messages.first().map(|m| m.id),
+            _ => None,
+        })
+        .min()
+        .unwrap();
+    a.request(Request::LoadOlder {
+        chat: B.into(),
+        before: oldest,
+    });
+    let updates = a.drain(Duration::from_millis(400));
+    assert!(
+        updates
+            .iter()
+            .any(|u| matches!(u, Update::AskedPhone { chat } if chat == B))
+    );
+    let older: Vec<String> = updates
+        .iter()
+        .filter_map(|u| match u {
+            Update::History {
+                chat,
+                messages,
+                older: true,
+            } if chat == B && !messages.is_empty() => Some(messages.clone()),
+            _ => None,
+        })
+        .flatten()
+        .map(|m| m.remote_id)
+        .collect();
+    assert_eq!(older.len(), 9, "the phone's page goes above");
+    assert_eq!(older.first().map(String::as_str), Some("p1"));
+    assert_eq!(s.older_requests(), 1);
+    // Asking again right away waits for the gap.
+    a.request(Request::LoadOlder {
+        chat: B.into(),
+        before: oldest,
+    });
+    a.drain(Duration::from_millis(200));
+    assert_eq!(s.older_requests(), 1);
+}

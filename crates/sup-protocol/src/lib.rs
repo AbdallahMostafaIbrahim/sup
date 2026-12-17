@@ -161,6 +161,16 @@ pub enum Command {
         jid: Jid,
         block: bool,
     },
+    /// Ask the phone for up to `count` messages older than the oldest one
+    /// stored for `chat`, as WhatsApp Web does when you scroll past local
+    /// history. The phone answers, if it can, with [`Event::History`].
+    FetchOlder {
+        chat: Jid,
+        oldest_id: String,
+        oldest_from_me: bool,
+        oldest_ts: i64,
+        count: u32,
+    },
     Logout,
 }
 

@@ -11,6 +11,8 @@ use sup_engine::Request;
 /// The sync row hides when no progress arrives for this long, in case the
 /// phone never reports the end.
 const SYNC_QUIET: Duration = Duration::from_secs(90);
+/// How long the phone may take to send older messages before Sup gives up.
+const PHONE_WAIT: Duration = Duration::from_secs(25);
 
 impl Inbox {
     /// Card and album actions. Returns false for other actions.
@@ -144,7 +146,44 @@ impl Inbox {
 
     /// An older page arrived or the request ended.
     pub(super) fn older_loaded(&mut self, app: &App) {
+        if self.asked_phone {
+            return;
+        }
         app.set_loading_older(false);
+        app.set_older_label("Loading older messages".into());
+    }
+
+    /// The archive had nothing older, so the engine asked the phone. The
+    /// row stays until the phone's page arrives, or gives up after a while.
+    pub(super) fn asked_phone(&mut self, app: &App, chat: &str) {
+        if self.chats[self.current].borrow().jid != chat {
+            return;
+        }
+        self.asked_phone = true;
+        app.set_older_label("Getting older messages from your phone".into());
+        app.set_loading_older(true);
+        let (me, weak) = (self.me.clone(), app.as_weak());
+        self.older_timer
+            .start(TimerMode::SingleShot, PHONE_WAIT, move || {
+                let (Some(state), Some(app)) = (me.upgrade(), weak.upgrade()) else {
+                    return;
+                };
+                if let Ok(mut s) = state.try_borrow_mut()
+                    && s.asked_phone
+                {
+                    s.asked_phone = false;
+                    s.older_loaded(&app);
+                    s.notify(&app, "Your phone sent no older messages");
+                }
+            });
+    }
+
+    /// The phone's page arrived.
+    pub(super) fn phone_answered(&mut self, app: &App) {
+        if std::mem::take(&mut self.asked_phone) {
+            self.older_timer.stop();
+            self.older_loaded(app);
+        }
     }
 }
 

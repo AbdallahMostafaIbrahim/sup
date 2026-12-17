@@ -47,6 +47,10 @@ use tokio::sync::mpsc;
 
 /// Prefetches that wait for a download slot. Older ones beyond this drop.
 const PREFETCH_QUEUE: usize = 24;
+/// Messages asked of the phone per older-history request, as WhatsApp Web asks.
+const OLDER_COUNT: u32 = 50;
+/// The shortest gap between older-history requests for one chat.
+const OLDER_GAP: Duration = Duration::from_secs(15);
 /// Picture lookups that wait their turn. Older ones beyond this drop.
 const PICTURE_QUEUE: usize = 48;
 /// The shortest pause after the server asks for fewer picture lookups.
@@ -343,6 +347,11 @@ pub enum Update {
         reason: String,
         gone: bool,
     },
+    /// The archive had nothing older, so the phone was asked. Older messages
+    /// arrive as an `older` History page if it has them.
+    AskedPhone {
+        chat: String,
+    },
     /// Profile pictures by address. Empty bytes mean the picture is gone.
     Pictures(Vec<(String, Vec<u8>)>),
     /// A profile the user opened, for [`Request::OpenProfile`]. It comes
@@ -510,6 +519,9 @@ struct Worker<P> {
     /// Downloads the user cancelled while they were on the way, by chat
     /// and remote ID.
     cancelled: HashSet<(String, String)>,
+    /// Chats whose older history was asked of the phone, with the oldest
+    /// stored message the UI had and when the request went out.
+    older_asks: std::collections::HashMap<String, (i64, Instant)>,
 }
 
 /// One file to download.
@@ -580,6 +592,7 @@ impl<P: Fn(Update)> Worker<P> {
             profile_open: None,
             invites: Default::default(),
             cancelled: HashSet::new(),
+            older_asks: Default::default(),
         }
     }
 
@@ -952,6 +965,39 @@ impl<P: Fn(Update)> Worker<P> {
             && !self.pictures.is_empty()
     }
 
+    /// Ask the phone for messages older than stored message `before`. At most
+    /// one request per chat every [`OLDER_GAP`]. Returns true when it went out.
+    async fn ask_phone_for_older(&mut self, chat: &str, before: i64) -> bool {
+        if !self.online
+            || self
+                .older_asks
+                .get(chat)
+                .is_some_and(|(_, at)| at.elapsed() < OLDER_GAP)
+        {
+            return false;
+        }
+        let Some(Some(oldest)) = self.report(self.store.archive.get(before)) else {
+            return false;
+        };
+        let Some(link) = &self.link else { return false };
+        let sent = link
+            .commands
+            .send(Command::FetchOlder {
+                chat: chat.to_owned(),
+                oldest_id: oldest.remote_id,
+                oldest_from_me: oldest.from_me,
+                oldest_ts: oldest.ts,
+                count: OLDER_COUNT,
+            })
+            .await
+            .is_ok();
+        if sent {
+            self.older_asks
+                .insert(chat.to_owned(), (before, Instant::now()));
+        }
+        sent
+    }
+
     /// Send read receipts collected for each chat.
     async fn send_reads(&mut self) {
         self.read_due = None;
@@ -1076,7 +1122,7 @@ impl<P: Fn(Update)> Worker<P> {
     /// Store a history page in one transaction, then send the UI only the
     /// newest page of each chat it touched. A first sync can bring tens of
     /// thousands of messages; older ones load when the user scrolls.
-    fn history(&self, messages: Vec<Incoming>) {
+    fn history(&mut self, messages: Vec<Incoming>) {
         use std::collections::{BTreeMap, HashMap};
         let archive = &self.store.archive;
         let mut chats: BTreeMap<String, String> = BTreeMap::new();
@@ -1129,6 +1175,19 @@ impl<P: Fn(Update)> Worker<P> {
         }
         if added == 0 {
             return;
+        }
+        // Pages the phone sent on request go above what the UI shows.
+        for jid in chats.keys() {
+            if let Some((before, _)) = self.older_asks.remove(jid)
+                && let Some(page) =
+                    self.report(archive.messages(jid, Some(before), self.config.page))
+            {
+                (self.publish)(Update::History {
+                    chat: jid.clone(),
+                    messages: page,
+                    older: true,
+                });
+            }
         }
         for jid in chats.keys() {
             if let Some(page) = self.report(archive.messages(jid, None, self.config.page)) {
@@ -1773,16 +1832,22 @@ impl<P: Fn(Update)> Worker<P> {
                 self.flush().await;
             }
             Request::LoadOlder { chat, before } => {
-                if let Some(messages) = self.report(self.store.archive.messages(
+                let Some(messages) = self.report(self.store.archive.messages(
                     &chat,
                     Some(before),
                     self.config.page,
-                )) {
-                    (self.publish)(Update::History {
-                        chat,
-                        messages,
-                        older: true,
-                    });
+                )) else {
+                    return;
+                };
+                // The archive ran out: ask the phone, as WhatsApp Web does.
+                let asked = messages.is_empty() && self.ask_phone_for_older(&chat, before).await;
+                (self.publish)(Update::History {
+                    chat: chat.clone(),
+                    messages,
+                    older: true,
+                });
+                if asked {
+                    (self.publish)(Update::AskedPhone { chat });
                 }
             }
             Request::React { id, emoji } => {

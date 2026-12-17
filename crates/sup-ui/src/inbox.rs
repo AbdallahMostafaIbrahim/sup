@@ -116,6 +116,9 @@ pub struct Inbox {
     menu_timer: Timer,
     /// Hides the sync row when progress stops arriving.
     sync_timer: Timer,
+    /// Older history was asked of the phone and has not arrived.
+    asked_phone: bool,
+    older_timer: Timer,
     /// Chats selected in the list with Ctrl or Shift, and where a Shift
     /// range starts.
     chat_selection: BTreeSet<usize>,
@@ -293,6 +296,8 @@ impl Inbox {
             chip_grow: Timer::default(),
             menu_timer: Timer::default(),
             sync_timer: Timer::default(),
+            asked_phone: false,
+            older_timer: Timer::default(),
             chat_selection: BTreeSet::new(),
             chat_anchor: None,
             chat_focus: None,
@@ -538,6 +543,9 @@ impl Inbox {
             } => {
                 let i = self.chat_index(&chat, "", sup_protocol::is_group(&chat));
                 if older && i == self.current {
+                    if !messages.is_empty() {
+                        self.phone_answered(app);
+                    }
                     self.older_loaded(app);
                 }
                 let thread = self.chats[i].clone();
@@ -853,6 +861,7 @@ impl Inbox {
             Update::ChatRemoved { chat } => self.cleared(app, &chat, true),
             Update::Downloaded { id, bytes, .. } => self.media.downloaded(id, bytes),
             Update::Pictures(pictures) => self.pictures_arrived(pictures),
+            Update::AskedPhone { chat } => self.asked_phone(app, &chat),
             Update::DownloadFailed {
                 id, reason, gone, ..
             } => self.media.failed(id, reason, gone),

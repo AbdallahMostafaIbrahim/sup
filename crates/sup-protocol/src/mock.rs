@@ -46,6 +46,8 @@ struct Account {
     /// Older messages sent as history pages on the first link.
     history: Vec<Incoming>,
     page: usize,
+    /// Messages only the phone still has, served on request.
+    phone: Vec<Incoming>,
 }
 
 struct Client {
@@ -86,6 +88,8 @@ struct State {
     pictures: HashMap<Jid, (String, Vec<u8>)>,
     /// Picture lookups answered, in order.
     lookups: Vec<Jid>,
+    /// Older-history requests answered.
+    older: usize,
     /// Full-size picture lookups answered, in order.
     full_lookups: Vec<Jid>,
     /// Full-size pictures by address. Without one, the preview serves.
@@ -150,6 +154,19 @@ impl MockServer {
             a.history = messages;
             a.page = page.max(1);
         }
+    }
+
+    /// Messages the phone keeps but did not send on the first link. A
+    /// [`Command::FetchOlder`] gets the ones older than its oldest message.
+    pub fn seed_phone_history(&self, jid: &str, messages: Vec<Incoming>) {
+        if let Some(a) = self.state().accounts.get_mut(jid) {
+            a.phone = messages;
+        }
+    }
+
+    /// How many older-history requests the server answered.
+    pub fn older_requests(&self) -> usize {
+        self.state().older
     }
 
     /// `sender` deletes message `id` for everyone in `chat`.
@@ -932,6 +949,34 @@ impl State {
                         );
                     }
                 }
+            }
+            Command::FetchOlder {
+                chat,
+                oldest_ts,
+                count,
+                ..
+            } => {
+                self.older += 1;
+                let mut older: Vec<Incoming> = self
+                    .accounts
+                    .get(&me)
+                    .map(|a| {
+                        a.phone
+                            .iter()
+                            .filter(|m| m.chat == chat && m.ts < oldest_ts)
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                older.sort_by_key(|m| std::cmp::Reverse(m.ts));
+                older.truncate(count as usize);
+                self.reply(
+                    client,
+                    Event::History {
+                        messages: older,
+                        last: true,
+                    },
+                );
             }
             Command::Logout => {
                 self.tokens.retain(|_, a| *a != me);

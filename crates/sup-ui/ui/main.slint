@@ -84,6 +84,8 @@ export component App inherits Window {
     in property <string> top-day;
     // An older page of history is loading.
     in property <bool> loading-older;
+    // What the loading row says: the archive, or the phone.
+    in property <string> older-label: "Loading older messages";
     // The newest pinned message of the open chat. -1 when none.
     in property <int> pinned-id: -1;
     in property <string> pinned-text;
@@ -768,11 +770,11 @@ export component App inherits Window {
             x: (parent.width - self.width) / 2;
             border-radius: 15px; background: #1f272cf2;
             drop-shadow-blur: 8px; drop-shadow-offset-y: 2px; drop-shadow-color: #00000044;
-            accessible-role: text; accessible-label: "Loading older messages";
+            accessible-role: text; accessible-label: root.older-label;
             older-row := HorizontalLayout {
                 padding-left: 14px; spacing: 8px; alignment: center;
                 Spinner { y: 7px; }
-                Text { text: "Loading older messages"; color: #c3cdd3; font-size: 12px; vertical-alignment: center; }
+                Text { text: root.older-label; color: #c3cdd3; font-size: 12px; vertical-alignment: center; }
             }
         }
         // The day of the top visible message floats while scrolling.
