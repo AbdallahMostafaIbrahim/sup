@@ -56,6 +56,8 @@ pub enum After {
     Open,
     Play,
     View,
+    /// The viewer plays this video.
+    Video,
     /// Part of a multi-file save.
     Batch,
 }
@@ -88,6 +90,9 @@ struct Playback {
     /// Where a paused or stopped note resumes.
     at: Duration,
     speed: f32,
+    /// A scrub on a note that was not loaded: where it starts, as a
+    /// fraction of its length.
+    start_at: Option<(i64, f32)>,
 }
 
 pub struct View {
@@ -223,6 +228,11 @@ impl MediaStore {
         if self.playback.borrow().id == Some(id) {
             self.stop();
         }
+        if self.viewing.get() == Some(id)
+            && let Some(app) = self.app.borrow().upgrade()
+        {
+            crate::video::fail(&app, id, "This video was deleted");
+        }
     }
 
     pub fn info(&self, id: i64) -> Option<MediaInfo> {
@@ -350,6 +360,12 @@ impl MediaStore {
                 }
                 After::Play => self.run(Job::Audio(id, bytes.clone())),
                 After::View => self.run(Job::Viewer(id, bytes.clone())),
+                After::Video => {
+                    if self.viewing.get() == Some(id) && crate::video::wants(id) {
+                        let mime = self.info(id).map(|i| i.mime).unwrap_or_default();
+                        crate::video::load(id, bytes.clone(), &mime);
+                    }
+                }
                 After::Batch => self.batch_done(id, Ok(&bytes)),
             }
         }
@@ -374,6 +390,11 @@ impl MediaStore {
         for after in afters {
             match after {
                 After::Batch => self.batch_done(id, Err(&reason)),
+                After::Video => {
+                    if let Some(app) = self.app.borrow().upgrade() {
+                        crate::video::fail(&app, id, &reason);
+                    }
+                }
                 _ if !said => {
                     said = true;
                     self.say(&reason);
@@ -424,10 +445,34 @@ impl MediaStore {
     /// conversation copy when it arrives.
     pub fn view(&self, id: Option<i64>) {
         self.viewing.set(id);
+        if crate::video::active()
+            && let Some(app) = self.app.borrow().upgrade()
+        {
+            crate::video::close(&app);
+        }
         if let Some(id) = id
             && matches!(self.state(id), Some(State::Ready))
         {
             self.fetch(id, false, Some(After::View));
+        }
+    }
+
+    /// The viewer shows video `id`: it plays once its file is here. Voice
+    /// playback stops.
+    pub fn view_video(&self, id: i64) {
+        self.viewing.set(Some(id));
+        if self.playback.borrow().playing {
+            self.stop();
+        }
+        let Some(app) = self.app.borrow().upgrade() else {
+            return;
+        };
+        let gif = self.info(id).is_some_and(|i| i.gif);
+        crate::video::begin(&app, id, gif);
+        match self.state(id) {
+            Some(State::Gone(reason)) => crate::video::fail(&app, id, &reason),
+            Some(_) => self.fetch(id, false, Some(After::Video)),
+            None => crate::video::fail(&app, id, "This video is not on this PC"),
         }
     }
 
@@ -463,10 +508,21 @@ impl MediaStore {
         }
     }
 
-    /// Jump within the voice note `id`, as a fraction of its length.
+    /// Jump within the voice note or audio file `id`, as a fraction of its
+    /// length. A note that is not loaded starts playing from there.
     pub fn seek(&self, id: i64, fraction: f32) {
         let mut p = self.playback.borrow_mut();
         if p.id != Some(id) {
+            p.start_at = Some((id, fraction.clamp(0.0, 1.0)));
+            drop(p);
+            if !self
+                .pending
+                .borrow()
+                .get(&id)
+                .is_some_and(|a| a.contains(&After::Play))
+            {
+                self.toggle_play(id);
+            }
             return;
         }
         let Some(pcm) = p.pcm.clone() else { return };
@@ -531,11 +587,15 @@ impl MediaStore {
     pub fn stop(&self) {
         self.speaker.borrow().stop();
         self.play_timer.stop();
-        let speed = self.playback.borrow().speed;
+        let (speed, start_at) = {
+            let p = self.playback.borrow();
+            (p.speed, p.start_at)
+        };
         let old = std::mem::replace(
             &mut *self.playback.borrow_mut(),
             Playback {
                 speed,
+                start_at,
                 ..Default::default()
             },
         );
@@ -680,9 +740,12 @@ impl MediaStore {
                 Ok(pcm) => {
                     {
                         let mut p = self.playback.borrow_mut();
+                        p.at = match p.start_at.take() {
+                            Some((at, f)) if at == id => pcm.duration().mul_f32(f),
+                            _ => Duration::ZERO,
+                        };
                         p.id = Some(id);
                         p.pcm = Some(Rc::new(pcm));
-                        p.at = Duration::ZERO;
                     }
                     self.start(id);
                 }
@@ -695,7 +758,17 @@ impl MediaStore {
         let image = Image::from_rgba8(pixels);
         self.thumbs.borrow_mut().insert(id, image.clone());
         if !self.entries.borrow().get(&id).is_some_and(|e| e.full) {
-            self.photos.insert(key(id), image);
+            self.photos.insert(key(id), image.clone());
+        }
+        // The viewer opened before the thumbnail was decoded.
+        if self.viewing.get() == Some(id)
+            && let Some(app) = self.app.borrow().upgrade()
+        {
+            let mut shown = app.get_shown();
+            if shown.picture.size().width == 0 {
+                shown.picture = crate::privacy::picture(&key(id), || image);
+                app.set_shown(shown);
+            }
         }
         if repaint {
             self.repaint(id);

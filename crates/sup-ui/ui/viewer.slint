@@ -1,9 +1,146 @@
-import {Theme, Label, IconBtn, Avatar, Motion} from "controls.slint";
+import {Theme, Label, IconBtn, Avatar, Motion, Ease} from "controls.slint";
 
 export struct Shown { picture:image, caption:string, sender:string, time:string, position:int, count:int, avatar:image }
 
-// Photo viewer. The photo grows out of its thumbnail and shrinks back when it
-// closes. Arrow keys stay within the list it opened from.
+// The video player's state. Rust's video module sets it and handles the
+// callbacks.
+export global Player {
+    // The viewer shows a video. GIFs loop muted with no controls.
+    in property <bool> video;
+    in property <bool> gif;
+    // "", "loading", "ready" or "error".
+    in property <string> state;
+    in property <string> error;
+    in property <image> frame;
+    in property <bool> has-frame;
+    in property <bool> playing;
+    in property <bool> ended;
+    // Fractions of the length: played, and decoded ahead of the clock.
+    in property <float> played;
+    in property <float> buffered;
+    in property <string> time;
+    in property <string> total;
+    in property <float> seconds;
+    in property <float> volume: 1;
+    in property <bool> muted;
+    in property <string> speed: "1x";
+    in property <bool> fullscreen;
+    // Controls and the header. They hide while playing once the pointer rests.
+    in property <bool> chrome: true;
+    in-out property <bool> over-controls;
+    callback toggle();
+    callback seek(float);
+    callback seek-by(float);
+    callback volume-to(float);
+    callback volume-by(float);
+    callback mute();
+    // 0 cycles through the speeds. 1 and -1 step up or down.
+    callback next-speed(int);
+    callback toggle-fullscreen();
+    callback save();
+    callback external();
+    callback wake();
+
+    // "1:05" for a time in seconds.
+    public pure function clock(s: float) -> string {
+        let whole = floor(max(0, s));
+        return floor(whole / 60) + ":" + (mod(whole, 60) < 10 ? "0" : "") + mod(whole, 60);
+    }
+}
+
+// A control on the player bar. Its tooltip opens above it.
+component BarBtn inherits Rectangle {
+    callback fired();
+    in property <image> icon;
+    in property <string> label;
+    in property <length> glyph: 20px;
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
+    background: area.has-hover ? #ffffff1f : transparent;
+    animate background { duration: Motion.hover; }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { root.fired(); }
+    Image {
+        width: root.glyph; height: self.width;
+        source: root.icon;
+        colorize: Theme.text;
+        transform-scale: area.pressed ? 0.86 : 1;
+        animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
+    if area.has-hover && root.label != "": Rectangle {
+        y: -32px; x: (parent.width - self.width) / 2;
+        width: tip.preferred-width + 16px; height: 26px;
+        border-radius: 6px; background: #0b0e10;
+        tip := Label { text: root.label; font-size: 12px; }
+    }
+}
+
+// A thin track with a draggable knob. `value` is 0 to 1; `ahead` shades
+// what is loaded past it.
+component Track inherits Rectangle {
+    in property <float> value;
+    in property <float> ahead;
+    in property <string> label;
+    in property <float> step: 0.05;
+    // Seconds shown above the pointer, or zero for none.
+    in property <float> seconds;
+    out property <bool> dragging: area.pressed;
+    callback moved(float);
+    callback released(float);
+    private property <float> at: clamp(area.mouse-x / max(1px, root.width), 0, 1);
+    private property <float> shown: area.pressed ? at : value;
+    private property <bool> hot: area.has-hover || area.pressed;
+    height: 24px;
+    accessible-role: slider;
+    accessible-label: label;
+    accessible-value: round(value * 100) + "%";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value-step: root.step * 100;
+    accessible-action-increment => { root.released(min(1, root.value + root.step)); }
+    accessible-action-decrement => { root.released(max(0, root.value - root.step)); }
+    Rectangle {
+        y: (parent.height - self.height) / 2; height: 4px; border-radius: 2px;
+        background: #ffffff2e;
+        transform-scale-y: root.hot ? 1.5 : 1;
+        animate transform-scale-y { duration: Motion.hover; }
+        Rectangle { x: 0; width: parent.width * max(root.ahead, root.shown); border-radius: 2px; background: #ffffff4d; }
+        Rectangle { x: 0; width: parent.width * root.shown; border-radius: 2px; background: Theme.mint; }
+    }
+    Rectangle {
+        x: parent.width * root.shown - self.width / 2; y: (parent.height - self.height) / 2;
+        width: 14px; height: 14px; border-radius: 7px; background: Theme.text;
+        drop-shadow-blur: 4px; drop-shadow-color: #00000066;
+        transform-scale: root.hot ? 1 : 0;
+        animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
+    }
+    if root.seconds > 0 && root.hot: Rectangle {
+        x: clamp(area.mouse-x - self.width / 2, 0, parent.width - self.width);
+        y: -26px; width: hover-time.preferred-width + 14px; height: 22px;
+        border-radius: 6px; background: #0b0e10;
+        hover-time := Label { text: Player.clock(root.seconds * root.at); font-size: 12px; font-weight: 600; }
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        moved => { root.moved(root.at); }
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down { root.moved(root.at); }
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.up { root.released(root.at); }
+        }
+        scroll-event(e) => {
+            if e.delta-y > 0 { root.released(min(1, root.value + root.step)); }
+            else if e.delta-y < 0 { root.released(max(0, root.value - root.step)); }
+            return accept;
+        }
+    }
+}
+
+// Media viewer for photos and videos. A photo grows out of its thumbnail and
+// shrinks back when it closes. Arrow keys stay within the list it opened
+// from; on a video they seek.
 export component Viewer inherits Rectangle {
     in property <Shown> shown;
     // Thumbnail rectangle in window coordinates. Width zero means none.
@@ -16,28 +153,46 @@ export component Viewer inherits Rectangle {
     callback closed();
     callback show-in-chat();
 
+    private property <bool> is-video: Player.video;
+    // A video with controls: not a GIF.
+    private property <bool> player: Player.video && !Player.gif;
+    private property <bool> ready: Player.state == "ready";
+    private property <bool> full: Player.fullscreen;
+    // The header and controls fade out while a video plays.
+    private property <bool> chrome: !root.player || !root.ready || Player.chrome;
+    private property <image> pic: root.is-video && Player.has-frame ? Player.frame : shown.picture;
     private property <float> t: open ? 1 : 0;
     animate t { duration: Motion.photo; easing: cubic-bezier(0.16, 1, 0.3, 1); }
-    private property <float> ratio: shown.picture.width / max(1, shown.picture.height);
-    private property <length> max-w: root.width - 160px;
-    private property <length> max-h: root.height - 150px;
+    // A picture that is not decoded yet takes a video's usual shape.
+    private property <float> ratio: pic.width > 0 && pic.height > 0 ? pic.width / pic.height : 16 / 9;
+    // A video sits between the header and the controls, with its caption
+    // just above the controls.
+    private property <bool> has-caption: root.shown.caption != "";
+    private property <length> area-top: root.full ? 0px : root.player ? 68px : 75px;
+    private property <length> area-bottom: root.full ? 0px : root.player ? 108px + (root.has-caption ? 52px : 0px) : 75px;
+    private property <length> max-w: root.full ? root.width : root.width - 160px;
+    private property <length> max-h: root.height - root.area-top - root.area-bottom;
     private property <length> fit-w: min(max-w, max-h * ratio);
     private property <length> fit-h: fit-w / ratio;
     private property <float> zoom: 1;
     private property <length> pan-x;
     private property <length> pan-y;
     private property <bool> thumb: from-w > 0;
+    // Photos sit a little above center, as before.
+    private property <length> lift: root.player || root.full ? 0px : 20px;
+    private property <length> mid-y: root.player && !root.full ? root.area-top + root.max-h / 2 : root.height / 2 - root.lift;
     private property <length> start-w: thumb ? from-w : fit-w * 0.92;
     private property <length> start-h: thumb ? from-h : fit-h * 0.92;
     private property <length> start-x: thumb ? from-x : (root.width - start-w) / 2;
-    private property <length> start-y: thumb ? from-y : (root.height - start-h) / 2 - 20px;
+    private property <length> start-y: thumb ? from-y : root.mid-y - start-h / 2;
     private property <length> end-w: fit-w * zoom;
     private property <length> end-h: fit-h * zoom;
     private property <length> end-x: (root.width - end-w) / 2 + pan-x;
-    private property <length> end-y: (root.height - end-h) / 2 - 20px + pan-y;
+    private property <length> end-y: root.mid-y - end-h / 2 + pan-y;
 
     public function reset() { zoom = 1; pan-x = 0; pan-y = 0; }
     function zoom-by(f: float) {
+        if root.is-video { return; }
         zoom = clamp(zoom * f, 1, 6);
         if zoom == 1 { pan-x = 0; pan-y = 0; }
     }
@@ -53,12 +208,19 @@ export component Viewer inherits Rectangle {
         triggered => { self.running = false; root.closed(); }
     }
 
-    Rectangle { background: #0a0d0f; opacity: 0.94 * root.t; }
+    Rectangle { background: root.full ? #000000 : #0a0d0f; opacity: (root.full ? 1 : 0.94) * root.t; }
 
-    // Clicking the backdrop closes. Dragging pans a zoomed photo.
-    TouchArea {
+    // Clicking the backdrop closes; clicking a video plays or pauses it.
+    // Dragging pans a zoomed photo. Every control sits inside, so any
+    // pointer movement brings the controls back.
+    area := TouchArea {
         property <length> base-x;
         property <length> base-y;
+        property <bool> on-media: self.mouse-x >= root.end-x && self.mouse-x < root.end-x + root.end-w
+            && self.mouse-y >= root.end-y && self.mouse-y < root.end-y + root.end-h;
+        mouse-cursor: root.chrome ? default : none;
+        changed mouse-x => { if root.is-video { Player.wake(); } }
+        changed mouse-y => { if root.is-video { Player.wake(); } }
         pointer-event(e) => {
             if e.kind == PointerEventKind.down { base-x = root.pan-x; base-y = root.pan-y; }
         }
@@ -70,60 +232,252 @@ export component Viewer inherits Rectangle {
         }
         clicked => {
             if root.zoom == 1 && abs(self.mouse-x - self.pressed-x) < 4px && abs(self.mouse-y - self.pressed-y) < 4px {
-                root.dismiss();
+                if root.player && root.ready && self.on-media { Player.toggle(); } else { root.dismiss(); }
             }
         }
-        double-clicked => { if root.zoom > 1 { root.reset(); } else { root.zoom-by(2.5); } }
+        double-clicked => {
+            if root.player { if self.on-media { Player.toggle-fullscreen(); } }
+            else if root.zoom > 1 { root.reset(); } else { root.zoom-by(2.5); }
+        }
         scroll-event(e) => {
-            if e.delta-y > 0 { root.zoom-by(1.2); } else if e.delta-y < 0 { root.zoom-by(1 / 1.2); }
+            if root.player {
+                if e.delta-y > 0 { Player.volume-by(0.05); } else if e.delta-y < 0 { Player.volume-by(-0.05); }
+            } else if e.delta-y > 0 { root.zoom-by(1.2); } else if e.delta-y < 0 { root.zoom-by(1 / 1.2); }
             return accept;
         }
-    }
 
-    Rectangle {
-        x: root.start-x + (root.end-x - root.start-x) * root.t;
-        y: root.start-y + (root.end-y - root.start-y) * root.t;
-        width: root.start-w + (root.end-w - root.start-w) * root.t;
-        height: root.start-h + (root.end-h - root.start-h) * root.t;
-        opacity: root.thumb ? 1 : root.t;
-        border-radius: 10px * (1 - root.t);
-        clip: true;
-        Image { width: parent.width; height: parent.height; source: root.shown.picture; image-fit: cover; }
-    }
+        Rectangle {
+            x: root.start-x + (root.end-x - root.start-x) * root.t;
+            y: root.start-y + (root.end-y - root.start-y) * root.t;
+            width: root.start-w + (root.end-w - root.start-w) * root.t;
+            height: root.start-h + (root.end-h - root.start-h) * root.t;
+            opacity: root.thumb ? 1 : root.t;
+            border-radius: root.full ? 0 : 10px * (1 - root.t);
+            clip: true;
+            accessible-role: image;
+            accessible-label: root.is-video ? (Player.gif ? "GIF" : "Video") + " from " + root.shown.sender : "Photo from " + root.shown.sender;
+            Image { width: parent.width; height: parent.height; source: root.pic; image-fit: cover; }
+            // The poster dims while the video loads or fails.
+            if root.is-video && !Player.has-frame: Rectangle { background: #0a0d0f80; }
+        }
 
-    // Header with sender, time and controls.
-    Rectangle {
-        y: 0; height: 64px; opacity: root.t;
-        Avatar { x: 20px; width: 36px; height: 36px; photo: root.shown.avatar; }
-        Label { x: 66px; y: 12px; height: 20px; text: root.shown.sender; font-weight: 600; }
-        Label { x: 66px; y: 32px; height: 18px; text: root.shown.time + "  ·  " + root.shown.position + " of " + root.shown.count; color: Theme.muted; font-size: 12px; }
-        IconBtn { x: parent.width - 196px; y: 14px; icon: @image-url("../../../assets/icons/arrow-left.svg"); label: "Show in chat"; fired => { root.show-in-chat(); } }
-        IconBtn { x: parent.width - 152px; y: 14px; icon: @image-url("../../../assets/icons/zoom-out.svg"); label: "Zoom out (-)"; enabled: root.zoom > 1; fired => { root.zoom-by(1 / 1.5); } }
-        IconBtn { x: parent.width - 108px; y: 14px; icon: @image-url("../../../assets/icons/zoom-in.svg"); label: "Zoom in (+)"; enabled: root.zoom < 6; fired => { root.zoom-by(1.5); } }
-        IconBtn { x: parent.width - 56px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; fired => { root.dismiss(); } }
-    }
+        // Loading: a turning arc, still under reduced motion.
+        if root.is-video && Player.state == "loading": Rectangle {
+            x: (root.width - self.width) / 2; y: root.mid-y - 28px;
+            width: 160px; height: 90px;
+            opacity: root.t;
+            accessible-role: text; accessible-label: "Loading video";
+            Rectangle {
+                y: 0; width: 56px; height: 56px; border-radius: 28px; background: #0b0e10b8;
+                Rectangle {
+                    width: 30px; height: 30px;
+                    transform-rotation: Motion.reduce ? 45deg : mod(animation-tick() / 1ms, 900) / 900 * 360deg;
+                    transform-origin: { x: self.width / 2, y: self.height / 2 };
+                    Path {
+                        width: 30px; height: 30px; viewbox-width: 30; viewbox-height: 30;
+                        stroke: #ffffff2e; stroke-width: 3px;
+                        commands: "M 15 2 A 13 13 0 1 1 14.99 2";
+                    }
+                    Path {
+                        width: 30px; height: 30px; viewbox-width: 30; viewbox-height: 30;
+                        stroke: Theme.mint; stroke-width: 3px;
+                        commands: "M 15 2 A 13 13 0 0 1 28 15";
+                    }
+                }
+            }
+            Label { y: 66px; height: 18px; text: "Loading video"; font-size: 12px; color: Theme.muted; horizontal-alignment: center; }
+        }
 
-    if root.shown.position > 1: IconBtn {
-        x: 24px; y: (parent.height - self.height) / 2; width: 44px; height: 44px; border-radius: 22px; opacity: root.t;
-        icon: @image-url("../../../assets/icons/chevron-left.svg"); label: "Previous photo"; glyph: 22px;
-        fired => { root.step(-1); }
-    }
-    if root.shown.position < root.shown.count: IconBtn {
-        x: parent.width - 68px; y: (parent.height - self.height) / 2; width: 44px; height: 44px; border-radius: 22px; opacity: root.t;
-        icon: @image-url("../../../assets/icons/chevron-right.svg"); label: "Next photo"; glyph: 22px;
-        fired => { root.step(1); }
-    }
+        // Paused or finished: a large play or replay button over the frame.
+        if root.player && root.ready && !Player.playing && root.chrome: Rectangle {
+            x: root.end-x + (root.end-w - self.width) / 2; y: root.end-y + (root.end-h - self.height) / 2;
+            width: 68px; height: 68px; border-radius: 34px;
+            background: big.has-hover ? #0b0e10e0 : #0b0e10b0;
+            animate background { duration: Motion.hover; }
+            transform-scale: big.pressed ? 0.92 : 1;
+            animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+            accessible-role: button; accessible-label: Player.ended ? "Replay (Space)" : "Play (Space)";
+            accessible-action-default => { Player.toggle(); }
+            Image {
+                x: Player.ended ? (parent.width - self.width) / 2 : (parent.width - self.width) / 2 + 2px;
+                width: 28px; height: 28px; colorize: Theme.text;
+                source: Player.ended ? @image-url("../../../assets/icons/rotate-ccw.svg") : @image-url("../../../assets/icons/play.svg");
+            }
+            big := TouchArea { mouse-cursor: pointer; clicked => { Player.toggle(); } }
+        }
 
-    if root.shown.caption != "": Rectangle {
-        y: parent.height - 64px; height: 44px; opacity: root.t;
-        width: min(parent.width - 80px, caption.preferred-width + 32px);
-        border-radius: 10px; background: #12171acc;
-        caption := Label { text: root.shown.caption; width: parent.width - 32px; horizontal-alignment: center; }
+        // The file could not play: say why and offer the system player.
+        if root.is-video && Player.state == "error": Rectangle {
+            width: min(parent.width - 48px, 400px); height: 168px;
+            x: (parent.width - self.width) / 2; y: root.mid-y - self.height / 2;
+            border-radius: 14px; background: #161c20f2; border-width: 1px; border-color: Theme.line;
+            opacity: root.t;
+            accessible-role: groupbox; accessible-label: Player.error;
+            Image { y: 20px; width: 26px; height: 26px; source: @image-url("../../../assets/icons/circle-alert.svg"); colorize: #ff8a8a; }
+            Text {
+                x: 24px; y: 56px; width: parent.width - 48px; height: 40px;
+                text: Player.error; color: Theme.text; font-size: 14px;
+                wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+            }
+            Rectangle {
+                y: 110px; height: 38px; width: ext-label.preferred-width + 32px;
+                x: (parent.width - self.width) / 2;
+                border-radius: 10px; background: ext.has-hover ? #8df2d0 : Theme.mint;
+                animate background { duration: Motion.hover; }
+                accessible-role: button; accessible-label: "Open in system player";
+                accessible-action-default => { Player.external(); }
+                ext-label := Label { text: "Open in system player"; color: #0f3028; font-weight: 600; }
+                ext := TouchArea { mouse-cursor: pointer; clicked => { Player.external(); } }
+            }
+        }
+
+        // Header with sender, time and actions.
+        Rectangle {
+            y: 0; height: 64px;
+            opacity: root.t * (root.chrome ? 1 : 0);
+            animate opacity { duration: Motion.side; }
+            visible: self.opacity > 0.01;
+            background: root.full ? @linear-gradient(180deg, #000000b0 0%, #00000000 100%) : transparent;
+            Avatar { x: 20px; width: 36px; height: 36px; photo: root.shown.avatar; }
+            Label { x: 66px; y: 12px; height: 20px; width: parent.width - 330px; text: root.shown.sender; font-weight: 600; }
+            Label { x: 66px; y: 32px; height: 18px; width: parent.width - 330px; text: root.shown.time + "  ·  " + root.shown.position + " of " + root.shown.count; color: Theme.muted; font-size: 12px; }
+            HorizontalLayout {
+                x: parent.width - self.preferred-width - 20px; y: 14px; height: 36px;
+                spacing: 8px;
+                IconBtn { icon: @image-url("../../../assets/icons/arrow-left.svg"); label: "Show in chat"; fired => { root.show-in-chat(); } }
+                if !root.is-video: IconBtn { icon: @image-url("../../../assets/icons/zoom-out.svg"); label: "Zoom out (-)"; enabled: root.zoom > 1; fired => { root.zoom-by(1 / 1.5); } }
+                if !root.is-video: IconBtn { icon: @image-url("../../../assets/icons/zoom-in.svg"); label: "Zoom in (+)"; enabled: root.zoom < 6; fired => { root.zoom-by(1.5); } }
+                IconBtn { icon: @image-url("../../../assets/icons/download.svg"); label: "Save as"; fired => { Player.save(); } }
+                Rectangle { width: 4px; }
+                IconBtn { icon: @image-url("../../../assets/icons/x.svg"); label: root.full ? "Exit full screen (Esc)" : "Close (Esc)"; fired => { if root.full { Player.toggle-fullscreen(); } else { root.dismiss(); } } }
+            }
+        }
+
+        if root.shown.position > 1: IconBtn {
+            x: 24px; y: (parent.height - self.height) / 2; width: 44px; height: 44px; border-radius: 22px;
+            opacity: root.t * (root.chrome ? 1 : 0);
+            animate opacity { duration: Motion.side; }
+            visible: self.opacity > 0.01;
+            icon: @image-url("../../../assets/icons/chevron-left.svg"); label: root.player ? "Previous (Page Up)" : "Previous"; glyph: 22px;
+            fired => { root.step(-1); }
+        }
+        if root.shown.position < root.shown.count: IconBtn {
+            x: parent.width - 68px; y: (parent.height - self.height) / 2; width: 44px; height: 44px; border-radius: 22px;
+            opacity: root.t * (root.chrome ? 1 : 0);
+            animate opacity { duration: Motion.side; }
+            visible: self.opacity > 0.01;
+            icon: @image-url("../../../assets/icons/chevron-right.svg"); label: root.player ? "Next (Page Down)" : "Next"; glyph: 22px;
+            fired => { root.step(1); }
+        }
+
+        if root.has-caption: Rectangle {
+            y: parent.height - (root.player ? 152px : 64px); height: 44px;
+            opacity: root.t * (root.chrome ? 1 : 0);
+            animate opacity { duration: Motion.side; }
+            width: min(parent.width - 80px, caption.preferred-width + 32px);
+            border-radius: 10px; background: #12171acc;
+            caption := Label { text: root.shown.caption; width: parent.width - 32px; horizontal-alignment: center; }
+        }
+
+        // Player controls: seek bar, play, time, speed, volume and full screen.
+        if root.player && root.ready: TouchArea {
+            y: parent.height - 112px; height: 112px;
+            opacity: root.chrome ? 1 : 0;
+            animate opacity { duration: Motion.side; }
+            visible: self.opacity > 0.01;
+            changed has-hover => { Player.over-controls = self.has-hover; }
+            Rectangle { background: @linear-gradient(180deg, #0a0d0f00 0%, #0a0d0fcc 70%, #0a0d0fe6 100%); }
+            bar := Rectangle {
+                width: min(parent.width - 48px, 920px); x: (parent.width - self.width) / 2;
+                seek := Track {
+                    x: 0; y: 34px; width: parent.width;
+                    value: Player.played; ahead: Player.buffered; seconds: Player.seconds;
+                    label: "Seek, " + Player.time + " of " + Player.total;
+                    step: 5 / max(1, Player.seconds);
+                    released(f) => { Player.seek(f); }
+                }
+                HorizontalLayout {
+                    y: 64px; height: 36px; spacing: 6px;
+                    BarBtn {
+                        icon: Player.playing ? @image-url("../../../assets/icons/pause.svg") : Player.ended ? @image-url("../../../assets/icons/rotate-ccw.svg") : @image-url("../../../assets/icons/play.svg");
+                        label: Player.playing ? "Pause (K)" : Player.ended ? "Replay (K)" : "Play (K)";
+                        fired => { Player.toggle(); }
+                    }
+                    Label {
+                        text: Player.time + " / " + Player.total; font-size: 13px; color: Theme.muted;
+                        min-width: self.preferred-width + 8px;
+                        accessible-label: Player.time + " of " + Player.total;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        width: 48px; height: 36px;
+                        accessible-role: button; accessible-label: "Speed " + Player.speed + ". Change with Shift+< and Shift+>";
+                        accessible-action-default => { Player.next-speed(0); }
+                        Rectangle {
+                            y: 6px; height: 24px; border-radius: 12px;
+                            background: speed-area.has-hover ? #ffffff33 : #ffffff1a;
+                            animate background { duration: Motion.hover; }
+                            Label { text: Player.speed; font-size: 12px; font-weight: 700; horizontal-alignment: center; }
+                        }
+                        speed-area := TouchArea { mouse-cursor: pointer; clicked => { Player.next-speed(0); } }
+                        if speed-area.has-hover: Rectangle {
+                            y: -32px; x: (parent.width - self.width) / 2;
+                            width: speed-tip.preferred-width + 16px; height: 26px;
+                            border-radius: 6px; background: #0b0e10;
+                            speed-tip := Label { text: "Speed"; font-size: 12px; }
+                        }
+                    }
+                    BarBtn {
+                        icon: Player.muted || Player.volume == 0 ? @image-url("../../../assets/icons/volume-x.svg")
+                            : Player.volume < 0.5 ? @image-url("../../../assets/icons/volume-1.svg")
+                            : @image-url("../../../assets/icons/volume-2.svg");
+                        label: Player.muted ? "Unmute (M)" : "Mute (M)";
+                        fired => { Player.mute(); }
+                    }
+                    Track {
+                        width: 84px; height: 36px;
+                        value: Player.muted ? 0 : Player.volume; ahead: 0;
+                        label: "Volume";
+                        moved(f) => { Player.volume-to(f); }
+                        released(f) => { Player.volume-to(f); }
+                    }
+                    Rectangle { width: 4px; }
+                    BarBtn {
+                        icon: root.full ? @image-url("../../../assets/icons/minimize.svg") : @image-url("../../../assets/icons/maximize.svg");
+                        label: root.full ? "Exit full screen (F)" : "Full screen (F)";
+                        glyph: 18px;
+                        fired => { Player.toggle-fullscreen(); }
+                    }
+                }
+            }
+        }
     }
 
     keys := FocusScope {
         key-pressed(e) => {
-            if e.text == Key.Escape { root.dismiss(); return accept; }
+            if e.text == Key.Escape {
+                if root.full { Player.toggle-fullscreen(); } else { root.dismiss(); }
+                return accept;
+            }
+            if e.text == Key.PageUp { root.step(-1); return accept; }
+            if e.text == Key.PageDown { root.step(1); return accept; }
+            if e.text == "f" || e.text == "F" { if root.is-video { Player.toggle-fullscreen(); } return accept; }
+            if root.player {
+                Player.wake();
+                if !root.ready { return accept; }
+                if e.text == " " || e.text == "k" || e.text == "K" { Player.toggle(); }
+                if e.text == Key.LeftArrow { Player.seek-by(-5); }
+                if e.text == Key.RightArrow { Player.seek-by(5); }
+                if e.text == "j" || e.text == "J" { Player.seek-by(-10); }
+                if e.text == "l" || e.text == "L" { Player.seek-by(10); }
+                if e.text == Key.UpArrow { Player.volume-by(0.1); }
+                if e.text == Key.DownArrow { Player.volume-by(-0.1); }
+                if e.text == "m" || e.text == "M" { Player.mute(); }
+                if e.text == "<" { Player.next-speed(-1); }
+                if e.text == ">" { Player.next-speed(1); }
+                if e.text == Key.Home { Player.seek(0); }
+                return accept;
+            }
             if e.text == Key.LeftArrow { root.step(-1); return accept; }
             if e.text == Key.RightArrow { root.step(1); return accept; }
             if e.text == "+" || e.text == "=" { root.zoom-by(1.5); return accept; }

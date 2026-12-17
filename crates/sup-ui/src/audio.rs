@@ -161,6 +161,14 @@ impl Speaker {
         Ok(self.player.as_ref().expect("player"))
     }
 
+    /// A second player on the same output, for video sound beside voice
+    /// notes.
+    pub fn connect(&mut self) -> Result<rodio::Player, String> {
+        self.player()?;
+        let sink = self.sink.as_ref().ok_or("No audio output is available")?;
+        Ok(rodio::Player::connect_new(sink.mixer()))
+    }
+
     /// Start `pcm` from `at` at `speed`, replacing whatever played.
     pub fn play(&mut self, pcm: &Pcm, at: Duration, speed: f32) -> Result<(), String> {
         let (Some(channels), Some(rate)) = (

@@ -200,7 +200,8 @@ pub fn start_live(app: &App, state: &Rc<RefCell<Inbox>>) {
 }
 
 /// Synthetic media in Mira's chat: a photo, a document, a voice note, a
-/// sticker and a photo the server no longer has. The files are generated,
+/// sticker, a photo the server no longer has, an audio file and, where
+/// Media Foundation can write them, a video with sound and a GIF. The files are generated,
 /// so mock mode needs no assets and no network. Fixed IDs keep restarts
 /// from adding copies.
 pub fn seed_media(server: &MockServer) {
@@ -225,7 +226,7 @@ pub fn seed_media(server: &MockServer) {
         media: Some(info),
         ..Default::default()
     };
-    let messages = vec![
+    let mut messages = vec![
         item(
             1,
             "The view from the office 🌇 المنظر",
@@ -290,6 +291,55 @@ pub fn seed_media(server: &MockServer) {
             },
         ),
     ];
+    let music = crate::audio::tone_wav(24.0, 22_050);
+    messages.push(item(
+        6,
+        "",
+        MediaInfo {
+            kind: MediaKind::Audio,
+            mime: "audio/wav".into(),
+            size: music.len() as u64,
+            duration: 24,
+            file_name: "Synthetic theme — لحن تجريبي.wav".into(),
+            handle: "mock-seed-audio".into(),
+            ..Default::default()
+        },
+    ));
+    server.seed_media("mock-seed-audio", music);
+    let clips = [
+        (
+            7,
+            "Trail clip — مقطع",
+            480,
+            270,
+            5.0,
+            false,
+            "mock-seed-video",
+        ),
+        (8, "", 320, 320, 2.0, true, "mock-seed-gif"),
+    ];
+    for (n, caption, width, height, seconds, gif, handle) in clips {
+        let Ok(video) = crate::video::sample_mp4(width, height, seconds, !gif) else {
+            continue;
+        };
+        messages.push(item(
+            n,
+            caption,
+            MediaInfo {
+                kind: MediaKind::Video,
+                mime: "video/mp4".into(),
+                size: video.len() as u64,
+                duration: seconds as u32,
+                width,
+                height,
+                thumbnail: crate::attach::thumbnail_of(&crate::video::sample_poster(width, height)),
+                handle: handle.into(),
+                gif,
+                ..Default::default()
+            },
+        ));
+        server.seed_media(handle, video);
+    }
     server.seed_media("mock-seed-photo", photo);
     server.seed_media("mock-seed-doc", notes);
     server.seed_media("mock-seed-voice", voice);

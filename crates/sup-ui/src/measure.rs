@@ -375,7 +375,8 @@ mod process {
 /// `viewer`, `select`, `about`, `reply`, `search`, `search-arabic`,
 /// `search-jump`, `search-filters`, `search-narrow`, `palette`, `guide`,
 /// `guide-capture`, `chats`, `archived`, `starred`, `chat-menu`,
-/// `chat-select`, `confirm`, `attach`, `media` or `header-narrow`. `a+b`
+/// `chat-select`, `confirm`, `attach`, `media`, `header-narrow`, `video`,
+/// `video-loading`, `video-full`, `gif` or `audio`. `a+b`
 /// runs b two seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
 pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
@@ -448,6 +449,24 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
                 .find(|r| r.kind == "photo" && r.media_state != "gone")
                 .map_or_else(|| find("photo"), |r| r.id);
             s.open_photo(app, sup_core::MessageId(id as u32), None)
+        }
+        // The video player in Mira's mock chat: playing with its controls,
+        // held in its loading state, full screen, or a GIF.
+        "video" | "video-loading" | "video-full" | "gif" => {
+            let kind = if name == "gif" { "gif" } else { "video" };
+            let target = mira_media(app, &mut s, kind);
+            s.open_photo(app, id(target), None);
+            if name == "video-loading" {
+                crate::video::stage_loading(app);
+            }
+            if name == "video-full" {
+                app.global::<crate::Player>().invoke_toggle_fullscreen();
+            }
+        }
+        // An audio file playing in the conversation.
+        "audio" => {
+            let target = mira_media(app, &mut s, "audio");
+            s.act(app, "play", target);
         }
         "select" => {
             for i in 0..6 {
@@ -659,6 +678,25 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         }
         _ => {}
     }
+}
+
+/// Open Mira's mock chat and find its newest row of `kind`.
+fn mira_media(app: &App, s: &mut Inbox, kind: &str) -> i32 {
+    use slint::Model;
+    if let Some(chat) = s
+        .chats
+        .iter()
+        .position(|c| c.borrow().jid == crate::backend::MIRA)
+    {
+        s.open(app, chat);
+    }
+    let rows = app.get_messages();
+    (0..rows.row_count())
+        .rev()
+        .filter_map(|i| rows.row_data(i))
+        .find(|r| r.kind == kind)
+        .map(|r| r.id)
+        .unwrap_or_default()
 }
 
 /// Move the pointer to a window point, for hover screenshots.

@@ -1507,8 +1507,9 @@ impl Inbox {
         self.render(app);
     }
 
-    /// Open the photo viewer on `id`. Arrow keys browse the photos in the
-    /// current view, so a search keeps the viewer within its results.
+    /// Open the media viewer on `id`. Arrow keys browse the photos and
+    /// videos in the current view, so a search keeps the viewer within its
+    /// results.
     pub fn open_photo(&mut self, app: &App, id: MessageId, rect: Option<[f32; 4]>) {
         let thread = self.chats[self.current].clone();
         let chat = thread.borrow();
@@ -1519,7 +1520,7 @@ impl Inbox {
         self.viewer = rows
             .into_iter()
             .filter_map(|p| chat.messages().get(p))
-            .filter(|m| m.photo().is_some())
+            .filter(|m| viewable(m))
             .map(|m| m.id)
             .collect();
         drop(chat);
@@ -1547,9 +1548,18 @@ impl Inbox {
         let Some(m) = self.viewer.get(self.viewer_at).and_then(|&id| chat.get(id)) else {
             return;
         };
-        // A synced photo shows its conversation copy, then its full size.
-        self.media
-            .view(m.store_id.filter(|s| self.media.info(*s).is_some()));
+        let synced = m.store_id.filter(|s| self.media.info(*s).is_some());
+        let video = matches!(m.media, Some(Media::Video { .. }));
+        match synced {
+            // A video shows its poster, then plays once its file is here.
+            Some(sid) if video => self.media.view_video(sid),
+            // A synced photo shows its conversation copy, then its full size.
+            _ => self.media.view(synced),
+        }
+        if video && synced.is_none() {
+            crate::video::begin(app, -1, false);
+            crate::video::fail(app, -1, "Demo videos are not on this PC");
+        }
         let avatar = if m.mine {
             Image::default()
         } else if chat.is_group() {
@@ -1558,7 +1568,12 @@ impl Inbox {
             self.photos.get(&chat.avatar)
         };
         app.set_shown(Shown {
-            picture: self.photos.get(m.photo().unwrap_or_default()),
+            picture: self.photos.get(
+                m.media
+                    .as_ref()
+                    .and_then(Media::image_key)
+                    .unwrap_or_default(),
+            ),
             caption: m.text.as_str().into(),
             sender: m.sender.as_str().into(),
             time: m.time.as_str().into(),
@@ -1581,7 +1596,18 @@ impl Inbox {
 
     pub fn viewer_closed(&mut self, app: &App) {
         self.media.view(None);
+        crate::video::close(app);
         self.refocus(app);
+    }
+
+    /// Save or open the item the viewer shows.
+    pub fn viewer_action(&mut self, app: &App, action: &str) {
+        let Some(&id) = self.viewer.get(self.viewer_at) else {
+            return;
+        };
+        // File dialogs and other apps need the window out of fullscreen.
+        crate::video::leave_fullscreen(app);
+        self.act(app, action, id.ui());
     }
 
     /// "Show in chat" from the viewer: close it and point at the message.
@@ -1739,6 +1765,12 @@ impl Inbox {
                     let ready = matches!(self.media.state(sid), Some(media::State::Ready));
                     match kind {
                         Some(MediaKind::Photo) if ready => {}
+                        Some(MediaKind::Video) => {
+                            if let Some(id) = id {
+                                self.open_photo(app, id, None);
+                            }
+                            return;
+                        }
                         Some(MediaKind::Photo | MediaKind::Sticker) => {
                             self.media.fetch(sid, false, None);
                             return;
@@ -2327,4 +2359,9 @@ pub fn scroll_bottom(app: &App) {
             app.invoke_bottom();
         }
     });
+}
+
+/// Whether the media viewer shows this message: photos and videos.
+fn viewable(m: &sup_core::Message) -> bool {
+    matches!(m.media, Some(Media::Photo { .. } | Media::Video { .. })) && !m.deleted
 }

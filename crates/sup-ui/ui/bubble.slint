@@ -55,7 +55,8 @@ export component Bubble inherits Rectangle {
     callback align-to(length);
     callback key(KeyEvent) -> EventResult;
 
-    private property <bool> photo-kind: msg.kind == "photo" || msg.kind == "video";
+    private property <bool> photo-kind: msg.kind == "photo" || msg.kind == "video" || msg.kind == "gif";
+    private property <bool> moving: msg.kind == "video" || msg.kind == "gif";
     private property <bool> sticker: msg.kind == "sticker";
     private property <bool> quoted: msg.quote-id >= 0;
     // Incoming group messages leave room for the sender's photo.
@@ -128,7 +129,7 @@ export component Bubble inherits Rectangle {
         width: sticker ? 150px : min(root.max-w, max(64px,
             photo-kind ? 344px : 0px,
             msg.kind == "document" ? 300px : 0px,
-            msg.kind == "voice" ? 330px : 0px,
+            msg.kind == "voice" || msg.kind == "audio" ? 330px : 0px,
             root.inline ? body.preferred-width + root.stamp-w + 36px : body.preferred-width + 28px,
             name.preferred-width + 28px,
             quoted ? 245px : 0px));
@@ -182,7 +183,7 @@ export component Bubble inherits Rectangle {
             x: sticker ? 0px : 5px;
             y: name.y + name.height + (msg.show-sender ? 2px : 0px) + (quoted ? 50px : 0px) - (sticker ? 5px : 0px);
             width: parent.width - self.x * 2;
-            height: photo-kind ? self.width * 0.62 : sticker ? 150px : msg.kind == "document" || msg.kind == "voice" ? 56px : 0px;
+            height: photo-kind ? self.width * 0.62 : sticker ? 150px : msg.kind == "document" || msg.kind == "voice" ? 56px : msg.kind == "audio" ? 64px : 0px;
             clip: true;
             border-radius: 10px;
 
@@ -197,9 +198,12 @@ export component Bubble inherits Rectangle {
                     if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.has-hover && !root.held {
                         if e.modifiers.shift { root.action("range"); }
                         else if root.selecting || e.modifiers.control { root.action("select"); }
+                        // Videos and GIFs open in the viewer, which downloads them.
+                        else if root.moving && msg.media-state != "gone" {
+                            root.open-photo(self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+                        }
                         else if msg.media-state == "remote" || msg.media-state == "failed" { root.action("download"); }
                         else if msg.media-state != "" {}
-                        else if msg.kind == "video" { root.action("open-file"); }
                         else if photo-kind {
                             root.open-photo(self.absolute-position.x, self.absolute-position.y, self.width, self.height);
                         }
@@ -210,13 +214,19 @@ export component Bubble inherits Rectangle {
                 }
             }
 
-            // A video plays in its default app once it is here.
+            // A video plays in the viewer. A GIF loops there, muted.
             if msg.kind == "video" && msg.media-state == "": Rectangle {
                 width: 48px; height: 48px; border-radius: 24px; background: #0b0e10b0;
                 accessible-role: button; accessible-label: "Play video";
                 Image { x: 17px; width: 18px; height: 18px; source: @image-url("../../../assets/icons/play.svg"); colorize: Theme.text; }
             }
-            if msg.kind == "video": Rectangle {
+            if msg.kind == "gif" && msg.media-state == "": Rectangle {
+                width: 48px; height: 48px; border-radius: 24px; background: #0b0e10b0;
+                border-width: 1.5px; border-color: #ffffffcc;
+                accessible-role: button; accessible-label: "Play GIF";
+                Label { text: "GIF"; font-size: 13px; font-weight: 800; horizontal-alignment: center; }
+            }
+            if root.moving: Rectangle {
                 x: 8px; y: parent.height - 26px; height: 20px; width: video-time.preferred-width + 14px;
                 border-radius: 10px; background: #0b0e10a0;
                 video-time := Label { text: msg.file-meta; font-size: 11px; }
@@ -281,11 +291,13 @@ export component Bubble inherits Rectangle {
                         ? (root.msg.mine ? #d7fff1 : Theme.mint)
                         : (root.msg.mine ? #7fcfb8 : #8a99a2);
                 }
-                // Click the waveform to jump within a note that is playing.
+                // Click or drag the waveform to jump. A note that is not
+                // playing starts from there.
                 TouchArea {
                     x: 56px; y: 4px; width: msg.wave.length * 6px; height: 34px;
-                    mouse-cursor: msg.progress > 0 || msg.playing ? pointer : default;
-                    clicked => { root.action("seek:" + (self.mouse-x / self.width)); }
+                    mouse-cursor: msg.media-state == "gone" ? default : pointer;
+                    clicked => { if !root.held && msg.media-state != "gone" { root.action("seek:" + clamp(self.mouse-x / self.width, 0, 1)); } }
+                    moved => { if self.pressed && msg.media-state != "gone" { root.action("seek:" + clamp(self.mouse-x / self.width, 0, 1)); } }
                 }
                 Label {
                     x: 58px; y: 38px; height: 16px;
@@ -300,6 +312,73 @@ export component Bubble inherits Rectangle {
                     accessible-action-default => { root.action("speed"); }
                     Label { text: msg.speed; font-size: 11px; font-weight: 700; horizontal-alignment: center; }
                     speed-area := TouchArea { mouse-cursor: pointer; clicked => { root.action("speed"); } }
+                }
+            }
+
+            // Music and other audio files: title, a seek bar and speed.
+            if msg.kind == "audio": Rectangle {
+                property <bool> live: msg.playing || msg.progress > 0;
+                property <bool> gone: msg.media-state == "gone";
+                property <color> ink: root.msg.mine ? #add2c8 : Theme.muted;
+                background: #00000022;
+                accessible-role: groupbox;
+                accessible-label: "Audio, " + msg.file-name + ", " + msg.file-meta;
+                Rectangle {
+                    x: 8px; y: (parent.height - self.height) / 2; width: 44px; height: 44px; border-radius: 22px;
+                    background: gone ? #5a666d : play-area.has-hover ? #8df2d0 : Theme.mint;
+                    animate background { duration: Motion.hover; }
+                    accessible-role: button;
+                    accessible-label: (msg.playing ? "Pause " : "Play ") + msg.file-name;
+                    accessible-action-default => { root.action("play"); }
+                    Image {
+                        x: msg.playing ? 13px : 14px; width: 18px; height: 18px;
+                        source: msg.playing ? @image-url("../../../assets/icons/pause.svg") : @image-url("../../../assets/icons/play.svg");
+                        colorize: #0f3028;
+                    }
+                    play-area := TouchArea {
+                        mouse-cursor: gone ? default : pointer;
+                        clicked => { if !root.held && !gone { if root.selecting { root.action("select"); } else { root.action("play"); } } }
+                    }
+                }
+                Image { x: 62px; y: 11px; width: 13px; height: 13px; source: @image-url("../../../assets/icons/music.svg"); colorize: ink; }
+                Label {
+                    x: 80px; y: 7px; height: 20px; width: parent.width - self.x - (live ? 54px : 12px);
+                    text: msg.file-name; font-size: 14px; font-weight: 600;
+                }
+                if live: Rectangle {
+                    x: parent.width - 46px; y: 6px; width: 38px; height: 22px; border-radius: 11px;
+                    background: audio-speed.has-hover ? #ffffff33 : #ffffff1f;
+                    accessible-role: button; accessible-label: "Playback speed " + msg.speed;
+                    accessible-action-default => { root.action("speed"); }
+                    Label { text: msg.speed; font-size: 11px; font-weight: 700; horizontal-alignment: center; }
+                    audio-speed := TouchArea { mouse-cursor: pointer; clicked => { root.action("speed"); } }
+                }
+                // The seek bar. Click or drag to jump; it starts playback.
+                Rectangle {
+                    x: 62px; y: 28px; width: parent.width - 74px; height: 14px;
+                    Rectangle {
+                        y: (parent.height - self.height) / 2; height: 3px; border-radius: 1.5px;
+                        background: root.msg.mine ? #ffffff38 : #ffffff26;
+                        Rectangle { x: 0; width: parent.width * msg.progress; border-radius: 1.5px; background: root.msg.mine ? #d7fff1 : Theme.mint; }
+                    }
+                    Rectangle {
+                        x: parent.width * msg.progress - self.width / 2; y: (parent.height - self.height) / 2;
+                        width: 10px; height: 10px; border-radius: 5px;
+                        background: root.msg.mine ? #d7fff1 : Theme.mint;
+                        transform-scale: live || scrub.has-hover ? 1 : 0;
+                        animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
+                    }
+                    scrub := TouchArea {
+                        mouse-cursor: gone ? default : pointer;
+                        clicked => { if !root.held && !gone { root.action("seek:" + clamp(self.mouse-x / self.width, 0, 1)); } }
+                        moved => { if self.pressed && !gone { root.action("seek:" + clamp(self.mouse-x / self.width, 0, 1)); } }
+                    }
+                }
+                Label {
+                    x: 62px; y: 43px; height: 16px; width: parent.width - 74px;
+                    text: msg.media-state == "" || msg.media-state == "remote" ? (live ? msg.play-time : msg.file-meta) : msg.media-note;
+                    font-size: 11px;
+                    color: msg.media-state == "failed" ? #ff8a8a : ink;
                 }
             }
         }

@@ -517,3 +517,214 @@ fn the_offline_demo_keeps_its_media() {
             .all(|r| r.media_state.is_empty())
     );
 }
+
+fn video_info(gif: bool, size: usize) -> MediaInfo {
+    MediaInfo {
+        kind: MediaKind::Video,
+        mime: "video/mp4".into(),
+        size: size as u64,
+        duration: 2,
+        width: 320,
+        height: 180,
+        thumbnail: attach::thumbnail_of(&crate::video::sample_poster(320, 180)),
+        handle: "h".into(),
+        gif,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn videos_and_gifs_open_in_the_viewer_and_audio_gets_a_card() {
+    let s = setup();
+    let audio = MediaInfo {
+        kind: MediaKind::Audio,
+        mime: "audio/wav".into(),
+        file_name: "Theme لحن.wav".into(),
+        duration: 75,
+        size: 2_400_000,
+        handle: "h".into(),
+        ..Default::default()
+    };
+    history(
+        &s,
+        vec![
+            stored(10, "Trail مقطع", video_info(false, 4096)),
+            stored(11, "", video_info(true, 2048)),
+            stored(12, "", audio),
+        ],
+    );
+    let video = s.row_of(10);
+    assert_eq!(
+        (video.kind.as_str(), video.file_meta.as_str()),
+        ("video", "0:02")
+    );
+    assert!(video.picture.size().width > 0, "the poster shows");
+    let gif = s.row_of(11);
+    assert_eq!((gif.kind.as_str(), gif.file_meta.as_str()), ("gif", "GIF"));
+    let card = s.row_of(12);
+    assert_eq!(card.kind, "audio");
+    assert_eq!(card.file_name, "Theme لحن", "the title drops the extension");
+    assert!(
+        card.file_meta.starts_with("1:15  ·  "),
+        "{}",
+        card.file_meta
+    );
+    s.requests();
+
+    // A video opens in the viewer with photos, and waits for its file.
+    s.app.invoke_open_photo(video.id, 0.0, 0.0, 0.0, 0.0);
+    let p = s.app.global::<Player>();
+    assert_eq!(s.app.get_modal(), "viewer");
+    assert!(p.get_video() && !p.get_gif());
+    assert_eq!(p.get_state(), "loading");
+    assert_eq!(
+        s.app.get_shown().count,
+        2,
+        "the video and the GIF browse together"
+    );
+    assert_eq!(s.app.get_shown().caption, "Trail مقطع");
+    assert!(s.requests().contains(&Request::Download {
+        id: 10,
+        keep: false
+    }));
+    // A failed download explains itself and offers the system player.
+    s.apply(Update::DownloadFailed {
+        chat: backend::MIRA.into(),
+        id: 10,
+        reason: "The download was interrupted".into(),
+        gone: false,
+    });
+    assert_eq!(p.get_state(), "error");
+    assert_eq!(p.get_error(), "The download was interrupted");
+    assert!(
+        s.notices.borrow().is_empty(),
+        "the viewer shows it, not a notice"
+    );
+    // The next item is the GIF: it loops muted with no controls.
+    s.app.invoke_viewer_step(1);
+    assert!(p.get_gif());
+    assert_eq!(p.get_state(), "loading");
+    s.app.invoke_viewer_closed();
+    assert!(!p.get_video());
+    // Enter on a video opens the viewer, not another app.
+    s.app.set_modal("".into());
+    s.app.invoke_action("open".into(), video.id);
+    assert_eq!(s.app.get_modal(), "viewer");
+    s.app.invoke_viewer_closed();
+    s.app.set_modal("".into());
+
+    // Scrubbing an audio file that is not loaded starts it from there.
+    s.requests();
+    s.app.invoke_action("seek:0.25".into(), card.id);
+    assert_eq!(
+        s.requests(),
+        [Request::Download {
+            id: 12,
+            keep: false
+        }]
+    );
+    s.app.invoke_action("seek:0.5".into(), card.id);
+    assert!(s.requests().is_empty(), "one download for a drag");
+    s.apply(Update::Downloaded {
+        chat: backend::MIRA.into(),
+        id: 12,
+        bytes: crate::audio::tone_wav(4.0, 8_000),
+    });
+    let card = s.row_of(12);
+    assert!(
+        (0.45..0.6).contains(&card.progress),
+        "starts where the drag ended: {}",
+        card.progress
+    );
+    assert!(
+        card.play_time.starts_with("0:02 / 0:04"),
+        "{}",
+        card.play_time
+    );
+    s.state.borrow().media.stop();
+}
+
+/// Run the frame timer until `ok`, for up to five seconds. The decoder
+/// works on real threads; Slint's timers run on mocked time.
+fn wait_for(ok: impl Fn() -> bool) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(5) {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+        if ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(4));
+    }
+    false
+}
+
+#[test]
+fn the_viewer_plays_a_synthetic_video_from_the_keyboard() {
+    if !crate::video::supported() {
+        eprintln!("Media Foundation is missing; skipped");
+        return;
+    }
+    let s = setup();
+    let mp4 = crate::video::sample_mp4(320, 180, 6.0, true).expect("synthetic MP4");
+    history(&s, vec![stored(20, "", video_info(false, mp4.len()))]);
+    s.app.invoke_open_photo(s.ui_id(20), 0.0, 0.0, 0.0, 0.0);
+    s.apply(Update::Downloaded {
+        chat: backend::MIRA.into(),
+        id: 20,
+        bytes: mp4,
+    });
+    let p = s.app.global::<Player>();
+    assert!(
+        wait_for(|| p.get_state() == "ready" && p.get_has_frame()),
+        "state {}",
+        p.get_state()
+    );
+    assert!(p.get_playing(), "videos play as they open");
+    assert_eq!(p.get_total(), "0:06");
+    assert_eq!(p.get_frame().size().width, 320);
+    let key = |text: slint::SharedString| {
+        s.app
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+        s.app
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+    };
+    key(" ".into());
+    assert!(!p.get_playing(), "Space pauses");
+    key("k".into());
+    assert!(p.get_playing(), "K plays");
+    key("m".into());
+    assert!(p.get_muted());
+    key(slint::platform::Key::DownArrow.into());
+    assert!(!p.get_muted(), "changing the volume unmutes");
+    assert!((p.get_volume() - 0.9).abs() < 0.01, "{}", p.get_volume());
+    key(">".into());
+    assert_eq!(p.get_speed(), "1.5x");
+    key("<".into());
+    key("<".into());
+    assert_eq!(p.get_speed(), "0.5x");
+    key("<".into());
+    assert_eq!(p.get_speed(), "0.5x", "speed stops at the slowest");
+    key(">".into());
+    // Right seeks 5 seconds; L seeks 10, past the end, which finishes.
+    key(slint::platform::Key::RightArrow.into());
+    assert!(p.get_played() > 0.8, "{}", p.get_played());
+    key("l".into());
+    assert!(wait_for(|| p.get_ended()), "the video ends");
+    assert!(!p.get_playing());
+    key(" ".into());
+    assert!(p.get_playing() && !p.get_ended());
+    assert!(p.get_played() < 0.2, "replay starts at the beginning");
+    key("f".into());
+    assert!(p.get_fullscreen());
+    key(slint::platform::Key::Escape.into());
+    assert!(!p.get_fullscreen(), "Esc leaves full screen first");
+    assert_eq!(s.app.get_modal(), "viewer");
+    // The controls hide while playing once the pointer rests.
+    assert!(wait_for(|| !p.get_chrome()), "controls hide");
+    p.invoke_wake();
+    assert!(p.get_chrome());
+    s.app.invoke_viewer_closed();
+    assert!(!p.get_video() && !p.get_has_frame());
+}

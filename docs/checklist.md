@@ -133,3 +133,7 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 - Changed: Ctrl+click on a chat opens a tab, as the owner asked. Toggling one chat in the selection moved to Alt+click.
 - Stages: `tabs`, `tabs-hover`, `tabs-narrow`, `close-hover`, `max-hover`, `tab-new`, `split`, `split-left`, `split-narrow`, `details`, `details-media`, `details-files`, `guide`, `guide-tabs`, `palette`, `onboarding`, `onboarding-pairing`, `onboarding-linked` and `window` (with `SUP_WINDOW_SNAPSHOT`).
 - Open: dragging, snap layouts, resize borders, the drop shadow, rounded corners and several windows need a real desktop check; snapshots render only Slint's scene. Context menus still show shortcuts as text, because their rows live in `menu.slint`. Chat windows send plain text only. Group descriptions and contact "about" lines are not in the archive yet.
+
+### December 17, 2026. Video player and audio cards
+
+- Built: an in-app video player on Media Foundation, read from memory, with sound through rodio as the clock; GIFs that loop muted; audio file cards; scrubbable waveforms. Synthetic MP4s come from Media Foundation's sink writer. See [interactions](interactions.md#search-and-media).

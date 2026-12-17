@@ -117,6 +117,8 @@ pub struct MediaInfo {
     pub height: u32,
     /// A small inline preview, usually JPEG, when the sender included one.
     pub thumbnail: Vec<u8>,
+    /// A video sent as a GIF: it loops muted.
+    pub gif: bool,
     /// How the protocol adapter finds the file again. Opaque to everything
     /// above the adapter. Empty for our own sends.
     pub handle: String,
@@ -134,6 +136,7 @@ impl std::fmt::Debug for MediaInfo {
             .field("width", &self.width)
             .field("height", &self.height)
             .field("thumbnail", &self.thumbnail.len())
+            .field("gif", &self.gif)
             .field("handle", &(!self.handle.is_empty()))
             .finish()
     }
