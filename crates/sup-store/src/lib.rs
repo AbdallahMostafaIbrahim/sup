@@ -9,8 +9,8 @@ pub mod media;
 pub mod names;
 
 pub use archive::{
-    Archive, ChatRecord, Inserted, MAX_PINNED, ME, Member, NewMessage, StoredMessage,
-    StoredPicture, StoredProfile, StoredReaction, VIEW_ONCE_TEXT,
+    Archive, ChatRecord, Inserted, MAX_PINNED, ME, Member, NewMessage, QuotedPreview,
+    StoredMessage, StoredPicture, StoredProfile, StoredReaction, VIEW_ONCE_TEXT,
 };
 pub use keys::{Key, KeyFiles, Protector, Unprotected, WindowsUser};
 pub use media::MediaCache;

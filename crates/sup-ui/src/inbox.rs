@@ -872,11 +872,26 @@ impl Inbox {
             chat.by_remote_id(q)
                 .and_then(|id| chat.get(id))
                 .map(Message::quote_of)
-                .unwrap_or(Quote {
-                    id: MessageId(0),
-                    sender: String::new(),
-                    excerpt: "Original message not loaded".into(),
-                    thumb: None,
+                .unwrap_or_else(|| match &m.quoted {
+                    // The archive has it, above what is loaded.
+                    Some(q) => Quote {
+                        id: MessageId(0),
+                        sender: if q.from_me {
+                            YOU.into()
+                        } else if q.sender_name.is_empty() {
+                            sup_store::names::fallback(&q.sender)
+                        } else {
+                            q.sender_name.clone()
+                        },
+                        excerpt: q.excerpt.clone(),
+                        thumb: None,
+                    },
+                    None => Quote {
+                        id: MessageId(0),
+                        sender: String::new(),
+                        excerpt: "Original message not loaded".into(),
+                        thumb: None,
+                    },
                 })
         })
     }

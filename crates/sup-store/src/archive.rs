@@ -277,6 +277,19 @@ pub struct StoredMessage {
     /// When someone pinned it for the chat, in Unix milliseconds. 0 when
     /// not pinned.
     pub pinned_at: i64,
+    /// The message `quote` points to, when the archive has it. The UI uses
+    /// it when the quoted message is not loaded.
+    pub quoted: Option<QuotedPreview>,
+}
+
+/// A short copy of a quoted message, resolved when read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QuotedPreview {
+    pub sender: String,
+    pub sender_name: String,
+    pub from_me: bool,
+    /// The first line of its text, or a label such as `Photo`.
+    pub excerpt: String,
 }
 
 /// A cached profile picture.
@@ -453,6 +466,7 @@ fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
         extra: extra(r)?,
         votes: vec![],
         pinned_at: r.get(30)?,
+        quoted: None,
     })
 }
 
@@ -779,6 +793,7 @@ impl Archive {
             return Ok(());
         }
         let names = self.names()?;
+        self.resolve_quotes(rows, &names)?;
         for m in rows {
             if !m.from_me {
                 m.sender_name = names.person(&m.sender, &m.sender_name);
@@ -797,6 +812,62 @@ impl Archive {
             }
         }
         Ok(())
+    }
+
+    /// Find the messages that rows quote, so a quote reads well even when
+    /// its message is far above what the UI loaded.
+    fn resolve_quotes(&self, rows: &mut [StoredMessage], names: &Names) -> Result<()> {
+        if rows.iter().all(|m| m.quote.is_none()) {
+            return Ok(());
+        }
+        self.read(|c| {
+            let mut find = c.prepare_cached(
+                "SELECT sender, sender_name, from_me, text, media_kind, deleted
+                 FROM messages WHERE chat = ?1 AND remote_id = ?2",
+            )?;
+            for m in rows.iter_mut() {
+                let Some(q) = m.quote.as_deref() else {
+                    continue;
+                };
+                m.quoted = find
+                    .query_row(params![m.chat, q], |r| {
+                        let (sender, name, from_me): (String, String, bool) =
+                            (r.get(0)?, r.get(1)?, r.get(2)?);
+                        let text: String = r.get(3)?;
+                        let kind: Option<String> = r.get(4)?;
+                        let deleted: bool = r.get(5)?;
+                        let line = text.lines().next().unwrap_or_default().trim();
+                        let excerpt = if deleted {
+                            "This message was deleted".to_owned()
+                        } else if !line.is_empty() {
+                            line.chars().take(90).collect()
+                        } else {
+                            kind.as_deref()
+                                .and_then(MediaKind::parse)
+                                .map(|k| k.label().to_owned())
+                                .unwrap_or_else(|| {
+                                    if kind.as_deref() == Some("gif") {
+                                        "GIF".into()
+                                    } else {
+                                        "Message".into()
+                                    }
+                                })
+                        };
+                        Ok(QuotedPreview {
+                            sender_name: if from_me {
+                                String::new()
+                            } else {
+                                names.person(&sender, &name)
+                            },
+                            sender,
+                            from_me,
+                            excerpt,
+                        })
+                    })
+                    .optional()?;
+            }
+            Ok(())
+        })
     }
 
     /// Names and aliases, loaded once and kept until either changes.

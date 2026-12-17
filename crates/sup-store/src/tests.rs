@@ -1461,3 +1461,38 @@ fn version_nine_archive_migrates_to_rich_content() {
         12
     );
 }
+
+/// A reply far below the message it quotes still reads its sender and text,
+/// so the UI never needs the quoted message loaded.
+#[test]
+fn rows_carry_the_message_they_quote() {
+    let root = tempfile::tempdir().unwrap();
+    let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &s.archive;
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    a.upsert_contact("mock-2@s.whatsapp.net", "Mona").unwrap();
+    a.insert(&note("c1", "q1", "Which trail?\nSecond line"))
+        .unwrap();
+    a.insert(&NewMessage {
+        quote: Some("q1"),
+        ts: 2_000,
+        ..note("c1", "r1", "The lake one")
+    })
+    .unwrap();
+    a.insert(&NewMessage {
+        quote: Some("missing"),
+        ts: 3_000,
+        ..note("c1", "r2", "Orphan")
+    })
+    .unwrap();
+    let page = a.messages("c1", None, 10).unwrap();
+    let reply = page.iter().find(|m| m.remote_id == "r1").unwrap();
+    let q = reply.quoted.as_ref().unwrap();
+    assert_eq!(
+        (q.sender_name.as_str(), q.excerpt.as_str()),
+        ("Mona", "Which trail?")
+    );
+    assert!(!q.from_me);
+    let orphan = page.iter().find(|m| m.remote_id == "r2").unwrap();
+    assert!(orphan.quoted.is_none());
+}
