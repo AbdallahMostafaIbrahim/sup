@@ -608,9 +608,9 @@ export component Viewer inherits Rectangle {
                     Image { width: parent.width; height: parent.height; source: item.picture; image-fit: cover; }
                     if item.video: Rectangle {
                         x: 4px; y: parent.height - 20px; width: 16px; height: 16px; border-radius: 8px; background: #0b0e10b8;
-                        Image { width: 9px; height: 9px; source: @image-url("../../../assets/icons/play.svg"); colorize: Theme.text; }
+                        Image { width: 9px; height: 9px; source: @image-url("../../../assets/icons/play.svg"); colorize: #ffffff; }
                     }
-                    if i == root.strip-at: Rectangle { border-radius: 8px; border-width: 2px; border-color: Theme.mint; }
+                    if i == root.strip-at: Rectangle { border-radius: 8px; border-width: 2px; border-color: Theme.bright; }
                     cell := TouchArea { mouse-cursor: pointer; clicked => { if i != root.strip-at { root.jump(i); } } }
                 }
             }
@@ -624,6 +624,7 @@ export component Viewer inherits Rectangle {
             if e.button == PointerEventButton.right && e.kind == PointerEventKind.down { root.menu-open = false; keys.focus(); }
         }
         ContextMenu {
+            night: true;
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
             y: clamp(root.menu-y, 8px, root.height - self.height - 8px);
             origin-x: root.menu-x - self.x; origin-y: root.menu-y - self.y;

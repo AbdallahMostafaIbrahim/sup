@@ -130,7 +130,7 @@ export component ChatWindow inherits Window {
     callback format(string);
     pure callback text-rtl(string) -> bool;
     public function select(a: int, b: int) { input.select(a, b); }
-    title: root.title-text;
+    title: root.locked ? "Sup" : root.title-text;
     icon: @image-url("../../../assets/icon.svg");
     min-width: 400px; min-height: 420px;
     preferred-width: 520px; preferred-height: 720px;

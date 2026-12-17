@@ -346,19 +346,13 @@ impl Inbox {
 
     /// Ctrl+1 to Ctrl+9. Returns true when the key was one of them.
     pub(super) fn tab_number(&mut self, app: &App, combo: &str) -> bool {
-        let Some(n) = combo
-            .strip_prefix("Ctrl+")
-            .and_then(|d| d.parse::<usize>().ok())
-        else {
+        let Some(n) = crate::commands::tab_number(combo) else {
             return false;
         };
-        match self.tabs.numbered(n) {
-            Some(i) => {
-                self.activate_tab(app, i);
-                true
-            }
-            None => (1..=9).contains(&n),
+        if let Some(i) = self.tabs.numbered(n) {
+            self.activate_tab(app, i);
         }
+        true
     }
 
     /// Tab, split and window actions. Returns false for other actions.

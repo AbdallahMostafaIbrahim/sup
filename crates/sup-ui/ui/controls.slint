@@ -313,6 +313,7 @@ export component SearchBox inherits Rectangle {
 }
 
 export component MenuItem inherits Rectangle {
+    in property <bool> night;
     in property <string> label;
     in property <string> hint;
     in property <image> icon;
@@ -321,9 +322,10 @@ export component MenuItem inherits Rectangle {
     in property <bool> danger;
     callback fired();
     callback hovered();
-    private property <color> ink: root.danger ? Theme.danger-ink : Theme.text;
+    private property <color> ink: root.danger ? Theme.danger-ink : root.night ? #f2f5f5 : Theme.text;
     height: 36px;
-    background: area.pressed ? Theme.menu-press : area.has-hover || root.current ? Theme.menu-hover : transparent;
+    background: area.pressed ? (root.night ? #3f4b53 : Theme.menu-press)
+        : area.has-hover || root.current ? (root.night ? #37434b : Theme.menu-hover) : transparent;
     animate background { duration: Motion.quick; }
     border-radius: 7px;
     transform-scale: area.pressed ? Motion.press : 1;
@@ -334,11 +336,11 @@ export component MenuItem inherits Rectangle {
     accessible-action-default => { root.fired(); }
     Image {
         x: 10px; width: 16px; height: 16px; source: root.icon;
-        colorize: area.has-hover || root.current ? root.ink : root.danger ? Theme.danger-ink : Theme.text-soft;
+        colorize: area.has-hover || root.current ? root.ink : root.danger ? Theme.danger-ink : root.night ? #c3cdd3 : Theme.text-soft;
         animate colorize { duration: Motion.quick; }
     }
     Label { x: 36px; text: root.label; color: root.ink; width: parent.width - 48px - hint-text.preferred-width; }
-    hint-text := Label { x: parent.width - self.preferred-width - 12px; text: root.hint; color: Theme.muted; font-size: 12px; }
+    hint-text := Label { x: parent.width - self.preferred-width - 12px; text: root.hint; color: root.night ? #a0acb4 : Theme.muted; font-size: 12px; }
     area := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.fired(); }

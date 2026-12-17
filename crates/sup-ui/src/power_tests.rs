@@ -283,7 +283,16 @@ fn forwarding_a_synced_selection_asks_the_engine() {
             .find(|&i| chats.row_data(i).unwrap().name == "Mock group")
             .unwrap()
     };
+    app.invoke_forward_toggle(-1);
     app.invoke_forward_toggle(group_row as i32);
+    state.borrow_mut().set_backend(Box::new(Busy));
+    app.invoke_forward_send();
+    assert_eq!(app.get_modal(), "forward");
+    assert_eq!(app.get_counts().total, 2);
+    assert!(app.get_notice().contains("busy"));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(log.clone())));
     app.invoke_forward_send();
     let forwarded = log.borrow().iter().find_map(|r| match r {
         Request::Forward { ids, to } => Some((ids.clone(), to.clone())),
@@ -368,4 +377,45 @@ fn received_links_get_previews_only_when_turned_on() {
         .unwrap();
     assert_eq!(lake.card, "link");
     assert_eq!(lake.card_title, "Lake loop");
+}
+
+struct Busy;
+impl backend::Backend for Busy {
+    fn request(&self, _: Request) -> bool {
+        false
+    }
+}
+
+#[test]
+fn a_full_queue_keeps_the_reply_and_text_for_retry() {
+    let (app, state, log) = synced();
+    let chat = backend::MIRA;
+    state.borrow_mut().apply(
+        &app,
+        Update::History {
+            chat: chat.into(),
+            messages: vec![stored(1, chat, chat, "test")],
+            older: false,
+        },
+    );
+    let index = state.borrow().index_of(chat).unwrap();
+    app.invoke_open_chat(index as i32);
+    app.invoke_action("reply".into(), app.get_messages().row_data(0).unwrap().id);
+    state.borrow_mut().set_backend(Box::new(Busy));
+    key(&app, "Cairo \u{645}\u{635}\u{631}");
+    key(&app, Key::Return);
+    assert_eq!(app.get_context().kind, "reply");
+    assert_eq!(app.get_draft(), "Cairo \u{645}\u{635}\u{631}");
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(log.clone())));
+    key(&app, Key::Return);
+    assert!(app.get_draft().is_empty());
+    assert_eq!(
+        log.borrow()
+            .iter()
+            .filter(|r| matches!(r, Request::Send { quote: Some(_), .. }))
+            .count(),
+        1
+    );
 }

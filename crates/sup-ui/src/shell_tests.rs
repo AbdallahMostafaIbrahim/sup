@@ -436,3 +436,31 @@ fn guide_and_command_menu_draw_keycaps() {
     assert_eq!(app.get_palette_keys(), "Ctrl+K");
     assert_eq!(app.get_palette_caps().row_count(), 2);
 }
+
+#[test]
+fn a_window_opened_during_lock_stays_hidden_and_keeps_unsent_text() {
+    let (app, state, log) = synced();
+    state.borrow_mut().open_window(&app, 0);
+    // The window is created on the next turn. Lock in between.
+    state.borrow_mut().set_locked(&app, true);
+    settle();
+    let window = state.borrow().windows_for_test()[0].clone_strong();
+    assert!(window.get_locked());
+    window.set_draft("keep this".into());
+    window.invoke_send();
+    assert_eq!(window.get_draft(), "keep this");
+    assert!(
+        !log.borrow()
+            .iter()
+            .any(|r| matches!(r, Request::Send { .. }))
+    );
+    state.borrow_mut().set_locked(&app, false);
+    assert!(!window.get_locked());
+    window.invoke_send();
+    assert!(window.get_draft().is_empty());
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|r| matches!(r, Request::Send { text, .. } if text == "keep this"))
+    );
+}

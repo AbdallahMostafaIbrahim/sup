@@ -1060,6 +1060,11 @@ impl MediaStore {
         self.played.borrow().contains(&id)
     }
 
+    pub fn shutdown(&self) {
+        self.stop();
+        self.speaker.replace(Default::default());
+    }
+
     pub fn stop(&self) {
         self.speaker.borrow_mut().stop();
         self.play_timer.stop();

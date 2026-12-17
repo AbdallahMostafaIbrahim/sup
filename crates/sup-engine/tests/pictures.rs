@@ -66,7 +66,7 @@ impl Client {
     }
 
     fn wait<T>(&self, what: &str, pick: impl FnMut(&Update) -> Option<T>) -> T {
-        self.find(Duration::from_secs(5), pick)
+        self.find(Duration::from_secs(30), pick)
             .unwrap_or_else(|| panic!("timed out waiting for {what}"))
     }
 
@@ -93,8 +93,22 @@ impl Client {
     }
 }
 
-fn settle() {
-    std::thread::sleep(Duration::from_millis(150));
+// A fresh address after the ones under test marks the end of this batch.
+// The engine starts each lookup only after processing the previous answer.
+fn check_batch(c: &Client, server: &MockServer, jids: &[&str], marker: &str) {
+    server.seed_picture(marker, marker, vec![42]);
+    c.request(Request::Pictures(
+        jids.iter()
+            .copied()
+            .chain([marker])
+            .map(str::to_owned)
+            .collect(),
+    ));
+    let pictures = c.wait("batch marker", |u| match u {
+        Update::Pictures(list) => Some(list.clone()),
+        _ => None,
+    });
+    assert_eq!(pictures, [(marker.to_owned(), vec![42])]);
 }
 
 #[test]
@@ -107,22 +121,28 @@ fn pictures_are_looked_up_once_and_cached_for_a_day() {
         c.request(Request::Pictures(vec![B.into(), G.into(), C.into()]));
         assert_eq!(c.picture(B), vec![1, 2, 3]);
         assert_eq!(c.picture(G), vec![9, 9]);
-        settle();
-        // Closest first, one lookup each. C has no picture.
+        // C has no picture. Wait for its lookup before queuing another batch.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while server.picture_lookups().len() < 3 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(server.picture_lookups(), vec![B, G, C]);
-        // Asking again this session costs nothing.
-        c.request(Request::Pictures(vec![B.into(), C.into()]));
-        settle();
-        assert_eq!(server.picture_lookups().len(), 3);
+        check_batch(&c, &server, &[B, C], "first@s.whatsapp.net");
+        assert_eq!(
+            server.picture_lookups(),
+            vec![B, G, C, "first@s.whatsapp.net"]
+        );
     }
     // After a restart the cache answers before any connection, and a
     // picture checked today is not looked up again.
     let c = start(root.path(), &server, |_| {});
     assert_eq!(c.picture(B), vec![1, 2, 3]);
     c.online();
-    c.request(Request::Pictures(vec![B.into(), G.into(), C.into()]));
-    settle();
-    assert_eq!(server.picture_lookups().len(), 3);
+    check_batch(&c, &server, &[B, G, C], "second@s.whatsapp.net");
+    assert_eq!(
+        server.picture_lookups(),
+        vec![B, G, C, "first@s.whatsapp.net", "second@s.whatsapp.net"]
+    );
 }
 
 #[test]
@@ -140,19 +160,10 @@ fn a_day_old_picture_is_checked_and_a_new_one_replaces_it() {
         let c = start(root.path(), &server, |cfg| cfg.picture_refresh = 0);
         c.picture(B);
         c.online();
-        c.request(Request::Pictures(vec![B.into()]));
-        settle();
-        assert_eq!(server.picture_lookups(), vec![B, B]);
-        assert!(
-            c.find(Duration::from_millis(100), |u| matches!(
-                u,
-                Update::Pictures(_)
-            )
-            .then_some(()))
-                .is_none()
-        );
+        check_batch(&c, &server, &[B], G);
+        assert_eq!(server.picture_lookups(), vec![B, B, G]);
     }
-    // B changes the picture, then removes it.
+    // B changes the picture.
     server.seed_picture(B, "pic-b2", vec![4, 5]);
     {
         let c = start(root.path(), &server, |cfg| cfg.picture_refresh = 0);
@@ -197,7 +208,9 @@ fn lookups_wait_for_a_connection() {
     server.set_reachable(A, false);
     let c = start(root.path(), &server, |_| {});
     c.request(Request::Pictures(vec![B.into()]));
-    settle();
+    c.wait("offline", |u| {
+        matches!(u, Update::Status(Status::Offline)).then_some(())
+    });
     assert!(server.picture_lookups().is_empty());
     server.set_reachable(A, true);
     assert_eq!(c.picture(B), vec![1, 2, 3]);

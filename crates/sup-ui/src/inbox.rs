@@ -465,15 +465,16 @@ impl Inbox {
         if self.loading_before == Some(oldest) {
             return;
         }
-        self.loading_before = Some(oldest);
-        app.set_loading_older(true);
-        self.ask(
+        if self.enqueue(
             app,
             Request::LoadOlder {
                 chat: jid,
                 before: oldest,
             },
-        );
+        ) {
+            self.loading_before = Some(oldest);
+            app.set_loading_older(true);
+        }
     }
 
     /// The window came forward: send receipts held back while it was not.
@@ -494,11 +495,19 @@ impl Inbox {
     }
 
     fn ask(&self, app: &App, request: Request) {
-        // The offline demo has no engine; there is nothing to tell.
-        let Some(backend) = &self.backend else { return };
-        if !backend.request(request) {
-            self.notify(app, "Sup is busy. Try again in a moment");
+        self.enqueue(app, request);
+    }
+
+    fn enqueue(&self, app: &App, request: Request) -> bool {
+        // The offline demo has no engine.
+        let Some(backend) = &self.backend else {
+            return false;
+        };
+        if backend.request(request) {
+            return true;
         }
+        self.notify(app, "Sup is busy. Try again in a moment");
+        false
     }
 
     fn chat_index(&mut self, jid: &str, name: &str, group: bool) -> usize {
@@ -597,6 +606,16 @@ impl Inbox {
     }
 
     fn apply_update(&mut self, app: &App, update: Update) {
+        // Filters store positions. A prepend, edit or deletion can change
+        // which message a position refers to before the next keypress.
+        let refilter = self.history.is_filtered()
+            && match &update {
+                Update::History { chat, .. } | Update::Removed { chat, .. } => {
+                    *chat == self.current_jid()
+                }
+                Update::Message(m) | Update::Changed(m) => m.chat == self.current_jid(),
+                _ => false,
+            };
         match update {
             Update::Typing { .. } | Update::Presence { .. } => {
                 return self.apply_activity(app, update);
@@ -629,9 +648,6 @@ impl Inbox {
             } => {
                 let i = self.chat_index(&chat, "", sup_protocol::is_group(&chat));
                 if older && i == self.current {
-                    if !messages.is_empty() {
-                        self.phone_answered(app);
-                    }
                     self.older_loaded(app);
                 }
                 let thread = self.chats[i].clone();
@@ -959,6 +975,12 @@ impl Inbox {
             Update::Downloaded { id, bytes, .. } => self.media.downloaded(id, bytes),
             Update::Pictures(pictures) => self.pictures_arrived(pictures),
             Update::AskedPhone { chat } => self.asked_phone(app, &chat),
+            Update::OlderFailed { chat } => {
+                if self.current_jid() == chat {
+                    self.loading_before = None;
+                    self.older_loaded(app);
+                }
+            }
             Update::DownloadFailed {
                 id, reason, gone, ..
             } => self.media.failed(id, reason, gone),
@@ -977,7 +999,11 @@ impl Inbox {
             Update::Forwarded(results) => self.forwarded(app, results),
             Update::Error(e) => self.notify(app, &e),
         }
-        self.render(app);
+        if refilter {
+            self.refresh(app);
+        } else {
+            self.render(app);
+        }
     }
 
     fn quote_for(chat: &Chat, m: &StoredMessage) -> Option<Quote> {
@@ -1349,15 +1375,17 @@ impl Inbox {
             if !queued && self.live_blocked(app) {
                 return;
             }
-            if let (Some(id), false) = (target, text.is_empty()) {
-                self.ask(
+            if let (Some(id), false) = (target, text.is_empty())
+                && !self.enqueue(
                     app,
                     if queued {
                         Request::EditPending { id, text }
                     } else {
                         Request::Edit { id, text }
                     },
-                );
+                )
+            {
+                return;
             }
             let draft = {
                 let mut c = self.chat();
@@ -1402,7 +1430,7 @@ impl Inbox {
         }
         let preview = self.preview_for(self.current, &text);
         let text = self.wire_text(self.current, &text);
-        self.ask(
+        if !self.enqueue(
             app,
             match preview {
                 Some(preview) => Request::SendWithPreview {
@@ -1417,7 +1445,9 @@ impl Inbox {
                     quote,
                 },
             },
-        );
+        ) {
+            return;
+        }
         self.composer_sent(app, self.current);
         {
             let mut c = self.chat();
@@ -1438,6 +1468,9 @@ impl Inbox {
 
     /// Open a chat from the list or the command menu. Back returns here.
     pub fn open(&mut self, app: &App, id: usize) {
+        if id >= self.chats.len() {
+            return;
+        }
         if id == self.current {
             app.invoke_type_here();
             return;
@@ -1472,10 +1505,8 @@ impl Inbox {
         self.save_draft(self.current);
         self.current = id;
         // A request for the last chat's older messages no longer shows.
-        self.asked_phone = false;
-        self.older_timer.stop();
-        app.set_loading_older(false);
-        app.set_older_label("Loading older messages".into());
+        self.loading_before = None;
+        self.older_loaded(app);
         self.want_sender_pictures(id);
         self.tab_shows(id);
         self.before_search = None;
@@ -2394,7 +2425,7 @@ impl Inbox {
                     if let Some(p) = position {
                         self.history.removed(p);
                     }
-                    self.render(app);
+                    self.refresh(app);
                 }
                 self.refocus(app);
                 return;

@@ -89,6 +89,7 @@ component StickerTile inherits Rectangle {
 // Esc closes. Left and Right move within the strip. The same 6 px inset runs
 // around the strip, the divider and every item.
 export component ContextMenu inherits Rectangle {
+    in property <bool> night;
     in property <[MenuEntry]> entries;
     in property <bool> strip;
     in property <string> current-reaction;
@@ -113,7 +114,7 @@ export component ContextMenu inherits Rectangle {
     private property <bool> ready: open;
     width: 236px;
     height: items-y + entries.length * 36px + pad;
-    border-radius: 12px; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
+    border-radius: 12px; background: root.night ? #2a333a : Theme.raised; border-width: 1px; border-color: root.night ? #455159 : Theme.edge;
     drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow;
     opacity: ready ? 1 : 0;
     transform-scale: ready ? 1 : 0.9;
@@ -198,6 +199,7 @@ export component ContextMenu inherits Rectangle {
     if entries.length > 0: VerticalLayout {
         x: root.pad; y: root.items-y; width: parent.width - root.pad * 2; height: root.entries.length * 36px;
         for entry[i] in root.entries: MenuItem {
+            night: root.night;
             border-radius: 6px;
             label: entry.label; hint: entry.hint; icon: entry.icon;
             danger: entry.action == "delete" || entry.action == "delete-me" || entry.action == "delete-all" || entry.action == "chat-delete";

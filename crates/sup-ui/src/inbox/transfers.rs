@@ -166,13 +166,20 @@ impl Inbox {
             .collect();
         let running = list.running();
         let finished = list.list().len() - running;
+        let failed = rows.iter().filter(|t| t.state == "failed").count();
+        let cancelled = rows.iter().filter(|t| t.state == "cancelled").count();
         drop(list);
-        let summary = match (running, finished) {
-            (0, 0) => String::new(),
-            (0, f) => format!("{} finished", storage::files(f as u64)),
-            (r, 0) => format!("{} downloading", storage::files(r as u64)),
-            (r, f) => format!("{r} downloading  ·  {f} finished"),
-        };
+        let summary = [
+            (running, "downloading"),
+            (finished - failed - cancelled, "finished"),
+            (failed, "failed"),
+            (cancelled, "cancelled"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, state)| format!("{n} {state}"))
+        .collect::<Vec<_>>()
+        .join("  \u{b7}  ");
         let g = app.global::<Transfers>();
         g.set_rows(ModelRc::new(VecModel::from(rows)));
         g.set_summary(summary.into());
@@ -289,7 +296,7 @@ impl Inbox {
     pub fn storage_act(&mut self, app: &App, action: &str, value: &str) {
         match action {
             "refresh" => {
-                if !self.storage_ask(app, Request::StorageReport) {
+                if !self.persists() || !self.enqueue(app, Request::StorageReport) {
                     self.render_storage(app);
                 }
                 return;
@@ -494,6 +501,7 @@ impl Inbox {
     /// Fill the Storage global from the model.
     pub fn render_storage(&self, app: &App) {
         let g = app.global::<Storage>();
+        g.set_offline_demo(!self.persists());
         g.set_data_path(short_path(&sup_platform::data_dir().display().to_string()).into());
         let diag = self.diagnostics(app);
         g.set_diag(ModelRc::new(VecModel::from(diag)));

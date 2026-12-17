@@ -940,6 +940,38 @@ fn older_history_comes_from_the_phone_when_the_archive_runs_out() {
     assert_eq!(s.older_requests(), 1);
 }
 
+#[test]
+fn an_empty_phone_page_finishes_the_request_for_that_chat() {
+    let server = server();
+    server.seed_history(
+        A,
+        vec![Incoming {
+            id: "only".into(),
+            chat: B.into(),
+            sender: B.into(),
+            text: "hello".into(),
+            ts: 1000,
+            ..Default::default()
+        }],
+        10,
+    );
+    let root = tempfile::tempdir().unwrap();
+    let client = start(root.path(), "a", &server);
+    client.pair(&server, A);
+    let before = client.wait("first page", |u| match u {
+        Update::History { chat, messages, .. } if chat == B => messages.first().map(|m| m.id),
+        _ => None,
+    });
+    client.request(Request::LoadOlder {
+        chat: B.into(),
+        before,
+    });
+    client.wait("phone request", |u| {
+        matches!(u, Update::AskedPhone { chat } if chat == B).then_some(())
+    });
+    client.wait("phone reply", |u| matches!(u, Update::History { chat, messages, older: true } if chat == B && messages.is_empty()).then_some(()));
+}
+
 /// Re-syncing asks the phone once a session; the repeated history fills in
 /// rows without duplicating them.
 #[test]

@@ -10,6 +10,7 @@ export global Storage {
     // "" for the overview, "chats" for usage by chat, "chat" for one chat.
     in-out property <string> page;
     in property <bool> ready;
+    in property <bool> offline-demo;
     in property <string> total;
     in property <string> summary;
     // Cache bytes and kept bytes as fractions of the budget.
@@ -53,7 +54,7 @@ component Heading inherits Rectangle {
 }
 
 component Group inherits Rectangle {
-    border-radius: 12px; background: #ffffff06; border-width: 1px; border-color: #ffffff0a;
+    border-radius: 12px; background: Theme.well; border-width: 1px; border-color: Theme.line;
     height: inner.preferred-height;
     inner := VerticalLayout { padding: 4px; spacing: 2px; @children }
 }
@@ -82,8 +83,8 @@ export component Btn inherits FocusScope {
     Rectangle {
         border-radius: 8px;
         opacity: root.enabled ? 1 : 0.45;
-        background: root.primary ? (area.has-hover ? #8df2d0 : Theme.mint)
-            : root.danger ? (area.has-hover ? #ff6b6b40 : #ff6b6b26)
+        background: root.primary ? (area.has-hover ? Theme.mint-hover : Theme.mint)
+            : root.danger ? (area.has-hover ? Theme.danger.transparentize(75%) : Theme.danger.transparentize(85%))
             : area.has-hover ? Theme.hover : Theme.raised;
         animate background { duration: Motion.hover; }
         border-width: root.has-focus ? 2px : 0;
@@ -94,7 +95,7 @@ export component Btn inherits FocusScope {
     }
     text := Label {
         text: root.label; font-weight: 600; horizontal-alignment: center;
-        color: root.primary ? #0f3028 : root.danger ? #ffb3ab : Theme.text;
+        color: root.primary ? Theme.on-accent : root.danger ? Theme.danger-ink : Theme.text;
     }
     area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.focus(); root.fired(); } } }
 }
@@ -218,17 +219,17 @@ export component StoragePane inherits VerticalLayout {
     Heading { text: "Space used"; }
     Group {
         Rectangle {
-            height: 108px;
+            height: Storage.offline-demo ? 64px : 108px;
             accessible-role: text;
-            accessible-label: "Sup uses " + Storage.total + ". " + Storage.summary;
-            Label { x: 12px; y: 12px; height: 32px; text: Storage.ready ? Storage.total : "Measuring"; font-size: 26px; font-weight: 700; }
-            Label { x: 12px; y: 44px; height: 18px; width: parent.width - 24px; text: "on this PC"; font-size: 12px; color: Theme.muted; }
-            bar := Rectangle {
+            accessible-label: Storage.offline-demo ? "The offline demo keeps no files on disk" : "Sup uses " + Storage.total + ". " + Storage.summary;
+            Label { x: 12px; y: 12px; height: 32px; text: Storage.offline-demo ? "Offline demo" : Storage.ready ? Storage.total : "Measuring"; font-size: 26px; font-weight: 700; }
+            Label { x: 12px; y: 44px; height: 18px; width: parent.width - 24px; text: Storage.offline-demo ? "The demo keeps no files on disk." : "on this PC"; font-size: 12px; color: Theme.muted; }
+            if !Storage.offline-demo: Rectangle {
                 x: 12px; y: 70px; width: parent.width - 24px; height: 8px; border-radius: 4px; background: Theme.base; clip: true;
                 Rectangle { x: 0; width: parent.width * min(1, Storage.cache-share); background: Theme.mint; animate width { duration: Motion.slide; easing: Ease.settle; } }
                 Rectangle { x: 0; width: parent.width * min(1, Storage.kept-share); background: #3fae8d; animate width { duration: Motion.slide; easing: Ease.settle; } }
             }
-            Label { x: 12px; y: 84px; height: 18px; width: parent.width - 24px; text: Storage.summary; font-size: 12px; color: Theme.muted; }
+            if !Storage.offline-demo: Label { x: 12px; y: 84px; height: 18px; width: parent.width - 24px; text: Storage.summary; font-size: 12px; color: Theme.muted; }
         }
         Rectangle {
             height: 56px;
@@ -372,7 +373,7 @@ export component ReviewPane inherits VerticalLayout {
                     background: k.checked ? Theme.mint : transparent;
                     border-width: k.checked ? 0 : 2px; border-color: Theme.edge;
                     animate background { duration: Motion.quick; }
-                    if k.checked: Image { width: 14px; height: 14px; source: @image-url("../../../assets/icons/check.svg"); colorize: #0f3028; }
+                    if k.checked: Image { width: 14px; height: 14px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
                 }
                 Label { x: 44px; width: parent.width - 210px; text: k.label; }
                 Label { x: parent.width - 160px; width: 72px; text: k.files; font-size: 12px; color: Theme.muted; horizontal-alignment: right; }
@@ -428,12 +429,12 @@ export component ReviewPane inherits VerticalLayout {
                 Label { x: 12px; y: 31px; height: 18px; width: parent.width - 80px; text: "Off means files wait for a click, whatever the rules say"; font-size: 12px; color: Theme.muted; }
                 Rectangle {
                     x: parent.width - 50px; width: 38px; height: 22px; border-radius: 11px;
-                    background: Storage.review-excluded ? #3a454c : Theme.mint;
+                    background: Storage.review-excluded ? Theme.track : Theme.mint;
                     animate background { duration: Motion.hover; }
                     Rectangle {
                         x: Storage.review-excluded ? 3px : parent.width - self.width - 3px; y: 3px;
                         width: 16px; height: 16px; border-radius: 8px;
-                        background: Storage.review-excluded ? Theme.text : #0f3028;
+                        background: Storage.review-excluded ? Theme.text : Theme.on-accent;
                         animate x { duration: Motion.menu; easing: ease-out; }
                     }
                 }

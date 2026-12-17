@@ -934,9 +934,17 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         "window" => {
             s.open_window(app, 1);
             if let Some(file) = std::env::var_os("SUP_WINDOW_SNAPSHOT") {
-                let window = s.windows_for_test().last().map(|w| w.as_weak());
+                // open_window builds the window on the next event-loop turn.
+                let state = Rc::downgrade(state);
                 Timer::single_shot(Duration::from_millis(600), move || {
-                    if let Some(w) = window.and_then(|w| w.upgrade())
+                    let window = state.upgrade().and_then(|s| {
+                        s.try_borrow()
+                            .ok()?
+                            .windows_for_test()
+                            .last()
+                            .map(|w| w.clone_strong())
+                    });
+                    if let Some(w) = window
                         && let Ok(img) = w.window().take_snapshot()
                         && let Ok(f) = std::fs::File::create(&file)
                     {

@@ -2627,3 +2627,37 @@ fn double_click_on_a_row_band_replies() {
     flush();
     assert_eq!(app.get_context().text, replied);
 }
+
+#[test]
+fn settings_and_downloads_open_from_history_and_keep_the_draft() {
+    let (app, _) = window(false);
+    key(&app, "Cairo");
+    key(&app, Key::Escape);
+    assert!(app.get_history_focus());
+    with(&app, Key::Control, ",");
+    settle(&app);
+    assert_eq!(app.get_modal(), "settings");
+    for section in [7, 1, 2, 3, 4, 5, 6, 0] {
+        key(&app, Key::DownArrow);
+        assert_eq!(app.get_settings_section(), section);
+    }
+    key(&app, Key::Escape);
+    with(&app, Key::Control, "j");
+    settle(&app);
+    assert_eq!(app.get_modal(), "downloads");
+    key(&app, Key::Escape);
+    assert_eq!(app.get_modal(), "");
+    assert_eq!(app.get_draft(), "Cairo");
+}
+
+#[test]
+fn invalid_chat_indices_do_not_switch_or_lose_the_draft() {
+    let (app, _) = window(false);
+    let name = app.get_person().name;
+    app.set_draft("keep this".into());
+    for invalid in [-1, i32::MAX] {
+        app.invoke_open_chat(invalid);
+        assert_eq!(app.get_person().name, name);
+        assert_eq!(app.get_draft(), "keep this");
+    }
+}

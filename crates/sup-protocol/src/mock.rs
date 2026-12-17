@@ -1122,13 +1122,15 @@ impl State {
                     .unwrap_or_default();
                 older.sort_by_key(|m| std::cmp::Reverse(m.ts));
                 older.truncate(count as usize);
-                self.reply(
-                    client,
+                let response = if older.is_empty() {
+                    Event::NoOlderMessages { chat }
+                } else {
                     Event::History {
                         messages: older,
                         last: true,
-                    },
-                );
+                    }
+                };
+                self.reply(client, response);
             }
             Command::Subscribe { jid } => {
                 self.subscriptions.push((me.clone(), jid.clone()));

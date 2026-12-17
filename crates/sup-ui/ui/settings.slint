@@ -182,7 +182,7 @@ export component ChoiceRow inherits FocusScope {
         property <length> cell: (self.width - 4px) / max(1, root.options.length);
         Rectangle {
             x: 2px + track.cell * root.current; y: 2px; width: track.cell; height: parent.height - 4px;
-            border-radius: 7px; background: root.enabled ? #62dfb92e : Theme.raised;
+            border-radius: 7px; background: root.enabled ? Theme.mint.transparentize(82%) : Theme.raised;
             animate x { duration: Motion.menu; easing: Ease.settle; }
         }
         for option[i] in root.options: Rectangle {
@@ -194,7 +194,7 @@ export component ChoiceRow inherits FocusScope {
             Label {
                 width: parent.width - 12px; horizontal-alignment: center; text: option; font-size: 13px;
                 font-weight: i == root.current ? 600 : 400;
-                color: !root.enabled ? Theme.muted : i == root.current ? Theme.mint : seg.has-hover ? Theme.text : #c3cdd3;
+                color: !root.enabled ? Theme.muted : i == root.current ? Theme.mint : seg.has-hover ? Theme.text : Theme.text-soft;
             }
             seg := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.focus(); root.pick(i); } } }
         }

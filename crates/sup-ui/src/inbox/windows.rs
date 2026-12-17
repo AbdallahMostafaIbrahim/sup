@@ -122,6 +122,7 @@ impl Inbox {
             });
             slint::CloseRequestResponse::HideWindow
         });
+        window.set_locked(self.locked.get());
         self.render_window(&window, chat);
         if window.show().is_err() {
             self.notify(app, "Could not open a new window");
@@ -160,12 +161,12 @@ impl Inbox {
     /// Send plain text from a chat window. Returns true when it went out.
     pub(super) fn send_from_window(&mut self, app: &App, chat: usize, text: &str) -> bool {
         let text = text.trim();
-        if text.is_empty() {
+        if self.locked.get() || text.is_empty() {
             return false;
         }
         if self.synced(chat) {
             let jid = self.chats[chat].borrow().jid.clone();
-            self.ask(
+            return self.enqueue(
                 app,
                 Request::Send {
                     chat: jid,
@@ -173,7 +174,6 @@ impl Inbox {
                     quote: None,
                 },
             );
-            return true;
         }
         let time = chrono::Local::now().format("%H:%M").to_string();
         self.chats[chat]
