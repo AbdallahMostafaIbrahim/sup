@@ -70,6 +70,34 @@ Support undo, redo, formatting, plain-text paste, mentions, emoji names and mixe
 
 Accept files through paste, drag and drop or a file picker. Preview, reorder, caption and remove items before sending. Offer original files or compressed media when supported. Show progress, cancellation and retry per file. The downloads manager links each transfer to the message and saved file.
 
+### Photo editor
+
+A photo from the paperclip, a paste or a drop opens the editor over the chat. The photo sits centered on a dark backdrop. The strip below lists every staged file: "+" adds more and the x removes one. Each photo keeps its own edits and caption. Documents in the strip show as a card with no tools. The composer draft fills the first caption; closing keeps the draft in the composer.
+
+The tools crop, rotate 90° counter-clockwise, flip, draw, add text, add emoji and pixelate. Crop offers free, original, square, 4:3 and 16:9 shapes, with corner handles, edge handles for free crops and a rule-of-thirds grid. Landscape shapes turn portrait on a portrait photo. The pen has eight colors and three widths. Text takes a color and an optional background, and Arabic shapes as it does in messages. Drag text and emoji to move them, drag the corner handle or scroll to resize, and double-click text to change it. Pixelate hides a dragged region behind large blocks. Undo and redo cover every change to the open photo.
+
+Standard quality sends at most 1600 px on the long edge, as WhatsApp does. HD keeps up to 4096 px and stays on until Sup closes. Sup renders the photo with its edits off the UI thread and re-encodes it: the EXIF orientation applies first and the metadata, including GPS, is dropped. Photos with transparency go as PNG and others as JPEG. The engine's pacing and cache handle the send.
+
+| Key | Action |
+| --- | --- |
+| C, D, T, E or P | Crop, draw, text, emoji or pixelate |
+| R or F | Rotate or flip |
+| H | Switch between standard and HD quality |
+| Ctrl+Z, or Ctrl+Shift+Z or Ctrl+Y | Undo or redo |
+| Arrows | Move the selected text, emoji or crop. Shift moves further. With nothing selected, change the photo |
+| + or - | Resize the selected text or emoji |
+| Tab | Select the next text or emoji |
+| Delete | Remove the selected text or emoji |
+| 1 to 5 | Pick a crop shape while cropping |
+| 1 to 8 | Pick a color while drawing or adding text |
+| [ or ] | Thinner or thicker pen |
+| B | Text background |
+| Page Up or Page Down | Previous or next file |
+| Enter | Send every file. While cropping, finish the crop. With text selected, edit it |
+| Esc | Close the picker, finish the text, leave the tool, then close the editor. With edits or captions, ask first |
+
+Switching chats closes the editor and keeps its files in the composer tray. Click a photo in the tray to edit it again.
+
 Keep searchable emoji, GIFs and stickers together. Include recent items, skin tones, favorites, imported packs and sticker creation. Verify which sticker changes sync with the phone.
 
 The emoji picker serves reactions and the composer. Typing searches English names, GitHub shortcodes and common Arabic words. Tabs show Recent, then smileys, people, nature, food, activities, travel, objects, symbols and flags. Arrows move, Enter picks, Tab and Shift+Tab change the tab, and Esc clears the search before it closes the picker. Recent lists your last picks, then common reactions. It shows emoji up to Unicode 15.0, which Windows 11 draws.

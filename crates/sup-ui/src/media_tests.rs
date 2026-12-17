@@ -456,6 +456,10 @@ fn attachments_stage_caption_and_send() {
         s.app.get_notice().contains("Could not read missing.bin"),
         "a failed file is named"
     );
+    // The photo opened the editor. Closing it keeps the files in the tray;
+    // see editor_tests.rs for sending from the editor.
+    assert_eq!(s.app.get_modal(), "editor");
+    s.state.borrow_mut().hide_editor(&s.app);
     // Remove the document, then send the photo with a caption.
     s.app.invoke_remove_attachment(1);
     assert_eq!(s.app.get_attachments().row_count(), 1);
@@ -483,10 +487,10 @@ fn attachments_stage_caption_and_send() {
     assert_eq!(media.kind, MediaKind::Photo);
     assert_eq!((media.width, media.height), (300, 200));
     assert!(!media.thumbnail.is_empty());
-    assert_eq!(
-        bytes.len(),
-        std::fs::metadata(&photo).unwrap().len() as usize
-    );
+    // Photos are re-encoded, which strips their metadata.
+    assert_eq!(media.mime, "image/jpeg");
+    assert_eq!(&bytes[..2], &[0xFF, 0xD8]);
+    assert_eq!(media.size, bytes.len() as u64);
     assert_eq!(caption, "At the beach 🏖️ على الشاطئ");
     assert_eq!(*quote, None);
     assert_eq!(s.app.get_attachments().row_count(), 0);

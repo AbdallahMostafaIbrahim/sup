@@ -1,0 +1,609 @@
+import {Theme, Label, IconBtn, Motion, Ease} from "controls.slint";
+import {EmojiPicker} from "menu.slint";
+
+// Text or an emoji over the photo. `x` and `y` are its center and `size`
+// its font size, in shares of the turned photo. See src/edit.rs.
+export struct EditOverlay { text:string, emoji:bool, x:float, y:float, size:float, ink:color, fill:color, pill:bool }
+// A file in the strip under the photo.
+export struct EditItem { thumb:image, photo:bool, name:string, edited:bool }
+
+// The editor's state, set from src/inbox/editor.rs. Pointer positions go
+// back in shares of the turned photo, so Rust does all the geometry.
+export global EditorView {
+    // The turned photo with pen strokes and pixelated regions, uncropped.
+    in property <image> base;
+    in property <float> crop-x: 0;
+    in property <float> crop-y: 0;
+    in property <float> crop-w: 1;
+    in property <float> crop-h: 1;
+    // "", "crop", "draw", "text" or "pixelate".
+    in property <string> tool;
+    in property <[EditOverlay]> overlays;
+    in property <int> selected: -1;
+    in property <int> editing: -1;
+    // The stroke being drawn, as path commands in base pixels.
+    in property <string> live-path;
+    in property <color> pen-color: white;
+    // A share of the long edge.
+    in property <float> pen-width: 0.009;
+    in property <bool> region;
+    in property <float> region-x;
+    in property <float> region-y;
+    in property <float> region-w;
+    in property <float> region-h;
+    in property <string> aspect: "free";
+    in property <[color]> colors;
+    in property <int> color-index;
+    in property <int> width-index: 1;
+    in property <bool> pill;
+    in property <[EditItem]> items;
+    in property <int> current;
+    in-out property <string> caption;
+    in property <bool> hd;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    // The current file is a photo. Documents show a card and no tools.
+    in property <bool> photo: true;
+    in property <string> file-name;
+    in property <string> file-meta;
+    // "", "sticker" or "caption".
+    in property <string> picker;
+    in property <bool> confirm;
+    // Bumped by Rust to move keyboard focus to the editor.
+    in property <int> focus-request;
+    // Any edit or caption on any file, for the close button's label.
+    in property <bool> dirty;
+    // Kind ("down", "move" or "up"), position, and the grab distance on
+    // each axis, all in shares of the turned photo.
+    callback pointer(string, float, float, float, float);
+    // Overlay index, kind ("down", "move", "up", "resize", "edit",
+    // "grow" or "shrink") and position.
+    callback overlay(int, string, float, float);
+    callback act(string);
+    callback text-edited(string);
+    // A key with Ctrl, Shift and Alt.
+    callback key(string, bool, bool, bool);
+    callback pick(string);
+    callback paste() -> bool;
+}
+
+// A tool in the top bar.
+component ToolBtn inherits IconBtn {
+    width: 40px; height: 40px; border-radius: 12px; glyph: 20px;
+}
+
+component Swatch inherits Rectangle {
+    in property <color> tint;
+    in property <bool> current;
+    in property <string> label;
+    callback fired();
+    width: 30px; height: 30px; border-radius: 15px;
+    border-width: root.current ? 2px : 0;
+    border-color: Theme.text;
+    accessible-role: button; accessible-label: label; accessible-checked: current;
+    accessible-action-default => { root.fired(); }
+    Rectangle {
+        width: root.current ? 20px : (hot.has-hover ? 24px : 22px); height: self.width; border-radius: self.width / 2;
+        background: root.tint; border-width: 1px; border-color: #ffffff30;
+        animate width { duration: Motion.hover; }
+    }
+    hot := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    in property <bool> current;
+    in property <string> hint;
+    callback fired();
+    width: max(48px, text.preferred-width + 22px); height: 30px; border-radius: 15px;
+    background: root.current ? Theme.mint-deep : hot.has-hover ? #ffffff14 : transparent;
+    border-width: root.current ? 0 : 1px; border-color: #ffffff1f;
+    accessible-role: button; accessible-label: label; accessible-checked: current;
+    accessible-action-default => { root.fired(); }
+    text := Label { text: root.label; font-size: 13px; font-weight: 600; color: root.current ? Theme.mint : #d4dde2; horizontal-alignment: center; }
+    hot := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
+    if hot.has-hover && root.hint != "": Rectangle {
+        y: -32px; x: (parent.width - self.width) / 2; width: tip.preferred-width + 16px; height: 26px;
+        border-radius: 6px; background: #000000;
+        tip := Label { text: root.hint; font-size: 12px; }
+    }
+}
+
+// Photos and files between picking and sending: crop, turn, draw, add
+// text and emoji, pixelate, caption, then send.
+export component Editor inherits Rectangle {
+    // False for one frame while opening, then true. See Inbox::open_modal.
+    in property <bool> open: true;
+    private property <bool> shown: open;
+    // Short windows tighten the bars so the photo keeps its height.
+    private property <bool> short: root.height < 600px;
+    private property <length> bar-h: short ? 54px : 60px;
+    private property <length> lane-h: short ? 44px : 52px;
+    private property <length> bottom-h: short ? 128px : 152px;
+    private property <length> strip-y: short ? 62px : 76px;
+    private property <bool> cropping: EditorView.tool == "crop";
+    private property <bool> live-overlays: EditorView.tool == "" || EditorView.tool == "text";
+
+    // The canvas: the photo is fitted inside this box.
+    private property <length> area-x: 24px;
+    private property <length> area-y: bar-h + (short ? 4px : 12px);
+    private property <length> area-w: root.width - 48px;
+    private property <length> area-h: max(40px, root.height - area-y - lane-h - bottom-h - (short ? 4px : 12px));
+    // Base pixels.
+    private property <float> img-w: max(1, EditorView.base.width);
+    private property <float> img-h: max(1, EditorView.base.height);
+    // While cropping, the whole photo shows; otherwise only the crop.
+    private property <float> show-w: (cropping ? 1 : EditorView.crop-w) * img-w;
+    private property <float> show-h: (cropping ? 1 : EditorView.crop-h) * img-h;
+    // Display length per base pixel. Small photos grow at most two times.
+    private property <length> k: min(min(area-w / show-w, area-h / show-h), max(2phx, 320px / max(show-w, show-h)));
+    private property <length> full-w: img-w * k;
+    private property <length> full-h: img-h * k;
+    private property <length> long: max(full-w, full-h);
+    // The shown part, centered in the canvas.
+    private property <length> rw: show-w * k;
+    private property <length> rh: show-h * k;
+    private property <length> rx: area-x + (area-w - rw) / 2;
+    private property <length> ry: area-y + (area-h - rh) / 2;
+    // Where the whole photo would sit.
+    private property <length> full-x: rx - (cropping ? 0 : EditorView.crop-x * full-w);
+    private property <length> full-y: ry - (cropping ? 0 : EditorView.crop-y * full-h);
+    // The crop in canvas coordinates.
+    private property <length> cx: full-x + EditorView.crop-x * full-w;
+    private property <length> cy: full-y + EditorView.crop-y * full-h;
+    private property <length> cw: EditorView.crop-w * full-w;
+    private property <length> ch: EditorView.crop-h * full-h;
+    private property <length> grab: 14px;
+
+    pure function u(x: length) -> float { return (x - full-x) / full-w; }
+    pure function v(y: length) -> float { return (y - full-y) / full-h; }
+
+    background: #0a0d0f;
+    opacity: shown ? 1 : 0;
+    animate opacity { duration: Motion.photo; easing: ease-out; }
+    accessible-role: groupbox;
+    accessible-label: "Edit photos before sending";
+    forward-focus: keys;
+    init => { keys.focus(); }
+    changed open => { if open { keys.focus(); } }
+
+    // Every key the editor uses goes to Rust. Esc closes the innermost
+    // thing first. Unused keys stop here, so chat shortcuts stay off.
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { EditorView.act("escape"); return accept; }
+            EditorView.key(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt);
+            return accept;
+        }
+    }
+    // Rust asks for focus after it closes a picker or finishes text.
+    property <int> focus-request: EditorView.focus-request;
+    changed focus-request => { keys.focus(); }
+
+    // The canvas takes pointer input for every tool.
+    canvas := TouchArea {
+        x: 0; y: bar-h; width: root.width; height: root.height - bar-h - bottom-h;
+        enabled: EditorView.photo;
+        property <length> px: self.mouse-x;
+        property <length> py: self.mouse-y + bar-h;
+        mouse-cursor: EditorView.tool == "draw" || EditorView.tool == "pixelate" ? crosshair
+            : EditorView.tool == "text" ? text
+            : !cropping ? default
+            : (abs(px - cx) < grab * 1.6 && abs(py - cy) < grab * 1.6) || (abs(px - cx - cw) < grab * 1.6 && abs(py - cy - ch) < grab * 1.6) ? nwse-resize
+            : (abs(px - cx - cw) < grab * 1.6 && abs(py - cy) < grab * 1.6) || (abs(px - cx) < grab * 1.6 && abs(py - cy - ch) < grab * 1.6) ? nesw-resize
+            : EditorView.aspect == "free" && px > cx && px < cx + cw && (abs(py - cy) < grab || abs(py - cy - ch) < grab) ? ns-resize
+            : EditorView.aspect == "free" && py > cy && py < cy + ch && (abs(px - cx) < grab || abs(px - cx - cw) < grab) ? ew-resize
+            : px > cx && px < cx + cw && py > cy && py < cy + ch ? move : default;
+        pointer-event(e) => {
+            if e.button != PointerEventButton.left { return; }
+            if e.kind == PointerEventKind.down {
+                keys.focus();
+                EditorView.pointer("down", u(px), v(py), grab / full-w, grab / full-h);
+            } else if e.kind == PointerEventKind.up {
+                EditorView.pointer("up", u(px), v(py), grab / full-w, grab / full-h);
+            }
+        }
+        moved => {
+            if self.pressed { EditorView.pointer("move", u(px), v(py), grab / full-w, grab / full-h); }
+        }
+    }
+
+    // The photo, clipped to the crop unless cropping.
+    if EditorView.photo: Rectangle {
+        x: rx; y: ry; width: rw; height: rh;
+        clip: !cropping;
+        property <length> fx: full-x - rx;
+        property <length> fy: full-y - ry;
+        Image { x: fx; y: fy; width: full-w; height: full-h; source: EditorView.base; image-fit: fill; }
+
+        // Pen strokes in progress. The path is inset by half its stroke,
+        // so the box grows by one stroke to keep base pixels in place.
+        property <length> sw: EditorView.pen-width * long;
+        if EditorView.live-path != "": Path {
+            x: fx - sw / 2; y: fy - sw / 2; width: full-w + sw; height: full-h + sw;
+            viewbox-x: 0; viewbox-y: 0; viewbox-width: img-w; viewbox-height: img-h;
+            commands: EditorView.live-path;
+            stroke: EditorView.pen-color; stroke-width: sw;
+            stroke-line-cap: round; stroke-line-join: round;
+        }
+
+        // Text and emoji, drawn live. The renderer lays them out with the
+        // same fonts. The pill's padding matches src/edit.rs: PILL_X 0.36,
+        // PILL_Y 0.14 and PILL_RADIUS 0.32 of the font size.
+        for o[i] in EditorView.overlays: box := Rectangle {
+            property <length> fs: o.size * long;
+            property <bool> editing: i == EditorView.editing;
+            property <bool> chosen: i == EditorView.selected;
+            property <length> tw: editing ? max(input.preferred-width, fs * 0.6) : text.preferred-width;
+            property <length> th: text.preferred-height;
+            property <length> pad-x: fs * 0.36;
+            property <length> pad-y: fs * 0.14;
+            x: fx + o.x * full-w - tw / 2 - pad-x;
+            y: fy + o.y * full-h - th / 2 - pad-y;
+            width: tw + pad-x * 2;
+            height: th + pad-y * 2;
+            border-radius: min(fs * 0.32, self.height / 2);
+            background: o.pill ? o.fill : transparent;
+            accessible-role: button;
+            accessible-label: (o.emoji ? "Emoji " : "Text ") + o.text;
+            text := Text {
+                x: pad-x; y: pad-y; height: self.preferred-height;
+                text: editing ? " " : o.text; font-size: fs; color: o.ink;
+                visible: !editing;
+            }
+            input := TextInput {
+                x: pad-x; y: pad-y; width: tw; height: th;
+                visible: editing; enabled: editing;
+                font-size: fs; color: o.ink; single-line: true;
+                horizontal-alignment: center;
+                selection-background-color: #3a7d6b;
+                property <bool> on: editing;
+                init => { if self.on { self.text = o.text; self.focus(); self.select-all(); } }
+                changed on => { if self.on { self.text = o.text; self.focus(); self.select-all(); } }
+                edited => { EditorView.text-edited(self.text); }
+                key-pressed(e) => {
+                    if e.text == Key.Escape || (e.text == Key.Return && !e.modifiers.shift) { EditorView.act("text-done"); return accept; }
+                    if e.modifiers.control && (e.text == "z" || e.text == "Z" || e.text == "y") { return reject; }
+                    return reject;
+                }
+            }
+            if chosen && !editing: Rectangle {
+                x: -5px; y: -5px; width: parent.width + 10px; height: parent.height + 10px;
+                border-radius: min(parent.border-radius + 5px, self.height / 2);
+                border-width: 1.5px; border-color: #ffffffd0;
+            }
+            drag := TouchArea {
+                enabled: live-overlays && !editing;
+                mouse-cursor: self.enabled ? move : default;
+                pointer-event(e) => {
+                    if e.button != PointerEventButton.left { return; }
+                    if e.kind == PointerEventKind.down {
+                        keys.focus();
+                        EditorView.overlay(i, "down", u(rx + parent.x + self.mouse-x), v(ry + parent.y + self.mouse-y));
+                    } else if e.kind == PointerEventKind.up {
+                        EditorView.overlay(i, "up", u(rx + parent.x + self.mouse-x), v(ry + parent.y + self.mouse-y));
+                    }
+                }
+                moved => { if self.pressed { EditorView.overlay(i, "move", u(rx + parent.x + self.mouse-x), v(ry + parent.y + self.mouse-y)); } }
+                double-clicked => { if !o.emoji { EditorView.overlay(i, "edit", 0, 0); } }
+                scroll-event(e) => {
+                    if e.delta-y > 0 { EditorView.overlay(i, "grow", 0, 0); } else if e.delta-y < 0 { EditorView.overlay(i, "shrink", 0, 0); }
+                    return accept;
+                }
+            }
+            // Resize from the corner; remove with the cross.
+            if chosen && !editing: Rectangle {
+                x: parent.width - 7px; y: parent.height - 7px; width: 18px; height: 18px; border-radius: 9px;
+                background: Theme.text; border-width: 2px; border-color: #0a0d0f;
+                accessible-role: button; accessible-label: "Resize";
+                TouchArea {
+                    mouse-cursor: nwse-resize;
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down { EditorView.overlay(i, "resize", u(rx + box.x + parent.x + self.mouse-x), v(ry + box.y + parent.y + self.mouse-y)); }
+                        else if e.kind == PointerEventKind.up { EditorView.overlay(i, "up", 0, 0); }
+                    }
+                    moved => { if self.pressed { EditorView.overlay(i, "move", u(rx + box.x + parent.x + self.mouse-x), v(ry + box.y + parent.y + self.mouse-y)); } }
+                }
+            }
+            if chosen && !editing: Rectangle {
+                x: -13px; y: -13px; width: 22px; height: 22px; border-radius: 11px;
+                background: x-hot.has-hover ? #e5484d : #000000c8; border-width: 1px; border-color: #ffffff40;
+                accessible-role: button; accessible-label: "Remove (Delete)";
+                accessible-action-default => { EditorView.act("delete"); }
+                Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/x.svg"); colorize: Theme.text; }
+                x-hot := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("delete"); } }
+            }
+        }
+
+        // A region being pixelated.
+        if EditorView.region: Rectangle {
+            x: fx + EditorView.region-x * full-w; y: fy + EditorView.region-y * full-h;
+            width: EditorView.region-w * full-w; height: EditorView.region-h * full-h;
+            background: #ffffff1c; border-width: 1.5px; border-color: #ffffffd8; border-radius: 3px;
+        }
+    }
+
+    // Crop frame: dimmed outside, thirds inside, corner and edge handles.
+    if cropping && EditorView.photo: Rectangle {
+        x: 0; y: 0; width: root.width; height: root.height;
+        Rectangle { x: full-x; y: full-y; width: full-w; height: max(0px, cy - full-y); background: #000000a8; }
+        Rectangle { x: full-x; y: cy + ch; width: full-w; height: max(0px, full-y + full-h - cy - ch); background: #000000a8; }
+        Rectangle { x: full-x; y: cy; width: max(0px, cx - full-x); height: ch; background: #000000a8; }
+        Rectangle { x: cx + cw; y: cy; width: max(0px, full-x + full-w - cx - cw); height: ch; background: #000000a8; }
+        Rectangle { x: cx; y: cy; width: cw; height: ch; border-width: 1px; border-color: #ffffffd0; }
+        for t in [1, 2]: Rectangle {
+            Rectangle { x: cx + cw * t / 3; y: cy; width: 1px; height: ch; background: #ffffff55; }
+            Rectangle { x: cx; y: cy + ch * t / 3; width: cw; height: 1px; background: #ffffff55; }
+        }
+        // Corners: two bars each, outside the frame line.
+        for c in [0, 1, 2, 3]: Rectangle {
+            property <bool> right: c == 1 || c == 2;
+            property <bool> bottom: c >= 2;
+            property <length> ox: right ? cx + cw : cx;
+            property <length> oy: bottom ? cy + ch : cy;
+            Rectangle { x: right ? ox - 20px : ox - 3px; y: bottom ? oy : oy - 3px; width: 23px; height: 3px; background: Theme.text; }
+            Rectangle { x: right ? ox : ox - 3px; y: bottom ? oy - 20px : oy - 3px; width: 3px; height: 23px; background: Theme.text; }
+        }
+        if EditorView.aspect == "free": Rectangle {
+            Rectangle { x: cx + cw / 2 - 12px; y: cy - 2px; width: 24px; height: 4px; border-radius: 2px; background: Theme.text; }
+            Rectangle { x: cx + cw / 2 - 12px; y: cy + ch - 2px; width: 24px; height: 4px; border-radius: 2px; background: Theme.text; }
+            Rectangle { x: cx - 2px; y: cy + ch / 2 - 12px; width: 4px; height: 24px; border-radius: 2px; background: Theme.text; }
+            Rectangle { x: cx + cw - 2px; y: cy + ch / 2 - 12px; width: 4px; height: 24px; border-radius: 2px; background: Theme.text; }
+        }
+    }
+
+    // A document has no tools: it shows as a card.
+    if !EditorView.photo: Rectangle {
+        x: (root.width - self.width) / 2; y: area-y + (area-h - self.height) / 2;
+        width: min(area-w, 360px); height: 168px; border-radius: 16px; background: Theme.surface;
+        Rectangle {
+            y: 26px; width: 56px; height: 56px; border-radius: 14px; background: #ffffff14;
+            Image { width: 28px; height: 28px; source: @image-url("../../../assets/icons/file-text.svg"); colorize: Theme.text; }
+        }
+        Label { y: 96px; height: 22px; x: 20px; width: parent.width - 40px; text: EditorView.file-name; font-weight: 600; horizontal-alignment: center; }
+        Label { y: 120px; height: 20px; x: 20px; width: parent.width - 40px; text: EditorView.file-meta; font-size: 12px; color: Theme.muted; horizontal-alignment: center; }
+    }
+
+    // Top bar: close, tools, undo and redo, quality.
+    Rectangle {
+        y: 0; height: bar-h;
+        IconBtn {
+            x: 16px; y: (bar-h - 36px) / 2;
+            icon: @image-url("../../../assets/icons/x.svg");
+            label: EditorView.dirty ? "Discard (Esc)" : "Close (Esc)";
+            fired => { EditorView.act("cancel"); }
+        }
+        HorizontalLayout {
+            x: (parent.width - self.preferred-width) / 2; y: (bar-h - 40px) / 2; height: 40px; width: self.preferred-width;
+            spacing: 2px;
+            ToolBtn { icon: @image-url("../../../assets/icons/crop.svg"); label: "Crop (C)"; active: EditorView.tool == "crop"; enabled: EditorView.photo; fired => { EditorView.act("tool:crop"); } }
+            ToolBtn { icon: @image-url("../../../assets/icons/brush.svg"); label: "Draw (D)"; active: EditorView.tool == "draw"; enabled: EditorView.photo; fired => { EditorView.act("tool:draw"); } }
+            ToolBtn { icon: @image-url("../../../assets/icons/type.svg"); label: "Text (T)"; active: EditorView.tool == "text"; enabled: EditorView.photo; fired => { EditorView.act("tool:text"); } }
+            ToolBtn { icon: @image-url("../../../assets/icons/smile-plus.svg"); label: "Emoji (E)"; active: EditorView.picker == "sticker"; enabled: EditorView.photo; fired => { EditorView.act("tool:emoji"); } }
+            ToolBtn { icon: @image-url("../../../assets/icons/grid.svg"); label: "Pixelate (P)"; active: EditorView.tool == "pixelate"; enabled: EditorView.photo; fired => { EditorView.act("tool:pixelate"); } }
+            Rectangle { width: 17px; Rectangle { x: 8px; width: 1px; height: 22px; background: #ffffff24; } }
+            ToolBtn { icon: @image-url("../../../assets/icons/rotate-ccw.svg"); label: "Rotate (R)"; enabled: EditorView.photo; fired => { EditorView.act("rotate"); } }
+            ToolBtn { icon: @image-url("../../../assets/icons/flip.svg"); label: "Flip (F)"; enabled: EditorView.photo; fired => { EditorView.act("flip"); } }
+            Rectangle { width: 17px; Rectangle { x: 8px; width: 1px; height: 22px; background: #ffffff24; } }
+            ToolBtn { icon: @image-url("../../../assets/icons/undo.svg"); label: "Undo (Ctrl+Z)"; enabled: EditorView.can-undo; fired => { EditorView.act("undo"); } }
+            ToolBtn { icon: @image-url("../../../assets/icons/redo.svg"); label: "Redo (Ctrl+Shift+Z)"; enabled: EditorView.can-redo; fired => { EditorView.act("redo"); } }
+        }
+        // HD keeps up to 4096 px; standard sends 1600 px, like WhatsApp.
+        Rectangle {
+            x: parent.width - self.width - 18px; y: (bar-h - 30px) / 2; width: hd-row.preferred-width + 20px; height: 30px; border-radius: 9px;
+            background: EditorView.hd ? Theme.mint-deep : hd-hot.has-hover ? #ffffff14 : transparent;
+            border-width: 1px; border-color: EditorView.hd ? Theme.mint : #ffffff38;
+            animate background { duration: Motion.hover; }
+            accessible-role: checkbox; accessible-checked: EditorView.hd;
+            accessible-label: "HD quality, up to 4096 pixels";
+            accessible-action-default => { EditorView.act("hd"); }
+            hd-row := HorizontalLayout {
+                padding-left: 10px; spacing: 6px; alignment: center;
+                Label { text: "HD"; font-size: 13px; font-weight: 800; color: EditorView.hd ? Theme.mint : #c9d2d7; }
+            }
+            hd-hot := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("hd"); } }
+            if hd-hot.has-hover: Rectangle {
+                y: parent.height + 6px; x: parent.width - self.width; width: hd-tip.preferred-width + 16px; height: 26px;
+                border-radius: 6px; background: #000000;
+                hd-tip := Label { text: EditorView.hd ? "HD: up to 4096 px (H)" : "Standard: up to 1600 px (H)"; font-size: 12px; }
+            }
+        }
+    }
+
+    // Tool options sit between the photo and the caption.
+    Rectangle {
+        y: root.height - bottom-h - lane-h; height: lane-h; width: root.width;
+        if EditorView.tool == "draw" || EditorView.tool == "text": HorizontalLayout {
+            x: (parent.width - self.preferred-width) / 2; width: self.preferred-width; y: 8px; height: 36px;
+            spacing: 4px; alignment: center; padding-top: 3px; padding-bottom: 3px;
+            for c[i] in EditorView.colors: Swatch {
+                tint: c; current: i == EditorView.color-index; label: "Color " + (i + 1);
+                fired => { EditorView.act("color:" + i); }
+            }
+            Rectangle { width: 17px; Rectangle { x: 8px; width: 1px; height: 22px; background: #ffffff24; } }
+            if EditorView.tool == "draw": HorizontalLayout {
+                spacing: 2px;
+                for w[i] in [4px, 8px, 14px]: Rectangle {
+                    width: 36px; height: 36px; border-radius: 10px;
+                    background: i == EditorView.width-index ? #ffffff1f : w-hot.has-hover ? #ffffff10 : transparent;
+                    accessible-role: button; accessible-label: ["Thin", "Medium", "Thick"][i] + " pen";
+                    accessible-checked: i == EditorView.width-index;
+                    accessible-action-default => { EditorView.act("width:" + i); }
+                    Rectangle { width: w; height: w; border-radius: w / 2; background: EditorView.pen-color; border-width: 1px; border-color: #ffffff30; }
+                    w-hot := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("width:" + i); } }
+                }
+            }
+            if EditorView.tool == "text": Chip {
+                label: "Background"; current: EditorView.pill; hint: "Background (B)";
+                fired => { EditorView.act("pill"); }
+            }
+        }
+        if EditorView.tool == "crop": HorizontalLayout {
+            x: (parent.width - self.preferred-width) / 2; width: self.preferred-width; y: 11px; height: 30px;
+            spacing: 6px;
+            for a[i] in [{key: "free", label: "Free"}, {key: "original", label: "Original"}, {key: "square", label: "Square"}, {key: "4:3", label: "4:3"}, {key: "16:9", label: "16:9"}]: Chip {
+                label: a.label; current: EditorView.aspect == a.key; hint: "" + (i + 1);
+                fired => { EditorView.act("aspect:" + a.key); }
+            }
+            Rectangle { width: 9px; }
+            Chip { label: "Reset"; fired => { EditorView.act("crop-reset"); } }
+            Chip { label: "Done"; current: true; hint: "Enter"; fired => { EditorView.act("tool:crop"); } }
+        }
+        if EditorView.tool == "pixelate": Label {
+            x: 0; width: parent.width; horizontal-alignment: center; color: #c9d2d7; font-size: 13px;
+            text: "Drag over anything you want to hide";
+        }
+    }
+
+    // Caption, file strip and send.
+    Rectangle {
+        y: root.height - bottom-h; height: bottom-h; width: root.width;
+        caption-box := Rectangle {
+            x: (parent.width - self.width) / 2; y: 4px;
+            width: min(parent.width - 48px, 640px); height: 48px; border-radius: 14px;
+            background: Theme.surface;
+            border-width: caption-input.has-focus ? 1px : 0; border-color: #62dfb980;
+            IconBtn {
+                x: 6px; icon: @image-url("../../../assets/icons/smile.svg"); label: "Emoji";
+                active: EditorView.picker == "caption";
+                fired => { EditorView.act("picker:caption"); }
+            }
+            if EditorView.caption == "": Label { x: 50px; width: parent.width - 62px; text: "Add a caption"; color: Theme.muted; font-size: 15px; }
+            caption-input := TextInput {
+                x: 50px; width: parent.width - 62px; height: parent.height;
+                text <=> EditorView.caption;
+                font-size: 15px; color: Theme.text; vertical-alignment: center; single-line: true;
+                selection-background-color: #3a7d6b;
+                accessible-label: "Caption";
+                key-pressed(e) => {
+                    if e.text == Key.Escape { EditorView.act("escape"); return accept; }
+                    if e.text == Key.Return && !e.modifiers.shift { EditorView.act("send"); return accept; }
+                    if e.modifiers.control && !e.modifiers.shift && (e.text == "v" || e.text == "V") && EditorView.paste() { return accept; }
+                    if e.text == Key.PageUp || e.text == Key.PageDown { EditorView.key(e.text, false, false, false); return accept; }
+                    return reject;
+                }
+            }
+        }
+        // The strip: one tile per file, then "+".
+        strip := HorizontalLayout {
+            x: (parent.width - self.preferred-width) / 2; width: self.preferred-width;
+            y: strip-y; height: 56px; spacing: 8px; alignment: center;
+            for item[i] in EditorView.items: Rectangle {
+                width: 56px; height: 56px;
+                property <bool> on: i == EditorView.current;
+                accessible-role: tab; accessible-checked: on;
+                accessible-label: (item.photo ? "Photo " : item.name + " ") + (i + 1) + " of " + EditorView.items.length;
+                accessible-action-default => { EditorView.act("select:" + i); }
+                Rectangle {
+                    border-radius: 11px; clip: true; background: #1c2328;
+                    border-width: on ? 2px : 0; border-color: Theme.mint;
+                    opacity: on || tile.has-hover ? 1 : 0.72;
+                    animate opacity { duration: Motion.hover; }
+                    if item.photo: Image { x: on ? 2px : 0; y: self.x; width: parent.width - self.x * 2; height: parent.height - self.y * 2; source: item.thumb; image-fit: cover; }
+                    if !item.photo: Image { width: 22px; height: 22px; source: @image-url("../../../assets/icons/file-text.svg"); colorize: Theme.text; }
+                }
+                // Edited files carry a small mint dot.
+                if item.edited: Rectangle { x: 6px; y: parent.height - 12px; width: 7px; height: 7px; border-radius: 3.5px; background: Theme.mint; border-width: 1px; border-color: #0a0d0f; }
+                tile := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("select:" + i); } }
+                if tile.has-hover || on: Rectangle {
+                    x: parent.width - 16px; y: -6px; width: 22px; height: 22px; border-radius: 11px;
+                    background: rm.has-hover ? #e5484d : #000000d0; border-width: 1px; border-color: #ffffff40;
+                    accessible-role: button; accessible-label: "Remove file " + (i + 1);
+                    accessible-action-default => { EditorView.act("remove:" + i); }
+                    Image { width: 11px; height: 11px; source: @image-url("../../../assets/icons/x.svg"); colorize: Theme.text; }
+                    rm := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("remove:" + i); } }
+                }
+            }
+            Rectangle {
+                width: 56px; height: 56px; border-radius: 11px;
+                background: add.has-hover ? #ffffff12 : transparent;
+                border-width: 1px; border-color: add.has-hover ? #ffffff60 : #ffffff30;
+                accessible-role: button; accessible-label: "Add photos or files";
+                accessible-action-default => { EditorView.act("add"); }
+                Image { width: 22px; height: 22px; source: @image-url("../../../assets/icons/plus.svg"); colorize: Theme.text; }
+                add := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("add"); } }
+                if add.has-hover: Rectangle {
+                    y: -32px; x: (parent.width - self.width) / 2; width: add-tip.preferred-width + 16px; height: 26px;
+                    border-radius: 6px; background: #000000;
+                    add-tip := Label { text: "Add photos or files"; font-size: 12px; }
+                }
+            }
+        }
+        // Send: every file, each with its caption.
+        Rectangle {
+            x: parent.width - self.width - 28px; y: strip-y; width: 56px; height: 56px; border-radius: 28px;
+            background: send.has-hover ? #8df2d0 : Theme.mint;
+            animate background { duration: Motion.hover; }
+            accessible-role: button;
+            accessible-label: EditorView.items.length == 1 ? "Send (Enter)" : "Send " + EditorView.items.length + " files (Enter)";
+            accessible-action-default => { EditorView.act("send"); }
+            Image {
+                width: 24px; height: 24px; source: @image-url("../../../assets/icons/send-horizontal.svg"); colorize: #0f3028;
+                transform-scale: send.pressed ? 0.86 : 1;
+                animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+            }
+            if EditorView.items.length > 1: Rectangle {
+                x: parent.width - 18px; y: -4px; width: max(22px, count.preferred-width + 10px); height: 22px; border-radius: 11px;
+                background: Theme.text; border-width: 2px; border-color: #0a0d0f;
+                count := Label { text: EditorView.items.length; font-size: 11px; font-weight: 800; color: #0a0d0f; horizontal-alignment: center; }
+            }
+            send := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("send"); } }
+        }
+    }
+
+    // The emoji picker: emoji stickers from the top bar, or emoji for the
+    // caption.
+    if EditorView.picker != "": Rectangle {
+        TouchArea { clicked => { EditorView.act("picker-close"); } }
+        EmojiPicker {
+            x: EditorView.picker == "sticker" ? (root.width - self.width) / 2 + 62px : caption-box.x;
+            y: EditorView.picker == "sticker" ? bar-h + 4px : root.height - bottom-h - self.height - 4px;
+            origin-x: EditorView.picker == "sticker" ? 20px : 26px;
+            origin-y: EditorView.picker == "sticker" ? 0 : self.height;
+            label: EditorView.picker == "sticker" ? "Add an emoji" : "Insert emoji";
+            pick(e) => { EditorView.pick(e); }
+            close => { EditorView.act("picker-close"); }
+        }
+    }
+
+    // Closing with edits asks first.
+    if EditorView.confirm: Rectangle {
+        background: #000000a0;
+        TouchArea {}
+        dialog := Rectangle {
+            width: min(root.width - 32px, 380px); height: 164px; border-radius: 16px;
+            background: Theme.surface; border-width: 1px; border-color: Theme.edge;
+            drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
+            accessible-role: groupbox; accessible-label: "Discard edits?";
+            Label { x: 22px; y: 20px; height: 26px; font-size: 17px; font-weight: 700; text: "Discard edits?"; }
+            Text {
+                x: 22px; y: 52px; width: parent.width - 44px; wrap: word-wrap; color: Theme.muted; font-size: 13px;
+                text: "Your edits and captions will be lost. Enter discards, Esc keeps editing.";
+            }
+            Rectangle {
+                x: parent.width - 268px; y: parent.height - 56px; width: 128px; height: 38px; border-radius: 10px;
+                background: keep.has-hover ? Theme.hover : Theme.raised;
+                accessible-role: button; accessible-label: "Keep editing";
+                accessible-action-default => { EditorView.act("keep"); }
+                Label { text: "Keep editing"; font-weight: 600; horizontal-alignment: center; }
+                keep := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("keep"); } }
+            }
+            Rectangle {
+                x: parent.width - 130px; y: parent.height - 56px; width: 108px; height: 38px; border-radius: 10px;
+                background: discard.has-hover ? #ff6b6b : #e5484d;
+                accessible-role: button; accessible-label: "Discard";
+                accessible-action-default => { EditorView.act("discard"); }
+                Label { text: "Discard"; font-weight: 700; horizontal-alignment: center; }
+                discard := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("discard"); } }
+            }
+            confirm-keys := FocusScope {
+                init => { self.focus(); }
+                key-pressed(e) => {
+                    if e.text == Key.Escape { EditorView.act("keep"); return accept; }
+                    if e.text == Key.Return { EditorView.act("discard"); return accept; }
+                    return accept;
+                }
+            }
+        }
+    }
+}
