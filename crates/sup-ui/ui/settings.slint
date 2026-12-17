@@ -639,7 +639,8 @@ export component SettingsPanel inherits Rectangle {
             font-size: 12px; color: Theme.muted; wrap: word-wrap;
         }
     }
-    IconBtn { x: parent.width - 52px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; tip-end: true; fired => { root.close(); } }
+    // Esc closes settings, so Tab goes from the section list to the open section.
+    IconBtn { x: parent.width - 52px; y: 14px; tab-stop: false; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; tip-end: true; fired => { root.close(); } }
     // The open section.
     Label { x: root.nav-w + 32px; y: 20px; height: 30px; width: parent.width - self.x - 70px; text: root.names[root.section]; font-size: 20px; font-weight: 700; }
     ScrollView {

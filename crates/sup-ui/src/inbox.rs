@@ -70,8 +70,9 @@ pub struct Inbox {
     search: search::Search,
     pub keymap: crate::commands::Keymap,
     overlay: overlay::Overlay,
-    /// A search result or starred message waiting for its history to
-    /// load: chat, archive ID and where the jump came from.
+    /// Pin previews and the next pin to visit in each chat.
+    pins: HashMap<usize, rich::Pins>,
+    /// Chat, archive ID and source of a jump waiting for its history.
     pending_jump: Option<(usize, i64, Jump)>,
     /// Reading position before a search filtered the chat.
     before_search: Option<Anchor>,
@@ -221,7 +222,7 @@ use pictures::PICTURE_ROWS;
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Jump {
     Search,
-    Starred,
+    Saved,
 }
 
 /// Whether the live adapter maps reactions, edits and deletes for everyone.
@@ -342,6 +343,7 @@ impl Inbox {
             search: Default::default(),
             keymap: Default::default(),
             overlay: Default::default(),
+            pins: HashMap::new(),
             pending_jump: None,
             before_search: None,
             positions: HashMap::new(),
@@ -699,6 +701,11 @@ impl Inbox {
                 }
                 let count = fresh.len();
                 let snapshot: Vec<StoredMessage> = fresh.into_iter().cloned().collect();
+                for m in &snapshot {
+                    if m.pinned_at > 0 {
+                        self.update_pin(i, m);
+                    }
+                }
                 self.register_media(&snapshot);
                 let mut c = thread.borrow_mut();
                 if older {
@@ -752,6 +759,7 @@ impl Inbox {
                 if i == self.current {
                     self.want_sender_pictures(i);
                 }
+                self.finish_window_jump(i);
                 self.finish_jump(app);
             }
             Update::SharedMedia { chat, messages } => {
@@ -768,6 +776,7 @@ impl Inbox {
                     return self.apply(app, Update::Changed(m));
                 }
                 self.register_media(std::slice::from_ref(&m));
+                self.update_pin(i, &m);
                 let inserted_at = {
                     let mut c = thread.borrow_mut();
                     let quote = Self::quote_for(&c, &m);
@@ -805,16 +814,20 @@ impl Inbox {
                 let Some(i) = self.chats.iter().position(|c| c.borrow().jid == m.chat) else {
                     return;
                 };
+                self.update_pin(i, &m);
+                let Some(id) = self.chats[i].borrow().by_store_id(m.id) else {
+                    self.render_pinned(app);
+                    self.render_split(app);
+                    self.render_windows();
+                    return;
+                };
                 if m.deleted {
                     self.media.forget(m.id);
                 } else {
                     self.register_media(std::slice::from_ref(&m));
                 }
-                let id = {
+                let chips = {
                     let mut c = self.chats[i].borrow_mut();
-                    let Some(id) = c.by_store_id(m.id) else {
-                        return;
-                    };
                     let mut chips = None;
                     if let Some(msg) = c.get_mut(id) {
                         let before = chip_list(msg);
@@ -842,9 +855,8 @@ impl Inbox {
                         }
                         chips = Some((before, chip_list(msg)));
                     }
-                    (id, chips)
+                    chips
                 };
-                let (id, chips) = id;
                 if i == self.current {
                     if m.deleted {
                         self.remove_from_viewer(app, id);
@@ -861,10 +873,16 @@ impl Inbox {
                 let Some(i) = self.chats.iter().position(|c| c.borrow().jid == chat) else {
                     return;
                 };
-                let (mid, position) = {
+                if let Some(pins) = self.pins.get_mut(&i) {
+                    pins.remove(id);
+                }
+                let Some(mid) = self.chats[i].borrow().by_store_id(id) else {
+                    self.render(app);
+                    return;
+                };
+                let position = {
                     let mut c = self.chats[i].borrow_mut();
-                    let Some(mid) = c.by_store_id(id) else { return };
-                    (mid, c.remove(mid))
+                    c.remove(mid)
                 };
                 self.held.remove(&id);
                 self.media.forget(id);
@@ -942,6 +960,12 @@ impl Inbox {
                 }
                 if let Some((_, saved)) = values.iter().find(|(k, _)| k == TABS_KEY) {
                     self.restore_tabs(app, saved);
+                }
+                if values
+                    .iter()
+                    .any(|(k, v)| k == "search.mode" && v == "messages")
+                {
+                    app.set_search_open(true);
                 }
                 for (key, value) in values {
                     let Some(jid) = key.strip_prefix("draft:") else {

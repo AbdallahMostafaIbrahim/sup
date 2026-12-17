@@ -717,6 +717,8 @@ struct Worker<P> {
     /// Chats whose older history was asked of the phone, with the oldest
     /// stored message the UI had and when the request went out.
     older_asks: std::collections::HashMap<String, (i64, Instant)>,
+    /// A pin can refer to a message in a later history chunk.
+    pending_pins: std::collections::HashMap<String, std::collections::HashMap<String, i64>>,
     /// The full history was asked of the phone this session.
     resynced: bool,
     /// Presence, typing and receipt switches and their pacing.
@@ -848,6 +850,7 @@ impl<P: Fn(Update)> Worker<P> {
             invites: Default::default(),
             cancelled: HashSet::new(),
             older_asks: Default::default(),
+            pending_pins: Default::default(),
             resynced: false,
             presence: Default::default(),
             preview_busy: false,
@@ -1415,6 +1418,25 @@ impl<P: Fn(Update)> Worker<P> {
         }
     }
 
+    /// Restore pins outside the first page without loading the intervening history.
+    fn publish_page(&self, chat: &str) {
+        let archive = &self.store.archive;
+        if let Some(messages) = self.report(archive.messages(chat, None, self.config.page)) {
+            let mut pins = self
+                .report(archive.pinned_messages(chat))
+                .unwrap_or_default();
+            pins.retain(|p| !messages.iter().any(|m| m.id == p.id));
+            (self.publish)(Update::History {
+                chat: chat.into(),
+                messages,
+                older: false,
+            });
+            for pin in pins {
+                (self.publish)(Update::Changed(pin));
+            }
+        }
+    }
+
     /// Cached chats and saved UI state go out before any network work.
     fn publish_cache(&self) {
         let archive = &self.store.archive;
@@ -1430,14 +1452,7 @@ impl<P: Fn(Update)> Worker<P> {
             return;
         };
         for chat in &chats {
-            if let Some(messages) = self.report(archive.messages(&chat.jid, None, self.config.page))
-            {
-                (self.publish)(Update::History {
-                    chat: chat.jid.clone(),
-                    messages,
-                    older: false,
-                });
-            }
+            self.publish_page(&chat.jid);
             if chat.is_group
                 && let Some(members) = self.members(&chat.jid)
                 && !members.is_empty()
@@ -2021,7 +2036,27 @@ impl<P: Fn(Update)> Worker<P> {
                 });
             }
         }
+        if !self.pending_pins.is_empty() {
+            for m in &messages {
+                self.apply_pending_pin(m);
+            }
+        }
         self.publish_chats();
+    }
+
+    fn apply_pending_pin(&mut self, m: &Incoming) {
+        let Some(pins) = self.pending_pins.get_mut(&m.chat) else {
+            return;
+        };
+        let Some(ts) = pins.remove(&m.id) else { return };
+        if pins.is_empty() {
+            self.pending_pins.remove(&m.chat);
+        }
+        if let Some(Some(stored)) =
+            self.report(self.store.archive.pin_message(&m.chat, &m.id, true, ts))
+        {
+            (self.publish)(Update::Changed(stored));
+        }
     }
 
     fn store_incoming(&self, m: &Incoming) -> Option<StoredMessage> {
@@ -2117,6 +2152,7 @@ impl<P: Fn(Update)> Worker<P> {
                         self.publish_chats();
                     }
                     (self.publish)(Update::Message(stored));
+                    self.apply_pending_pin(&m);
                 }
                 if pushed {
                     self.learn_push_names(&[(m.sender.clone(), m.sender_name.clone())], true);
@@ -2258,10 +2294,14 @@ impl<P: Fn(Update)> Worker<P> {
                 pinned,
                 ts,
             } => {
-                if let Some(Some(m)) =
-                    self.report(self.store.archive.pin_message(&chat, &id, pinned, ts))
-                {
+                if let Some(pins) = self.pending_pins.get_mut(&chat) {
+                    pins.remove(&id);
+                }
+                let archive = &self.store.archive;
+                if let Some(Some(m)) = self.report(archive.pin_message(&chat, &id, pinned, ts)) {
                     (self.publish)(Update::Changed(m));
+                } else if pinned && matches!(self.report(archive.find(&chat, &id)), Some(None)) {
+                    self.pending_pins.entry(chat).or_default().insert(id, ts);
                 }
             }
             Event::Presence {
@@ -2517,15 +2557,7 @@ impl<P: Fn(Update)> Worker<P> {
     /// newest page again.
     fn republish(&self, chat: &str) {
         (self.publish)(Update::Cleared { chat: chat.into() });
-        if let Some(messages) =
-            self.report(self.store.archive.messages(chat, None, self.config.page))
-        {
-            (self.publish)(Update::History {
-                chat: chat.into(),
-                messages,
-                older: false,
-            });
-        }
+        self.publish_page(chat);
     }
 
     async fn command(&mut self, command: Command) {

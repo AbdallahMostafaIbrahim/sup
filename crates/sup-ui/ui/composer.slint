@@ -216,8 +216,10 @@ export component ComposerField inherits Rectangle {
             selection-background-color: Theme.selection;
             selection-foreground-color: Theme.text;
             accessible-label: root.placeholder;
+            // Keep the caret in view. On the first line the field scrolls to
+            // its very top, as native fields do.
             cursor-position-changed(p) => {
-                viewport.offset = clamp(viewport.offset, max(0px, p.y + root.line-height - viewport.height), min(viewport.limit, p.y));
+                viewport.offset = clamp(viewport.offset, max(0px, p.y + root.line-height - viewport.height), min(viewport.limit, p.y < root.line-height ? 0px : p.y));
             }
             edited => { root.edited(); }
             key-pressed(e) => {

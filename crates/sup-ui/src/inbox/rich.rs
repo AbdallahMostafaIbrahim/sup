@@ -14,7 +14,91 @@ const SYNC_QUIET: Duration = Duration::from_secs(90);
 /// How long the phone may take to send older messages before Sup gives up.
 const PHONE_WAIT: Duration = Duration::from_secs(25);
 
+/// Keep only what the bar needs. A pin can be far above the loaded page.
+struct Pin {
+    id: i64,
+    at: i64,
+    text: String,
+}
+
+#[derive(Default)]
+pub(super) struct Pins {
+    entries: Vec<Pin>,
+    next: usize,
+}
+
+impl Pins {
+    pub fn remove(&mut self, id: i64) {
+        if let Some(pos) = self.entries.iter().position(|p| p.id == id) {
+            self.entries.remove(pos);
+            self.next = 0;
+        }
+    }
+
+    pub(super) fn cycle(&mut self) -> Option<i64> {
+        let id = self.entries.get(self.next)?.id;
+        self.next = (self.next + 1) % self.entries.len();
+        Some(id)
+    }
+}
+
 impl Inbox {
+    pub(super) fn update_pin(&mut self, chat: usize, m: &sup_store::StoredMessage) {
+        if m.deleted || m.pinned_at <= 0 {
+            if let Some(pins) = self.pins.get_mut(&chat) {
+                pins.remove(m.id);
+            }
+            return;
+        }
+        let pins = self.pins.entry(chat).or_default();
+        let text = Self::to_message(MessageId(0), m, None).preview();
+        if let Some(pin) = pins
+            .entries
+            .iter_mut()
+            .find(|p| p.id == m.id && p.at == m.pinned_at)
+        {
+            pin.text = text;
+            return;
+        }
+        pins.remove(m.id);
+        pins.entries.push(Pin {
+            id: m.id,
+            at: m.pinned_at,
+            text,
+        });
+        pins.entries
+            .sort_by_key(|p| std::cmp::Reverse((p.at, p.id)));
+        pins.next = 0;
+    }
+
+    pub(super) fn pin_bar(&self, chat: usize) -> (i32, &str, i32) {
+        let Some(pins) = self.pins.get(&chat) else {
+            return (-1, "", 0);
+        };
+        let Some(pin) = pins.entries.get(pins.next) else {
+            return (-1, "", 0);
+        };
+        let id = self.chats[chat]
+            .borrow()
+            .by_store_id(pin.id)
+            .map_or(-1, MessageId::ui);
+        (id, &pin.text, pins.entries.len() as i32)
+    }
+
+    pub(super) fn jump_pin(&mut self, app: &App) {
+        let Some(id) = self.pins.get_mut(&self.current).and_then(Pins::cycle) else {
+            return;
+        };
+        self.pending_jump = None;
+        let loaded = self.chat().by_store_id(id);
+        if let Some(mid) = loaded {
+            self.jump(app, mid);
+        } else {
+            self.load_jump(app, id);
+            self.render(app);
+        }
+    }
+
     /// Card and album actions. Returns false for other actions.
     pub(super) fn rich_action(&mut self, app: &App, action: &str, id: Option<MessageId>) -> bool {
         if let Some(raw) = action.strip_prefix("tile:") {
@@ -43,9 +127,12 @@ impl Inbox {
                 true
             }
             "pinned-jump" => {
-                if let Some(id) = id {
-                    self.jump(app, id);
-                }
+                self.jump_pin(app);
+                true
+            }
+            "split-pin" => {
+                self.focus_split(app);
+                self.jump_pin(app);
                 true
             }
             _ => false,
@@ -100,23 +187,11 @@ impl Inbox {
         self.open(app, i);
     }
 
-    /// The newest pinned message of the open chat, for the bar under the
-    /// header.
     pub(super) fn render_pinned(&self, app: &App) {
-        let chat = self.chats[self.current].borrow();
-        let pinned: Vec<_> = chat.messages().iter().filter(|m| m.pinned).collect();
-        match pinned.last() {
-            Some(m) => {
-                app.set_pinned_id(m.id.ui());
-                app.set_pinned_text(m.preview().into());
-                app.set_pinned_count(pinned.len() as i32);
-            }
-            None => {
-                app.set_pinned_id(-1);
-                app.set_pinned_text("".into());
-                app.set_pinned_count(0);
-            }
-        }
+        let (id, text, count) = self.pin_bar(self.current);
+        app.set_pinned_id(id);
+        app.set_pinned_text(text.into());
+        app.set_pinned_count(count);
     }
 
     /// History sync progress after linking: a slim row over the chat list.

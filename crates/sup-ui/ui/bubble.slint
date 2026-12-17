@@ -115,14 +115,14 @@ export component Bubble inherits Rectangle {
     private property <length> fwd-h: msg.forward != "" ? 20px : 0px;
     private property <length> head-h: msg.header-title == "" ? 0px : msg.header-text != "" ? 50px : 34px;
     // Incoming group messages leave room for the sender's photo.
-    private property <length> lead: msg.indent ? 38px : 0px;
+    private property <length> lead: msg.indent ? 42px : 0px;
     // Messages in one sender's run sit 2 px apart. A new sender gets 8 px.
     private property <length> header: (msg.day != "" ? 36px : 0px) + (msg.unread-mark != "" ? 36px : 0px);
     private property <length> gap: (msg.grouped ? Density.run : Density.gap) + header;
     private property <length> max-w: min(root.width * 0.84 - lead, 535px);
-    private property <length> stamp-w: stamp.preferred-width + (msg.mine ? 20px : 0px);
+    private property <length> stamp-w: stamp.preferred-width + (msg.pinned ? 16px : 0px) + (msg.mine ? 20px : 0px);
     // The time sits on the last line when the text leaves room for it.
-    private property <bool> inline: msg.body != "" && !sticker && body-text.preferred-width + stamp-w + 36px <= max-w;
+    private property <bool> inline: msg.body != "" && !sticker && body-text.preferred-width + stamp-w + 28px <= max-w;
     private property <length> band-top: root.y + root.viewport-y;
     private property <bool> in-band: root.pointer-y >= 0 && root.pointer-y >= band-top && root.pointer-y < band-top + root.height;
     private property <bool> hot: zone.has-hover || react-area.has-hover || (in-band && !root.dragging);
@@ -146,7 +146,14 @@ export component Bubble inherits Rectangle {
     changed reply-request => {
         let top = self.absolute-position.y + root.header;
         if root.reply-y >= top && root.reply-y < self.absolute-position.y + self.height && !root.selecting && !root.on-control(root.reply-x, root.reply-y) {
-            root.action("reply");
+            if !root.msg.system && root.msg.body != "" && root.within(root.reply-x, root.reply-y,
+                    body.absolute-position.x, body.absolute-position.y, body.width, body.height) {
+                body.focus();
+                body-text.select-all();
+            } else if !root.msg.system && (root.reply-x < bubble.absolute-position.x
+                    || root.reply-x >= bubble.absolute-position.x + bubble.width) {
+                root.action("reply");
+            }
         }
     }
     pure function within(x: length, y: length, ax: length, ay: length, w: length, h: length) -> bool {
@@ -267,28 +274,39 @@ export component Bubble inherits Rectangle {
             msg.header-title != "" ? 245px : 0px,
             msg.kind == "document" ? 300px : 0px,
             msg.kind == "voice" || msg.kind == "audio" ? 330px : 0px,
-            root.inline ? body-text.preferred-width + root.stamp-w + 36px : body-text.preferred-width + 28px,
+            root.inline ? body-text.preferred-width + root.stamp-w + 28px : body-text.preferred-width + 20px,
             name.preferred-width + 28px + (msg.unsaved ? unsaved-text.preferred-width + 16px : 0px),
             quoted ? 245px : 0px));
-        height: root.inline ? body.y + body.height + 6px : stamp.y + stamp.height + 5px;
+        height: root.inline ? body.y + body.height + 5px : stamp.y + stamp.height + 5px;
         background: sticker ? transparent : root.msg.mine ? Theme.outgoing : Theme.incoming;
-        // On light walls a hairline shadow lifts the bubble.
-        drop-shadow-blur: Theme.light && !sticker ? 1.5px : 0px;
+        drop-shadow-blur: sticker ? 0px : 4px;
         drop-shadow-offset-y: 1px;
-        drop-shadow-color: Theme.shadow-soft;
-        border-radius: 14px;
-        border-top-left-radius: root.msg.mine || !root.msg.grouped ? 14px : 6px;
-        border-top-right-radius: root.msg.mine && root.msg.grouped ? 6px : 14px;
-        border-bottom-left-radius: root.msg.mine ? 14px : 6px;
-        border-bottom-right-radius: root.msg.mine ? 6px : 14px;
-        border-width: msg.focused ? 2px : 0px;
-        border-color: Theme.mint;
+        drop-shadow-color: sticker ? transparent : Theme.shadow-soft;
+        property <bool> tail: !root.sticker && !root.msg.grouped;
+        property <color> outline: root.msg.focused ? Theme.mint : Theme.edge-soft.transparentize(38%);
+        border-radius: 11px;
+        border-top-left-radius: tail && !root.msg.mine ? 0px : 11px;
+        border-top-right-radius: tail && root.msg.mine ? 0px : 11px;
+        border-width: sticker ? 0px : msg.focused ? 2px : 1px;
+        border-color: outline;
+        // Leave the edge against the bubble open. The fill overlaps the
+        // vertical border so the tip joins the body without a seam.
+        if bubble.tail && !root.msg.mine: Path {
+            x: -8px; y: 0px; width: 11px; height: 13px;
+            fill: Theme.incoming; stroke: bubble.outline; stroke-width: bubble.border-width;
+            commands: "M 11 0 H 1.6 Q -1 0 0.6 2.4 L 8 13";
+        }
+        if bubble.tail && root.msg.mine: Path {
+            x: parent.width - 3px; y: 0px; width: 11px; height: 13px;
+            fill: Theme.outgoing; stroke: bubble.outline; stroke-width: bubble.border-width;
+            commands: "M 0 0 H 9.4 Q 12 0 10.4 2.4 L 3 13";
+        }
         // A press on the bubble dips it a little, then springs back.
         transform-scale: zone.pressed && !root.dragging ? Motion.press : 1;
         transform-origin: { x: root.msg.mine ? self.width : 0px, y: self.height / 2 };
         animate transform-scale { duration: zone.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
 
-        // A double-click replies. See src/gesture.rs, which sees it first.
+        // The window handles double-clicks before Slint sees a second press.
         zone := TouchArea {
             mouse-cursor: root.selecting ? pointer : default;
             pointer-event(e) => {
@@ -660,9 +678,9 @@ export component Bubble inherits Rectangle {
         // The text, with WhatsApp formatting. It keeps text selection and
         // copy. Keys it does not use reach the window's shortcuts.
         body := FocusScope {
-            x: 12px;
+            x: 10px;
             y: media.y + media.height + (media.height > 0 ? 6px : quoted ? 4px : msg.show-sender ? 0px : 1px);
-            width: root.inline ? body-text.preferred-width : parent.width - 24px;
+            width: root.inline ? body-text.preferred-width : parent.width - 20px;
             height: root.msg.body == "" ? 0px : body-text.preferred-height;
             visible: root.msg.body != "";
             key-pressed(e) => {
@@ -685,10 +703,15 @@ export component Bubble inherits Rectangle {
         }
         stamp := Label {
             x: parent.width - self.preferred-width - (root.msg.mine ? 30px : 10px);
-            y: root.inline ? body.y + body.height - 16px : body.y + body.height - (msg.body == "" ? 2px : 0px);
+            y: root.inline ? body.y + body.height - self.height + 1px : body.y + body.height - (msg.body == "" ? 2px : 0px);
             height: Density.px(15px);
-            text: (msg.pinned ? "📌 " : "") + (msg.edited ? "Edited  " : "") + root.msg.time; font-size: Density.px(11px);
+            text: (msg.edited ? "Edited  " : "") + root.msg.time; font-size: Density.px(11px);
             color: sticker ? Theme.muted : root.msg.mine ? Theme.meta-out : Theme.muted;
+        }
+        if msg.pinned: Image {
+            x: stamp.x - 16px; y: stamp.y + (stamp.height - self.height) / 2;
+            width: 12px; height: 12px; source: @image-url("../../../assets/icons/pin.svg");
+            colorize: stamp.color; accessible-role: image; accessible-label: "Pinned";
         }
         // Delivery: clock while pending, one check when sent, two when
         // delivered, blue when read and a red alert that retries on click.

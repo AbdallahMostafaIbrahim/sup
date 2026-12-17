@@ -149,7 +149,7 @@ fn mixed_direction_cursor_and_selection() {
 #[test]
 fn search_selects_only_visible_rows() {
     let (app, _) = window(false);
-    app.set_filter_query("cairo".into());
+    app.set_filter_query("Youssef".into());
     app.invoke_refresh();
     assert_eq!(app.get_chats().row_count(), 1);
     app.set_filter_query("".into());
@@ -2660,4 +2660,99 @@ fn invalid_chat_indices_do_not_switch_or_lose_the_draft() {
         assert_eq!(app.get_person().name, name);
         assert_eq!(app.get_draft(), "keep this");
     }
+}
+
+#[test]
+fn chat_row_drag_previews_both_halves_and_escape_cancels() {
+    use slint::platform::PointerEventButton::Left;
+    let (app, _, g) = sized_window();
+    let chat = app.get_chats().row_data(1).unwrap();
+    let original = app.get_person().id;
+    pointer(&app, 120., 291., Left, true);
+    app.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(520., 305.),
+    });
+    assert!(app.get_chat_split());
+    assert!(g.escape());
+    pointer(&app, 520., 305., Left, false);
+    assert!(!app.get_split_open());
+    assert_eq!(app.get_person().id, original);
+    pointer(&app, 120., 291., Left, true);
+    pointer(&app, 520., 305., Left, false);
+    assert!(app.get_split_open() && app.get_split_left());
+    assert_eq!(app.get_split_person().id, chat.id);
+    app.invoke_drag_chat(chat.id, 940., 305., true);
+    assert!(!app.get_split_left());
+    assert_eq!(app.get_person().id, original);
+}
+
+#[test]
+fn chat_row_drop_inserts_at_the_marker_and_click_still_opens() {
+    use slint::platform::PointerEventButton::Left;
+    let (app, _, _) = sized_window();
+    let chat = app.get_chats().row_data(1).unwrap();
+    pointer(&app, 120., 291., Left, true);
+    app.window().dispatch_event(WindowEvent::PointerMoved {
+        position: slint::LogicalPosition::new(400., 18.),
+    });
+    assert_eq!(app.get_chat_slot(), 0);
+    pointer(&app, 400., 18., Left, false);
+    assert_eq!(app.get_tabs().row_count(), 2);
+    assert_eq!(app.get_tab_active(), 0);
+    assert_eq!(app.get_person().id, chat.id);
+    let third = app.get_chats().row_data(2).unwrap();
+    app.invoke_drag_chat(third.id, 820., 18., true);
+    assert_eq!(app.get_tab_active(), 2);
+    pointer(&app, 120., 291., Left, true);
+    pointer(&app, 120., 291., Left, false);
+    assert_eq!(app.get_person().id, chat.id);
+    assert_eq!(app.get_tabs().row_count(), 3);
+}
+
+#[test]
+fn search_mode_switches_one_field_between_names_and_messages() {
+    let (app, _, _) = sized_window();
+    app.invoke_search_mode(false);
+    key(&app, "coastal");
+    assert_eq!(
+        app.get_chats().row_count(),
+        0,
+        "message bodies are not names"
+    );
+    app.invoke_search_mode(true);
+    key(&app, "Cairo");
+    assert_eq!(app.get_search_query(), "Cairo");
+    assert!(hits(&app).iter().any(|h| h.chat == "Youssef Ali"));
+    app.invoke_search_mode(false);
+    assert_eq!(app.get_filter_query(), "coastal");
+    with_two(&app, Key::Control, Key::Shift, "F");
+    assert_eq!(app.get_search_query(), "Cairo");
+    with(&app, Key::Control, "f");
+    assert!(app.get_is_search());
+}
+
+#[test]
+fn double_click_selects_the_whole_message_for_copy() {
+    use gesture::Button::Left;
+    let (app, _, g) = sized_window();
+    app.invoke_open_chat(2);
+    let flush = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+    flush();
+    // Find the text of the last incoming message in the bottom-anchored list.
+    for y in (570..680).rev().step_by(5) {
+        let (x, y) = (392., y as f32);
+        g.press(Left, x, y);
+        g.release(Left);
+        g.press(Left, x, y);
+        g.release(Left);
+        flush();
+        with(&app, Key::Control, "c");
+        app.invoke_search_mode(false);
+        with(&app, Key::Control, "v");
+        if !app.get_filter_query().is_empty() {
+            break;
+        }
+    }
+    assert_eq!(app.get_context().kind, "");
+    assert_eq!(app.get_filter_query(), sup_core::demo::MIXED);
 }

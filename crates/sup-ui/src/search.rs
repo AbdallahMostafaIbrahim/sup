@@ -422,7 +422,7 @@ impl Inbox {
         }
         let overlays = app.get_search_overlays();
         if overlays {
-            // On a narrow window the panel covers the conversation.
+            // Restore the collapsed list on narrow windows.
             app.set_search_open(false);
         }
         match (id, hit.store_id) {
@@ -451,8 +451,7 @@ impl Inbox {
         }
     }
 
-    /// History arrived: finish a jump from search or the starred list that
-    /// waited for it.
+    /// Finish a jump from search, a pin or a saved message.
     pub(super) fn finish_jump(&mut self, app: &App) {
         let Some((chat, store_id, from)) = self.pending_jump else {
             return;
@@ -468,7 +467,7 @@ impl Inbox {
                 super::Jump::Search => {
                     self.reveal(app, id, app.get_search_overlays() || !app.get_search_open())
                 }
-                super::Jump::Starred => self.jump(app, id),
+                super::Jump::Saved => self.jump(app, id),
             }
         }
     }

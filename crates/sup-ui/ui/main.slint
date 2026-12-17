@@ -9,7 +9,7 @@ import {DownloadsPanel, Transfers, TransferRow} from "downloads.slint";
 import {Storage, ChatUse, KindUse, DiagLine} from "storage.slint";
 import {Entry, ChatRow, ArchivedRow, ListHeader, ConfirmDialog, ChipBar, ListChip, BulkBar, Bulk} from "chats.slint";
 import {FolderEditor, FolderPick} from "folders.slint";
-import {SearchPanel, SearchHit, FilterChip} from "search.slint";
+import {SearchMode, SearchPanel, SearchHit, FilterChip} from "search.slint";
 import {Palette, PaletteItem, Guide, GuideRow} from "palette.slint";
 import {SettingsPanel, Prefs, VoicePrefs, Looks, Swatch} from "settings.slint";
 import {ChatNotifyDialog} from "notify.slint";
@@ -17,7 +17,7 @@ import {LockScreen, Locker} from "lock.slint";
 import {AttachTray, Attachment} from "media.slint";
 import {TitleBar, TabItem} from "titlebar.slint";
 import {Cap} from "keys.slint";
-import {SplitPane, ChatWindow} from "pane.slint";
+import {PinBar, SplitPane, ChatWindow} from "pane.slint";
 import {Onboarding} from "onboarding.slint";
 import {Details, Member, Shared} from "details.slint";
 import {Editor, EditorView, EditOverlay, EditItem} from "editor.slint";
@@ -59,6 +59,8 @@ export component App inherits Window {
     in property <bool> split-left;
     in property <Entry> split-person;
     in property <string> split-detail;
+    in property <string> split-pin-text;
+    in property <int> split-pin-count;
     in property <string> split-draft;
     in property <[Row]> split-messages;
     out property <int> split-top-id: split-pane.top-id;
@@ -95,7 +97,7 @@ export component App inherits Window {
     in property <bool> loading-older;
     // What the loading row says: the archive, or the phone.
     in property <string> older-label: "Loading older messages";
-    // The newest pinned message of the open chat. -1 when none.
+    // An unloaded pin has a preview and count but no local row ID yet.
     in property <int> pinned-id: -1;
     in property <string> pinned-text;
     in property <int> pinned-count;
@@ -123,7 +125,7 @@ export component App inherits Window {
     in-out property <length> details-pref;
     // The chat list shows avatars only: chosen, or the window is narrow.
     in-out property <bool> compact-pref;
-    out property <bool> compact-list: root.compact-pref || (root.width < 860px && !root.split-open);
+    out property <bool> compact-list: !root.search-open && (root.compact-pref || (root.width < 860px && !root.split-open));
     // The filter chip above the chat list: "all", "unread", "favorites",
     // "groups" or "f<id>" for a folder.
     in-out property <string> chip: "all";
@@ -180,16 +182,20 @@ export component App inherits Window {
     in property <string> search-status;
     in property <string> search-count;
     in property <bool> search-more;
-    // Side by side on wide windows, over the conversation on narrow ones.
-    out property <bool> search-overlays: root.width < 1060px;
-    private property <float> search-t: search-open ? 1 : 0;
-    animate search-t { duration: Motion.side; easing: cubic-bezier(0.16, 1, 0.3, 1); }
-    private property <length> search-w: clamp(root.width * 0.3, 300px, 380px);
-    changed search-open => { if self.search-open { info = false; } }
+    // Return the space to the conversation after a hit on a narrow window.
+    out property <bool> search-overlays: root.width < 860px || (root.split-open && root.width < 980px);
+    callback remember-mode(bool);
+    changed search-open => {
+        find.query = self.search-open ? self.search-query : self.filter-query;
+        root.remember-mode(self.search-open);
+    }
+    changed search-query => { if self.search-open { find.query = self.search-query; } }
+    changed filter-query => { if !self.search-open { find.query = self.filter-query; } }
+
     private property <length> bar-h: 38px;
     private property <length> details-w: root.details-pref > 0 ? root.details-pref : clamp(root.width * 0.3, 360px, 392px);
     // The conversation area, split in two halves in split view.
-    private property <length> content-w: root.width - root.side - (root.width >= 1000px ? root.details-w * root.info-t : 0px) - (root.search-overlays ? 0px : root.search-w * root.search-t);
+    private property <length> content-w: root.width - root.side - (root.width >= 1000px ? root.details-w * root.info-t : 0px);
     private property <length> half: (root.content-w - 1px) / 2;
     private property <bool> onboarding-up: root.onboarding != "";
     private property <float> onboarding-t: root.onboarding-up ? 1 : 0;
@@ -255,7 +261,7 @@ export component App inherits Window {
     out property <int> reply-request;
     out property <length> reply-x;
     out property <length> reply-y;
-    in-out property <string> filter-query <=> find.query;
+    in-out property <string> filter-query;
     in-out property <string> query <=> local.query;
     in-out property <int> filter;
     in-out property <bool> is-search;
@@ -297,9 +303,32 @@ export component App inherits Window {
     private property <length> side-auto: root.split-open ? clamp(root.width * 0.22, 232px, 300px) : clamp(root.width * 0.30, 267px, 350px);
     // A dragged width leaves the conversation at least 380 px.
     private property <length> side: root.compact-list ? 76px
-        : root.split-open && root.width < 980px ? 0px
+        : !root.search-open && root.split-open && root.width < 980px ? 0px
         : root.side-pref > 0 ? max(240px, min(root.side-pref, root.width - 380px)) : root.side-auto;
     private property <length> drag-grab;
+    in-out property <bool> chat-dragging;
+    private property <bool> chat-cancelled;
+    private property <int> drag-source: -1;
+    private property <length> chat-x;
+    private property <length> chat-y;
+    out property <int> chat-slot: titlebar.insert-at;
+    out property <bool> chat-split: chat-dragging && drag-source != person.id && chat-x >= side && chat-x < side + content-w && chat-y >= bar-h && chat-y < root.height;
+    private property <bool> drop-left: chat-x < side + content-w / 2;
+    public function cancel-chat-drag() {
+        root.chat-cancelled = true;
+        root.chat-dragging = false;
+    }
+    public function drag-chat(id: int, x: length, y: length, done: bool) {
+        if !root.chat-cancelled {
+            root.drag-source = id; root.chat-x = x; root.chat-y = y;
+            root.chat-dragging = true;
+            if done {
+                if root.chat-slot >= 0 { root.bar("drop-tab:" + root.chat-slot, id); }
+                else if root.chat-split { root.bar(root.drop-left ? "drop-left" : "drop-right", id); }
+            }
+        }
+        if done { root.chat-dragging = false; root.chat-cancelled = false; }
+    }
     private property <length> gap: clamp(main.width * 0.046, 28px, 55px);
     private property <int> align-id: -1;
     private property <int> align-request;
@@ -472,8 +501,13 @@ export component App inherits Window {
     public function focus-history-quiet() { history-focus = true; history-keys.focus(); }
     // Return focus to the composer or the history after an overlay closes.
     public function restore-focus() { if history-focus { history-keys.focus(); } else { field.focus-input(); } }
-    public function focus-search() { root.search-open = true; search-panel.focus-query(); }
-    public function toggle-info() { root.info = !root.info; if root.info { root.search-open = false; } }
+    public function search-mode(messages: bool) {
+        root.search-open = messages;
+        find.query = messages ? root.search-query : root.filter-query;
+        find.focus();
+    }
+    public function focus-search() { root.search-mode(true); }
+    public function toggle-info() { root.info = !root.info; }
     public function menu-at-focus() { menu-request += 1; }
     public function focus-chats() { chat-keys.focus(); root.chat-key("focus"); }
     // Focus only, for Rust, which already holds the state.
@@ -521,6 +555,7 @@ export component App inherits Window {
     // Shortcuts come from the action registry in src/commands.rs, so they
     // can be rebound. Esc stays here.
     function keys(e: KeyEvent) -> EventResult {
+        if root.chat-dragging && e.text == Key.Escape { root.cancel-chat-drag(); return accept; }
         if e.text == Key.Escape { dismiss(); return accept; }
         if root.modal != "" { return accept; }
         return root.dispatch-shortcut(e, false);
@@ -546,48 +581,80 @@ export component App inherits Window {
         Rectangle { x: parent.width - 1px; height: parent.height; width: 1px; background: Theme.line; }
         // Header buttons sit right to left. The logo, then the title, give
         // way on a narrow panel so nothing overlaps.
-        property <length> header-left: self.width - 15px - (Prefs.privacy ? 5 : 4) * 38px + 2px;
+        property <length> header-left: self.width - 15px - (Prefs.privacy ? 4 : 3) * 38px + 2px;
         property <bool> header-full: header-left - 8px >= 57px + title.preferred-width;
         property <bool> header-title: header-left - 8px >= 17px + title.preferred-width;
         Image { x: slim ? (parent.width - self.width) / 2 : 17px; y: 17px; width: 30px; height: 30px; source: @image-url("../../../assets/icon.svg"); visible: slim || header-full || !header-title; }
         // Plain text: an elided label reports almost no preferred width.
         title := Text { x: header-full ? 57px : 17px; y: 14px; height: 34px; text: "Chats"; font-size: 23px; font-weight: 700; color: Theme.text; vertical-alignment: center; visible: header-title && !slim; }
-        if Prefs.privacy && !slim: IconBtn { x: parent.width - 203px; y: 13px; active: true; icon: @image-url("../../../assets/icons/eye-off.svg"); label: "Privacy mode is on (Ctrl+Shift+H)"; fired => { Prefs.set("privacy", "off"); } }
-        if !slim: IconBtn { x: parent.width - 165px; y: 13px; icon: @image-url("../../../assets/icons/settings.svg"); label: "Settings (Ctrl+,)"; fired => { root.modal = "settings"; } }
-        if !slim: IconBtn { x: parent.width - 127px; y: 13px; icon: @image-url("../../../assets/icons/star.svg"); label: "Starred messages"; active: root.side-view == "starred"; fired => { root.action(root.side-view == "starred" ? "side-main" : "show-starred", -1); } }
-        if !slim: IconBtn { x: parent.width - 89px; y: 13px; icon: @image-url("../../../assets/icons/search.svg"); label: "Search all chats (Ctrl+Shift+F)"; active: root.search-open; fired => { if root.search-open { root.close-search(); } else { root.action("search-all", -1); } } }
         if !slim: IconBtn { x: parent.width - 51px; y: 13px; icon: @image-url("../../../assets/icons/keyboard.svg"); label: "Keyboard shortcuts (Ctrl+/)"; tip-end: true; fired => { root.action("shortcuts", -1); } }
+        if !slim: IconBtn { x: parent.width - 89px; y: 13px; icon: @image-url("../../../assets/icons/star.svg"); label: "Starred messages"; active: root.side-view == "starred"; fired => { root.action(root.side-view == "starred" ? "side-main" : "show-starred", -1); } }
+        if !slim: IconBtn { x: parent.width - 127px; y: 13px; icon: @image-url("../../../assets/icons/settings.svg"); label: "Settings (Ctrl+,)"; fired => { root.modal = "settings"; } }
+        if Prefs.privacy && !slim: IconBtn { x: parent.width - 165px; y: 13px; active: true; icon: @image-url("../../../assets/icons/eye-off.svg"); label: "Privacy mode is on (Ctrl+Shift+H)"; fired => { Prefs.set("privacy", "off"); } }
         // Collapsed: search opens the command menu, which finds chats.
         if slim: IconBtn { x: (parent.width - self.width) / 2; y: 61px; icon: @image-url("../../../assets/icons/search.svg"); label: "Find a chat (Ctrl+K)"; fired => { root.action("palette", -1); } }
+        property <bool> stacked: self.width < 320px && !slim && (root.bulk.count == 0 || root.search-open);
+        property <length> filters-y: stacked ? 152px : 110px;
         find := SearchBox {
-            x: 16px; y: 61px; width: parent.width - 32px; hint: "Search chats and messages";
-            visible: !slim && root.bulk.count == 0;
-            shortcut(e) => { if e.text == Key.DownArrow { root.focus-chats(); return accept; } return root.keys(e); }
-            changed-query => { root.refresh(); }
-            close => { self.query = ""; root.refresh(); field.focus-input(); }
-            submit => { if root.chats.length > 0 { root.open-chat(root.chats[0].id); } }
+            x: 16px; y: 61px; width: max(80px, parent.width - (stacked ? 32px : 174px));
+            hint: "Search";
+            visible: !slim && (root.bulk.count == 0 || root.search-open);
+            shortcut(e) => {
+                if e.modifiers.control && e.text == Key.Tab { return root.keys(e); }
+                if e.modifiers.alt && (e.text == Key.LeftArrow || e.text == Key.RightArrow) && e.modifiers.shift {
+                    root.search-mode(e.text == Key.RightArrow); return accept;
+                }
+                if root.search-open {
+                    if e.text == Key.DownArrow { search-panel.step(1); return accept; }
+                    if e.text == Key.UpArrow { search-panel.step(-1); return accept; }
+                    if e.text == Key.PageDown { search-panel.step(6); return accept; }
+                    if e.text == Key.PageUp { search-panel.step(-6); return accept; }
+                } else if e.text == Key.DownArrow { root.focus-chats(); return accept; }
+                return root.keys(e);
+            }
+            changed-query => {
+                if root.search-open {
+                    root.search-query = self.query; root.search-scroll = 0; root.search-changed();
+                } else { root.filter-query = self.query; root.refresh(); }
+            }
+            close => {
+                if root.search-open { root.close-search(); }
+                else { self.query = ""; root.filter-query = ""; root.refresh(); field.focus-input(); }
+            }
+            submit => {
+                if root.search-open {
+                    if root.search-hits.length > 0 { root.search-open-hit(root.search-index); }
+                } else if root.chats.length > 0 { root.open-chat(root.chats[0].id); }
+            }
         }
-        if !slim && root.bulk.count == 0: ChipBar {
-            x: 16px; y: 110px; width: parent.width - 32px;
+        SearchMode {
+            visible: find.visible;
+            width: 134px; x: stacked ? 16px : parent.width - self.width - 16px;
+            y: stacked ? 106px : 62px;
+            messages: root.search-open;
+            choose(messages) => { root.search-mode(messages); }
+        }
+        if !slim && root.bulk.count == 0 && !root.search-open: ChipBar {
+            x: 16px; y: filters-y; width: parent.width - 32px;
             chips: root.chips; current: root.chip;
             pick(k) => { root.chip-pick(k); }
             menu(k, x, y) => { root.chip-menu(k, x, y); }
             add => { root.chip-add(); }
             dropped(k, to) => { root.chip-dropped(k, to); }
         }
-        if !slim && root.bulk.count > 0: BulkBar {
+        if !slim && !root.search-open && root.bulk.count > 0: BulkBar {
             x: 12px; y: 61px; width: parent.width - 24px;
             bulk: root.bulk;
             act(a, x, y) => { root.bulk-act(a, x, y); }
         }
         // Archived chats leave the list. One row at the top opens them. A
         // search covers every chat, so the row hides while searching.
-        property <bool> archived-row: root.side-view == "" && root.archived-count > 0 && find.query == "" && !slim;
-        property <length> head-h: slim ? 110px : 152px;
+        property <bool> archived-row: root.side-view == "" && root.archived-count > 0 && root.filter-query == "" && !slim;
+        property <length> head-h: slim ? 110px : filters-y + 42px;
         property <length> sync-h: root.syncing && root.side-view == "" && !slim ? 42px : 0px;
         property <length> list-top: head-h + sync-h + (archived-row || (root.side-view != "" && !slim) ? 52px : 0px);
         if root.syncing && root.side-view == "" && !slim: Rectangle {
-            x: 16px; y: 150px; width: parent.width - 32px; height: 36px;
+            x: 16px; y: head-h - 2px; width: parent.width - 32px; height: 36px;
             border-radius: 10px; background: Theme.mint-deep;
             accessible-role: progress-indicator;
             accessible-label: root.sync-text;
@@ -608,13 +675,13 @@ export component App inherits Window {
             }
         }
         if archived-row: ArchivedRow {
-            x: 8px; y: 152px + sync-h; width: parent.width - 23px;
+            x: 8px; y: head-h + sync-h; width: parent.width - 23px;
             count: root.archived-count; unread: root.archived-unread;
             focus-ring: root.archived-focus && chat-keys.has-focus;
             open => { root.action("show-archived", 0); }
         }
         if root.side-view != "" && !slim: ListHeader {
-            x: 8px; y: 152px + sync-h; width: parent.width - 23px;
+            x: 8px; y: head-h + sync-h; width: parent.width - 23px;
             title: root.side-view == "archived" ? "Archived" : "Starred messages";
             back => { root.action("side-main", 0); }
         }
@@ -634,6 +701,8 @@ export component App inherits Window {
                 focus-ring: c.focused && chat-keys.has-focus;
                 click(toggle, shift) => { root.chat-click(c.id, toggle, shift); }
                 open-tab => { root.chat-open-tab(c.id); }
+                start-press => { root.chat-cancelled = false; }
+                drag-chat(id, x, y, done) => { root.drag-chat(id, x, y, done); }
                 menu(x, y) => { root.chat-menu(c.id, x, y); }
                 property <int> menu-request: root.chat-menu-request;
                 changed menu-request => { if c.focused { root.chat-menu(c.id, self.absolute-position.x + 60px, self.absolute-position.y + 40px); } }
@@ -677,7 +746,7 @@ export component App inherits Window {
                 : root.chip == "unread" ? "No unread chats" : root.chip == "groups" ? "No groups"
                 : root.chip == "favorites" ? "No favorites yet" : root.chip != "all" ? "This folder is empty" : "No chats yet";
             note: root.side-view == "archived" ? "Archived chats leave the list until you open them here."
-                : find.query != "" ? "Try a name, a word or a phone number."
+                : find.query != "" ? "Try another name."
                 : root.chip == "favorites" ? "Right-click a chat and choose Add to favorites."
                 : root.chip != "all" && root.chip != "unread" && root.chip != "groups" ? "Right-click a chat and choose Add to folder, or edit this folder."
                 : "You are all caught up.";
@@ -808,7 +877,7 @@ export component App inherits Window {
 
         history := ListView {
             // A short conversation sits against the composer, like a chat.
-            property <length> top: (root.is-search ? 122px : 80px) + (root.pinned-id >= 0 ? 44px : 0px) + root.np-h + (root.sender-filter != "" ? 46px : 0px);
+            property <length> top: (root.is-search ? 122px : 80px) + (root.pinned-count > 0 ? 44px : 0px) + root.np-h + (root.sender-filter != "" ? 46px : 0px);
             property <length> room: compose-box.y - 10px - top;
             // Set from change handlers: a binding would loop through the
             // list's own height.
@@ -925,10 +994,10 @@ export component App inherits Window {
             info: root.now-playing; gap: root.gap;
             act(a) => { root.action(a, 0); }
         }
-        // The newest pinned message. A click jumps to it.
+        // The next pinned message. A click jumps to it.
         // One sender's messages. Esc or the x shows everyone again.
         if root.sender-filter != "": Rectangle {
-            y: (root.is-search ? 116px : 68px) + (root.pinned-id >= 0 ? 44px : 0px); height: 46px; width: parent.width;
+            y: (root.is-search ? 116px : 68px) + (root.pinned-count > 0 ? 44px : 0px); height: 46px; width: parent.width;
             background: Theme.panel;
             accessible-role: text;
             accessible-label: "Showing messages from " + root.sender-filter;
@@ -951,25 +1020,10 @@ export component App inherits Window {
                 }
             }
         }
-        if root.pinned-id >= 0: Rectangle {
-            y: (root.is-search ? 116px : 68px) + root.np-h; height: 44px; width: parent.width;
-            background: pin-area.has-hover ? Theme.row-hover : Theme.panel;
-            animate background { duration: Motion.hover; }
-            accessible-role: button;
-            accessible-label: "Pinned message: " + root.pinned-text;
-            accessible-action-default => { root.action("pinned-jump", root.pinned-id); }
-            Rectangle { y: 0; height: 1px; background: Theme.line; }
-            Rectangle { x: root.gap; y: 8px; width: 3px; height: 28px; border-radius: 1.5px; background: Theme.mint; }
-            Image { x: root.gap + 14px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/pin.svg"); colorize: Theme.mint; }
-            Label {
-                x: root.gap + 40px; y: 5px; height: 16px; width: parent.width - self.x - root.gap;
-                text: root.pinned-count > 1 ? "Pinned message · " + root.pinned-count : "Pinned message";
-                font-size: 12px; font-weight: 600; color: Theme.mint;
-            }
-            Label { x: root.gap + 40px; y: 22px; height: 18px; width: parent.width - self.x - root.gap; text: root.pinned-text; font-size: 13px; color: Theme.text-soft; }
-            KeyButton { activate => { root.action("pinned-jump", root.pinned-id); } }
-            pin-area := TouchArea { mouse-cursor: pointer; clicked => { root.action("pinned-jump", root.pinned-id); } }
-            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+        if root.pinned-count > 0: PinBar {
+            y: (root.is-search ? 116px : 68px) + root.np-h; width: parent.width;
+            gap: root.gap; count: root.pinned-count; preview: root.pinned-text;
+            jump => { root.action("pinned-jump", root.pinned-id); }
         }
         // While an older page loads, a row at the top says so.
         if root.loading-older: Rectangle {
@@ -1113,6 +1167,8 @@ export component App inherits Window {
         y: root.bar-h; width: root.half; height: root.height - root.bar-h;
         person: root.split-person; detail: root.split-detail; draft: root.split-draft;
         wall: root.split-wall;
+        pin-text: root.split-pin-text; pin-count: root.split-pin-count;
+        jump-pin => { root.action("split-pin", -1); }
         messages: root.split-open ? root.split-messages : [];
         activate => { root.bar("split-focus", 0); }
         close => { root.bar("split-close", 0); }
@@ -1120,12 +1176,16 @@ export component App inherits Window {
     if root.split-open && !Locker.locked && !root.onboarding-up: Rectangle {
         x: root.side + root.half; y: root.bar-h; width: 1px; height: root.height - root.bar-h; background: Theme.line;
     }
-    // A tab dragged into the right half opens beside the current chat.
-    if titlebar.split-hint: Rectangle {
-        x: root.side + root.content-w / 2 + 8px; y: root.bar-h + 8px;
+    // A chat row can land on either side. A tab can land on the right.
+    if titlebar.split-hint || root.chat-split: Rectangle {
+        x: root.side + (root.chat-split && root.drop-left ? 0px : root.content-w / 2) + 8px; y: root.bar-h + 8px;
         width: root.content-w / 2 - 16px; height: root.height - root.bar-h - 16px;
         border-radius: 14px; background: Theme.mint.transparentize(92%); border-width: 2px; border-color: Theme.mint;
-        Label { text: "Drop to open side by side"; color: Theme.mint; font-weight: 600; horizontal-alignment: center; }
+        Rectangle {
+            width: min(parent.width - 16px, 182px); height: 36px; border-radius: 10px;
+            background: Theme.panel; border-width: 1px; border-color: Theme.mint;
+            Label { text: parent.width < 164px ? "Split view" : "Drop to open side by side"; color: Theme.mint; font-size: 13px; font-weight: 600; horizontal-alignment: center; }
+        }
     }
 
     if root.info-t > 0 && !Locker.locked && !root.onboarding-up: Details {
@@ -1176,13 +1236,11 @@ export component App inherits Window {
         act(a, i) => { root.action("profile-" + a, i); }
     }
 
-    // Always built, so it keeps its scroll position and takes focus at once.
+    // Keep results mounted so switching modes preserves their scroll position.
     search-panel := SearchPanel {
-        visible: (root.search-open || root.search-t > 0) && !Locker.locked && !root.onboarding-up;
-        width: root.search-w; y: root.bar-h; height: root.height - root.bar-h;
-        x: root.width - self.width * root.search-t;
-        drop-shadow-blur: root.search-overlays ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: Theme.shadow;
-        query <=> root.search-query;
+        visible: root.search-open && !Locker.locked && !root.onboarding-up;
+        width: max(0px, root.side - 1px); x: 0px; y: root.bar-h + side-panel.filters-y;
+        height: root.height - self.y - 48px;
         index <=> root.search-index;
         scroll <=> root.search-scroll;
         hits: root.search-hits;
@@ -1191,12 +1249,9 @@ export component App inherits Window {
         status: root.search-status;
         count: root.search-count;
         more: root.search-more;
-        changed-query => { root.search-changed(); }
         open-hit(i) => { root.search-open-hit(i); }
         load-more => { root.search-load-more(); }
         chip(k) => { root.search-chip(k); }
-        close => { root.close-search(); }
-        shortcut(e) => { return root.keys(e); }
     }
 
     if root.modal != "" && root.modal != "viewer" && root.modal != "editor" && !Locker.locked: FocusScope {
@@ -1407,6 +1462,7 @@ export component App inherits Window {
 
     titlebar := TitleBar {
         x: 0; y: 0; width: root.width;
+        chat-x: root.chat-dragging && root.chat-y >= 0px && root.chat-y < root.bar-h ? root.chat-x : -1px;
         tabs: root.tabs; active: root.tab-active;
         can-back: root.can-back; can-forward: root.can-forward;
         controls: root.custom-frame;

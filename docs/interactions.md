@@ -2,7 +2,7 @@
 
 ## Layout and motion
 
-Keep the chat list on the left and the conversation in the center. Open search or chat details on the right. Let users resize or hide panes. Collapse side panes on narrow windows. Restore widths, window position and the selected chat on restart.
+Keep the chat list on the left and the conversation in the center. Show message search results in the chat list. Open chat details on the right. Let users resize or hide panes. Collapse side panes on narrow windows. Restore widths, window position and the selected chat on restart.
 
 Drag the line beside the chat list to resize it, from 240 to 520 px. Drag it past 170 px to collapse the list to avatars. Drag the edge of the details panel to resize it, from 320 to 560 px; it starts at 360 to 392 px, by window width. A double-click on either line resets it. Widths persist.
 
@@ -31,6 +31,8 @@ Icons come from Phosphor Bold: 20 px in buttons and 16 px in menus. Emoji everyw
 Sup draws its own title bar, 38 px tall. From the left: the logo, back and forward, the command field (it opens Ctrl+K), the tabs with a "+" button, and the window buttons. Empty space in the bar moves the window. A double-click maximizes or restores it, and a right-click opens the window menu. Windows keeps the resize borders, Aero Snap and the snap layouts flyout on the maximize button. `SUP_NATIVE_FRAME=1` keeps the native frame; the bar then shows no window buttons.
 
 Each tab works in one chat. Ctrl+click or middle-click a chat in the list to open it in a new tab. "+" and Ctrl+T open the command menu as a chat picker. Opening a chat that already has a tab goes to that tab. A plain click opens the chat in the current tab. Close a tab with its x, a middle-click or Ctrl+W; one tab always stays. Drag tabs to reorder them. Ctrl+Tab and Ctrl+Shift+Tab move through tabs, and Ctrl+1 to Ctrl+8 pick one by its place; Ctrl+9 picks the last. Each tab keeps its draft, reading position, filter, search panel, message selection, side view and its own back and forward history. Synced sessions save open tabs and restore them on start.
+
+Drag a chat from the list onto either half of the conversation to open it on that side. The highlighted half shows where the chat will go. Drop a chat on the tab bar to open it at the insertion mark. Esc cancels the drag.
 
 Split view shows two chats side by side in one tab. Drag a tab into the right half of the window, or use "Open in split view" from the chat menu or the command menu. The second pane shows its chat as it is. A click in it makes it the working pane, where the composer, menus and shortcuts act; both chats keep their sides and places. Ctrl+\ switches panes. The chat list hides in split view when the window is narrower than 980 px.
 
@@ -144,11 +146,15 @@ Two settings in General, both off by default, because loading a page tells its s
 
 A message's direction comes from its first letter with a strong direction. Arabic messages and Arabic drafts align right; each line still orders mixed text correctly. Slint 1.19 aligns every line of one text the same way, so a message that mixes Arabic and English lines aligns all of them by its first line.
 
-### Double-click to reply
+### Select text or reply
 
-Double-click anywhere on a message's row to reply to it: the bubble, its text or the empty space beside it. Sup watches the window's raw clicks (`src/gesture.rs`). The second press of a double-click over the history starts the reply and never reaches Slint, so text under the pointer does not also select a word. The two presses must fall within Windows' double-click time and 6 px of each other.
+Double-click the text of a message to select it all. Press Ctrl+C to copy it. Double-click the empty space beside the bubble to reply. The two presses must fall within Windows' double-click time and 6 px of each other.
 
-Some parts of a row act on a single click, so a double-click there does not reply: photos, videos and stickers, files and voice notes, quotes, reaction chips, the sender's photo and the reaction button. While messages are selected, each click toggles its row as before, and a double-click toggles twice instead of replying. Outside the history, double-clicks work as usual, for example to select a word in the composer.
+Media, quotes, reactions and avatars keep their single-click actions. While selecting messages, each click toggles the row.
+
+### Pinned messages
+
+The bar below the chat header shows the newest pin first. If the chat has several pins, it also shows the count. Click to jump to that message and show the next pin in the bar. Sup loads older messages when needed. A pin beside the time marks each pinned message.
 
 Accept files through paste, drag and drop or a file picker. Preview, reorder, caption and remove items before sending. Offer original files or compressed media when supported. Show progress, cancellation and retry per file. The downloads manager links each transfer to the message and saved file.
 
@@ -196,7 +202,11 @@ The emoji picker opened from the composer has a Stickers tab after Flags: favori
 
 ## Search and media
 
-Search messages, contacts, chats, filenames, links and captions. Offer visible filters and equivalent queries such as `from:ahmed has:image` and `in:"Work Group" after:2026-01-01 has:document`.
+Use the search box above the chat list. Chats filters people and groups by name. Messages searches message text, filenames and captions across chats. Sup keeps each query when you switch modes. Synced sessions remember the mode on this PC.
+
+Ctrl+Shift+F focuses Messages. With the field focused, Alt+Shift+Left selects Chats and Alt+Shift+Right selects Messages. Use the arrow keys to move through results and Enter to open one. Esc returns to Chats. Ctrl+F searches the open chat.
+
+Use filter chips or type a query such as `from:ahmed has:image` and `in:"Work Group" after:2026-01-01 has:document`.
 
 Open profile pictures from avatars. The avatar and name in the chat header open chat details, as do the details button and Ctrl+I. Details show the profile picture, name, phone number or member count, mute, pin and archive toggles, a searchable member list with roles, and the photos, files and links in the loaded messages. The group sidebar includes a searchable member list, roles, shared media, links, documents, voice notes and polls. Let users filter by sender or date and select several items.
 

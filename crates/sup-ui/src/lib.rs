@@ -181,6 +181,9 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_shortcut, |s, app, text, ctrl, alt, shift, history| s
         .shortcut(&app, &text, ctrl, alt, shift, history));
     on!(on_search_changed, |s, app| s.search_changed(&app));
+    on!(on_remember_mode, |s, _app, messages| {
+        s.save_state("search.mode", messages.then(|| "messages".into()));
+    });
     on!(on_search_open_hit, |s, app, i| s.open_hit(&app, i as usize));
     on!(on_search_chip, |s, app, key| s.search_chip(&app, &key));
     {

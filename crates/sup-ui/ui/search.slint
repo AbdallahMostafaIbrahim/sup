@@ -1,5 +1,5 @@
 import {ListView} from "std-widgets.slint";
-import {KeyButton, Label, Theme, Motion, IconBtn, SearchBox} from "controls.slint";
+import {KeyButton, Label, Theme, Motion} from "controls.slint";
 
 export struct SearchHit { chat:string, sender:string, pre:string, hit:string, post:string, time:string, rtl:bool }
 export struct FilterChip { key:string, label:string, active:bool, removable:bool }
@@ -39,17 +39,19 @@ component Snippet inherits Rectangle {
 
 component FilterButton inherits Rectangle {
     in property <FilterChip> chip;
+    in property <length> pad: 12px;
     callback toggled();
     height: 28px;
-    width: name.preferred-width + (chip.removable ? 40px : 24px);
+    width: name.preferred-width + pad * 2 + (chip.removable ? 16px : 0px);
     border-radius: 14px;
     background: area.pressed ? Theme.menu-press : chip.active ? Theme.mint-deep : area.has-hover ? Theme.hover : Theme.surface;
     animate background { duration: Motion.hover; }
     accessible-role: button;
     accessible-label: chip.removable ? "Remove " + chip.label : chip.label;
     accessible-checked: chip.active;
+    accessible-action-default => { root.toggled(); }
     name := Label {
-        x: 12px; width: self.preferred-width;
+        x: root.pad; width: self.preferred-width;
         text: chip.label; font-size: 12px; font-weight: 600;
         color: chip.active ? Theme.mint : Theme.text-soft;
     }
@@ -57,9 +59,33 @@ component FilterButton inherits Rectangle {
         x: parent.width - 22px; width: 12px; height: 12px;
         source: @image-url("../../../assets/icons/x.svg"); colorize: Theme.mint;
     }
-    accessible-action-default => { root.toggled(); }
     KeyButton { radius: 14px; activate => { root.toggled(); } }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+}
+
+export component SearchMode inherits Rectangle {
+    in property <bool> messages;
+    callback choose(bool);
+    height: 36px;
+    background: Theme.surface;
+    border-radius: 10px;
+    for label[i] in ["Chats", "Messages"]: Rectangle {
+        property <bool> active: root.messages == (i == 1);
+        x: i == 0 ? 3px : 55px; y: 3px;
+        height: parent.height - 6px; width: i == 0 ? 52px : parent.width - 58px;
+        border-radius: 7px;
+        background: active ? Theme.mint-deep : hot.has-hover ? Theme.hover : transparent;
+        animate background { duration: Motion.hover; }
+        accessible-role: button;
+        accessible-label: "Search " + label;
+        accessible-checked: active;
+        accessible-action-default => { root.choose(i == 1); }
+        Label {
+            text: label; font-size: 12px; font-weight: 600;
+            horizontal-alignment: center; color: active ? Theme.mint : Theme.text-soft;
+        }
+        hot := TouchArea { mouse-cursor: pointer; clicked => { root.choose(i == 1); } }
+    }
 }
 
 // Search across every chat. Results load a page at a time as the list
@@ -73,22 +99,16 @@ export component SearchPanel inherits Rectangle {
     in property <string> status;
     in property <string> count;
     in property <bool> more;
-    in-out property <string> query;
     in-out property <int> index;
     in-out property <length> scroll;
-    callback changed-query();
     callback open-hit(int);
     callback load-more();
     callback chip(string);
-    callback close();
-    callback shortcut(KeyEvent) -> EventResult;
     background: Theme.panel;
     accessible-role: groupbox;
     accessible-label: "Search all chats";
-    forward-focus: input;
-    public function focus-query() { input.focus(); }
 
-    function step(delta: int) {
+    public function step(delta: int) {
         if root.hits.length == 0 { return; }
         root.index = clamp(root.index + delta, 0, root.hits.length - 1);
         list.ensure-row-visible(root.index, ScrollBehavior.instant);
@@ -98,38 +118,25 @@ export component SearchPanel inherits Rectangle {
     }
 
     TouchArea {}
-    Rectangle { x: 0; width: 1px; height: parent.height; background: Theme.line; }
-    Label { x: 20px; y: 12px; height: 44px; text: "Search all chats"; font-size: 16px; font-weight: 600; }
-    IconBtn { x: parent.width - 52px; y: 16px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close search (Esc)"; fired => { root.close(); } }
-    input := SearchBox {
-        x: 16px; y: 68px; width: parent.width - 32px;
-        query <=> root.query;
-        hint: "Search messages, or try from: or has:";
-        changed-query => { root.index = 0; root.scroll = 0; root.changed-query(); }
-        close => { root.close(); }
-        submit => { if root.hits.length > 0 { root.open-hit(root.index); } }
-        shortcut(e) => {
-            if e.text == Key.DownArrow { root.step(1); return accept; }
-            if e.text == Key.UpArrow { root.step(-1); return accept; }
-            if e.text == Key.PageDown { root.step(6); return accept; }
-            if e.text == Key.PageUp { root.step(-6); return accept; }
-            return root.shortcut(e);
+    Flickable {
+        x: root.width < 260px ? 10px : 16px; y: 4px; width: parent.width - 2 * self.x; height: 28px;
+        content-width: max(self.width, kinds-row.preferred-width);
+        content-height: self.height;
+        kinds-row := HorizontalLayout {
+            spacing: root.width < 306px ? 4px : 6px; alignment: start;
+            for c in root.kinds: FilterButton {
+                chip: c;
+                pad: root.width < 260px ? 5px : root.width < 306px ? 7px : 12px;
+                toggled => { root.index = 0; root.scroll = 0; root.chip(c.key); }
+            }
         }
-    }
-    Rectangle {
-        x: 16px; y: 116px; width: parent.width - 32px; height: 28px; clip: true;
-    HorizontalLayout {
-        spacing: 6px; alignment: start;
-        for c in root.kinds: FilterButton {
-            chip: c;
-            toggled => { root.index = 0; root.scroll = 0; root.chip(c.key); }
-        }
-    }
     }
     // Starred and the filters typed into the query, each removable.
-    Rectangle {
-        x: 16px; y: 150px; width: parent.width - 32px; height: 28px; clip: true;
-        HorizontalLayout {
+    Flickable {
+        x: 16px; y: 38px; width: parent.width - 32px; height: 28px;
+        content-width: max(self.width, extra-row.preferred-width);
+        content-height: self.height;
+        extra-row := HorizontalLayout {
             spacing: 6px; alignment: start;
             for c in root.extra: FilterButton {
                 chip: c;
@@ -137,9 +144,9 @@ export component SearchPanel inherits Rectangle {
             }
         }
     }
-    Label { x: 20px; y: 186px; height: 20px; text: root.count; font-size: 12px; color: Theme.muted; }
+    Label { x: 20px; y: 74px; height: 20px; text: root.count; font-size: 12px; color: Theme.muted; }
     list := ListView {
-        x: 0; y: 210px; width: parent.width - 1px; height: parent.height - self.y;
+        x: 0; y: 98px; width: parent.width - 1px; height: parent.height - self.y;
         horizontal-scrollbar-policy: always-off;
         content-y <=> root.scroll;
         changed content-y => { root.near-end(); }
@@ -162,7 +169,7 @@ export component SearchPanel inherits Rectangle {
         }
     }
     if root.hits.length == 0: Text {
-        x: 32px; y: 240px; width: parent.width - 64px;
+        x: 32px; y: 100px; width: parent.width - 64px;
         text: root.status; color: Theme.muted; font-size: 13px; wrap: word-wrap; horizontal-alignment: center;
     }
 }
