@@ -11,13 +11,19 @@ const MENTIONS: usize = 6;
 /// Names in a group's header before "and N more".
 const HEADER_NAMES: usize = 4;
 
-/// A group's header line: its members' names, as WhatsApp shows them.
-pub fn member_line(members: &[sup_core::ChatMember]) -> String {
-    let names: Vec<&str> = members
+/// A group's header line: its members' names, as WhatsApp shows them, with
+/// "You" last. `account` is this account's address, empty when unknown.
+pub fn member_line(members: &[sup_core::ChatMember], account: &str) -> String {
+    let you = |m: &sup_core::ChatMember| m.name == YOU || (!account.is_empty() && m.jid == account);
+    let mut names: Vec<&str> = members
         .iter()
+        .filter(|m| !you(m))
         .map(|m| m.name.trim_start_matches('~').trim())
-        .filter(|m| !m.is_empty())
+        .filter(|m| !m.is_empty() && *m != sup_store::names::UNKNOWN)
         .collect();
+    if members.iter().any(you) {
+        names.push(YOU);
+    }
     match names.len() {
         0 => "Group".into(),
         n if n <= HEADER_NAMES => names.join(", "),

@@ -1143,7 +1143,7 @@ impl Inbox {
     fn detail_of(&self, chat: usize) -> String {
         let chat = self.chats[chat].borrow();
         if chat.is_group() {
-            composer::member_line(&chat.members)
+            composer::member_line(&chat.members, &self.account)
         } else {
             plural(chat.len(), "message", "messages")
         }
@@ -1385,6 +1385,11 @@ impl Inbox {
         }
         self.save_draft(self.current);
         self.current = id;
+        // A request for the last chat's older messages no longer shows.
+        self.asked_phone = false;
+        self.older_timer.stop();
+        app.set_loading_older(false);
+        app.set_older_label("Loading older messages".into());
         self.want_sender_pictures(id);
         self.tab_shows(id);
         self.before_search = None;
