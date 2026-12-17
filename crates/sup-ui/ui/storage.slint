@@ -212,6 +212,7 @@ component PlaceRow inherits Rectangle {
 
 export component StoragePane inherits VerticalLayout {
     private property <bool> confirm-clear;
+    init => { Storage.act("refresh", ""); }
     spacing: 4px;
     Timer { interval: 4s; running: root.confirm-clear; triggered => { root.confirm-clear = false; } }
     Heading { text: "Space used"; }
@@ -327,7 +328,7 @@ export component ReviewPane inherits VerticalLayout {
         if Storage.page == "chat": Label { text: Storage.review-size; color: Theme.muted; }
     }
     if Storage.page == "chats" && Storage.chats.length == 0: Note { text: "No cached files yet."; }
-    if Storage.page == "chats": Group {
+    if Storage.page == "chats" && Storage.chats.length > 0: Group {
         for c in Storage.chats: Rectangle {
             height: 56px; border-radius: 8px;
             background: row.has-hover ? Theme.wash : transparent;
@@ -443,6 +444,7 @@ export component ReviewPane inherits VerticalLayout {
 }
 
 export component DiagnosticsPane inherits VerticalLayout {
+    init => { Storage.act("refresh", ""); }
     spacing: 4px;
     Heading { text: "This session"; }
     Group {

@@ -231,10 +231,9 @@ export component SettingsPanel inherits Rectangle {
     private property <bool> keyed;
     private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "Diagnostics", "About"];
     private property <length> nav-w: clamp(self.width * 0.26, 190px, 240px);
-    init => { root.shown = true; root.measure(); }
-    // Storage and Diagnostics ask for fresh numbers when they open.
-    changed section => { Storage.page = ""; root.measure(); }
-    function measure() { if root.section == 3 || root.section == 5 { Storage.act("refresh", ""); } }
+    init => { root.shown = true; }
+    // Storage and Diagnostics ask for fresh numbers as they open.
+    changed section => { Storage.page = ""; }
     border-radius: 18px; background: Theme.surface; clip: true;
     border-width: 1px; border-color: #ffffff12;
     drop-shadow-blur: 40px; drop-shadow-offset-y: 14px; drop-shadow-color: #000000aa;

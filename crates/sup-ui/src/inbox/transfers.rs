@@ -111,6 +111,10 @@ impl Inbox {
         }
         self.render_downloads(app);
         self.render_storage(app);
+        // Measure once at startup, so Settings opens with numbers.
+        if self.persists() {
+            self.ask(app, Request::StorageReport);
+        }
     }
 
     /// Redraw the downloads list, and save it when it changed.
