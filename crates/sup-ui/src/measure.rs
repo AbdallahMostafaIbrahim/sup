@@ -377,7 +377,9 @@ mod process {
 /// `guide-capture`, `chats`, `archived`, `starred`, `chat-menu`,
 /// `chat-select`, `confirm`, `attach`, `media`, `header-narrow`, `editor`,
 /// `editor-crop`, `editor-draw`, `editor-text`, `editor-many`,
-/// `editor-confirm` or `editor-narrow`. `a+b`
+/// `editor-confirm` or `editor-narrow`. With `--mock`: `profile`,
+/// `profile-business`, `profile-unsaved`, `profile-block`, `group-unsaved`,
+/// `group-details` and `scroll-panel`. `a+b`
 /// runs b two seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
 pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
@@ -638,6 +640,48 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
                 _ => "members",
             };
             app.set_details_tab(tab.into());
+        }
+        // Profiles and group details in mock mode (`--mock`, with
+        // `SUP_STAGE_DELAY` so the engine's data has arrived).
+        "profile" | "profile-business" | "profile-unsaved" | "profile-block" | "group-unsaved"
+        | "group-details" => {
+            use crate::backend::{BAKERY, GROUP, KARIM, MIRA};
+            let chat = match name {
+                "profile" => MIRA,
+                "profile-business" => BAKERY,
+                _ => GROUP,
+            };
+            let Some(i) = s.index_of(chat) else {
+                return;
+            };
+            s.open(app, i);
+            match name {
+                "profile" | "profile-business" => s.act(app, "header", -1),
+                "profile-unsaved" | "profile-block" => {
+                    s.open_profile(app, KARIM.into(), "~ Karim Haddad".into());
+                    if name == "profile-block" {
+                        s.act(app, "profile-block", 0);
+                    }
+                }
+                "group-details" => {
+                    drop(s);
+                    app.invoke_toggle_info();
+                    app.set_details_tab("members".into());
+                }
+                _ => {}
+            }
+        }
+        // Scroll the panel on the right down, for the end of a profile or
+        // the members list. Use after another stage: `profile-block+scroll-panel`.
+        "scroll-panel" => {
+            // Scrolling calls back into the inbox.
+            drop(s);
+            let size = app.window().size().to_logical(app.window().scale_factor());
+            app.window().dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(size.width - 150.0, size.height - 160.0),
+                delta_x: 0.0,
+                delta_y: -1600.0,
+            });
         }
         "guide-tabs" => {
             s.open_guide(app);

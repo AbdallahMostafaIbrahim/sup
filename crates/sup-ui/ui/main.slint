@@ -16,6 +16,7 @@ import {SplitPane, ChatWindow} from "pane.slint";
 import {Onboarding} from "onboarding.slint";
 import {Details, Member, Shared} from "details.slint";
 import {Editor, EditorView, EditOverlay, EditItem} from "editor.slint";
+import {ProfileSheet, ProfileView, CommonGroup} from "profile.slint";
 export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker, EmojiPane, AboutInfo }
 export { TabItem, Cap, Member, Shared, ChatWindow }
 export { EditorView, EditOverlay, EditItem }
@@ -66,6 +67,18 @@ export component App inherits Window {
     in property <bool> details-archived;
     in-out property <string> details-query;
     in-out property <string> details-tab: "members";
+    in property <string> details-description;
+    in property <string> details-created;
+    in property <bool> details-admin;
+    in property <string> details-invite;
+    in property <string> details-invite-state;
+    // A person's profile over the details panel. See profile.slint.
+    in-out property <bool> profile-open;
+    in property <ProfileView> profile;
+    in property <[CommonGroup]> profile-groups;
+    in property <string> profile-key;
+    in property <string> profile-focus;
+    in property <bool> profile-confirm;
     // The day of the top visible message, shown while scrolling history.
     in property <string> top-day;
     // Messages that arrived below while the reader was scrolled up.
@@ -122,7 +135,7 @@ export component App inherits Window {
     animate onboarding-t { duration: Motion.pop; easing: ease-out; }
     changed width => { root.window-frame("sync", 0, 0); }
     changed height => { root.window-frame("sync", 0, 0); }
-    changed info => { root.details-changed(); }
+    changed info => { if !root.info { root.profile-open = false; } root.details-changed(); }
     // Command menu and shortcut guide. See src/overlay.rs.
     in property <[PaletteItem]> palette-items;
     in-out property <string> palette-query;
@@ -339,6 +352,7 @@ export component App inherits Window {
         else if root.is-search { root.is-search = false; query = ""; root.refresh(); }
         else if root.context.kind != "" { root.action("cancel", 0); }
         else if root.attachments.length > 0 { root.action("cancel", 0); }
+        else if root.profile-open { root.action("profile-back", 0); return; }
         else if root.info { root.info = false; }
         else if !root.history-focus && root.messages.length > 0 { root.focus-history(); return; }
         root.type-here();
@@ -487,13 +501,13 @@ export component App inherits Window {
                 x: 13px; y: 8px; height: 52px; width: min(parent.width - 128px, 70px + max(name-label.preferred-width, detail-label.preferred-width));
                 border-radius: 12px; background: profile.has-hover ? #ffffff0a : transparent;
                 animate background { duration: Motion.hover; }
-                accessible-role: button; accessible-label: "Open details for " + root.person.name + " (Ctrl+I)";
-                accessible-action-default => { root.toggle-info(); }
+                accessible-role: button; accessible-label: "Open details for " + root.person.name;
+                accessible-action-default => { root.action("header", -1); }
             }
             Avatar { x: 21px; width: 40px; height: 40px; photo: root.person.photo; initials: root.person.initials; tint: root.person.tint; }
             name-label := Label { x: 74px; y: 12px; width: parent.width - self.x - 128px; text: root.person.name; font-weight: 600; font-size: 16px; }
             detail-label := Label { x: 74px; y: 36px; width: parent.width - self.x - 128px; text: root.detail; color: Theme.muted; font-size: 12px; }
-            profile := TouchArea { x: 0; width: parent.width - 120px; mouse-cursor: pointer; clicked => { root.toggle-info(); } }
+            profile := TouchArea { x: 0; width: parent.width - 120px; mouse-cursor: pointer; clicked => { root.action("header", -1); } }
             IconBtn { x: parent.width - 100px; icon: @image-url("../../../assets/icons/search.svg"); label: "Search this chat (Ctrl+F)"; active: root.is-search; fired => { if root.is-search { root.dismiss(); } else { root.show-search(); } } }
             IconBtn { x: parent.width - 56px; icon: @image-url("../../../assets/icons/panel-right.svg"); label: "Chat details (Ctrl+I)"; active: root.info; fired => { root.toggle-info(); } }
         }
@@ -723,6 +737,8 @@ export component App inherits Window {
         members: root.details-members; member-count: root.details-member-count;
         media: root.details-media; files: root.details-files; links: root.details-links;
         muted: root.details-muted; pinned: root.details-pinned; archived: root.details-archived;
+        description: root.details-description; created: root.details-created;
+        admin: root.details-admin; invite: root.details-invite; invite-state: root.details-invite-state;
         query <=> root.details-query;
         tab <=> root.details-tab;
         close => { root.info = false; root.restore-focus(); }
@@ -730,6 +746,14 @@ export component App inherits Window {
         search-messages => { root.info = false; root.show-search(); }
         search-members => { root.details-search(); }
         act(a, id) => { root.action("details-" + a, id); }
+    }
+    if root.info-t > 0 && root.profile-open && !Locker.locked && !root.onboarding-up: ProfileSheet {
+        width: root.details-w; x: root.width - self.width * root.info-t;
+        y: root.bar-h; height: root.height - root.bar-h;
+        drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: #00000066;
+        view: root.profile; groups: root.profile-groups; key: root.profile-key;
+        focus-target: root.profile-focus; confirm-block: root.profile-confirm;
+        act(a, i) => { root.action("profile-" + a, i); }
     }
 
     // Always built, so it keeps its scroll position and takes focus at once.

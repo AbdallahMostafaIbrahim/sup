@@ -137,3 +137,7 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 ### December 17, 2026. Photo editor
 
 - Built and tested with synthetic photos and the mock backend: a photo editor between picking and sending, with crop, rotate, flip, pen, text, emoji, pixelate, HD and per-photo captions. Sent photos are rendered off the UI thread, kept to 1600 px (4096 px in HD) and stripped of EXIF. Stages: `editor`, `editor-crop`, `editor-draw`, `editor-text`, `editor-many`, `editor-confirm` and `editor-narrow`.
+
+### December 17, 2026. Contact profiles
+
+- Profiles from senders, members and the direct chat header; unsaved markers; richer group details; on-demand lookups cached for a day (archive step 9). Mock and synthetic results only: 223 workspace tests and 30 adapter tests pass. Stages: `profile`, `profile-business`, `profile-unsaved`, `profile-block`, `group-unsaved`, `group-details` and `scroll-panel` with `--mock`.

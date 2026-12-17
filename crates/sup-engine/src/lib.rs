@@ -19,6 +19,14 @@
 //! - Profile pictures come from the cache first. Lookups run one at a time,
 //!   [`Config::picture_gap`] apart, at most once a day per address and only
 //!   for addresses the UI shows. A rate limit pauses them.
+//! - Profile lookups (about, business details, the full-size picture and a
+//!   group's invite link) run only when the user opens a profile. They come
+//!   from the cache when it is under a day old, run one at a time
+//!   [`Config::lookup_gap`] apart, and pause with pictures after a rate
+//!   limit. See [`profiles`].
+
+mod profiles;
+pub use profiles::ProfileCard;
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -91,6 +99,11 @@ pub struct Config {
     pub picture_gap: Duration,
     /// A cached picture is looked up again after this long, in milliseconds.
     pub picture_refresh: i64,
+    /// Minimum gap between profile lookups.
+    pub lookup_gap: Duration,
+    /// A cached profile or full-size picture is looked up again after this
+    /// long, in milliseconds.
+    pub profile_refresh: i64,
 }
 
 impl Config {
@@ -115,6 +128,8 @@ impl Config {
             prefetch_max: 4 * 1024 * 1024,
             picture_gap: Duration::from_millis(500),
             picture_refresh: 24 * 60 * 60 * 1000,
+            lookup_gap: Duration::from_secs(1),
+            profile_refresh: 24 * 60 * 60 * 1000,
         }
     }
 }
@@ -152,6 +167,18 @@ pub enum Request {
     /// pictures queue for a lookup; cached ones went out at startup. A new
     /// list goes ahead of the earlier ones.
     Pictures(Vec<String>),
+    /// The user opened a person's profile. The card goes out at once from
+    /// the archive; a lookup follows when the cache is missing or a day old.
+    OpenProfile(String),
+    /// The user opened a person's or group's full-size picture.
+    FullPicture(String),
+    /// An admin asked for a group's invite link.
+    InviteLink(String),
+    /// Block or unblock a person, on the user's explicit request.
+    Block {
+        jid: String,
+        block: bool,
+    },
     /// Messages near the viewport, closest first. Their small photos,
     /// stickers and voice notes download in the background. Cached files are
     /// sent from the cache. A new list goes ahead of the earlier ones.
@@ -314,6 +341,28 @@ pub enum Update {
     },
     /// Profile pictures by address. Empty bytes mean the picture is gone.
     Pictures(Vec<(String, Vec<u8>)>),
+    /// A profile the user opened, for [`Request::OpenProfile`]. It comes
+    /// again when a lookup or a block changes it.
+    Profile(ProfileCard),
+    /// A full-size picture, for [`Request::FullPicture`]. Empty bytes mean
+    /// there is none; show the small one.
+    FullPicture {
+        jid: String,
+        bytes: Vec<u8>,
+    },
+    /// Group details, at startup and when WhatsApp sends them.
+    /// `creator_name` names the creator.
+    GroupInfo {
+        chat: String,
+        info: sup_core::GroupInfo,
+        creator_name: String,
+    },
+    /// A group's invite link, for [`Request::InviteLink`]. `None` when
+    /// WhatsApp did not give one.
+    InviteLink {
+        chat: String,
+        link: Option<String>,
+    },
     Status(Status),
     Error(String),
 }
@@ -430,6 +479,18 @@ struct Worker<P> {
     picture_due: Option<Instant>,
     /// Addresses already served or queued this session.
     picture_seen: HashSet<String>,
+    /// Profile lookups waiting their turn, next first.
+    lookups: VecDeque<profiles::Lookup>,
+    /// The lookup the connection is working on.
+    lookup_busy: Option<profiles::Lookup>,
+    /// The next lookup waits until then.
+    lookup_due: Option<Instant>,
+    /// Lookups already answered or queued this session.
+    lookup_seen: HashSet<profiles::Lookup>,
+    /// The profile on screen, so a lookup's answer updates it.
+    profile_open: Option<String>,
+    /// Invite links WhatsApp gave this session.
+    invites: std::collections::HashMap<String, String>,
 }
 
 /// One file to download.
@@ -448,6 +509,13 @@ async fn next_event(link: &mut Option<Link>) -> Option<Event> {
     match link {
         Some(l) => l.events.recv().await,
         None => std::future::pending().await,
+    }
+}
+
+/// Move `due` to `at` unless it is already later.
+fn later(due: &mut Option<Instant>, at: Instant) {
+    if due.is_none_or(|d| d < at) {
+        *due = Some(at);
     }
 }
 
@@ -486,6 +554,12 @@ impl<P: Fn(Update)> Worker<P> {
             picture_busy: None,
             picture_due: None,
             picture_seen: HashSet::new(),
+            lookups: VecDeque::new(),
+            lookup_busy: None,
+            lookup_due: None,
+            lookup_seen: HashSet::new(),
+            profile_open: None,
+            invites: Default::default(),
         }
     }
 
@@ -671,7 +745,11 @@ impl<P: Fn(Update)> Worker<P> {
         let Some(link) = &self.link else { return };
         if link
             .commands
-            .send(Command::Picture { jid, known })
+            .send(Command::Picture {
+                jid,
+                known,
+                full: false,
+            })
             .await
             .is_err()
         {
@@ -713,9 +791,10 @@ impl<P: Fn(Update)> Worker<P> {
             Picture::Slow { wait } => {
                 gap = wait.unwrap_or_default().max(PICTURE_PAUSE);
                 self.pictures.push_front(jid);
+                self.slow_down(gap);
             }
         }
-        self.picture_due = Some(Instant::now() + gap);
+        later(&mut self.picture_due, Instant::now() + gap);
     }
 
     fn publish_chats(&self) {
@@ -756,6 +835,9 @@ impl<P: Fn(Update)> Worker<P> {
                     members,
                 });
             }
+            if chat.is_group {
+                self.publish_group_info(&chat.jid);
+            }
         }
         (self.publish)(Update::Chats(chats));
     }
@@ -790,6 +872,7 @@ impl<P: Fn(Update)> Worker<P> {
                 _ = wait_until(self.reconnect_at), if self.link.is_none() => {}
                 _ = wait_until(self.read_due), if self.read_due.is_some() => self.send_reads().await,
                 _ = wait_until(self.picture_due), if self.picture_wait() => self.pump_pictures().await,
+                _ = wait_until(self.lookup_due), if self.lookup_wait() => self.pump_lookups().await,
                 _ = sweep.tick() => self.sweep(),
             }
         }
@@ -1080,9 +1163,13 @@ impl<P: Fn(Update)> Worker<P> {
                 if let Some(jid) = self.picture_busy.take() {
                     self.pictures.push_front(jid);
                 }
+                if let Some(lookup) = self.lookup_busy.take() {
+                    self.lookups.push_front(lookup);
+                }
                 self.flush().await;
                 self.pump().await;
                 self.pump_pictures().await;
+                self.pump_lookups().await;
             }
             Event::Blocked { reason } => {
                 // Never retry on our own: repeated reconnects after a ban or
@@ -1167,9 +1254,34 @@ impl<P: Fn(Update)> Worker<P> {
                 }
             }
             Event::History { messages, .. } => self.history(messages),
-            Event::Picture { jid, picture } => {
+            Event::Picture {
+                jid,
+                picture,
+                full: false,
+            } => {
                 self.picture(jid, picture);
                 self.pump_pictures().await;
+            }
+            Event::Picture {
+                jid,
+                picture,
+                full: true,
+            } => {
+                self.full_picture(jid, picture);
+                self.pump_lookups().await;
+            }
+            Event::Profile { jid, profile } => {
+                self.profile_answer(jid, profile);
+                self.pump_lookups().await;
+            }
+            Event::InviteLink { group, link } => {
+                self.invite_answer(group, link);
+                self.pump_lookups().await;
+            }
+            Event::BlockChanged { jid, blocked, ok } => self.block_changed(jid, blocked, ok),
+            Event::GroupInfo { jid, info } => {
+                self.report(self.store.archive.set_group_info(&jid, &info));
+                self.publish_group_info(&jid);
             }
             Event::Contacts(contacts) => {
                 let Some(before) = self.report(self.store.archive.names()) else {
@@ -1494,6 +1606,11 @@ impl<P: Fn(Update)> Worker<P> {
                 self.download(id, keep, true).await;
             }
             Request::Pictures(jids) => self.want_pictures(jids).await,
+            Request::OpenProfile(jid) => self.open_profile(jid).await,
+            Request::FullPicture(jid) => self.want_full_picture(jid).await,
+            Request::InviteLink(group) => self.want_invite(group).await,
+            Request::Block { .. } if self.refuse_locked() => {}
+            Request::Block { jid, block } => self.block(jid, block).await,
             Request::Prefetch(ids) => {
                 // What is near the viewport now goes first. Earlier prefetches
                 // wait behind it, up to a limit: the UI asks for each row

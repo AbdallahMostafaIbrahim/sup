@@ -1,0 +1,391 @@
+// A person's profile. It slides over the chat details panel when the user
+// opens a sender, a member or the header of a direct chat. Tab and
+// Shift+Tab move through its controls, Enter runs one, Esc goes back.
+import {Label, Avatar, Theme, Motion, Ease, IconBtn} from "controls.slint";
+
+export struct ProfileView {
+    name: string,
+    // "~ Name", the name the person chose, when it differs from `name`.
+    push: string,
+    // An international number, or "" when WhatsApp hides it.
+    phone: string,
+    // "@handle", or "".
+    username: string,
+    saved: bool,
+    business: bool,
+    verified: string,
+    about: string,
+    // "Set on 3 March 2025", when known.
+    about-when: string,
+    // Lookup state under the about text, such as "Checking WhatsApp".
+    status: string,
+    loading: bool,
+    biz-description: string,
+    biz-category: string,
+    biz-websites: [string],
+    biz-email: string,
+    biz-address: string,
+    biz-hours: [string],
+    media: int,
+    muted: bool,
+    blocked: bool,
+    can-block: bool,
+    photo: image,
+    initials: string,
+    tint: color,
+}
+
+export struct CommonGroup { name: string, detail: string, photo: image, initials: string, tint: color }
+
+// The unsaved marker, shared with the members list and messages.
+export component UnsavedTag inherits Rectangle {
+    in property <string> text: "Not in your contacts";
+    in property <bool> large;
+    height: root.large ? 24px : 18px;
+    width: tag.preferred-width + (root.large ? 30px : 12px);
+    border-radius: root.large ? 12px : 6px;
+    background: #3a301c;
+    accessible-role: AccessibleRole.text; accessible-label: root.text;
+    if root.large: Image { x: 10px; width: 13px; height: 13px; source: @image-url("../../../assets/icons/user-plus.svg"); colorize: #e9bf6b; }
+    tag := Text {
+        x: root.large ? 26px : 6px;
+        text: root.text; font-size: root.large ? 12px : 10.5px; font-weight: 600;
+        color: #e9bf6b; vertical-alignment: center;
+    }
+}
+
+component Pill inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <color> ink: Theme.mint;
+    height: 24px; width: pill-text.preferred-width + 30px; border-radius: 12px;
+    background: root.ink.transparentize(84%);
+    accessible-role: AccessibleRole.text; accessible-label: root.text;
+    Image { x: 10px; width: 13px; height: 13px; source: root.icon; colorize: root.ink; }
+    pill-text := Text { x: 26px; text: root.text; font-size: 12px; font-weight: 600; color: root.ink; vertical-alignment: center; }
+}
+
+// A focus ring for keyboard use.
+component Ring inherits Rectangle {
+    in property <bool> on;
+    border-radius: 12px; border-width: root.on ? 2px : 0px; border-color: Theme.mint;
+    background: transparent;
+}
+
+component Tile inherits Rectangle {
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> on;
+    in property <bool> focused;
+    callback fired();
+    callback reveal(length, length);
+    height: 62px; border-radius: 12px;
+    background: area.pressed ? #2b343a : root.on ? #1f3a34 : area.has-hover ? #262f35 : Theme.surface;
+    animate background { duration: Motion.hover; }
+    accessible-role: button; accessible-label: root.label;
+    accessible-action-default => { root.fired(); }
+    changed focused => { if self.focused { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); } }
+    Image {
+        y: 12px; width: 19px; height: 19px; source: root.icon;
+        colorize: root.on ? Theme.mint : #c3cdd3;
+        transform-scale: area.pressed ? 0.86 : 1;
+        animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+    }
+    Label { y: 37px; height: 16px; width: parent.width - 6px; horizontal-alignment: center; text: root.label; font-size: 11.5px; color: root.on ? Theme.mint : #c3cdd3; }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
+    Ring { on: root.focused; }
+}
+
+// One line of details: an icon, the text and an optional second line.
+component Line inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    in property <string> note;
+    in property <bool> link;
+    in property <bool> focused;
+    callback fired();
+    callback reveal(length, length);
+    min-height: body.preferred-height + 20px;
+    border-radius: 10px;
+    background: root.link && area.has-hover ? #ffffff08 : transparent;
+    accessible-role: AccessibleRole.text; accessible-label: root.text;
+    accessible-action-default => { root.fired(); }
+    changed focused => { if self.focused { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); } }
+    Image { x: 12px; y: 12px; width: 16px; height: 16px; source: root.icon; colorize: root.link ? Theme.mint : Theme.muted; }
+    body := VerticalLayout {
+        x: 40px; y: 10px; width: parent.width - 52px; spacing: 2px;
+        Text { text: root.text; font-size: 13.5px; color: root.link ? Theme.mint : Theme.text; wrap: word-wrap; }
+        if root.note != "": Text { text: root.note; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+    }
+    area := TouchArea { enabled: root.link; mouse-cursor: root.link ? pointer : default; clicked => { root.fired(); } }
+    Ring { border-radius: 10px; on: root.focused; }
+}
+
+// Text inside a card, lined up with its title.
+component Para inherits VerticalLayout {
+    in property <string> text;
+    in property <color> ink: Theme.text;
+    in property <length> size: 14px;
+    padding-left: 12px; padding-right: 12px; padding-top: 2px; padding-bottom: 6px;
+    Text { text: root.text; wrap: word-wrap; color: root.ink; font-size: root.size; }
+}
+
+component Card inherits Rectangle {
+    in property <string> title;
+    in property <string> trailing;
+    border-radius: 14px; background: #1d2327;
+    border-width: 1px; border-color: #ffffff08;
+    min-height: col.preferred-height;
+    col := VerticalLayout {
+        padding: 6px; padding-top: root.title != "" ? 12px : 6px; spacing: 2px;
+        if root.title != "": HorizontalLayout {
+            padding-left: 12px; padding-right: 12px; padding-bottom: 4px;
+            Text { text: root.title; font-size: 12.5px; font-weight: 600; color: Theme.muted; }
+            Text { text: root.trailing; font-size: 12.5px; color: Theme.muted; horizontal-alignment: right; }
+        }
+        @children
+    }
+}
+
+export component ProfileSheet inherits Rectangle {
+    in property <ProfileView> view;
+    in property <[CommonGroup]> groups;
+    // Changes when another person opens, so the sheet starts at the top.
+    in property <string> key;
+    // The control under keyboard focus, such as "message" or "group:2".
+    in property <string> focus-target;
+    in property <bool> confirm-block;
+    // A profile action: "back", "photo", "message", "tab", "search",
+    // "mute", "media", "copy", "website" with an index, "email", "group"
+    // with an index, "block", "block-cancel", "block-confirm", or "key-tab"
+    // with a step.
+    callback act(string, int);
+    background: Theme.panel;
+    accessible-role: groupbox;
+    accessible-label: root.view.business ? "Business info" : "Contact info";
+    forward-focus: keys;
+    property <bool> keyboard;
+    pure function lit(t: string) -> bool { return root.keyboard && root.focus-target == t; }
+    function reveal(top: length, bottom: length) {
+        let view-top = flick.absolute-position.y;
+        if top < view-top + 8px {
+            flick.content-y = min(0px, flick.content-y + (view-top + 8px - top));
+        } else if bottom > view-top + flick.height - 8px {
+            flick.content-y = max(flick.height - flick.content-height, flick.content-y - (bottom - view-top - flick.height + 8px));
+        }
+    }
+    changed key => { flick.content-y = 0; root.keyboard = false; }
+
+    // Slides in from the right. Reduced motion shows it at once.
+    property <bool> shown;
+    init => { shown = true; keys.focus(); }
+    opacity: shown ? 1 : 0;
+    animate opacity { duration: Motion.side; easing: Ease.settle; }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.act(root.confirm-block ? "block-cancel" : "back", 0); return accept; }
+            if e.text == Key.Tab { root.keyboard = true; root.act("key-tab", 1); return accept; }
+            if e.text == Key.Backtab { root.keyboard = true; root.act("key-tab", -1); return accept; }
+            if (e.text == Key.Return || e.text == " ") && root.keyboard && root.focus-target != "" {
+                root.act(root.focus-target, -1); return accept;
+            }
+            if e.text == Key.DownArrow { flick.content-y = max(flick.height - flick.content-height, flick.content-y - 48px); return accept; }
+            if e.text == Key.UpArrow { flick.content-y = min(0px, flick.content-y + 48px); return accept; }
+            return reject;
+        }
+    }
+    TouchArea { clicked => { keys.focus(); } }
+    Rectangle { x: 0; width: 1px; height: parent.height; background: Theme.line; }
+
+    // The header stays put while the body scrolls.
+    Rectangle {
+        y: 0; height: 64px; background: Theme.panel;
+        IconBtn { x: 12px; y: 14px; icon: @image-url("../../../assets/icons/arrow-left.svg"); label: "Back (Esc)"; active: root.lit("back"); fired => { root.act("back", 0); } }
+        Label { x: 56px; y: 14px; height: 36px; width: parent.width - 112px; text: root.view.business ? "Business info" : "Contact info"; font-size: 15px; font-weight: 600; }
+        IconBtn { x: parent.width - 50px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close details (Ctrl+I)"; active: root.lit("close"); fired => { root.act("close", 0); } }
+        Rectangle { y: parent.height - 1px; height: 1px; background: flick.content-y < 0 ? Theme.line : transparent; animate background { duration: Motion.hover; } }
+    }
+
+    flick := Flickable {
+        y: 64px; height: parent.height - self.y;
+        content-height: body.preferred-height;
+        body := VerticalLayout {
+            width: flick.width;
+            padding: 16px; padding-top: 4px; spacing: 14px;
+
+            // The picture opens full size.
+            Rectangle {
+                height: 148px;
+                photo := Rectangle {
+                    x: (parent.width - self.width) / 2; width: 140px; height: 140px; border-radius: 70px;
+                    border-width: root.lit("photo") ? 3px : 0px; border-color: Theme.mint;
+                    accessible-role: button; accessible-label: "Show full-size profile photo";
+                    accessible-action-default => { root.act("photo", 0); }
+                    changed border-width => { if root.lit("photo") { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); } }
+                    Avatar {
+                        x: 4px; y: 4px; width: 132px; height: 132px;
+                        photo: root.view.photo; initials: root.view.initials; tint: root.view.tint;
+                        transform-scale: zoom.has-hover && root.view.photo.width > 0 ? 1.03 : 1;
+                        animate transform-scale { duration: Motion.side; easing: Ease.settle; }
+                    }
+                    if zoom.has-hover && root.view.photo.width > 0: Rectangle {
+                        x: 4px; y: 4px; width: 132px; height: 132px; border-radius: 66px; background: #00000055;
+                        Image { width: 24px; height: 24px; source: @image-url("../../../assets/icons/zoom-in.svg"); colorize: white; }
+                    }
+                    zoom := TouchArea { mouse-cursor: root.view.photo.width > 0 ? pointer : default; clicked => { root.act("photo", 0); } }
+                }
+            }
+
+            // Who this is.
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: root.view.name; font-size: 21px; font-weight: 700; color: Theme.text;
+                    horizontal-alignment: center; wrap: word-wrap;
+                }
+                if root.view.push != "": Text { text: root.view.push; font-size: 13.5px; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
+                Text {
+                    text: root.view.phone != "" ? root.view.phone : "Phone number hidden";
+                    font-size: 14px; color: root.view.phone != "" ? Theme.text : Theme.muted;
+                    font-italic: root.view.phone == "";
+                    horizontal-alignment: center;
+                }
+                if root.view.username != "": Text { text: root.view.username; font-size: 13.5px; color: Theme.mint; horizontal-alignment: center; }
+            }
+
+            // Badges: unsaved, business, verified, blocked.
+            if !root.view.saved || root.view.business || root.view.blocked: HorizontalLayout {
+                alignment: center; spacing: 6px;
+                if !root.view.saved: UnsavedTag { large: true; }
+                if root.view.business: Pill {
+                    text: root.view.verified != "" ? "Verified business" : "Business";
+                    icon: root.view.verified != "" ? @image-url("../../../assets/icons/badge-check.svg") : @image-url("../../../assets/icons/briefcase.svg");
+                }
+                if root.view.blocked: Pill { text: "Blocked"; icon: @image-url("../../../assets/icons/ban.svg"); ink: #f08a80; }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Tile { label: "Message"; icon: @image-url("../../../assets/icons/message-circle.svg"); focused: root.lit("message"); fired => { root.act("message", 0); } reveal(t, b) => { root.reveal(t, b); } }
+                Tile { label: "New tab"; icon: @image-url("../../../assets/icons/plus.svg"); focused: root.lit("tab"); fired => { root.act("tab", 0); } reveal(t, b) => { root.reveal(t, b); } }
+                Tile { label: "Search"; icon: @image-url("../../../assets/icons/search.svg"); focused: root.lit("search"); fired => { root.act("search", 0); } reveal(t, b) => { root.reveal(t, b); } }
+                Tile {
+                    label: root.view.muted ? "Muted" : "Mute"; on: root.view.muted;
+                    icon: root.view.muted ? @image-url("../../../assets/icons/bell-off.svg") : @image-url("../../../assets/icons/bell.svg");
+                    focused: root.lit("mute"); fired => { root.act("mute", 0); } reveal(t, b) => { root.reveal(t, b); }
+                }
+            }
+
+            Card {
+                title: "About";
+                if root.view.about != "": Para { text: root.view.about; }
+                if root.view.about == "": Para {
+                    text: root.view.loading ? "Checking WhatsApp" : "No about text, or their privacy settings hide it";
+                    ink: Theme.muted; size: 13px;
+                }
+                if root.view.about-when != "" || root.view.status != "": Para {
+                    text: root.view.about-when != "" && root.view.status != "" ? root.view.about-when + "  ·  " + root.view.status : root.view.about-when + root.view.status;
+                    ink: Theme.muted; size: 12px;
+                }
+            }
+
+            if root.view.business: Card {
+                title: root.view.verified != "" ? root.view.verified : "Business";
+                if root.view.biz-description != "": Para { text: root.view.biz-description; size: 13.5px; }
+                if root.view.biz-category != "": Line { icon: @image-url("../../../assets/icons/briefcase.svg"); text: root.view.biz-category; }
+                for w[i] in root.view.biz-websites: Line {
+                    icon: @image-url("../../../assets/icons/globe.svg"); text: w; link: true;
+                    focused: root.lit("website:" + i); fired => { root.act("website", i); } reveal(t, b) => { root.reveal(t, b); }
+                }
+                if root.view.biz-email != "": Line {
+                    icon: @image-url("../../../assets/icons/mail.svg"); text: root.view.biz-email; link: true;
+                    focused: root.lit("email"); fired => { root.act("email", 0); } reveal(t, b) => { root.reveal(t, b); }
+                }
+                if root.view.biz-address != "": Line { icon: @image-url("../../../assets/icons/map-pin.svg"); text: root.view.biz-address; }
+                if root.view.biz-hours.length > 0: Rectangle {
+                    min-height: hours.preferred-height + 24px;
+                    Image { x: 12px; y: 12px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/clock.svg"); colorize: Theme.muted; }
+                    hours := VerticalLayout {
+                        x: 40px; y: 10px; width: parent.width - 52px; spacing: 3px;
+                        for h in root.view.biz-hours: Text { text: h; font-size: 13px; color: Theme.text; }
+                    }
+                }
+                if root.view.biz-description == "" && root.view.biz-category == "" && root.view.biz-websites.length == 0 && root.view.biz-email == "" && root.view.biz-address == "" && root.view.biz-hours.length == 0: Para {
+                    text: root.view.loading ? "Checking WhatsApp" : "No business details shared";
+                    ink: Theme.muted; size: 13px;
+                }
+            }
+
+            Card {
+                Line {
+                    icon: @image-url("../../../assets/icons/image.svg"); link: true;
+                    text: root.view.media == 0 ? "No photos, videos or files yet" : root.view.media == 1 ? "1 photo, video or file" : root.view.media + " photos, videos and files";
+                    note: "Media, files and links";
+                    focused: root.lit("media"); fired => { root.act("media", 0); } reveal(t, b) => { root.reveal(t, b); }
+                }
+                if root.view.phone != "": Line {
+                    icon: @image-url("../../../assets/icons/copy.svg"); link: true; text: "Copy phone number";
+                    focused: root.lit("copy"); fired => { root.act("copy", 0); } reveal(t, b) => { root.reveal(t, b); }
+                }
+            }
+
+            if root.groups.length > 0: Card {
+                title: root.groups.length == 1 ? "1 group in common" : root.groups.length + " groups in common";
+                for g[i] in root.groups: Rectangle {
+                    height: 52px; border-radius: 10px;
+                    background: group-area.has-hover ? #ffffff08 : transparent;
+                    accessible-role: button; accessible-label: "Open " + g.name;
+                    accessible-action-default => { root.act("group", i); }
+                    Avatar { x: 10px; width: 36px; height: 36px; photo: g.photo; initials: g.initials; tint: g.tint; }
+                    Label { x: 58px; y: 8px; height: 18px; width: parent.width - self.x - 12px; text: g.name; font-size: 14px; }
+                    Label { x: 58px; y: 27px; height: 16px; width: parent.width - self.x - 12px; text: g.detail; font-size: 12px; color: Theme.muted; }
+                    group-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("group", i); } }
+                    Ring { border-radius: 10px; on: root.lit("group:" + i); }
+                }
+            }
+
+            // Blocking always asks first.
+            if root.view.can-block: Card {
+                if !root.confirm-block: Rectangle {
+                    height: 44px; border-radius: 10px;
+                    background: block-area.has-hover ? #f08a8014 : transparent;
+                    accessible-role: button; accessible-label: (root.view.blocked ? "Unblock " : "Block ") + root.view.name;
+                    accessible-action-default => { root.act("block", 0); }
+                    Image { x: 12px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/ban.svg"); colorize: #f08a80; }
+                    Label { x: 40px; width: parent.width - 52px; text: (root.view.blocked ? "Unblock " : "Block ") + root.view.name; font-size: 13.5px; color: #f08a80; }
+                    block-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("block", 0); } }
+                    Ring { border-radius: 10px; on: root.lit("block"); }
+                }
+                if root.confirm-block: VerticalLayout {
+                    padding: 8px; spacing: 10px;
+                    Text { text: "Block " + root.view.name + "?"; font-size: 14px; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+                    Text { text: "Blocked contacts can no longer call you or send you messages. WhatsApp does not tell them."; font-size: 12.5px; color: Theme.muted; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 8px; alignment: end;
+                        Rectangle {
+                            width: 84px; height: 32px; border-radius: 9px;
+                            background: cancel-area.has-hover ? Theme.hover : Theme.surface;
+                            border-width: root.lit("block-cancel") ? 2px : 0px; border-color: Theme.mint;
+                            accessible-role: button; accessible-label: "Cancel";
+                            accessible-action-default => { root.act("block-cancel", 0); }
+                            Label { text: "Cancel"; font-size: 13px; horizontal-alignment: center; }
+                            cancel-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("block-cancel", 0); } }
+                        }
+                        Rectangle {
+                            width: 84px; height: 32px; border-radius: 9px;
+                            background: confirm-area.has-hover ? #f49d94 : #f08a80;
+                            border-width: root.lit("block-confirm") ? 2px : 0px; border-color: Theme.text;
+                            accessible-role: button; accessible-label: "Block";
+                            accessible-action-default => { root.act("block-confirm", 0); }
+                            Label { text: "Block"; font-size: 13px; font-weight: 600; color: #2a1210; horizontal-alignment: center; }
+                            confirm-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("block-confirm", 0); } }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 8px; }
+        }
+    }
+}

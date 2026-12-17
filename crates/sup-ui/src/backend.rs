@@ -24,12 +24,20 @@ pub const ME: &str = "mock-you@s.whatsapp.net";
 pub const MIRA: &str = "mock-mira@s.whatsapp.net";
 pub const SAM: &str = "mock-sam@s.whatsapp.net";
 pub const GROUP: &str = "mock-group@g.us";
+/// Synthetic people for profiles. The numbers are in the 555-01xx range,
+/// which is reserved for fiction.
+pub const LAYLA: &str = "15550100142@s.whatsapp.net";
+pub const BAKERY: &str = "15550100123@s.whatsapp.net";
+/// Not in the address book, known only by an anonymous ID.
+pub const KARIM: &str = "100200300400500@lid";
+/// Not in the address book, with a number.
+pub const OMAR: &str = "15550100177@s.whatsapp.net";
 
 /// The chats mock mode starts with, before the archive loads.
 pub fn mock_chats() -> Vec<Chat> {
-    let mut mira = Chat::new("Mira (mock)", "", &[]);
+    let mut mira = Chat::new("Mira (mock)", &sup_core::picture_key(MIRA), &[]);
     mira.jid = MIRA.into();
-    let mut group = Chat::new("Mock group", "", &[]);
+    let mut group = Chat::new("Mock group", &sup_core::picture_key(GROUP), &[]);
     group.jid = GROUP.into();
     group.group = true;
     vec![mira, group]
@@ -295,6 +303,8 @@ pub fn seed_media(server: &MockServer) {
     server.seed_media("mock-seed-voice", voice);
     server.seed_media("mock-seed-sticker", sticker);
     server.expire_media("mock-seed-expired");
+    let mut messages = messages;
+    messages.extend(seed_people(server, base));
     server.seed_history(ME, messages, 10);
     // Mira and the group have pictures; Sam shows initials.
     server.seed_picture(
@@ -309,6 +319,118 @@ pub fn seed_media(server: &MockServer) {
     );
 }
 
+/// Synthetic profiles: about text, usernames, a business, group details and
+/// two people outside the address book who write in the group. Returns
+/// their history messages.
+pub fn seed_people(server: &MockServer, base: i64) -> Vec<sup_protocol::Incoming> {
+    use sup_core::{BusinessProfile, GroupInfo, ProfileInfo};
+    let day = 24 * 60 * 60 * 1000;
+    server.seed_profile(
+        MIRA,
+        ProfileInfo {
+            about: Some("Designing calm software. تصميم هادئ".into()),
+            username: Some("mira.designs".into()),
+            ..Default::default()
+        },
+    );
+    server.seed_profile(
+        LAYLA,
+        ProfileInfo {
+            about: Some("في الطريق 🚲 On my way".into()),
+            username: Some("layla.m".into()),
+            ..Default::default()
+        },
+    );
+    server.seed_profile(
+        KARIM,
+        ProfileInfo {
+            about: Some("Hey there! I am using WhatsApp.".into()),
+            ..Default::default()
+        },
+    );
+    server.seed_profile(
+        BAKERY,
+        ProfileInfo {
+            about: Some("Fresh bread every morning".into()),
+            verified_name: Some("Nile Bakery".into()),
+            business: Some(BusinessProfile {
+                description:
+                    "Sourdough, simit and baladi bread, baked before sunrise. عيش بلدي طازة كل يوم."
+                        .into(),
+                category: "Bakery".into(),
+                websites: vec!["https://nilebakery.example".into()],
+                email: "hello@nilebakery.example".into(),
+                address: "14 Corniche Road, Maadi, Cairo".into(),
+                hours: vec![
+                    "Sat  07:00–22:00".into(),
+                    "Sun  07:00–22:00".into(),
+                    "Mon  07:00–22:00".into(),
+                    "Fri  Open 24 hours".into(),
+                ],
+            }),
+            ..Default::default()
+        },
+    );
+    let portrait = |name: &str| match name {
+        "layla" => include_bytes!("../../../assets/demo/sara.jpg").to_vec(),
+        "karim" => include_bytes!("../../../assets/demo/youssef.jpg").to_vec(),
+        _ => include_bytes!("../../../assets/demo/city.jpg").to_vec(),
+    };
+    server.seed_picture(LAYLA, "mock-pic-layla", portrait("layla"));
+    server.seed_picture(KARIM, "mock-pic-karim", portrait("karim"));
+    server.seed_picture(BAKERY, "mock-pic-bakery", portrait("bakery"));
+    server.seed_full_picture(
+        MIRA,
+        "mock-full-mira",
+        include_bytes!("../../../assets/demo/lina.jpg").to_vec(),
+    );
+    server.seed_group_info(
+        GROUP,
+        GroupInfo {
+            description:
+                "Plans, photos and the weekly ride. خطط الأسبوع والصور. Be kind, keep it on topic."
+                    .into(),
+            creator: LAYLA.into(),
+            created: base - 400 * day,
+        },
+    );
+    let say = |n: i64, chat: &str, sender: &str, name: &str, text: &str| sup_protocol::Incoming {
+        id: format!("mock-people-{n}"),
+        chat: chat.into(),
+        chat_name: String::new(),
+        sender: sender.into(),
+        sender_name: name.into(),
+        text: text.into(),
+        ts: base + 10 * 60_000 + n * 60_000,
+        ..Default::default()
+    };
+    vec![
+        say(
+            1,
+            GROUP,
+            LAYLA,
+            "Layla",
+            "Ride at 7 tomorrow? نتقابل عند الكوبري",
+        ),
+        say(
+            2,
+            GROUP,
+            KARIM,
+            "Karim Haddad",
+            "Count me in. Mira added me yesterday 👋",
+        ),
+        say(3, GROUP, OMAR, "Omar", "Same here. أنا جاي"),
+        say(4, GROUP, LAYLA, "Layla", "Great, see you all there"),
+        say(
+            5,
+            BAKERY,
+            BAKERY,
+            "Nile Bakery",
+            "Your order is ready for pickup 🥖",
+        ),
+    ]
+}
+
 /// Start the mock server, its contacts and the engine.
 pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
     UI.with(|ui| *ui.borrow_mut() = Some((app.as_weak(), state.clone())));
@@ -316,7 +438,11 @@ pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
     server.register(ME, "You");
     server.register(MIRA, "Mira (mock)");
     server.register(SAM, "Sam (mock)");
-    server.group(GROUP, "Mock group", &[ME, MIRA, SAM]);
+    server.register(LAYLA, "Layla Mansour");
+    server.register(BAKERY, "Nile Bakery");
+    server.register_stranger(KARIM, "Karim Haddad");
+    server.register_stranger(OMAR, "Omar");
+    server.group(GROUP, "Mock group", &[ME, MIRA, SAM, LAYLA, KARIM, OMAR]);
     server.set_auto_pair(Some(ME));
     seed_media(&server);
     let bots = server.clone();

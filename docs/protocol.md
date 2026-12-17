@@ -71,6 +71,7 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 19. Prefetch only what the UI reports near the viewport: photos, stickers and voice notes up to 4 MB. A new list goes first; up to 24 earlier rows wait behind it, because the UI reports each row once. Prefetches made offline wait for the next connect. Videos and documents wait for a tap.
 20. Report a failed download once. Prefetch never retries it; only the user's tap does. A file the server deleted is marked as gone.
 21. Store a media send with its file in the cache first, then send it like text: paced, held while sending is locked, retried after a restart from the cache.
+22. Look up a profile's about text, username and business details, a full-size picture or a group's invite link only when the user opens it. Serve the cache when it is under a day old. Run one lookup at a time, a second apart, and each at most once a session. A rate limit pauses these and picture lookups for at least five minutes. Blocking needs the user's confirmation and waits while sending is locked.
 
 ## Names and aliases
 
@@ -164,6 +165,8 @@ What it maps, checked by offline unit tests on hand-built messages:
 - Bans, replaced sessions, outdated clients, expired pairing codes, refused connects and rate limits end the connection as blocked. The library's own endless reconnect loop is cut off; Sup's engine owns reconnects.
 - A phone number address wins over an anonymous LID address when a message carries both, so a contact keeps one chat.
 - LID and phone-number aliases from every source above, push names apart from address book names, and app state for archive, pin, mute, read state, clear, delete, stars and delete for me.
+- Group descriptions, creators and creation times from the group metadata Sup already fetches. No extra request.
+- Profiles through `Contacts::get_user_info` (the library's usync query: about text, username, verified name, business flag, devices and LID), then `get_business_profile` for a business account. Full-size pictures through `ProfilePictureType::Full`, from WhatsApp's picture hosts only. Invite links through `get_invite_link` without a reset. Blocks through `Blocking::block` and `unblock`. A 429 from any of them becomes a rate limit.
 
 Known gaps:
 
@@ -175,6 +178,8 @@ Known gaps:
 - A wrong-key open of the library store takes about 30 s before it fails, likely while the pool retries.
 - Expired media is reported as gone. The library can ask the phone to upload it again (`media_reupload`); Sup does not use that yet.
 - Downloads and uploads hold the whole file in memory. Sup refuses attachments over 100 MB.
+- The library's user query drops the time the about text was set, so profiles do not show it. Its query also asks for devices and the LID, and runs in its background context; WhatsApp Web's contact info asks for the about text in its interactive context.
+- Sup knows only the blocks it made. Blocks made on the phone do not show.
 
 ### Blocked
 

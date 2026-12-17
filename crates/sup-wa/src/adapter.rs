@@ -4,7 +4,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use sup_protocol::{Command, Connector, Contact, Event, Link, Picture, Receipt};
+use sup_protocol::{
+    Answer, BusinessProfile, Command, Connector, Contact, Event, GroupInfo, Link, Picture,
+    ProfileInfo, Receipt,
+};
 use tokio::sync::{Notify, mpsc};
 use wacore::iq::groups::GroupParticipatingIq;
 use wacore::proto_helpers::{MessageBuilderExt, MessageExt, build_quote_context_with_info};
@@ -735,7 +738,7 @@ impl Adapter {
                     if let Ok(mut seen) = shared.group_refreshed.lock() {
                         seen.insert(meta.id.to_non_ad_string(), now);
                     }
-                    [group_aliases(&meta), group_event(&meta)]
+                    [group_aliases(&meta), group_event(&meta), group_info(&meta)]
                 })
                 .collect();
             let _ = tx.send(Internal::Emit(events));
@@ -804,6 +807,7 @@ impl Adapter {
                     let _ = tx.send(Internal::Emit(vec![
                         group_aliases(&meta),
                         group_event(&meta),
+                        group_info(&meta),
                     ]));
                 }
                 tokio::time::sleep(GROUP_GAP).await;
@@ -842,7 +846,10 @@ impl Adapter {
                 }
             }
             Command::Download { chat, id, handle } => self.download(chat, id, handle),
-            Command::Picture { jid, known } => self.picture(jid, known),
+            Command::Picture { jid, known, full } => self.picture(jid, known, full),
+            Command::Profile { jid } => self.profile(jid),
+            Command::InviteLink { group } => self.invite_link(group),
+            Command::Block { jid, block } => self.block(jid, block),
             Command::Read { chat, ids } => self.read(&chat, ids).await,
             Command::React {
                 chat,
@@ -1003,14 +1010,62 @@ impl Adapter {
         });
     }
 
-    /// Looks up a small profile picture on its own task and fetches it from
+    /// Looks up a profile picture on its own task and fetches it from
     /// WhatsApp's picture server. The engine paces lookups.
-    fn picture(&self, jid: String, known: Option<String>) {
+    fn picture(&self, jid: String, known: Option<String>, full: bool) {
         let client = self.client.clone();
         let tx = self.internal.0.clone();
         tokio::spawn(async move {
-            let picture = lookup_picture(&client, &jid, known.as_deref()).await;
-            let _ = tx.send(Internal::Emit(vec![Event::Picture { jid, picture }]));
+            let picture = lookup_picture(&client, &jid, known.as_deref(), full).await;
+            let _ = tx.send(Internal::Emit(vec![Event::Picture { jid, picture, full }]));
+        });
+    }
+
+    /// Looks up a person's about text, username and business details on
+    /// its own task. The engine runs this only for a profile the user
+    /// opened, and paces it.
+    fn profile(&self, jid: String) {
+        let client = self.client.clone();
+        let tx = self.internal.0.clone();
+        tokio::spawn(async move {
+            let profile = lookup_profile(&client, &jid).await;
+            let _ = tx.send(Internal::Emit(vec![Event::Profile { jid, profile }]));
+        });
+    }
+
+    /// Reads a group's invite link without resetting it.
+    fn invite_link(&self, group: String) {
+        let client = self.client.clone();
+        let tx = self.internal.0.clone();
+        tokio::spawn(async move {
+            let link = match group.parse::<Jid>() {
+                Err(_) => Answer::Failed,
+                Ok(target) => match client.groups().get_invite_link(target, false).await {
+                    Ok(link) if !link.is_empty() => Answer::Found(link),
+                    Ok(_) => Answer::Failed,
+                    Err(whatsapp_rust::GroupError::Iq(e)) => iq_answer(&e),
+                    Err(_) => Answer::Failed,
+                },
+            };
+            let _ = tx.send(Internal::Emit(vec![Event::InviteLink { group, link }]));
+        });
+    }
+
+    /// Blocks or unblocks a person, on the user's explicit request.
+    fn block(&self, jid: String, block: bool) {
+        let client = self.client.clone();
+        let tx = self.internal.0.clone();
+        tokio::spawn(async move {
+            let ok = match jid.parse::<Jid>() {
+                Err(_) => false,
+                Ok(target) if block => client.blocking().block(&target).await.is_ok(),
+                Ok(target) => client.blocking().unblock(&target).await.is_ok(),
+            };
+            let _ = tx.send(Internal::Emit(vec![Event::BlockChanged {
+                jid,
+                blocked: block,
+                ok,
+            }]));
         });
     }
 
@@ -1177,12 +1232,115 @@ fn history_quotes(
     out
 }
 
-/// Maps group metadata. A member keyed by LID uses its phone number when
-/// the server sent one.
 /// The largest picture Sup accepts. Previews are a few kilobytes.
 const PICTURE_MAX: usize = 512 * 1024;
+/// The largest full-size picture Sup accepts.
+const FULL_PICTURE_MAX: usize = 4 * 1024 * 1024;
 
-async fn lookup_picture(client: &Client, jid: &str, known: Option<&str>) -> Picture {
+/// A failed IQ as a lookup answer: a rate limit asks for a pause.
+fn iq_answer<T>(e: &whatsapp_rust::IqError) -> Answer<T> {
+    match e {
+        whatsapp_rust::IqError::ServerError {
+            code: 429, backoff, ..
+        } => Answer::Slow {
+            wait: backoff.map(|s| Duration::from_secs(s.into())),
+        },
+        _ => Answer::Failed,
+    }
+}
+
+/// The usync user query whatsapp-rust offers (about, username, verified
+/// name), then the business profile IQ for a business account.
+async fn lookup_profile(client: &Client, jid: &str) -> Answer<ProfileInfo> {
+    let Ok(target) = jid.parse::<Jid>() else {
+        return Answer::Failed;
+    };
+    let users = match client
+        .contacts()
+        .get_user_info(std::slice::from_ref(&target))
+        .await
+    {
+        Ok(users) => users,
+        Err(whatsapp_rust::ContactError::Iq(e)) => return iq_answer(&e),
+        Err(_) => return Answer::Failed,
+    };
+    let Some(user) = users.get(&target).or_else(|| users.values().next()) else {
+        return Answer::Found(ProfileInfo::default());
+    };
+    let mut profile = ProfileInfo {
+        about: user.status.clone().filter(|s| !s.trim().is_empty()),
+        // whatsapp-rust drops the time the about text was set.
+        about_at: None,
+        username: user.username.as_ref().map(|u| u.to_string()),
+        verified_name: user.verified_name.as_ref().and_then(|v| v.name.clone()),
+        business: None,
+    };
+    if user.is_business {
+        profile.business = match client.get_business_profile(&target).await {
+            Ok(Some(b)) => Some(map_business(&b)),
+            Err(e @ whatsapp_rust::IqError::ServerError { code: 429, .. }) => {
+                return iq_answer(&e);
+            }
+            // Still a business, without details to show.
+            _ => Some(BusinessProfile::default()),
+        };
+    }
+    Answer::Found(profile)
+}
+
+fn map_business(b: &whatsapp_rust::BusinessProfile) -> BusinessProfile {
+    BusinessProfile {
+        description: b.description.trim().to_owned(),
+        category: b
+            .categories
+            .iter()
+            .map(|c| c.name.trim())
+            .filter(|n| !n.is_empty())
+            .collect::<Vec<_>>()
+            .join(", "),
+        websites: b
+            .website
+            .iter()
+            .map(|w| w.trim().to_owned())
+            .filter(|w| !w.is_empty())
+            .collect(),
+        email: b.email.clone().unwrap_or_default().trim().to_owned(),
+        address: b.address.clone().unwrap_or_default().trim().to_owned(),
+        hours: b
+            .business_hours
+            .business_config
+            .iter()
+            .flatten()
+            .map(business_day)
+            .collect(),
+    }
+}
+
+/// One day of opening hours, such as `Mon  09:00–17:00`.
+fn business_day(c: &whatsapp_rust::BusinessHoursConfig) -> String {
+    use whatsapp_rust::{BusinessHourMode as Mode, DayOfWeek as Day};
+    let day = match &c.day_of_week {
+        Day::Sunday => "Sun",
+        Day::Monday => "Mon",
+        Day::Tuesday => "Tue",
+        Day::Wednesday => "Wed",
+        Day::Thursday => "Thu",
+        Day::Friday => "Fri",
+        Day::Saturday => "Sat",
+        Day::Other(other) => other.as_str(),
+    };
+    // Minutes past local midnight.
+    let time = |m: u32| format!("{:02}:{:02}", (m / 60) % 24, m % 60);
+    let hours = match (&c.mode, c.open_time, c.close_time) {
+        (Mode::Open24H, ..) => "Open 24 hours".to_owned(),
+        (Mode::AppointmentOnly, ..) => "By appointment".to_owned(),
+        (_, Some(open), Some(close)) => format!("{}–{}", time(open), time(close)),
+        _ => "Open".to_owned(),
+    };
+    format!("{day}  {hours}")
+}
+
+async fn lookup_picture(client: &Client, jid: &str, known: Option<&str>, full: bool) -> Picture {
     use whatsapp_rust::{
         IqError, ProfilePictureLookup, ProfilePictureRequest, ProfilePictureTarget,
         ProfilePictureType,
@@ -1195,15 +1353,23 @@ async fn lookup_picture(client: &Client, jid: &str, known: Option<&str>) -> Pict
     } else {
         ProfilePictureTarget::Contact(&target)
     };
-    let request = ProfilePictureRequest::new(route, ProfilePictureType::Preview).existing_id(known);
+    let size = if full {
+        ProfilePictureType::Full
+    } else {
+        ProfilePictureType::Preview
+    };
+    let max = if full { FULL_PICTURE_MAX } else { PICTURE_MAX };
+    let request = ProfilePictureRequest::new(route, size).existing_id(known);
     match client.pictures().lookup(request).await {
-        Ok(ProfilePictureLookup::Found(found)) => match fetch_picture(client, &found.url).await {
-            Some(bytes) => Picture::Found {
-                id: found.id,
-                bytes,
-            },
-            None => Picture::Failed,
-        },
+        Ok(ProfilePictureLookup::Found(found)) => {
+            match fetch_picture(client, &found.url, max).await {
+                Some(bytes) => Picture::Found {
+                    id: found.id,
+                    bytes,
+                },
+                None => Picture::Failed,
+            }
+        }
         Ok(ProfilePictureLookup::Unchanged) => Picture::Unchanged,
         Ok(_) => Picture::Absent,
         Err(whatsapp_rust::ContactError::Iq(IqError::ServerError {
@@ -1216,13 +1382,13 @@ async fn lookup_picture(client: &Client, jid: &str, known: Option<&str>) -> Pict
 }
 
 /// Fetch picture bytes from WhatsApp's own picture hosts over HTTPS only.
-async fn fetch_picture(client: &Client, url: &str) -> Option<Vec<u8>> {
+async fn fetch_picture(client: &Client, url: &str, max: usize) -> Option<Vec<u8>> {
     if !picture_url_allowed(url) {
         return None;
     }
     let request = whatsapp_rust::http::HttpRequest::get(url);
     let response = client.http_client().execute(request).await.ok()?;
-    (response.status_code == 200 && !response.body.is_empty() && response.body.len() <= PICTURE_MAX)
+    (response.status_code == 200 && !response.body.is_empty() && response.body.len() <= max)
         .then_some(response.body)
 }
 
@@ -1235,6 +1401,25 @@ fn picture_url_allowed(url: &str) -> bool {
     host == "whatsapp.net" || host.ends_with(".whatsapp.net") || host.ends_with(".fbcdn.net")
 }
 
+/// A group's description, creator and creation time.
+fn group_info(meta: &GroupMetadata) -> Event {
+    Event::GroupInfo {
+        jid: meta.id.to_non_ad_string(),
+        info: GroupInfo {
+            description: meta.description.clone().unwrap_or_default(),
+            creator: meta
+                .creator_pn
+                .as_ref()
+                .or(meta.creator.as_ref())
+                .map(|j| j.to_non_ad_string())
+                .unwrap_or_default(),
+            created: meta.creation_time.map_or(0, |t| t as i64 * 1000),
+        },
+    }
+}
+
+/// Maps group metadata. A member keyed by LID uses its phone number when
+/// the server sent one.
 fn group_event(meta: &GroupMetadata) -> Event {
     Event::Group {
         jid: meta.id.to_non_ad_string(),
@@ -1348,6 +1533,37 @@ mod tests {
             "https://whatsapp.net.evil.example/p.jpg"
         ));
         assert!(!picture_url_allowed("https://evilwhatsapp.net/p.jpg"));
+    }
+
+    #[test]
+    fn business_details_map_to_lines() {
+        use whatsapp_rust::{BusinessHourMode, BusinessHoursConfig, DayOfWeek};
+        let mut b = whatsapp_rust::BusinessProfile::default();
+        b.description = " Fresh bread daily. خبز طازج ".into();
+        b.website = vec!["https://example.com".into(), " ".into()];
+        b.email = Some("hello@example.com".into());
+        b.business_hours.business_config = Some(vec![
+            BusinessHoursConfig::with_hours(
+                DayOfWeek::Monday,
+                BusinessHourMode::SpecificHours,
+                9 * 60,
+                17 * 60 + 30,
+            ),
+            BusinessHoursConfig::new(DayOfWeek::Friday, BusinessHourMode::Open24H),
+            BusinessHoursConfig::new(DayOfWeek::Saturday, BusinessHourMode::AppointmentOnly),
+        ]);
+        let mapped = map_business(&b);
+        assert_eq!(mapped.description, "Fresh bread daily. خبز طازج");
+        assert_eq!(mapped.websites, vec!["https://example.com".to_owned()]);
+        assert_eq!(mapped.email, "hello@example.com");
+        assert_eq!(
+            mapped.hours,
+            vec![
+                "Mon  09:00–17:30".to_owned(),
+                "Fri  Open 24 hours".to_owned(),
+                "Sat  By appointment".to_owned(),
+            ]
+        );
     }
 
     #[test]

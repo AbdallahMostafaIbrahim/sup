@@ -11,7 +11,7 @@ impl Inbox {
         self.chats[self.current].borrow().jid.clone()
     }
 
-    fn index_of(&self, jid: &str) -> Option<usize> {
+    pub fn index_of(&self, jid: &str) -> Option<usize> {
         if jid.is_empty() {
             return None;
         }

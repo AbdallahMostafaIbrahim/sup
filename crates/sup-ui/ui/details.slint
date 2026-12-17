@@ -3,8 +3,11 @@
 import {ListView} from "std-widgets.slint";
 import {Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox} from "controls.slint";
 import {Entry} from "chats.slint";
+import {UnsavedTag} from "profile.slint";
 
-export struct Member { name:string, role:string, initials:string, tint:color, photo:image, you:bool }
+// `saved` is false for people outside the address book. `detail` is the
+// name they chose or their number.
+export struct Member { name:string, role:string, initials:string, tint:color, photo:image, you:bool, saved:bool, detail:string }
 // A shared photo, video, file or link. `id` is the message it came in.
 export struct Shared { id:int, kind:string, picture:image, title:string, meta:string }
 
@@ -42,13 +45,21 @@ export component Details inherits Rectangle {
     in property <bool> muted;
     in property <bool> pinned;
     in property <bool> archived;
+    // Group details: the description, "Created by … on …", and an invite
+    // link for admins. `invite-state` is "", "loading" or "failed".
+    in property <string> description;
+    in property <string> created;
+    in property <bool> admin;
+    in property <string> invite;
+    in property <string> invite-state;
     in-out property <string> query;
     in-out property <string> tab: "members";
     callback close();
     callback photo();
     callback search-messages();
     callback search-members();
-    // A details action: "pin", "mute", "archive" or "open" with a message.
+    // A details action: "pin", "mute", "archive", "open" with a message,
+    // "member" with a row, "invite" or "copy-invite".
     callback act(string, int);
     background: Theme.panel;
     accessible-role: groupbox;
@@ -78,9 +89,28 @@ export component Details inherits Rectangle {
         text: root.line; font-size: 13px; color: Theme.muted;
         horizontal-alignment: center; vertical-alignment: center; overflow: elide;
     }
+    // The description shows three lines; a click shows all of it.
+    property <bool> desc-open;
+    property <length> desc-h: root.description == "" ? 0px : min(desc.preferred-height, root.desc-open ? 160px : 54px) + 10px;
+    property <length> meta-h: root.created == "" ? 0px : 22px;
+    property <length> extra: root.group ? root.desc-h + root.meta-h : 0px;
+    desc := Text {
+        visible: root.group && root.description != "";
+        x: 24px; y: 234px; width: parent.width - 48px; height: max(0px, root.desc-h - 10px);
+        text: root.description; font-size: 13px; color: #c9d3d8; wrap: word-wrap; overflow: elide;
+        horizontal-alignment: center;
+        accessible-role: text; accessible-label: "Group description: " + root.description;
+        TouchArea { mouse-cursor: desc.preferred-height > 54px ? pointer : default; clicked => { root.desc-open = !root.desc-open; } }
+    }
+    animate desc-h { duration: Motion.side; easing: Ease.settle; }
+    if root.group && root.created != "": Text {
+        x: 20px; y: 230px + root.desc-h; width: parent.width - 40px; height: 18px;
+        text: root.created; font-size: 12px; color: Theme.muted;
+        horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
 
     HorizontalLayout {
-        x: 16px; y: 240px; width: parent.width - 32px; height: 60px; spacing: 8px;
+        x: 16px; y: 240px + root.extra; width: parent.width - 32px; height: 60px; spacing: 8px;
         Toggle { label: root.muted ? "Muted" : "Mute"; on: root.muted; icon: root.muted ? @image-url("../../../assets/icons/bell-off.svg") : @image-url("../../../assets/icons/bell.svg"); fired => { root.act("mute", -1); } }
         Toggle { label: root.pinned ? "Pinned" : "Pin"; on: root.pinned; icon: @image-url("../../../assets/icons/pin.svg"); fired => { root.act("pin", -1); } }
         Toggle { label: root.archived ? "Archived" : "Archive"; on: root.archived; icon: @image-url("../../../assets/icons/archive.svg"); fired => { root.act("archive", -1); } }
@@ -90,7 +120,7 @@ export component Details inherits Rectangle {
     // Members and shared items.
     property <[string]> tabs: root.group ? ["members", "media", "files", "links"] : ["media", "files", "links"];
     Rectangle {
-        x: 16px; y: 318px; width: parent.width - 32px; height: 32px; border-radius: 9px; background: #12171a;
+        x: 16px; y: 318px + root.extra; width: parent.width - 32px; height: 32px; border-radius: 9px; background: #12171a;
         for t[i] in root.tabs: Rectangle {
             x: 3px + i * (parent.width - 6px) / root.tabs.length; y: 3px;
             width: (parent.width - 6px) / root.tabs.length; height: 26px; border-radius: 7px;
@@ -107,32 +137,61 @@ export component Details inherits Rectangle {
         }
     }
 
-    property <length> body-y: 362px;
+    property <length> body-y: 362px + root.extra;
     if root.shown == "members": Rectangle {
         y: root.body-y; height: parent.height - self.y;
+        // Admins can show the group's invite link. Nothing is asked for
+        // until they click.
+        property <length> invite-h: root.admin ? 52px : 0px;
+        if root.admin: Rectangle {
+            x: 16px; y: 0; width: parent.width - 32px; height: 44px; border-radius: 10px;
+            background: invite-area.has-hover ? #22292f : Theme.surface;
+            accessible-role: button;
+            accessible-label: root.invite != "" ? "Copy invite link " + root.invite : "Show invite link";
+            accessible-action-default => { root.act(root.invite != "" ? "copy-invite" : "invite", -1); }
+            Image { x: 12px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/link.svg"); colorize: Theme.mint; }
+            Label {
+                x: 38px; width: parent.width - self.x - 40px; font-size: 13px;
+                text: root.invite != "" ? root.invite : root.invite-state == "loading" ? "Asking WhatsApp for the link" : root.invite-state == "failed" ? "WhatsApp did not give a link. Try later" : "Show invite link";
+                color: root.invite != "" || root.invite-state == "" ? Theme.mint : Theme.muted;
+            }
+            if root.invite != "": Image { x: parent.width - 28px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/copy.svg"); colorize: Theme.muted; }
+            invite-area := TouchArea { mouse-cursor: pointer; clicked => { root.act(root.invite != "" ? "copy-invite" : "invite", -1); } }
+        }
         SearchBox {
-            x: 16px; y: 0; width: parent.width - 32px; height: 34px;
+            x: 16px; y: parent.invite-h; width: parent.width - 32px; height: 34px;
             hint: "Search " + root.member-count + (root.member-count == 1 ? " member" : " members");
             query <=> root.query;
             changed-query => { root.search-members(); }
             close => { self.query = ""; root.search-members(); }
         }
+        // A member opens their profile.
         member-list := ListView {
-            x: 8px; y: 44px; width: parent.width - 9px; height: parent.height - self.y;
+            x: 8px; y: parent.invite-h + 44px; width: parent.width - 9px; height: parent.height - self.y;
             horizontal-scrollbar-policy: always-off;
-            for m in root.members: Rectangle {
-                height: 48px; width: member-list.visible-width - 12px;
-                accessible-role: list-item; accessible-label: m.name + (m.role != "" ? ", " + m.role : "");
-                Rectangle { border-radius: 9px; background: row.has-hover ? #22292f : transparent; }
-                Avatar { x: 10px; width: 34px; height: 34px; photo: m.photo; initials: m.initials; tint: m.tint; }
-                Label { x: 56px; width: parent.width - self.x - role.width - 16px; text: m.name; font-size: 14px; }
+            for m[i] in root.members: Rectangle {
+                height: 52px; width: member-list.visible-width - 12px;
+                accessible-role: button;
+                accessible-label: m.name + (m.role != "" ? ", " + m.role : "") + (m.saved ? "" : ", not in your contacts") + (m.you ? "" : ". Open profile");
+                accessible-action-default => { if !m.you { root.act("member", i); } }
+                Rectangle { border-radius: 9px; background: row.has-hover && !m.you ? #22292f : transparent; }
+                Avatar { x: 10px; width: 36px; height: 36px; photo: m.photo; initials: m.initials; tint: m.tint; }
+                Label {
+                    x: 58px; y: m.detail != "" || !m.saved ? 8px : 0px; height: m.detail != "" || !m.saved ? 20px : parent.height;
+                    width: parent.width - self.x - role.width - 16px; text: m.name; font-size: 14px;
+                }
+                if m.detail != "" || !m.saved: HorizontalLayout {
+                    x: 58px; y: 29px; height: 18px; width: parent.width - self.x - role.width - 16px; spacing: 6px;
+                    if !m.saved: UnsavedTag { text: "Not in contacts"; }
+                    Label { text: m.detail; font-size: 12px; color: Theme.muted; }
+                }
                 role := Rectangle {
                     visible: m.role != "";
                     x: parent.width - self.width - 10px; height: 20px; width: m.role == "" ? 0px : role-text.preferred-width + 14px;
                     border-radius: 6px; background: Theme.mint-deep;
                     role-text := Text { text: m.role; font-size: 11px; font-weight: 600; color: Theme.mint; vertical-alignment: center; }
                 }
-                row := TouchArea {}
+                row := TouchArea { mouse-cursor: m.you ? default : pointer; clicked => { if !m.you { root.act("member", i); } } }
             }
         }
         if root.members.length == 0: Label { x: 24px; y: 60px; text: root.query != "" ? "No matching members" : "Members appear once WhatsApp sends them"; color: Theme.muted; font-size: 13px; }
