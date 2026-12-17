@@ -12,7 +12,7 @@ use crate::{
     lock::{self, Attempt, Lock},
     notify::{self, Incoming, Moment, Notice, Notifications, Reveal},
     privacy,
-    settings::{self, LOCK_STEPS, Settings},
+    settings::{self, LOCK_STEPS, Level, Preview, Settings},
 };
 use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
 use std::{
@@ -49,12 +49,20 @@ pub trait System {
     fn check_hello(&self, done: Box<dyn FnOnce(bool) + Send>);
     /// Calls `done` on the UI thread with the verification result.
     fn verify_hello(&self, app: &App, done: Box<dyn FnOnce(bool) + Send>);
+    /// Show `count` unread chats on the taskbar button. Zero clears it.
+    fn set_badge(&self, _app: &App, _count: usize) {}
 }
 
 const OPEN: u32 = 1;
 const PRIVACY: u32 = 2;
 const LOCK: u32 = 3;
 const QUIT: u32 = 4;
+const DND: u32 = 5;
+/// Do not disturb steps: hours, then until 08:00, then until turned off.
+const DND_HOURS: [i64; 3] = [1, 3, 8];
+const DND_STEPS: usize = DND_HOURS.len() + 2;
+/// Where "until morning" ends, in minutes after midnight.
+const MORNING: i64 = 8 * 60;
 /// How often the idle lock checks the time since the last input.
 const IDLE_CHECK: Duration = Duration::from_secs(15);
 const HINT: &str = "tray-hint";
@@ -65,6 +73,8 @@ pub enum Seen {
     State(Vec<(String, String)>),
     /// Chats with nothing unread, perhaps read on the phone.
     Read(Vec<String>),
+    /// The connection came up. Messages sent before now are catch-up.
+    Connected,
 }
 
 impl Seen {
@@ -72,6 +82,7 @@ impl Seen {
         match update {
             Update::Message(m) if !m.from_me => Some(Self::Message(Box::new(m.clone()))),
             Update::State(values) => Some(Self::State(values.clone())),
+            Update::Status(sup_engine::Status::Online { .. }) => Some(Self::Connected),
             Update::Chats(list) => Some(Self::Read(
                 list.iter()
                     .filter(|c| c.unread == 0)
@@ -96,6 +107,14 @@ pub struct Background {
     hello_available: Cell<bool>,
     /// A chat a notification asked for while locked.
     open_after_unlock: RefCell<Option<String>>,
+    /// When the connection last came up, in Unix milliseconds.
+    connected_at: Cell<i64>,
+    /// The Do not disturb step the settings show.
+    dnd_step: Cell<usize>,
+    /// The chat in the notification settings dialog.
+    chat: RefCell<String>,
+    /// The unread count on the taskbar button.
+    badge: Cell<usize>,
     due: Timer,
     idle: Timer,
 }
@@ -134,7 +153,64 @@ pub fn focused() {
         if let Ok(jid) = bg.inbox.try_borrow().map(|i| i.current_jid()) {
             bg.opened(&jid);
         }
+        // The backlog summary has done its job once Sup is in front.
+        if !bg.locked()
+            && bg.notes.borrow_mut().read_catchup()
+            && let Some(t) = &bg.toaster
+        {
+            t.remove(notify::CATCHUP);
+        }
     });
+}
+
+/// Fill in the notification settings dialog for a chat. `muted` says the
+/// chat is muted, here or on the phone.
+pub fn chat_notify(app: &App, jid: &str, name: &str, group: bool, muted: bool) {
+    with(|bg| {
+        *bg.chat.borrow_mut() = jid.into();
+        let p = app.global::<Prefs>();
+        p.set_chat_name(name.into());
+        p.set_chat_group(group);
+        p.set_chat_muted_phone(muted);
+        bg.sync_chat();
+    });
+}
+
+/// Screenshot stages that need the mock chats, run after `SUP_STAGE_DELAY`.
+pub fn stage_late(name: &str) {
+    with(|bg| bg.stage_late(name));
+}
+
+/// The step of Do not disturb that `until` matches best.
+fn dnd_label(s: &Settings, now: i64, minute: u16) -> String {
+    match s.dnd_until {
+        -1 => "Until turned off".into(),
+        until if until > now => {
+            let left = (until - now + 59_999) / 60_000;
+            format!(
+                "Until {}",
+                settings::clock(((minute as i64 + left) % (24 * 60)) as u16)
+            )
+        }
+        _ => "Off".into(),
+    }
+}
+
+/// When Do not disturb step `step` ends, from `now` at `minute` past
+/// midnight.
+fn dnd_until(step: usize, now: i64, minute: u16) -> i64 {
+    let start = now - now.rem_euclid(60_000);
+    match step {
+        i if i < DND_HOURS.len() => now + DND_HOURS[i] * 3_600_000,
+        i if i == DND_HOURS.len() => {
+            let mut left = (MORNING - minute as i64).rem_euclid(24 * 60);
+            if left == 0 {
+                left = 24 * 60;
+            }
+            start + left * 60_000
+        }
+        _ => -1,
+    }
 }
 
 /// Remove the tray icon and toasts. Call after the event loop ends.
@@ -209,6 +285,10 @@ pub fn install(
         visible: Cell::new(visible),
         hello_available: Cell::new(false),
         open_after_unlock: RefCell::new(None),
+        connected_at: Cell::new(0),
+        dnd_step: Cell::new(0),
+        chat: RefCell::new(String::new()),
+        badge: Cell::new(0),
         due: Timer::default(),
         idle: Timer::default(),
     });
@@ -281,14 +361,13 @@ impl Background {
             now: self.system.now_ms(),
             minute: self.system.minute(),
             reading: (focused && !locked && !current.is_empty()).then_some(current),
-            reveal: if locked {
-                Reveal::Hidden
-            } else if s.privacy || !s.previews {
-                Reveal::Private
-            } else {
-                Reveal::Full
+            reveal: match (locked, s.preview, s.privacy) {
+                (true, ..) | (_, Preview::Nothing, _) => Reveal::Hidden,
+                (_, Preview::Sender, _) | (_, _, true) => Reveal::Private,
+                _ => Reveal::Full,
             },
             can_reply: can_send && !locked,
+            connected_at: self.connected_at.get(),
         }
     }
 
@@ -347,6 +426,10 @@ impl Background {
                     m.sender_name.clone()
                 };
                 let text = notify::preview_text(&m.text, m.media.as_ref());
+                let mentions_me = self
+                    .inbox
+                    .try_borrow()
+                    .is_ok_and(|i| i.mentions_me(&m.chat, &m.text, m.quote.as_deref()));
                 let incoming = Incoming {
                     chat: m.chat.clone(),
                     chat_name: name,
@@ -355,7 +438,9 @@ impl Background {
                     text,
                     ts: m.ts,
                     from_me: m.from_me,
+                    mentions_me,
                 };
+                self.refresh_badge();
                 let at = self.moment();
                 // A muted chat, in Sup or on the phone, stays quiet.
                 let muted = self
@@ -378,7 +463,30 @@ impl Background {
                 for jid in chats {
                     self.withdraw(&jid);
                 }
+                self.refresh_badge();
             }
+            Seen::Connected => self.connected_at.set(self.system.now_ms()),
+        }
+    }
+
+    /// Show the unread chat count on the taskbar button and the tray tip.
+    fn refresh_badge(&self) {
+        let now = self.system.now_ms();
+        let Ok(count) = self.inbox.try_borrow().map(|i| i.unread_chats(now)) else {
+            return;
+        };
+        if count == self.badge.replace(count) {
+            return;
+        }
+        if let Some(app) = self.app() {
+            self.system.set_badge(&app, count);
+        }
+        if let Some(tray) = &*self.tray.borrow() {
+            tray.set_tooltip(&match count {
+                0 => "Sup".to_string(),
+                1 => "Sup · 1 unread chat".to_string(),
+                n => format!("Sup · {n} unread chats"),
+            });
         }
     }
 
@@ -421,6 +529,10 @@ impl Background {
                 self.set("privacy", next);
             }
             TrayEvent::Command(LOCK) => self.lock_now(),
+            TrayEvent::Command(DND) => {
+                let on = self.settings.borrow().dnd(self.system.now_ms());
+                self.set("dnd", if on { "off" } else { "1h" });
+            }
             TrayEvent::Command(QUIT) => self.quit(),
             TrayEvent::SessionLocked if self.settings.borrow().lock_with_windows => {
                 self.lock_now();
@@ -440,6 +552,10 @@ impl Background {
                 MenuItem {
                     checked: s.privacy,
                     ..MenuItem::new(PRIVACY, "Privacy mode")
+                },
+                MenuItem {
+                    checked: s.dnd(self.system.now_ms()),
+                    ..MenuItem::new(DND, "Do not disturb for 1 hour")
                 },
                 MenuItem {
                     enabled: s.lock_enabled() && !self.locked(),
@@ -469,6 +585,7 @@ impl Background {
                     lines: vec!["Find it in the notification area. Quit from its menu.".into()],
                     reply: false,
                     mark_read: false,
+                    silent: true,
                 });
             }
             let old = self.settings.borrow().clone();
@@ -509,6 +626,7 @@ impl Background {
                         lines: vec![e.into()],
                         reply: false,
                         mark_read: false,
+                        silent: false,
                     }]),
                 }
             }
@@ -540,11 +658,12 @@ impl Background {
         }
         // Withdraw toasts that show names or text.
         self.notes.borrow_mut().clear();
-        // Voice notes stop and the viewer forgets its photo.
-        if let Ok(inbox) = self.inbox.try_borrow() {
+        // Voice notes stop and the viewer forgets its photo. Nothing on
+        // screen counts as read while locked.
+        if let (Ok(mut inbox), Some(app)) = (self.inbox.try_borrow_mut(), self.app()) {
             inbox.media.stop();
             inbox.media.view(None);
-            inbox.lock_windows(true);
+            inbox.set_locked(&app, true);
         }
         if let Some(t) = &self.toaster {
             t.clear();
@@ -562,11 +681,11 @@ impl Background {
 
     fn unlocked(&self) {
         let Some(app) = self.app() else { return };
-        if let Ok(inbox) = self.inbox.try_borrow() {
-            inbox.lock_windows(false);
-        }
         let locker = app.global::<Locker>();
         locker.set_locked(false);
+        if let Ok(mut inbox) = self.inbox.try_borrow_mut() {
+            inbox.set_locked(&app, false);
+        }
         locker.set_error("".into());
         app.invoke_type_here();
         self.refresh_tray();
@@ -652,7 +771,60 @@ impl Background {
         let mut s = old.clone();
         match key {
             "notifications" => s.notifications = on(value),
-            "previews" => s.previews = on(value),
+            "preview" => {
+                s.preview = match value {
+                    "sender" => Preview::Sender,
+                    "none" => Preview::Nothing,
+                    _ => Preview::Full,
+                }
+            }
+            "dnd" => {
+                let (now, minute) = (self.system.now_ms(), self.system.minute());
+                let active = s.dnd(now);
+                let step = match (value, active) {
+                    ("off", _) => None,
+                    ("1h", _) => Some(0),
+                    ("+", false) => Some(0),
+                    ("+", true) => Some((self.dnd_step.get() + 1).min(DND_STEPS - 1)),
+                    ("-", true) => self.dnd_step.get().checked_sub(1),
+                    _ => None,
+                };
+                if let Some(step) = step {
+                    self.dnd_step.set(step);
+                }
+                s.dnd_until = step.map_or(0, |i| dnd_until(i, now, minute));
+            }
+            "read-receipts" => s.receipts = on(value),
+            "presence" => {
+                s.presence = on(value);
+                if !s.presence
+                    && let (Some(app), Ok(mut inbox)) = (self.app(), self.inbox.try_borrow_mut())
+                {
+                    inbox.clear_activity(&app);
+                }
+            }
+            "send-typing" => s.send_typing = on(value),
+            "appear-online" => s.appear_online = on(value),
+            "chat-level" | "chat-sound" => {
+                let jid = self.chat.borrow().clone();
+                if jid.is_empty() {
+                    return;
+                }
+                if key == "chat-sound" {
+                    if on(value) {
+                        s.silent.remove(&jid);
+                    } else {
+                        s.silent.insert(jid);
+                    }
+                } else {
+                    let level = match value {
+                        "mentions" => Level::Mentions,
+                        "none" => Level::Nothing,
+                        _ => Level::All,
+                    };
+                    s.set_level(&jid, level);
+                }
+            }
             "quiet" => s.quiet.on = on(value),
             "quiet-from" => s.quiet.from = step_clock(s.quiet.from, value),
             "quiet-to" => s.quiet.to = step_clock(s.quiet.to, value),
@@ -784,7 +956,29 @@ impl Background {
         let s = self.settings.borrow();
         let p = app.global::<Prefs>();
         p.set_notifications(s.notifications);
-        p.set_previews(s.previews);
+        p.set_preview(match s.preview {
+            Preview::Full => 0,
+            Preview::Sender => 1,
+            Preview::Nothing => 2,
+        });
+        let (now, minute) = (self.system.now_ms(), self.system.minute());
+        let dnd = dnd_label(&s, now, minute);
+        p.set_dnd_on(s.dnd(now));
+        p.set_dnd_note(
+            match s.dnd_until {
+                -1 => "Sup shows no notifications until you turn this off.".to_string(),
+                _ => format!(
+                    "Sup shows no notifications {}.",
+                    dnd.replacen("Until", "until", 1)
+                ),
+            }
+            .into(),
+        );
+        p.set_dnd(dnd.into());
+        p.set_receipts(s.receipts);
+        p.set_presence(s.presence);
+        p.set_send_typing(s.send_typing);
+        p.set_appear_online(s.appear_online);
         p.set_quiet_on(s.quiet.on);
         p.set_quiet_from(settings::clock(s.quiet.from).into());
         p.set_quiet_to(settings::clock(s.quiet.to).into());
@@ -800,6 +994,54 @@ impl Background {
         if let Ok(inbox) = self.inbox.try_borrow() {
             p.set_persists(inbox.persists());
             p.set_muted(s.muted.contains(&inbox.current_jid()));
+        }
+        drop(s);
+        self.sync_chat();
+    }
+
+    /// The notification settings dialog's values for its chat.
+    fn sync_chat(&self) {
+        let Some(app) = self.app() else { return };
+        let jid = self.chat.borrow().clone();
+        let s = self.settings.borrow();
+        let p = app.global::<Prefs>();
+        p.set_chat_level(match s.level(&jid) {
+            Level::All => 0,
+            Level::Mentions => 1,
+            Level::Nothing => 2,
+        });
+        p.set_chat_sound(!s.silent.contains(&jid));
+    }
+
+    /// Stages that need the mock chats loaded.
+    fn stage_late(&self, name: &str) {
+        let Some(app) = self.app() else { return };
+        match name {
+            "typing" | "presence" => {
+                if let Ok(mut inbox) = self.inbox.try_borrow_mut() {
+                    inbox.stage_activity(&app, name == "typing");
+                }
+            }
+            "chat-notify" => {
+                let group = self.inbox.try_borrow().ok().and_then(|i| i.first_group());
+                if let (Some(i), Ok(mut inbox)) = (group, self.inbox.try_borrow_mut()) {
+                    inbox.open_chat_notify(&app, i);
+                }
+            }
+            "notify-settings" | "quiet" => {
+                if name == "quiet" {
+                    self.set("quiet", "on");
+                    self.set("dnd", "+");
+                }
+                app.set_settings_section(1);
+                app.set_modal("settings".into());
+            }
+            "veiled" => self.set("privacy", "on"),
+            "activity-settings" => {
+                app.set_settings_section(2);
+                app.set_modal("settings".into());
+            }
+            _ => {}
         }
     }
 
@@ -842,6 +1084,7 @@ impl Toaster for WindowsToasts {
             } else {
                 vec![]
             },
+            silent: n.silent,
         });
     }
     fn remove(&self, tag: &str) {
@@ -899,6 +1142,11 @@ impl System for Desktop {
             let ok = sup_platform::hello::available();
             let _ = slint::invoke_from_event_loop(move || done(ok));
         });
+    }
+    fn set_badge(&self, app: &App, count: usize) {
+        if let Some(hwnd) = hwnd(app) {
+            sup_platform::taskbar::set_badge(hwnd, count);
+        }
     }
     fn verify_hello(&self, app: &App, done: Box<dyn FnOnce(bool) + Send>) {
         let Some(hwnd) = hwnd(app) else {

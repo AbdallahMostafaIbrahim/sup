@@ -11,6 +11,9 @@ export struct Entry {
     // own last message: "", "pending", "sent", "delivered", "read" or
     // "failed".
     draft:string, delivery:string,
+    // "typing…" or "Nadia is typing…" replaces the preview while it lasts.
+    // `veiled` hides the preview behind soft bars in privacy mode.
+    typing:string, veiled:bool,
 }
 
 export component ChatRow inherits Rectangle {
@@ -63,8 +66,9 @@ export component ChatRow inherits Rectangle {
         property <length> right: 12px + badge-w + (has-badge ? 6px : 0px);
         property <length> icons-w: (c.pinned ? 20px : 0px) + (c.muted ? 20px : 0px);
         // The preview: a red draft, or your last message with its ticks.
-        property <bool> show-draft: c.draft != "" && !root.current;
-        property <bool> ticks: !show-draft && c.delivery != "";
+        property <bool> show-typing: c.typing != "";
+        property <bool> show-draft: !show-typing && c.draft != "" && !root.current;
+        property <bool> ticks: !show-typing && !show-draft && !c.veiled && c.delivery != "";
         property <length> lead: show-draft ? draft-tag.preferred-width + 4px : ticks ? 20px : 0px;
         draft-tag := Label { x: 66px; y: 34px; height: 20px; visible: show-draft; text: "Draft:"; font-size: 13px; font-weight: 600; color: Theme.draft; }
         if ticks: Image {
@@ -78,8 +82,17 @@ export component ChatRow inherits Rectangle {
         }
         Label {
             x: 66px + lead; y: 34px; height: 20px; font-size: 13px; width: parent.width - self.x - right - icons-w;
-            text: show-draft ? c.draft : c.preview;
-            color: show-draft ? #c3cdd3 : c.unread > 0 ? #c9d3d9 : #aebbc2;
+            visible: show-typing || !c.veiled || show-draft;
+            text: show-typing ? c.typing : show-draft ? c.draft : c.preview;
+            color: show-typing ? Theme.mint : show-draft ? #c3cdd3 : c.unread > 0 ? #c9d3d9 : #aebbc2;
+        }
+        // Privacy mode: two soft bars stand in for the preview. They keep the
+        // row's rhythm and reveal nothing, not even the length.
+        if c.veiled && !show-typing && !show-draft: Rectangle {
+            x: 66px; y: 38px; height: 12px; width: parent.width - self.x - right - icons-w;
+            accessible-role: text; accessible-label: c.preview;
+            Rectangle { x: 0; width: min(parent.width, 118px); height: parent.height; border-radius: 6px; background: #ffffff14; }
+            Rectangle { x: min(parent.width, 118px) + 6px; width: max(0px, min(parent.width - self.x, 54px)); height: parent.height; border-radius: 6px; background: #ffffff0c; }
         }
         if c.pinned: Image {
             x: parent.width - right - 16px; y: 36px; width: 15px; height: 15px;

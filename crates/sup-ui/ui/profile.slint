@@ -278,6 +278,13 @@ export component ProfileSheet inherits Rectangle {
             }
 
             Card {
+                Line {
+                    icon: @image-url("../../../assets/icons/bell.svg"); text: "Notification settings"; note: "Which messages notify, and their sound";
+                    link: true; focused: root.lit("notify"); fired => { root.act("notify", 0); } reveal(t, b) => { root.reveal(t, b); }
+                }
+            }
+
+            Card {
                 title: "About";
                 if root.view.about != "": Para { text: root.view.about; }
                 if root.view.about == "": Para {

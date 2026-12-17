@@ -108,9 +108,19 @@ pub struct Inbox {
     /// The oldest archive ID already requested for older history, so one
     /// scroll asks once.
     loading_before: Option<i64>,
-    /// Messages arrived in the open chat while the window was in the
-    /// background. They are marked read when it comes forward.
+    /// Messages arrived in the open chat while the user could not see
+    /// them: the window was away, locked or scrolled up. They are marked
+    /// read once the user can. See inbox/presence.rs.
     read_pending: bool,
+    /// Sup is locked, so nothing on screen counts as read.
+    locked: std::cell::Cell<bool>,
+    /// Who is typing and who is online.
+    activity: crate::activity::Activity,
+    activity_timer: Timer,
+    /// The chat the composer last reported typing in, and when.
+    typing_chat: Option<String>,
+    typing_at: i64,
+    typing_idle: Timer,
     chip_timer: Timer,
     chip_grow: Timer,
     menu_timer: Timer,
@@ -147,6 +157,7 @@ mod details;
 mod editor;
 mod hooks;
 mod pictures;
+mod presence;
 mod profile;
 mod rich;
 mod tabbar;
@@ -289,6 +300,12 @@ impl Inbox {
             emoji: Default::default(),
             loading_before: None,
             read_pending: false,
+            locked: Default::default(),
+            activity: Default::default(),
+            activity_timer: Timer::default(),
+            typing_chat: None,
+            typing_at: 0,
+            typing_idle: Timer::default(),
             chip_timer: Timer::default(),
             chip_grow: Timer::default(),
             menu_timer: Timer::default(),
@@ -397,10 +414,7 @@ impl Inbox {
 
     /// The window came forward: send receipts held back while it was not.
     pub fn window_focused(&mut self, app: &App) {
-        if std::mem::take(&mut self.read_pending) && self.synced(self.current) {
-            let jid = self.chat().jid.clone();
-            self.ask(app, Request::MarkRead(jid));
-        }
+        self.flush_reads(app);
     }
 
     pub fn set_backend(&mut self, backend: Box<dyn Backend>) {
@@ -510,6 +524,9 @@ impl Inbox {
     /// message maps to the same UI message for the session.
     pub fn apply(&mut self, app: &App, update: Update) {
         match update {
+            Update::Typing { .. } | Update::Presence { .. } => {
+                return self.apply_activity(app, update);
+            }
             Update::Chats(list) => {
                 let mut rank = std::collections::HashMap::new();
                 for (n, c) in list.iter().enumerate() {
@@ -606,6 +623,7 @@ impl Inbox {
                 self.finish_jump(app);
             }
             Update::Message(m) => {
+                self.typed_message(&m.chat, &m.sender);
                 let i = self.chat_index(&m.chat, "", sup_protocol::is_group(&m.chat));
                 let thread = self.chats[i].clone();
                 if thread.borrow().by_store_id(m.id).is_some() {
@@ -639,12 +657,9 @@ impl Inbox {
                     }
                     if !m.from_me {
                         // Like WhatsApp Web, only mark read what the user
-                        // can see: the window must be in front.
-                        if app.get_window_active() {
-                            self.ask(app, Request::MarkRead(m.chat.clone()));
-                        } else {
-                            self.read_pending = true;
-                        }
+                        // can see: the window in front, unlocked, at the
+                        // newest message.
+                        self.read_now(app, m.chat.clone(), false);
                     }
                 }
             }
@@ -963,6 +978,8 @@ impl Inbox {
             marked: chat.marked_unread && chat.unread == 0,
             selected: self.chat_selection.contains(&id),
             focused: self.chat_focus == Some(id),
+            typing: self.row_typing(id),
+            veiled: crate::privacy::on() && last.is_some(),
             draft: if crate::privacy::on() {
                 SharedString::default()
             } else {
@@ -998,7 +1015,7 @@ impl Inbox {
         if app.get_details_open() {
             self.render_details(app);
         }
-        app.set_detail(self.detail_of(self.current).into());
+        self.render_detail(app);
         self.render_pinned(app);
         let chat = self.chats[self.current].borrow();
         app.set_members(list(
@@ -1311,9 +1328,11 @@ impl Inbox {
         self.chat().unread = 0;
         self.chat().marked_unread = false;
         app.set_new_count(0);
+        self.read_pending = false;
+        self.chat_switched(app);
         if self.synced(id) {
             let jid = self.chat().jid.clone();
-            self.ask(app, Request::MarkRead(jid.clone()));
+            self.read_now(app, jid.clone(), true);
             self.ask(
                 app,
                 Request::SaveState {

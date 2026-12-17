@@ -513,6 +513,9 @@ pub static ACTIONS: &[Action] = &[
     chat("chat-unmute", "Unmute", "bell", |c| {
         c.chat_targets > 0 && c.chats_muted
     }),
+    chat("chat-notify", "Notification settings", "bell", |c| {
+        c.chat_targets == 1
+    }),
     chat("chat-archive", "Archive chat", "archive", |c| {
         c.chat_targets > 0 && !c.chats_archived
     }),
@@ -1355,6 +1358,7 @@ mod tests {
                 "Mute for 8 hours",
                 "Mute for 1 week",
                 "Mute always",
+                "Notification settings",
                 "Archive chat",
                 "Mark as unread",
                 "Delete chat"

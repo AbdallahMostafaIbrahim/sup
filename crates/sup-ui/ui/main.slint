@@ -8,6 +8,7 @@ import {Entry, ChatRow, ArchivedRow, ListHeader, ConfirmDialog} from "chats.slin
 import {SearchPanel, SearchHit, FilterChip} from "search.slint";
 import {Palette, PaletteItem, Guide, GuideRow} from "palette.slint";
 import {SettingsPanel, Prefs} from "settings.slint";
+import {ChatNotifyDialog} from "notify.slint";
 import {LockScreen, Locker} from "lock.slint";
 import {AttachTray, Attachment} from "media.slint";
 import {TitleBar, TabItem} from "titlebar.slint";
@@ -107,6 +108,8 @@ export component App inherits Window {
     in property <[Row]> messages;
     in property <Entry> person;
     in property <string> detail;
+    // The detail line is typing or recording, drawn in the accent color.
+    in property <bool> detail-live;
     in property <[string]> members;
     in property <Counts> counts;
     in property <Context> context;
@@ -252,7 +255,9 @@ export component App inherits Window {
     // The first chat row on screen and how many fit, for profile pictures.
     callback chats-scrolled(int, int);
     changed top-id => { root.top-changed(self.top-id); }
-    changed at-bottom => { if self.at-bottom { self.new-count = 0; } }
+    // The reader reached the newest message: held read receipts can go.
+    callback reached-bottom();
+    changed at-bottom => { if self.at-bottom { self.new-count = 0; root.reached-bottom(); } }
     callback open-chat(int);
     callback action(string, int);
     callback send();
@@ -588,7 +593,7 @@ export component App inherits Window {
                 Avatar { x: 8px; y: 6px; width: 40px; height: 40px; photo: root.person.photo; initials: root.person.initials; tint: root.person.tint; }
                 name-label := Label { x: 61px; y: 5px; height: 22px; width: parent.width - self.x - 8px; text: root.person.name; font-weight: 600; font-size: 16px; }
                 // Groups list their members, as WhatsApp does.
-                detail-label := Label { x: 61px; y: 27px; height: 18px; width: parent.width - self.x - 8px; text: root.detail; color: Theme.muted; font-size: 12px; }
+                detail-label := Label { x: 61px; y: 27px; height: 18px; width: parent.width - self.x - 8px; text: root.detail; color: root.detail-live ? Theme.mint : Theme.muted; font-size: 12px; }
             }
             profile := TouchArea { x: 0; width: parent.width - 120px; mouse-cursor: pointer; clicked => { root.action("header", -1); } }
             IconBtn { x: parent.width - 100px; icon: @image-url("../../../assets/icons/search.svg"); label: "Search this chat (Ctrl+F)"; tip-end: true; active: root.is-search; fired => { if root.is-search { root.dismiss(); } else { root.show-search(); } } }
@@ -940,7 +945,7 @@ export component App inherits Window {
     }
 
     if root.modal != "" && root.modal != "viewer" && root.modal != "editor" && !Locker.locked: Rectangle {
-        background: root.modal == "shortcuts" || root.modal == "palette" || root.modal == "settings" || root.modal == "about" ? #00000090 : transparent;
+        background: root.modal == "shortcuts" || root.modal == "palette" || root.modal == "settings" || root.modal == "about" || root.modal == "chat-notify" ? #00000090 : transparent;
         TouchArea { clicked => { root.dismiss(); } }
         if root.modal == "menu": ContextMenu {
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
@@ -975,6 +980,11 @@ export component App inherits Window {
             shortcuts => { root.modal = ""; root.action("shortcuts", -1); }
         }
         if root.modal == "about": AboutPanel {
+            close => { root.dismiss(); }
+        }
+        if root.modal == "chat-notify": ChatNotifyDialog {
+            x: (parent.width - self.width) / 2;
+            y: max(root.bar-h + 16px, (parent.height - self.height) / 2);
             close => { root.dismiss(); }
         }
         if root.modal == "shortcuts": Guide {

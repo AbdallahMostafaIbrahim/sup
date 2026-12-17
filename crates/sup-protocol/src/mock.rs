@@ -8,8 +8,8 @@
 //! real protocol's encryption or framing.
 
 use crate::{
-    Answer, Command, Connector, Contact, Event, GroupInfo, Incoming, Jid, Link, MediaInfo, Picture,
-    ProfileInfo, Receipt, is_group, now_ms,
+    Activity, Answer, Command, Connector, Contact, Event, GroupInfo, Incoming, Jid, Link,
+    MediaInfo, Picture, ProfileInfo, Receipt, is_group, now_ms,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -102,6 +102,16 @@ struct State {
     strangers: HashSet<Jid>,
     /// Addresses blocked by any account.
     blocked: HashSet<Jid>,
+    /// Presence subscriptions as (subscriber, person), in order.
+    subscriptions: Vec<(Jid, Jid)>,
+    /// Chat states sent as (sender, chat, activity), in order.
+    chat_states: Vec<(Jid, Jid, Activity)>,
+    /// Presence announcements as (account, online), in order.
+    presence_sets: Vec<(Jid, bool)>,
+    /// Accounts that announced themselves online.
+    available: HashSet<Jid>,
+    /// When each account was last online, in Unix milliseconds.
+    last_seen: HashMap<Jid, i64>,
 }
 
 #[derive(Clone, Default)]
@@ -275,6 +285,42 @@ impl MockServer {
         self.state()
             .route(None, sender, &id, to, text.into(), None, media);
         id
+    }
+
+    /// Presence subscriptions as (subscriber, person), in order.
+    pub fn subscriptions(&self) -> Vec<(Jid, Jid)> {
+        self.state().subscriptions.clone()
+    }
+
+    /// Chat states sent as (sender, chat, activity), in order.
+    pub fn chat_states(&self) -> Vec<(Jid, Jid, Activity)> {
+        self.state().chat_states.clone()
+    }
+
+    /// Presence announcements as (account, online), in order.
+    pub fn presence_sets(&self) -> Vec<(Jid, bool)> {
+        self.state().presence_sets.clone()
+    }
+
+    /// Show `jid` online, or offline and last seen at `last_seen`.
+    /// Subscribers who are online hear about it.
+    pub fn set_presence(&self, jid: &str, online: bool, last_seen: Option<i64>) {
+        let mut s = self.state();
+        if online {
+            s.available.insert(jid.into());
+        } else {
+            s.available.remove(jid);
+        }
+        if let Some(ts) = last_seen {
+            s.last_seen.insert(jid.into(), ts);
+        }
+        s.announce(jid);
+    }
+
+    /// `sender` types, records or stops in `chat`, as if on their phone.
+    /// Only online members hear it; chat states never queue.
+    pub fn chat_state_as(&self, sender: &str, chat: &str, activity: Activity) {
+        self.state().chat_state(sender, chat, activity);
     }
 
     /// Deliver any event to `jid`, as the real server would: a rich
@@ -592,6 +638,42 @@ impl State {
                 .unwrap_or_default()
         } else {
             vec![(chat.to_string(), me.to_string())]
+        }
+    }
+
+    /// What a subscriber hears about `jid` right now.
+    fn presence_of(&self, jid: &str) -> Event {
+        Event::Presence {
+            jid: jid.into(),
+            online: self.available.contains(jid),
+            last_seen: self.last_seen.get(jid).copied(),
+        }
+    }
+
+    /// Tell everyone subscribed to `jid` about its presence. Presence never
+    /// queues for offline accounts.
+    fn announce(&self, jid: &str) {
+        let event = self.presence_of(jid);
+        let mut told = HashSet::new();
+        for (subscriber, person) in &self.subscriptions {
+            if person == jid && told.insert(subscriber.clone()) {
+                for tx in self.online(subscriber) {
+                    let _ = tx.try_send(event.clone());
+                }
+            }
+        }
+    }
+
+    /// Hand a chat state to the chat's online audience.
+    fn chat_state(&self, me: &str, chat: &str, activity: Activity) {
+        for (recipient, seen_as) in self.audience(me, chat) {
+            for tx in self.online(&recipient) {
+                let _ = tx.try_send(Event::Typing {
+                    chat: seen_as.clone(),
+                    sender: me.into(),
+                    activity,
+                });
+            }
         }
     }
 
@@ -933,6 +1015,25 @@ impl State {
                     }
                 }
             }
+            Command::Subscribe { jid } => {
+                self.subscriptions.push((me.clone(), jid.clone()));
+                let event = self.presence_of(&jid);
+                self.reply(client, event);
+            }
+            Command::ChatState { chat, activity } => {
+                self.chat_states.push((me.clone(), chat.clone(), activity));
+                self.chat_state(&me, &chat, activity);
+            }
+            Command::Presence { online } => {
+                self.presence_sets.push((me.clone(), online));
+                if online {
+                    self.available.insert(me.clone());
+                } else {
+                    self.available.remove(&me);
+                    self.last_seen.insert(me.clone(), now_ms());
+                }
+                self.announce(&me);
+            }
             Command::Logout => {
                 self.tokens.retain(|_, a| *a != me);
                 self.reply(client, Event::LoggedOut);
@@ -976,6 +1077,8 @@ pub fn spawn_bot(
         let token = format!("bot-{jid}");
         s.tokens.insert(token.clone(), jid.clone());
         s.connect(id, jid.clone(), token);
+        // Scripted contacts stay online, so presence shows them that way.
+        s.available.insert(jid.clone());
         drop(s);
         let server = server.clone();
         let mut cmd_rx: mpsc::Receiver<Command> = cmd_rx;
@@ -1005,12 +1108,20 @@ pub fn spawn_bot(
                     ids: vec![(m.id.clone(), m.sender.clone())],
                 })
                 .await;
-            tokio::time::sleep(delay).await;
             let to = if is_group(&m.chat) {
                 m.chat.clone()
             } else {
                 m.sender.clone()
             };
+            // Type for a moment first, as a person would.
+            let _ = link
+                .commands
+                .send(Command::ChatState {
+                    chat: to.clone(),
+                    activity: Activity::Typing,
+                })
+                .await;
+            tokio::time::sleep(delay).await;
             let _ = link
                 .commands
                 .send(Command::Send {

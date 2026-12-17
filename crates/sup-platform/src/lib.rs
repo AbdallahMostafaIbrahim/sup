@@ -1,10 +1,11 @@
-//! Windows integration: key protection, settings, folders, the tray,
-//! notifications, Windows Hello and session events.
+//! Windows integration: key protection, settings, folders, the tray, the
+//! taskbar badge, notifications, Windows Hello and session events.
 
 use std::{io, path::PathBuf};
 
 pub mod hello;
 pub mod startup;
+pub mod taskbar;
 pub mod toast;
 pub mod tray;
 

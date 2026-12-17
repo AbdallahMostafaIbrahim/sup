@@ -78,6 +78,32 @@ The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic 
 23. A download the user cancels leaves the queue. A file already on its way is dropped when it arrives, and its slot frees at once.
 24. Notices name people when the archive is read, like senders.
 
+## Presence and typing
+
+See [presence.rs](../crates/sup-engine/src/presence.rs). Status on December 17, 2026: engine tests against the mock server. None are live results.
+
+| Request | Command | Trigger | Pacing | Default |
+| --- | --- | --- | --- | --- |
+| Presence subscription | `Command::Subscribe` | The user opens a one-to-one chat (`Request::Watch`) | One at a time, `presence_gap` 2 s apart, only the last chat opened, the same person once per `presence_refresh` (10 min) per connection. A reconnect subscribes only to the chat on screen | On (`settings.presence`) |
+| Chat state | `Command::ChatState` | The composer changes (`Request::Typing`) | "Typing" when it starts and again after `typing_renew` (10 s), "paused" only after our own typing, at most one every `typing_gap` (1 s). A send ends typing without "paused" | Off (`settings.send-typing`) |
+| Own presence | `Command::Presence` | The window gains or loses focus (`Request::Focus`) | At most one change every `online_gap` (5 s); offline only after an online | Off (`settings.appear-online`) |
+
+- Incoming `Event::Presence` and `Event::Typing` reach the UI only with presence on. A LID address maps to the stored chat.
+- `settings.read-receipts` off stops every `Command::Read`. The archive still marks the chat read.
+- whatsapp-rust: `client.presence().subscribe()` sends `<presence type="subscribe">` with the contact's tctoken; `client.chatstate().send()` sends `<chatstate>` with `<composing/>`, `<composing media="audio"/>` or `<paused/>`; `presence().set_available()` and `set_unavailable()` need the push name. The adapter maps `Event::Presence` (`PresenceUpdate`: status and `last` seconds) and `Event::ChatPresence` (`ChatPresenceUpdate`). Sup builds a new client per connection, so the library's own re-subscribe of tracked contacts never runs in bulk.
+- Unknown until the live test: whether the server sends presence and chat states to a companion that never announced itself online.
+
+### Checked against the mock
+
+| Check | Test |
+| --- | --- |
+| Opening chats subscribes once, paced, last chat wins, reconnects subscribe only the chat on screen | `opening_chats_subscribes_once_paced_and_never_in_bulk` |
+| Subscriptions keep a minimum gap | `subscriptions_keep_a_minimum_gap` |
+| The presence switch stops subscriptions and hides typing | `the_presence_switch_stops_subscriptions_and_hides_typing` |
+| Typing is off by default, renews and pauses with pacing, ends with a send | `typing_is_off_by_default_and_paced_when_on` |
+| Sup appears online only when allowed and focused | `sup_appears_online_only_when_allowed_and_focused` |
+| Receipts stop when switched off, also after a restart | `receipts_stop_when_switched_off_and_the_switch_survives_a_restart` |
+
 ## Names and aliases
 
 WhatsApp often addresses group members by an anonymous LID, such as `1234@lid`, instead of their phone number. Address book names are keyed by phone number, so Sup keeps aliases that link the two forms.
@@ -182,7 +208,7 @@ Known gaps:
 - Edits and deletes report no failure.
 - Group senders in history keep the address WhatsApp used. Without an alias for a LID, the sender shows as "Unknown contact" or the push name.
 - A direct chat first seen by its LID stays a separate chat from the same contact's phone-number chat. Names resolve for both.
-- The library announces "available" on connect, as WhatsApp Web does, so the phone may hold back notifications while Sup is open.
+- Sup sets `PresencePolicy::Manual`, so the library never announces "available" on its own. Only **Appear online while Sup is focused** does.
 - A wrong-key open of the library store takes about 30 s before it fails, likely while the pool retries.
 - Expired media is reported as gone. The library can ask the phone to upload it again (`media_reupload`); Sup does not use that yet.
 - Downloads and uploads hold the whole file in memory. Sup refuses attachments over 100 MB.

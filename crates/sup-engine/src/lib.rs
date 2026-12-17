@@ -24,9 +24,15 @@
 //!   from the cache when it is under a day old, run one at a time
 //!   [`Config::lookup_gap`] apart, and pause with pictures after a rate
 //!   limit. See [`profiles`].
+//! - Presence subscriptions, our own typing and our own online state follow
+//!   the user and the saved switches, paced. Read receipts obey their
+//!   switch. See [`presence`].
 
+mod presence;
 mod profiles;
+pub use presence::keys;
 pub use profiles::ProfileCard;
+pub use sup_protocol::Activity;
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -104,6 +110,17 @@ pub struct Config {
     /// A cached profile or full-size picture is looked up again after this
     /// long, in milliseconds.
     pub profile_refresh: i64,
+    /// Minimum gap between presence subscriptions.
+    pub presence_gap: Duration,
+    /// The same person is subscribed again after this long on one
+    /// connection.
+    pub presence_refresh: Duration,
+    /// Minimum gap between our chat states.
+    pub typing_gap: Duration,
+    /// "Typing" repeats after this long while the user keeps typing.
+    pub typing_renew: Duration,
+    /// Minimum gap between our own online and offline announcements.
+    pub online_gap: Duration,
 }
 
 impl Config {
@@ -130,6 +147,11 @@ impl Config {
             picture_refresh: 24 * 60 * 60 * 1000,
             lookup_gap: Duration::from_secs(1),
             profile_refresh: 24 * 60 * 60 * 1000,
+            presence_gap: Duration::from_secs(2),
+            presence_refresh: Duration::from_secs(10 * 60),
+            typing_gap: Duration::from_secs(1),
+            typing_renew: Duration::from_secs(10),
+            online_gap: Duration::from_secs(5),
         }
     }
 }
@@ -260,6 +282,19 @@ pub enum Request {
         from: i64,
         before: Option<i64>,
     },
+    /// The chat on screen, when the user opens one; `None` when none is.
+    /// A one-to-one chat subscribes to that person's presence when
+    /// [`keys::PRESENCE`] is on.
+    Watch(Option<String>),
+    /// What the user is doing in the composer of `chat`. Goes out only when
+    /// [`keys::SEND_TYPING`] is on.
+    Typing {
+        chat: String,
+        activity: Activity,
+    },
+    /// The window gained or lost focus. With [`keys::APPEAR_ONLINE`] on,
+    /// Sup appears online while it has focus.
+    Focus(bool),
     /// Drop the connection, as a network failure would. It reconnects.
     Disconnect,
     Connect,
@@ -378,6 +413,20 @@ pub enum Update {
         chats: usize,
         percent: Option<u32>,
         done: bool,
+    },
+    /// A person in an open one-to-one chat came online or went offline.
+    /// `last_seen` is in Unix milliseconds, when they share it.
+    Presence {
+        jid: String,
+        online: bool,
+        last_seen: Option<i64>,
+    },
+    /// `sender`, named `name`, is typing, recording or stopped in `chat`.
+    Typing {
+        chat: String,
+        sender: String,
+        name: String,
+        activity: Activity,
     },
     Status(Status),
     Error(String),
@@ -510,6 +559,8 @@ struct Worker<P> {
     /// Downloads the user cancelled while they were on the way, by chat
     /// and remote ID.
     cancelled: HashSet<(String, String)>,
+    /// Presence, typing and receipt switches and their pacing.
+    presence: presence::Presence,
 }
 
 /// One file to download.
@@ -580,6 +631,7 @@ impl<P: Fn(Update)> Worker<P> {
             profile_open: None,
             invites: Default::default(),
             cancelled: HashSet::new(),
+            presence: Default::default(),
         }
     }
 
@@ -864,6 +916,7 @@ impl<P: Fn(Update)> Worker<P> {
 
     async fn run(mut self, mut rx: mpsc::Receiver<Request>) {
         self.sweep();
+        self.load_switches();
         self.publish_cache();
         let mut sweep = tokio::time::interval(self.config.sweep);
         sweep.tick().await;
@@ -893,6 +946,9 @@ impl<P: Fn(Update)> Worker<P> {
                 _ = wait_until(self.read_due), if self.read_due.is_some() => self.send_reads().await,
                 _ = wait_until(self.picture_due), if self.picture_wait() => self.pump_pictures().await,
                 _ = wait_until(self.lookup_due), if self.lookup_wait() => self.pump_lookups().await,
+                _ = wait_until(self.presence.due), if self.presence_wait() => self.pump_presence().await,
+                _ = wait_until(self.presence.typing_due), if self.typing_wait() => self.pump_typing().await,
+                _ = wait_until(self.presence.online_due), if self.online_wait() => self.pump_online().await,
                 _ = sweep.tick() => self.sweep(),
             }
         }
@@ -960,7 +1016,9 @@ impl<P: Fn(Update)> Worker<P> {
             let Some(unseen) = self.report(self.store.archive.mark_read(&chat)) else {
                 continue;
             };
-            if let (true, Some(link)) = (self.online && !unseen.is_empty(), &self.link) {
+            // With receipts off the chat is read here and nowhere else.
+            let send = self.online && self.receipts_on() && !unseen.is_empty();
+            if let (true, Some(link)) = (send, &self.link) {
                 let ids = unseen
                     .into_iter()
                     .map(|m| (m.remote_id, m.sender))
@@ -1192,6 +1250,7 @@ impl<P: Fn(Update)> Worker<P> {
                 self.pump().await;
                 self.pump_pictures().await;
                 self.pump_lookups().await;
+                self.presence_connected().await;
             }
             Event::Blocked { reason } => {
                 // Never retry on our own: repeated reconnects after a ban or
@@ -1362,6 +1421,16 @@ impl<P: Fn(Update)> Worker<P> {
                     (self.publish)(Update::Changed(m));
                 }
             }
+            Event::Presence {
+                jid,
+                online,
+                last_seen,
+            } => self.presence_event(jid, online, last_seen),
+            Event::Typing {
+                chat,
+                sender,
+                activity,
+            } => self.typing_event(chat, sender, activity),
             Event::Syncing {
                 chats,
                 percent,
@@ -1609,6 +1678,7 @@ impl<P: Fn(Update)> Worker<P> {
             | Request::Delete { everyone: true, .. }
                 if self.refuse_locked() => {}
             Request::Send { chat, text, quote } => {
+                self.sent_to(&chat);
                 let group = sup_protocol::is_group(&chat);
                 self.report(self.store.archive.upsert_chat(&chat, "", group));
                 let id = new_message_id();
@@ -1635,6 +1705,7 @@ impl<P: Fn(Update)> Worker<P> {
                 caption,
                 quote,
             } => {
+                self.sent_to(&chat);
                 let group = sup_protocol::is_group(&chat);
                 self.report(self.store.archive.upsert_chat(&chat, "", group));
                 let id = new_message_id();
@@ -1954,7 +2025,11 @@ impl<P: Fn(Update)> Worker<P> {
             }
             Request::SaveState { key, value } => {
                 self.report(self.store.archive.set_state(&key, value.as_deref()));
+                self.switch_saved(&key, value.as_deref()).await;
             }
+            Request::Watch(chat) => self.watch(chat).await,
+            Request::Typing { chat, activity } => self.typing(chat, activity).await,
+            Request::Focus(focused) => self.focus(focused).await,
             Request::Disconnect => {
                 if self.link.is_some() {
                     self.dropped();

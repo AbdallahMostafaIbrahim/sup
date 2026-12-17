@@ -7,7 +7,26 @@ import { AboutInfo } from "about.slint";
 
 export global Prefs {
     in-out property <bool> notifications: true;
-    in-out property <bool> previews: true;
+    // What notifications show: 0 sender and text, 1 sender only, 2 nothing.
+    in-out property <int> preview;
+    // Do not disturb: the step's label, a note with its end, and whether it
+    // holds now.
+    in-out property <string> dnd: "Off";
+    in-out property <string> dnd-note;
+    in-out property <bool> dnd-on;
+    // Activity switches. See docs/background.md.
+    in-out property <bool> receipts: true;
+    in-out property <bool> presence: true;
+    in-out property <bool> send-typing;
+    in-out property <bool> appear-online;
+    // The chat in the notification settings dialog: its name, whether it is
+    // a group, its level (0 all, 1 mentions and replies, 2 nothing) and
+    // whether it plays a sound.
+    in-out property <string> chat-name;
+    in-out property <bool> chat-group;
+    in-out property <int> chat-level;
+    in-out property <bool> chat-sound: true;
+    in-out property <bool> chat-muted-phone;
     in-out property <bool> quiet-on;
     in-out property <string> quiet-from: "22:00";
     in-out property <string> quiet-to: "07:00";
@@ -85,6 +104,54 @@ export component ToggleRow inherits FocusScope {
     }
 }
 
+// One choice out of a few, side by side. Left and Right move it.
+export component ChoiceRow inherits FocusScope {
+    in property <string> label;
+    in property <string> note;
+    in property <[string]> options;
+    in property <int> current;
+    callback pick(int);
+    height: (root.note == "" ? 44px : 60px) + 44px;
+    accessible-role: tab-list;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-value: root.options[root.current];
+    accessible-enabled: root.enabled;
+    key-pressed(e) => {
+        if !root.enabled { return reject; }
+        if e.text == Key.LeftArrow { root.pick(max(0, root.current - 1)); return accept; }
+        if e.text == Key.RightArrow { root.pick(min(root.options.length - 1, root.current + 1)); return accept; }
+        return reject;
+    }
+    Plate { focused: root.has-focus; }
+    Label { x: 12px; y: root.note == "" ? 12px : 9px; height: 20px; width: parent.width - 24px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
+    if root.note != "": Label { x: 12px; y: 31px; height: 18px; width: parent.width - 24px; text: root.note; font-size: 12px; color: Theme.muted; }
+    // The segmented control. The highlight slides between options.
+    track := Rectangle {
+        x: 12px; y: parent.height - 44px; width: parent.width - 24px; height: 34px;
+        border-radius: 9px; background: Theme.base;
+        property <length> cell: (self.width - 4px) / max(1, root.options.length);
+        Rectangle {
+            x: 2px + track.cell * root.current; y: 2px; width: track.cell; height: parent.height - 4px;
+            border-radius: 7px; background: root.enabled ? #62dfb92e : Theme.raised;
+            animate x { duration: Motion.menu; easing: Ease.settle; }
+        }
+        for option[i] in root.options: Rectangle {
+            x: 2px + track.cell * i; y: 2px; width: track.cell; height: parent.height - 4px;
+            accessible-role: tab;
+            accessible-label: option;
+            accessible-checked: i == root.current;
+            accessible-action-default => { if root.enabled { root.pick(i); } }
+            Label {
+                width: parent.width - 12px; horizontal-alignment: center; text: option; font-size: 13px;
+                font-weight: i == root.current ? 600 : 400;
+                color: !root.enabled ? Theme.muted : i == root.current ? Theme.mint : seg.has-hover ? Theme.text : #c3cdd3;
+            }
+            seg := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.focus(); root.pick(i); } } }
+        }
+    }
+}
+
 // A value changed with arrows: Left and Right, or the buttons.
 export component StepRow inherits FocusScope {
     in property <string> label;
@@ -104,13 +171,13 @@ export component StepRow inherits FocusScope {
         return reject;
     }
     Plate { focused: root.has-focus; }
-    Label { x: 12px; width: parent.width - 190px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
+    Label { x: 12px; width: parent.width - 226px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
     IconBtn {
-        x: parent.width - 140px; y: 4px; enabled: root.enabled; glyph: 16px; label: "";
+        x: parent.width - 176px; y: 4px; enabled: root.enabled; glyph: 16px; label: "";
         icon: @image-url("../../../assets/icons/chevron-left.svg");
         fired => { root.focus(); root.step(-1); }
     }
-    Label { x: parent.width - 104px; width: 60px; horizontal-alignment: center; text: root.value; color: root.enabled ? Theme.text : Theme.muted; }
+    Label { x: parent.width - 140px; width: 96px; horizontal-alignment: center; text: root.value; color: root.enabled ? Theme.text : Theme.muted; }
     IconBtn {
         x: parent.width - 48px; y: 4px; enabled: root.enabled; glyph: 16px; label: "";
         icon: @image-url("../../../assets/icons/chevron-right.svg");
@@ -325,10 +392,12 @@ export component SettingsPanel inherits Rectangle {
                         label: "Show notifications"; on: Prefs.notifications;
                         toggled => { Prefs.set("notifications", Prefs.notifications ? "off" : "on"); }
                     }
-                    ToggleRow {
-                        label: "Show message text"; note: "Off shows the chat name only";
-                        on: Prefs.previews; enabled: Prefs.notifications;
-                        toggled => { Prefs.set("previews", Prefs.previews ? "off" : "on"); }
+                    ChoiceRow {
+                        label: "Show in notifications";
+                        note: Prefs.preview == 0 ? "Sender and message text" : Prefs.preview == 1 ? "Sender only, with a count" : "“New message” only, no names";
+                        options: ["Name and text", "Name only", "Nothing"];
+                        current: Prefs.preview; enabled: Prefs.notifications;
+                        pick(i) => { Prefs.set("preview", i == 0 ? "full" : i == 1 ? "sender" : "none"); }
                     }
                 }
                 Heading { text: "Quiet hours"; }
@@ -347,6 +416,14 @@ export component SettingsPanel inherits Rectangle {
                         step(d) => { Prefs.set("quiet-to", d > 0 ? "+" : "-"); }
                     }
                 }
+                Heading { text: "Do not disturb"; }
+                Group {
+                    StepRow {
+                        label: "Pause notifications"; value: Prefs.dnd; enabled: Prefs.notifications;
+                        step(d) => { Prefs.set("dnd", d > 0 ? "+" : "-"); }
+                    }
+                }
+                Note { text: Prefs.dnd-on ? Prefs.dnd-note : "Each chat has its own settings too. Right-click a chat and choose Notification settings."; }
             }
 
             if root.section == 2: VerticalLayout {
@@ -354,9 +431,32 @@ export component SettingsPanel inherits Rectangle {
                 Heading { text: "Privacy"; }
                 Group {
                     ToggleRow {
-                        label: "Privacy mode"; note: "Hides previews and pictures. Ctrl+Shift+H";
+                        label: "Privacy mode"; note: "Veils chat previews and blurs pictures. Ctrl+Shift+H";
                         on: Prefs.privacy;
                         toggled => { Prefs.set("privacy", Prefs.privacy ? "off" : "on"); }
+                    }
+                    ToggleRow {
+                        label: "Send read receipts"; note: "Off: Sup sends none, in any chat. Your phone keeps its own setting.";
+                        on: Prefs.receipts;
+                        toggled => { Prefs.set("read-receipts", Prefs.receipts ? "off" : "on"); }
+                    }
+                }
+                Heading { text: "Typing and online"; }
+                Group {
+                    ToggleRow {
+                        label: "Show when contacts are typing or online"; note: "Asks WhatsApp when you open a one-to-one chat";
+                        on: Prefs.presence;
+                        toggled => { Prefs.set("presence", Prefs.presence ? "off" : "on"); }
+                    }
+                    ToggleRow {
+                        label: "Let contacts see when I’m typing"; note: "Sends “typing” while you write a message";
+                        on: Prefs.send-typing;
+                        toggled => { Prefs.set("send-typing", Prefs.send-typing ? "off" : "on"); }
+                    }
+                    ToggleRow {
+                        label: "Appear online while Sup is focused"; note: "Your phone may hold back notifications meanwhile";
+                        on: Prefs.appear-online;
+                        toggled => { Prefs.set("appear-online", Prefs.appear-online ? "off" : "on"); }
                     }
                 }
                 Heading { text: "App lock"; }

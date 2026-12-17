@@ -13,7 +13,10 @@ Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804
 - Receives messages, history, contact names and groups.
 - Sends right away. There is no unlock step. Sends, reactions, edits and deletes for everyone go out as you make them.
 - Appears in your phone's Linked devices as Chrome on Windows, like WhatsApp Web.
-- Never announces that you are online, so your phone keeps its notifications.
+- Never announces that you are online, so your phone keeps its notifications. **Appear online while Sup is focused** in Settings changes this; it is off.
+- Shows "typing…", "online" and "last seen" for the person in an open one-to-one chat. It asks WhatsApp once when you open the chat, at most one person every 2 seconds, and the same person again only after 10 minutes. Turn off **Show when contacts are typing or online** to stop this.
+- Never tells others you are typing unless you turn on **Let contacts see when I'm typing**.
+- Sends no read receipts at all when **Send read receipts** is off.
 - Sends one read receipt per chat for a burst of new messages.
 - Waits at least 3 seconds before reconnecting, longer after each drop. After five connections that drop right after login within ten minutes, it stops.
 - Spaces sends at least a second apart.
@@ -43,6 +46,9 @@ Sup is an unofficial client. [WhatsApp warns](https://faq.whatsapp.com/378279804
 | Full-size picture | You click a profile picture | Like a profile, once a day per person |
 | Group invite link | An admin clicks **Show invite link** | Once a session per group |
 | Block or unblock | You confirm in a profile | Never automatic |
+| Presence subscription (`<presence type="subscribe">`) | You open a one-to-one chat, with **Show when contacts are typing or online** on (default on) | One person at a time, 2 s apart, the last chat opened wins, the same person once per 10 minutes per connection. A reconnect subscribes again only to the chat on screen |
+| Typing and paused (`<chatstate>`) | You type in the composer, with **Let contacts see when I'm typing** on (default off) | "Typing" at most every 10 s while you type, "paused" once after you stop, at most one every second |
+| Online and offline (`<presence type="available">`) | The window gains or loses focus, with **Appear online while Sup is focused** on (default off) | At most one change every 5 s; offline only after an online |
 
 A rate limit pauses every lookup above for at least five minutes. Group descriptions and creators come with the group details Sup already fetches.
 
@@ -72,6 +78,11 @@ A rate limit pauses every lookup above for at least five minutes. Group descript
 
 - The footer shows the connection state. "Stopped" means WhatsApp ended the session. Sup will not retry until you restart it.
 - A local diagnostics log is at `%LOCALAPPDATA%\Sup\live\sup.log`. It holds connection events from Sup and whatsapp-rust, with phone numbers redacted and no message text. Read it before sharing it.
+
+## Check during this test
+
+- Open a chat with someone who is online. Does the header say "online"? If nothing shows after a minute, turn on **Appear online while Sup is focused** and try again, then report which worked.
+- Ask them to type. Does "typing…" show in the header and the chat list?
 
 ## Not checked before this test
 

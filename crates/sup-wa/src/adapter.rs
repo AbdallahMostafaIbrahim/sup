@@ -218,6 +218,8 @@ const KINDS: &[EventKind] = &[
     EventKind::DeleteChatUpdate,
     EventKind::ClearChatUpdate,
     EventKind::DeleteMessageForMeUpdate,
+    EventKind::Presence,
+    EventKind::ChatPresence,
 ];
 
 impl EventHandler for Forwarder {
@@ -584,6 +586,10 @@ impl Adapter {
                 self.emit_some(event).await;
             }
             WaEvent::HistorySync(sync) => self.history(sync.clone()).await,
+            // Only people Sup subscribed to send presence: the person in the
+            // open one-to-one chat. Chat states come from chats we share.
+            WaEvent::Presence(update) => self.emit(map::presence(update)).await,
+            WaEvent::ChatPresence(update) => self.emit_some(map::typing(update)).await,
             _ => {}
         }
         None
@@ -1021,6 +1027,27 @@ impl Adapter {
             }
             Command::Revoke { chat, id } => {
                 let _ = self.revoke(&chat, &id).await;
+            }
+            // The engine paces these and sends them only on the user's
+            // switches. They are the stanzas WhatsApp Web sends.
+            Command::Subscribe { jid } => {
+                if let Ok(target) = jid.parse::<Jid>() {
+                    let _ = self.client.presence().subscribe(target).await;
+                }
+            }
+            Command::ChatState { chat, activity } => {
+                if let Ok(target) = chat.parse::<Jid>() {
+                    let state = map::chat_activity(activity);
+                    let _ = self.client.chatstate().send(&target, state).await;
+                }
+            }
+            Command::Presence { online } => {
+                let presence = self.client.presence();
+                let _ = if online {
+                    presence.set_available().await
+                } else {
+                    presence.set_unavailable().await
+                };
             }
             Command::Logout => {
                 let _ = self.client.logout().await;

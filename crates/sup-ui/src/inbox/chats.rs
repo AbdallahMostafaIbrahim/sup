@@ -328,6 +328,13 @@ impl Inbox {
             "chat-unarchive" => ChatChange::Archive(false),
             "chat-read" => ChatChange::Read(true),
             "chat-unread" => ChatChange::Read(false),
+            "chat-notify" => {
+                let targets = std::mem::take(&mut self.chat_menu);
+                if let [one] = targets[..] {
+                    self.open_chat_notify(app, one);
+                }
+                return true;
+            }
             "chat-delete" => {
                 let targets = std::mem::take(&mut self.chat_menu);
                 if targets.is_empty() {

@@ -5,7 +5,52 @@
 use std::collections::BTreeSet;
 
 pub const PREFIX: &str = "settings.";
+/// A chat whose notifications are off: "Nothing".
 const MUTE: &str = "settings.mute.";
+/// A chat that notifies only for mentions and replies.
+const MENTIONS: &str = "settings.notify.";
+/// A chat whose notifications make no sound.
+const SILENT: &str = "settings.sound.";
+
+/// How much a notification shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Preview {
+    /// Sender and message text.
+    #[default]
+    Full,
+    /// Chat or sender name and a count.
+    Sender,
+    /// "New message" and nothing else.
+    Nothing,
+}
+
+impl Preview {
+    fn encode(self) -> &'static str {
+        match self {
+            Preview::Full => "full",
+            Preview::Sender => "sender",
+            Preview::Nothing => "none",
+        }
+    }
+
+    fn decode(s: &str) -> Self {
+        match s {
+            "sender" => Preview::Sender,
+            "none" => Preview::Nothing,
+            _ => Preview::Full,
+        }
+    }
+}
+
+/// Which messages in one chat notify.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Level {
+    #[default]
+    All,
+    /// Messages that mention this account or reply to it.
+    Mentions,
+    Nothing,
+}
 
 /// Quiet hours as minutes after local midnight. `from == to` never applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,9 +117,12 @@ fn parse_clock(s: &str) -> Option<u16> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     pub notifications: bool,
-    /// Show message text in notifications.
-    pub previews: bool,
+    /// What notifications show.
+    pub preview: Preview,
     pub quiet: Quiet,
+    /// Do not disturb until this time in Unix milliseconds. 0 is off, -1
+    /// lasts until turned off.
+    pub dnd_until: i64,
     /// Hide previews, photos and avatars everywhere.
     pub privacy: bool,
     /// Closing the window keeps Sup in the tray.
@@ -87,6 +135,19 @@ pub struct Settings {
     pub hello: bool,
     /// Chats whose notifications are off.
     pub muted: BTreeSet<String>,
+    /// Chats that notify only for mentions and replies.
+    pub mentions: BTreeSet<String>,
+    /// Chats whose notifications make no sound.
+    pub silent: BTreeSet<String>,
+    /// Send read receipts.
+    pub receipts: bool,
+    /// Show when contacts are typing or online. Subscribes to the person in
+    /// an open one-to-one chat.
+    pub presence: bool,
+    /// Let contacts see when you are typing.
+    pub send_typing: bool,
+    /// Appear online while the Sup window has focus.
+    pub appear_online: bool,
     /// The "still running in the tray" notice was shown once.
     pub tray_hinted: bool,
 }
@@ -95,8 +156,9 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             notifications: true,
-            previews: true,
+            preview: Preview::Full,
             quiet: Quiet::default(),
+            dnd_until: 0,
             privacy: false,
             close_to_tray: true,
             passcode: None,
@@ -104,6 +166,12 @@ impl Default for Settings {
             lock_with_windows: true,
             hello: false,
             muted: BTreeSet::new(),
+            mentions: BTreeSet::new(),
+            silent: BTreeSet::new(),
+            receipts: true,
+            presence: true,
+            send_typing: false,
+            appear_online: false,
             tray_hinted: false,
         }
     }
@@ -120,10 +188,20 @@ impl Settings {
     /// Read saved values. Unknown keys and other prefixes are ignored.
     pub fn load(values: &[(String, String)]) -> Self {
         let mut s = Self::default();
+        let mut preview = None;
+        let mut legacy_previews = None;
         for (key, value) in values {
-            if let Some(jid) = key.strip_prefix(MUTE) {
-                if value == "on" {
-                    s.muted.insert(jid.into());
+            let lists = [
+                (MUTE, &mut s.muted, "on"),
+                (MENTIONS, &mut s.mentions, "mentions"),
+                (SILENT, &mut s.silent, "off"),
+            ];
+            if let Some((jid, set, want)) = lists
+                .into_iter()
+                .find_map(|(p, set, want)| Some((key.strip_prefix(p)?, set, want)))
+            {
+                if value == want {
+                    set.insert(jid.into());
                 }
                 continue;
             }
@@ -133,8 +211,15 @@ impl Settings {
             let on = value == "on";
             match name {
                 "notifications" => s.notifications = on,
-                "previews" => s.previews = on,
+                "preview" => preview = Some(Preview::decode(value)),
+                // Before preview levels: off showed the chat name only.
+                "previews" => legacy_previews = Some(on),
                 "quiet" => s.quiet = Quiet::decode(value).unwrap_or_default(),
+                "dnd" => s.dnd_until = value.parse().unwrap_or(0),
+                "read-receipts" => s.receipts = on,
+                "presence" => s.presence = on,
+                "send-typing" => s.send_typing = on,
+                "appear-online" => s.appear_online = on,
                 "privacy" => s.privacy = on,
                 "close-to-tray" => s.close_to_tray = on,
                 "passcode" => s.passcode = (!value.is_empty()).then(|| value.clone()),
@@ -145,14 +230,23 @@ impl Settings {
                 _ => {}
             }
         }
+        s.preview = preview.unwrap_or(match legacy_previews {
+            Some(false) => Preview::Sender,
+            _ => Preview::Full,
+        });
         s
     }
 
     fn pairs(&self) -> Vec<(String, String)> {
         let mut v = vec![
             ("notifications", flag(self.notifications)),
-            ("previews", flag(self.previews)),
+            ("preview", self.preview.encode().into()),
             ("quiet", self.quiet.encode()),
+            ("dnd", self.dnd_until.to_string()),
+            ("read-receipts", flag(self.receipts)),
+            ("presence", flag(self.presence)),
+            ("send-typing", flag(self.send_typing)),
+            ("appear-online", flag(self.appear_online)),
             ("privacy", flag(self.privacy)),
             ("close-to-tray", flag(self.close_to_tray)),
             ("passcode", self.passcode.clone().unwrap_or_default()),
@@ -169,7 +263,47 @@ impl Settings {
                 .iter()
                 .map(|j| (format!("{MUTE}{j}"), "on".into())),
         );
+        v.extend(
+            self.mentions
+                .iter()
+                .map(|j| (format!("{MENTIONS}{j}"), "mentions".into())),
+        );
+        v.extend(
+            self.silent
+                .iter()
+                .map(|j| (format!("{SILENT}{j}"), "off".into())),
+        );
         v
+    }
+
+    /// Which messages in `chat` notify.
+    pub fn level(&self, chat: &str) -> Level {
+        if self.muted.contains(chat) {
+            Level::Nothing
+        } else if self.mentions.contains(chat) {
+            Level::Mentions
+        } else {
+            Level::All
+        }
+    }
+
+    pub fn set_level(&mut self, chat: &str, level: Level) {
+        self.muted.remove(chat);
+        self.mentions.remove(chat);
+        match level {
+            Level::All => {}
+            Level::Mentions => {
+                self.mentions.insert(chat.into());
+            }
+            Level::Nothing => {
+                self.muted.insert(chat.into());
+            }
+        }
+    }
+
+    /// Whether Do not disturb holds at `now`.
+    pub fn dnd(&self, now: i64) -> bool {
+        self.dnd_until == -1 || self.dnd_until > now
     }
 
     /// The saves that turn `old` into `self`. None clears a key.
@@ -231,7 +365,10 @@ mod tests {
     #[test]
     fn settings_round_trip_through_saved_values() {
         let mut s = Settings {
-            previews: false,
+            preview: Preview::Nothing,
+            dnd_until: -1,
+            receipts: false,
+            send_typing: true,
             quiet: Quiet {
                 on: true,
                 from: 23 * 60 + 30,
@@ -242,6 +379,8 @@ mod tests {
             ..Default::default()
         };
         s.muted.insert("a@g.us".into());
+        s.set_level("b@g.us", Level::Mentions);
+        s.silent.insert("c@s.whatsapp.net".into());
         let saved: Vec<(String, String)> = s
             .changes(&Settings::default())
             .into_iter()
@@ -264,6 +403,58 @@ mod tests {
             vec![("settings.passcode".to_string(), None)]
         );
         assert!(Settings::default().changes(&Settings::default()).is_empty());
+    }
+
+    #[test]
+    fn levels_replace_each_other_and_old_previews_still_load() {
+        let mut s = Settings::default();
+        s.set_level("g", Level::Mentions);
+        assert_eq!(s.level("g"), Level::Mentions);
+        s.set_level("g", Level::Nothing);
+        assert_eq!(
+            (s.level("g"), s.mentions.is_empty()),
+            (Level::Nothing, true)
+        );
+        s.set_level("g", Level::All);
+        assert_eq!(s.level("g"), Level::All);
+        let old = Settings::load(&[("settings.previews".into(), "off".into())]);
+        assert_eq!(old.preview, Preview::Sender);
+        let both = Settings::load(&[
+            ("settings.preview".into(), "none".into()),
+            ("settings.previews".into(), "on".into()),
+        ]);
+        assert_eq!(both.preview, Preview::Nothing);
+        let dnd = Settings {
+            dnd_until: 100,
+            ..Default::default()
+        };
+        assert!(dnd.dnd(99) && !dnd.dnd(100));
+        assert!(!Settings::default().dnd(0));
+    }
+
+    #[test]
+    fn engine_switches_share_their_keys() {
+        use sup_engine::keys;
+        let s = Settings {
+            receipts: false,
+            presence: false,
+            send_typing: true,
+            appear_online: true,
+            ..Default::default()
+        };
+        let saved: Vec<String> = s
+            .changes(&Settings::default())
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        for key in [
+            keys::READ_RECEIPTS,
+            keys::PRESENCE,
+            keys::SEND_TYPING,
+            keys::APPEAR_ONLINE,
+        ] {
+            assert!(saved.iter().any(|k| k == key), "{key}");
+        }
     }
 
     #[test]

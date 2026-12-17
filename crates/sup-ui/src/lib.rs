@@ -4,6 +4,7 @@ use sup_core::MessageId;
 
 slint::include_modules!();
 
+mod activity;
 mod assets;
 mod attach;
 mod audio;
@@ -64,6 +65,7 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     let id = MessageId::from_ui;
     on!(on_refresh, |s, app| s.refresh(&app));
     on!(on_top_changed, |s, app, top| s.near_top(&app, top));
+    on!(on_reached_bottom, |s, app| s.flush_reads(&app));
     on!(on_chats_scrolled, |s, app, first, count| s
         .chats_scrolled(&app, first, count));
     on!(on_open_chat, |s, app, chat| {
@@ -411,8 +413,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         gesture::install(&app, gestures.clone(), move |focused| {
             if let Some(app) = weak.upgrade() {
                 app.set_window_active(focused);
-                if focused && let Ok(mut s) = data.try_borrow_mut() {
-                    s.window_focused(&app);
+                if let Ok(mut s) = data.try_borrow_mut() {
+                    s.focus_changed(&app, focused);
                 }
                 if focused {
                     background::focused();
@@ -454,6 +456,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     gestures.moved(x, y - 90.0);
                 }
                 measure::stage(&app, &data, &name);
+                background::stage_late(&name);
             });
         }
     }
