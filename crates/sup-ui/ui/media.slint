@@ -39,7 +39,7 @@ export component AttachTray inherits Rectangle {
                 background: close.has-hover ? #000000c0 : #00000088;
                 accessible-role: button; accessible-label: "Remove " + item.name;
                 accessible-action-default => { root.remove(i); }
-                Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/x.svg"); colorize: Theme.text; }
+                Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/x.svg"); colorize: #ffffff; }
                 close := TouchArea { mouse-cursor: pointer; clicked => { root.remove(i); } }
             }
         }
@@ -65,8 +65,8 @@ export component MediaBadge inherits Rectangle {
                 : root.state == "loading" ? @image-url("../../../assets/icons/clock.svg")
                 : root.state == "gone" ? @image-url("../../../assets/icons/x.svg")
                 : @image-url("../../../assets/icons/rotate-cw.svg");
-            colorize: root.state == "failed" ? Theme.danger-ink : Theme.text;
+            colorize: root.state == "failed" ? #ffaba5 : #ffffff;
         }
-        Label { text: root.note; font-size: 12px; font-weight: 600; }
+        Label { text: root.note; color: #ffffff; font-size: 12px; font-weight: 600; }
     }
 }

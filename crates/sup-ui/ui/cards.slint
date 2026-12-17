@@ -35,11 +35,11 @@ export component ProgressRing inherits Rectangle {
     Image {
         width: 40px; height: 40px;
         source: @image-url("../../../assets/icons/loader-circle.svg");
-        colorize: Theme.mint;
+        colorize: Theme.bright;
         transform-rotation: Motion.reduce ? 0deg : mod(animation-tick() / 900ms, 1.0) * 360deg;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
     }
-    Image { width: 16px; height: 16px; source: @image-url("../../../assets/icons/x.svg"); colorize: Theme.text; }
+    Image { width: 16px; height: 16px; source: @image-url("../../../assets/icons/x.svg"); colorize: #ffffff; }
     cancel-area := TouchArea { mouse-cursor: pointer; clicked => { root.cancel(); } }
 }
 

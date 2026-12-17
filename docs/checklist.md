@@ -1,31 +1,98 @@
 # Implementation checklist
 
-Mark a row verified only after recording the check. A prototype covers part of a workflow. Use [the interaction spec](interactions.md) for the intended behavior.
+## Timeline review, December 17, 2026
 
-| Work | Status | Acceptance check |
+This review follows [the timeline](timeline.md) in order. Done means the listed check has evidence at the stated scope. Partial means some work or verification remains. Open means the check still needs evidence. Tests here use synthetic data or Sup's mock server. They establish no live WhatsApp compatibility.
+
+### Week 1. Desktop and text alpha
+
+| Day and task | Status | Evidence and remaining checks |
 | --- | --- | --- |
-| Rust workspace and Windows CI | In progress | Format, lint, test and build on a clean checkout |
-| UI evaluation | Verified | [Day 3 decision](prototype.md#decision): keep Slint and render with Skia. Input method composition and right-to-left cursor movement still need a real keyboard |
-| Synthetic chat | Verified | [Desktop tests](../crates/sup-ui/src/tests.rs) cover drafts, chat switching, editing and local sends |
-| Large history | Verified (mock) | Synced chats load their newest page and fetch older pages on scroll without moving the reader's line. Date pills, a sticky date, an unread divider and a new-message count help reading. Demo chats still load in memory |
-| Encrypted storage | Verified | [Store tests](../crates/sup-store/src/tests.rs) cover encrypted pages, journal and FTS5 index, wrong keys, restarts, interrupted migrations, account isolation and DPAPI key files. Expiry waits for Week 2 |
-| Search | In progress | The encrypted archive answers Arabic, substring and short-word queries across 1,000,000 messages in under 10 ms. [Results](prototype.md#search-at-scale). Connect the search panel and add filters |
-| Protocol | In progress | [Engine tests](../crates/sup-engine/tests/alpha.rs) pass against Sup's mock server. The whatsapp-rust adapter maps history, contacts, groups, quotes, reactions, edits, deletes and terminal states, with 22 offline unit tests. No server run yet. The owner's [live test](live-test.md) is next |
-| Offline queue | Verified (mock) | Pending sends survive restarts and resend with the same IDs. Queued messages change or withdraw, day-old ones wait for confirmation, sends are paced and failures retry. [Engine tests](../crates/sup-engine/tests/alpha.rs) |
-| Chat actions | In progress | Replies, reactions, edits within 15 minutes and delete for me or everyone go through the engine and mock server. Stars are local. Add forwards, mentions and link previews |
-| Chat management | In progress | Archive, pin, mute, read state, clear, delete and stars sync in from other devices. The chat menu and Ctrl or Shift selection change them on this PC only. [Scripted engine tests](../crates/sup-engine/tests/chats.rs) and UI tests. Sending app state waits for a live check |
-| Names | In progress | Address book names, then push names, then phone numbers. LID senders resolve through aliases at read time. Measure the share that resolves after the next live connection |
-| Rich content | Mock tested | Locations, contacts, polls, link previews, GIFs, albums, events, business cards, notices, calls, pins, forwards and headers map, store and draw. See [structured messages](protocol.md#structured-messages). Each type needs a live check |
-| Media and downloads | Mock tested | Encrypted 5 GB cache, thumbnails, on-demand downloads with retry, prefetch near the viewport, voice playback with seek and speed, document save and open, paste, drop and picker attachments. Voice recording to Ogg Opus, playback across chats with auto-play, a sticker tab with favorites and animated stickers. Add progress, cancel and a downloads manager. Recording and a live send need a manual check |
-| Media and downloads | Mock tested | Encrypted 5 GB cache, thumbnails, on-demand downloads with retry, prefetch near the viewport, voice playback with seek and speed, document save and open, paste, drop and picker attachments, a downloads panel with cancel, retry and history, auto-download rules, storage cleanup and a viewer filmstrip. Add recording and byte progress |
-| Selection | Prototype | Mixed counts and per-file save failures pass. Drag in the margin selects a live range and Esc cancels. Check the drag with a real mouse |
-| Group details | Prototype | Show members. Add member search and filter shared content by sender |
-| Commands | Prototype | Show shortcuts. Add rebinding and context filters |
-| Personalization | In progress | Drafts and the selected chat persist in the encrypted archive. Add cursor, quote, attachments, reading position, window state, density, theme and motion preferences |
-| Tray and notifications | Pending | Check quiet hours, read state, privacy mode, lock and quit |
-| Resource use | In progress | [Day 1](prototype.md#day-1-measurements) and [Day 3](prototype.md#renderers) figures meet startup, input, idle CPU and memory targets. Skia frames take 6 to 7 ms. Live frames need a visible desktop |
-| Alpha | Ready for the owner's live test. Installers build with Inno Setup, see [release](release.md) | A gated `--live` build links a real account with safe defaults. See [the live test guide](live-test.md). Package and review before wider use |
-| Later work | Deferred | Review [the backlog](roadmap.md#after-v1), including Sup Wrapped, local AI and MCP |
+| 1. Performance baseline | Partial | [Prototype measurements](prototype.md) cover startup, input, scrolling and resources. Comparisons with other clients remain open. |
+| 1. Chat list gutter | Done | The Day 1 session below records screenshots at 100%, 125% and 150%. The gutter sits outside the row. |
+| 1. Message identity and fixtures | Done | [Desktop tests](../crates/sup-ui/src/tests.rs) check stable IDs across prepends. The demo includes photos, a PDF, a voice note, a sticker and groups. |
+| 2. Drag selection | Partial | Desktop tests cover row clicks, drag reversal and cancellation. Verify edge scrolling and text dragging with a mouse. |
+| 2. Reactions | Done in demo | Desktop tests cover the strip, grouped reactions, replacement, removal and picker search. |
+| 2. Replies | Done in demo | Desktop tests cover the preview, jumping to a quote, returning and restoring the draft. Check remote quotes again after restart. |
+| 2. Mixed selection | Done in demo | The selection fixture offers four files, two texts and six forwards. Desktop tests cover save failures. |
+| 3. Viewer | Partial | [Viewer tests](../crates/sup-ui/src/transfers_tests.rs) cover navigation and the filmstrip. Verify animated return, focus and scroll on a visible desktop. |
+| 3. Motion | Partial | [Interaction notes](interactions.md) list timing and reduced motion. Screenshots cannot establish frame pacing or interruption behavior. |
+| 3. Input and resizing | Partial | Desktop tests cover mixed Arabic and English, selection and emoji deletion. Check input methods and visual cursor movement on Windows. |
+| 3. Framework decision | Done | [Renderer comparison](prototype.md) records the decision to keep Slint with Skia. |
+| 4 to 5. Worker boundaries | Done for alpha | [Engine](../crates/sup-engine/src/lib.rs) uses a bounded queue and a Tokio worker. [Media](../crates/sup-ui/src/media.rs) decodes off the UI thread. |
+| 4 to 5. Encrypted storage | Done in tests | [Store tests](../crates/sup-store/src/tests.rs) cover separate keys, encrypted pages, FTS, journals, recovery, wrong keys and isolation. Packaged restart remains a release check. |
+| 4 to 5. Adapter | Partial | [Protocol notes](protocol.md) record mapping and SQLite compatibility. Adapter tests do not exercise the upstream server. |
+| 4 to 5. Mock pairing | Partial | [Alpha tests](../crates/sup-engine/tests/alpha.rs) exercise Sup's mock pairing, reconnect and restart. The upstream mock image still needs credentials. |
+| 6 to 7. Text and receipts | Done in mock | Alpha tests cover direct and group messages, delivery states and receipts. |
+| 6 to 7. Queue and restart | Done in mock | Alpha tests check offline sends, stable IDs, restart and reconciliation. |
+| 6 to 7. Windows alpha | Done in mock | The Day 4 to 7 entry records a Windows build, send, reply and restored history. [Release notes](release.md) cover packaging. |
+
+### Week 2. History and delivery
+
+| Task | Status | Evidence and remaining checks |
+| --- | --- | --- |
+| Sync and recovery | Partial | [Chat tests](../crates/sup-engine/tests/chats.rs) cover aliases, roles, chat state and history jumps. [Pictures](../crates/sup-engine/tests/pictures.rs) cover cache refresh. Device removal and interrupted sync need a complete recovery check. |
+| Bounded history | Partial | The engine pages synced chats. Desktop tests cover prepends, dates and unread markers. The demo still holds its stress history in memory. Verify a bound on retained pages and anchors after resize. |
+| Drafts and window state | Partial | [Tab tests](../crates/sup-ui/src/shell_tests.rs) cover per-tab places and saved tabs. Draft text persists. Verify restart with cursor, quote, attachments, scroll position and window geometry. Optional draft recovery remains open. |
+| Retry policy | Done in mock | Alpha tests cover queued edits, cancellation, retry pacing and confirmation after 24 hours. |
+| Protected content | Partial | Store and engine tests cover expiry, revocation and view-once handling. Audit every export, cache, notification and statistics path. |
+| Exit check | Partial | Restart, burst and paging tests run separately. Repeat them together with expiry and a saved reading position. |
+
+### Week 3. Chat and keyboard workflows
+
+| Task | Status | Evidence and remaining checks |
+| --- | --- | --- |
+| Messaging and composer | Done in mock | [Composer tests](../crates/sup-ui/src/power_tests.rs), desktop and alpha tests cover mentions, previews, formatting, spelling, undo, paste, replies, reactions, edits and deletion. Stars stay local. |
+| Batch actions | Partial | Composer tests check forwarding, filtering and inversion. [Batch behavior](interactions.md#batch-operations) covers transcripts and ZIP files. Verify file clipboard delivery and partial retries. |
+| Commands | Done in tests | [Registry tests](../crates/sup-ui/src/commands.rs) and desktop tests cover lookup, fuzzy search, guide, conflicts and rebinding. |
+| Navigation | Partial | Desktop and tab tests cover history focus, back, forward and saved places. Configurable reply gestures remain open. |
+| Layout and themes | Partial | [Appearance tests](../crates/sup-ui/src/look_tests.rs) cover layouts and themes. Check contrast with a screen reader and drag the dividers with a mouse. |
+| Exit check | Partial | Individual keyboard and pointer tests pass through Slint. Repeat the entire workflow with each input device. |
+
+### Weeks 4 and 5. Media and message types
+
+| Week and task | Status | Evidence and remaining checks |
+| --- | --- | --- |
+| 4. Media cache | Partial | [Media tests](../crates/sup-ui/src/media_tests.rs) and store tests cover encryption, prefetch, size limits and eviction. Verify idle animations and cache pressure with many chats. |
+| 4. Transfers | Partial | Viewer and editor tests cover attachments, retry, cancel, history and navigation. Byte progress, pause and resume need protocol support and tests. |
+| 4. Shared viewer | Partial | Viewer tests cover large image limits, video posters and the filmstrip. [Viewer notes](interactions.md#viewer-tools) explain the missing drag to Explorer. |
+| 5. Voice and playback | Partial | [Voice tests](../crates/sup-ui/src/voice_tests.rs) use synthetic audio. [Video tests](../crates/sup-ui/src/video.rs) decode a generated MP4. Verify a microphone, real audio sync, round video and codec distribution. |
+| 5. Emoji and stickers | Partial | Desktop and voice tests cover search, recents, favorites and animated stickers. Packs, creation, import, tones, aliases and phone sync remain open. |
+| 5. Structured messages | Partial | [Card tests](../crates/sup-ui/src/rich_tests.rs) and [protocol notes](protocol.md#structured-messages) cover incoming cards and actions. Verify event edits, cancellation, RSVP and business buttons. |
+| 5. Coverage matrix | Partial | Protocol notes list supported content. Record each operation and expiry rule for every [V1 type](../PRODUCT.md#v1-scope). |
+| Exit check | Open | No complete matrix run records duplicate-free partial retries and restricted exports. |
+
+### Week 6. Search, groups and Windows
+
+| Task | Status | Evidence and remaining checks |
+| --- | --- | --- |
+| Search | Partial | Desktop tests cover Arabic queries, filters, pages and return jumps. Check dedicated name, filename and link indexing, starred filters and single-chat archive search. |
+| Search benchmark | Partial | [Search results](prototype.md#search-at-scale) report one million messages. Verify index maintenance after edits, deletions and expiry at that scale. |
+| Details and management | Partial | Desktop, chat and appearance tests cover profiles, members, shared content, bulk changes, favorites and folders. Outbound chat changes still need verification. |
+| Tray and notifications | Partial | [Background tests](../crates/sup-ui/src/background_tests.rs) cover settings, suppression and read state. [Windows checks](background.md#check-on-a-real-desktop) remain open. |
+| Presence and privacy | Partial | Background tests cover viewport receipts, switches, lock and hidden previews. Check Windows Hello, session lock and presence on a real desktop. |
+| Storage and diagnostics | Partial | Viewer tests cover usage, cleanup, exclusions and moves. [Storage code](../crates/sup-ui/src/storage.rs) scrubs logs. Power modes and packaged resource measurements remain open. |
+| Exit check | Partial | Search and privacy tests run separately. Verify document return, lock, tray resource release and quit together. |
+
+### Weeks 7 and 8. Release
+
+| Week and task | Status | Evidence and remaining checks |
+| --- | --- | --- |
+| 7. Installer | Partial | [Release guide](release.md) documents Inno Setup. Verify clean install, upgrade, migration, recovery, logout, uninstall, cleanup, licenses, signing and updates. |
+| 7. Reliability and performance | Partial | Prototype results and mock failure tests exist. Record clean CI, long idle, battery, burst and packaged timings against [the targets](engineering.md#performance-targets). |
+| 7. Owner review | Open | [Live test guide](live-test.md) describes risks. The first owner test does not establish a release review of recovery and protocol gaps. |
+| 8. Private build and V1 decision | Open | Keep the alpha label until the release checks, recovery notes and blocker review are complete. |
+
+### After V1
+
+| Period and task | Status | Evidence and remaining checks |
+| --- | --- | --- |
+| 9 to 10. Windows and library | Partial | Shell tests cover tabs, split view and separate chat windows. Windows send plain text. Cross-chat media, private bookmarks, collections and reminders remain open. |
+| 11 to 12. Productivity | Partial | [Editor tests](../crates/sup-ui/src/editor_tests.rs) cover crop, rotation and drawing. Appearance supports theme files. Snippets, smart folders, screenshots, video trimming, scheduling and a combined timeline remain open. |
+| Later. Local AI | Open | [Timeline](timeline.md#after-v1) schedules a scope review. No feature decision recorded here. |
+| Later. Statistics | Open | [Roadmap](roadmap.md#ideas-to-revisit) proposes opt-in Sup Wrapped. Coverage, reset and deletion rules need tests. |
+| Later. MCP | Open | The roadmap proposes an access review before any selected conversation is exposed. |
+| Later. Platforms and accounts | Open | [Product scope](../PRODUCT.md) targets Windows and one active account. Reassess multiple accounts, outgoing live location, Linux and macOS later. |
 
 ## Queued UI requests
 
