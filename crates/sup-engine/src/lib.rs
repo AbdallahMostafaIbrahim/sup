@@ -250,6 +250,13 @@ pub enum Request {
     Starred {
         limit: usize,
     },
+    /// The sticker picker: recent stickers across chats and the favorites,
+    /// each named by chat and message ID. Favorites stay in the cache.
+    /// The answer is [`Update::Stickers`].
+    Stickers {
+        recent: usize,
+        favorites: Vec<(String, String)>,
+    },
     /// Load a chat from message `from` up to `before`, the oldest message
     /// the UI holds, so a jump far back keeps the history continuous. A
     /// search result or a starred message opens in place this way. Without
@@ -320,6 +327,12 @@ pub enum Update {
     Renamed(Vec<Rename>),
     /// Starred messages, newest first, for [`Request::Starred`].
     Starred(Vec<StoredMessage>),
+    /// Stickers for the picker, for [`Request::Stickers`]. Favorites keep
+    /// their order and skip messages that are gone.
+    Stickers {
+        recent: Vec<StoredMessage>,
+        favorites: Vec<StoredMessage>,
+    },
     /// A chat's messages left the archive. Remaining ones follow in a
     /// `History` update.
     Cleared {
@@ -1936,6 +1949,26 @@ impl<P: Fn(Update)> Worker<P> {
                 if let Some(list) = self.report(self.store.archive.starred(limit)) {
                     (self.publish)(Update::Starred(list));
                 }
+            }
+            Request::Stickers { recent, favorites } => {
+                let recent = self
+                    .report(self.store.archive.recent_stickers(recent))
+                    .unwrap_or_default();
+                let favorites = favorites
+                    .iter()
+                    .filter_map(|(chat, id)| {
+                        self.report(self.store.archive.find(chat, id)).flatten()
+                    })
+                    .filter(|m| {
+                        m.media
+                            .as_ref()
+                            .is_some_and(|i| i.kind == MediaKind::Sticker)
+                    })
+                    .collect::<Vec<_>>();
+                for m in &favorites {
+                    self.report(self.store.media.keep(&m.chat, &m.remote_id));
+                }
+                (self.publish)(Update::Stickers { recent, favorites });
             }
             Request::LoadRange { chat, from, before } => {
                 if let Some(messages) = self.report(self.store.archive.messages_range(

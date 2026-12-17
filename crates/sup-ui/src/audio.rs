@@ -2,8 +2,15 @@
 //! container: a small Ogg reader feeds the pure Rust `opus-decoder`. Other
 //! formats (WAV, MP3, Vorbis) go through rodio's decoders. Decoding runs on
 //! a worker thread; playback runs through rodio on the default output.
+//! [`Stretch`] changes speed without changing pitch.
 
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+    },
+    time::Duration,
+};
 
 /// Decoded audio, interleaved.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -142,11 +149,273 @@ pub fn tone_wav(seconds: f32, rate: u32) -> Vec<u8> {
     out
 }
 
+/// Controls shared between the UI and a playing [`Stretch`]: speed, seeks
+/// and the position, counted in source frames actually emitted.
+#[derive(Debug)]
+pub struct Control {
+    /// Source frames behind the newest emitted sample.
+    position: AtomicU64,
+    /// The playback speed as `f32` bits.
+    speed: AtomicU32,
+    /// A pending seek, in source frames. `u64::MAX` when none.
+    seek: AtomicU64,
+}
+
+impl Control {
+    pub fn new(at: u64, speed: f32) -> Self {
+        Self {
+            position: AtomicU64::new(at),
+            speed: AtomicU32::new(speed.to_bits()),
+            seek: AtomicU64::new(u64::MAX),
+        }
+    }
+
+    pub fn speed(&self) -> f32 {
+        f32::from_bits(self.speed.load(Ordering::Relaxed))
+    }
+
+    pub fn set_speed(&self, speed: f32) {
+        self.speed
+            .store(speed.clamp(0.25, 4.0).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Jump to source frame `frame`. The stream drops what it built and
+    /// fades in at the new place.
+    pub fn seek(&self, frame: u64) {
+        self.seek.store(frame, Ordering::Relaxed);
+        self.position.store(frame, Ordering::Relaxed);
+    }
+
+    /// Source frames played so far.
+    pub fn frames(&self) -> u64 {
+        self.position.load(Ordering::Relaxed)
+    }
+}
+
+/// Frames in one WSOLA window: 20 ms at 48 kHz.
+const WINDOW: usize = 960;
+/// Output frames per step: half a window, so Hann windows sum to one.
+const HOP: usize = WINDOW / 2;
+/// How far a window may shift to line up with the last one: 5 ms.
+const TOLERANCE: usize = 240;
+/// The fade-in after a start or a seek: 8 ms.
+const FADE: usize = 384;
+
+/// Plays audio at any speed without changing its pitch. WSOLA: each window
+/// of the source is moved up to 5 ms to line up with the one before it,
+/// then windows overlap and add at a fixed hop. At 1x no window moves, and
+/// the Hann windows add back to the source exactly.
+pub struct Stretch {
+    samples: Arc<Vec<f32>>,
+    channels: usize,
+    rate: u32,
+    control: Arc<Control>,
+    /// Where the next window starts in the source, before alignment.
+    nominal: f64,
+    /// Where the last window started after alignment. None after a seek.
+    previous: Option<usize>,
+    /// Overlap-add accumulator: `WINDOW` frames, interleaved.
+    acc: Vec<f32>,
+    /// Finished output frames waiting to be read.
+    ready: std::collections::VecDeque<f32>,
+    /// Source frame for each queued output frame, for the position.
+    frame_at: std::collections::VecDeque<u64>,
+    /// Output frames left in the current fade-in.
+    fade: usize,
+    /// Interleaved samples read from the current frame.
+    channel: usize,
+    done: bool,
+    window: Vec<f32>,
+}
+
+impl Stretch {
+    pub fn new(samples: Arc<Vec<f32>>, channels: u16, rate: u32, control: Arc<Control>) -> Self {
+        let start = control.frames();
+        // A periodic Hann window: overlapping halves sum to exactly one.
+        let window = (0..WINDOW)
+            .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / WINDOW as f32).cos())
+            .collect();
+        Self {
+            samples,
+            channels: channels.max(1) as usize,
+            rate,
+            control,
+            nominal: start as f64,
+            previous: None,
+            acc: vec![0.0; WINDOW * channels.max(1) as usize],
+            ready: Default::default(),
+            frame_at: Default::default(),
+            fade: if start > 0 { FADE } else { 0 },
+            channel: 0,
+            done: false,
+            window,
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.samples.len() / self.channels
+    }
+
+    /// A mono view of source frame `i`, or silence past the end.
+    fn mono(&self, i: usize) -> f32 {
+        let c = self.channels;
+        self.samples
+            .get(i * c..i * c + c)
+            .map_or(0.0, |s| s.iter().sum::<f32>() / c as f32)
+    }
+
+    /// The offset within the tolerance where the window best continues
+    /// the last one.
+    fn align(&self, nominal: usize, natural: usize, speed: f32) -> usize {
+        if (speed - 1.0).abs() < 1e-3 {
+            return nominal;
+        }
+        let lo = nominal.saturating_sub(TOLERANCE);
+        let hi = (nominal + TOLERANCE).min(self.len().saturating_sub(HOP));
+        let mut best = (f32::MIN, nominal.min(hi.max(lo)));
+        // Every second offset and sample: plenty for speech, and cheap.
+        let mut at = lo;
+        while at <= hi {
+            let mut sum = 0.0;
+            for k in (0..HOP).step_by(2) {
+                sum += self.mono(at + k) * self.mono(natural + k);
+            }
+            if sum > best.0 {
+                best = (sum, at);
+            }
+            at += 2;
+        }
+        best.1
+    }
+
+    /// Apply a pending seek: drop everything built so far and fade in at
+    /// the new place, so no old samples play.
+    fn take_seek(&mut self) {
+        let seek = self.control.seek.swap(u64::MAX, Ordering::Relaxed);
+        if seek != u64::MAX {
+            self.nominal = seek as f64;
+            self.previous = None;
+            self.acc.fill(0.0);
+            self.ready.clear();
+            self.frame_at.clear();
+            self.fade = FADE;
+            self.channel = 0;
+            self.done = false;
+        }
+    }
+
+    /// Build the next `HOP` output frames. False at the end.
+    fn step(&mut self) -> bool {
+        let len = self.len();
+        let nominal = self.nominal.round() as usize;
+        if nominal >= len {
+            return false;
+        }
+        let speed = self.control.speed();
+        let start = match self.previous {
+            Some(prev) => self.align(nominal, prev + HOP, speed),
+            None => nominal,
+        };
+        let c = self.channels;
+        let first = self.previous.is_none();
+        for n in 0..WINDOW {
+            // The first window after a start or seek has no window before
+            // it to meet, so its first half plays at full weight.
+            let w = if first && n < HOP {
+                1.0
+            } else {
+                self.window[n]
+            };
+            for ch in 0..c {
+                let s = self
+                    .samples
+                    .get((start + n) * c + ch)
+                    .copied()
+                    .unwrap_or(0.0);
+                self.acc[n * c + ch] += w * s;
+            }
+        }
+        for n in 0..HOP {
+            let at = self.nominal + n as f64 * speed as f64;
+            for ch in 0..c {
+                self.ready.push_back(self.acc[n * c + ch]);
+            }
+            self.frame_at.push_back((at as u64).min(len as u64));
+        }
+        self.acc.copy_within(HOP * c.., 0);
+        let tail = self.acc.len() - HOP * c;
+        self.acc[tail..].fill(0.0);
+        self.previous = Some(start);
+        self.nominal += HOP as f64 * speed as f64;
+        true
+    }
+}
+
+impl Iterator for Stretch {
+    type Item = f32;
+
+    fn next(&mut self) -> Option<f32> {
+        // Seeks apply between frames, never inside one.
+        if self.channel == 0 {
+            self.take_seek();
+        }
+        if self.ready.is_empty() && (self.done || !self.step()) {
+            self.done = true;
+            return None;
+        }
+        let sample = self.ready.pop_front()?;
+        if self.channel == 0
+            && let Some(frame) = self.frame_at.pop_front()
+        {
+            self.control.position.store(frame, Ordering::Relaxed);
+        }
+        let gain = if self.fade > 0 {
+            1.0 - self.fade as f32 / FADE as f32
+        } else {
+            1.0
+        };
+        self.channel += 1;
+        if self.channel == self.channels {
+            self.channel = 0;
+            self.fade = self.fade.saturating_sub(1);
+        }
+        Some(sample * gain)
+    }
+}
+
+impl rodio::Source for Stretch {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> rodio::ChannelCount {
+        std::num::NonZero::new(self.channels as u16).expect("channels")
+    }
+
+    fn sample_rate(&self) -> rodio::SampleRate {
+        std::num::NonZero::new(self.rate).expect("rate")
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+/// Stretch `samples` to play at `speed` without a pitch change, as one
+/// buffer, for tests.
+#[cfg(test)]
+pub fn stretch(samples: &[f32], channels: u16, rate: u32, speed: f32) -> Vec<f32> {
+    let control = Arc::new(Control::new(0, speed));
+    Stretch::new(Arc::new(samples.to_vec()), channels, rate, control).collect()
+}
+
 /// Audio output. It opens the default device on first use.
 #[derive(Default)]
 pub struct Speaker {
     sink: Option<rodio::MixerDeviceSink>,
     player: Option<rodio::Player>,
+    control: Option<Arc<Control>>,
+    rate: u32,
 }
 
 impl Speaker {
@@ -169,26 +438,26 @@ impl Speaker {
         Ok(rodio::Player::connect_new(sink.mixer()))
     }
 
-    /// Start `pcm` from `at` at `speed`, replacing whatever played.
+    /// Start `pcm` from `at` at `speed`, replacing whatever played. Speed
+    /// keeps the pitch.
     pub fn play(&mut self, pcm: &Pcm, at: Duration, speed: f32) -> Result<(), String> {
-        let (Some(channels), Some(rate)) = (
-            std::num::NonZero::new(pcm.channels),
-            std::num::NonZero::new(pcm.rate),
-        ) else {
+        if pcm.channels == 0 || pcm.rate == 0 {
             return Err("This audio file is empty".into());
-        };
+        }
+        let frame = (at.as_secs_f64() * pcm.rate as f64) as u64;
+        let control = Arc::new(Control::new(frame, speed));
+        let source = Stretch::new(
+            Arc::new(pcm.samples.clone()),
+            pcm.channels,
+            pcm.rate,
+            control.clone(),
+        );
         let player = self.player()?;
         player.clear();
-        player.append(rodio::buffer::SamplesBuffer::new(
-            channels,
-            rate,
-            pcm.samples.clone(),
-        ));
-        player.set_speed(speed);
-        if !at.is_zero() {
-            let _ = player.try_seek(at);
-        }
+        player.append(source);
         player.play();
+        self.control = Some(control);
+        self.rate = pcm.rate;
         Ok(())
     }
 
@@ -198,29 +467,35 @@ impl Speaker {
         }
     }
 
+    /// Jump within what plays. The stream fades in at the new place.
     pub fn seek(&self, at: Duration) {
-        if let Some(p) = &self.player {
-            let _ = p.try_seek(at);
+        if let Some(c) = &self.control {
+            c.seek((at.as_secs_f64() * self.rate as f64) as u64);
         }
     }
 
     pub fn set_speed(&self, speed: f32) {
-        if let Some(p) = &self.player {
-            p.set_speed(speed);
+        if let Some(c) = &self.control {
+            c.set_speed(speed);
         }
     }
 
-    pub fn stop(&self) {
+    pub fn stop(&mut self) {
         if let Some(p) = &self.player {
             p.clear();
         }
+        self.control = None;
     }
 
+    /// Where playback is in the source, from the frames emitted so far at
+    /// whatever speeds they played.
     pub fn position(&self) -> Duration {
-        self.player
-            .as_ref()
-            .map(rodio::Player::get_pos)
-            .unwrap_or_default()
+        match &self.control {
+            Some(c) if self.rate > 0 => {
+                Duration::from_secs_f64(c.frames() as f64 / self.rate as f64)
+            }
+            _ => Duration::ZERO,
+        }
     }
 
     pub fn finished(&self) -> bool {
@@ -306,5 +581,97 @@ mod tests {
         assert_eq!(pcm.duration(), Duration::from_millis(500));
         assert!(pcm.samples.iter().any(|s| s.abs() > 0.1));
         assert!(decode(b"not audio").is_err());
+    }
+
+    fn tone(seconds: f32, rate: u32, hz: f32) -> Vec<f32> {
+        (0..(seconds * rate as f32) as usize)
+            .map(|i| (i as f32 / rate as f32 * hz * std::f32::consts::TAU).sin() * 0.5)
+            .collect()
+    }
+
+    /// Zero crossings per second, which follow the pitch.
+    fn crossings(s: &[f32], rate: u32) -> f32 {
+        let n = s
+            .windows(2)
+            .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+            .count();
+        n as f32 / (s.len() as f32 / rate as f32)
+    }
+
+    #[test]
+    fn stretching_shortens_the_note_and_keeps_the_pitch() {
+        let input = tone(2.0, 48_000, 300.0);
+        for speed in [1.5f32, 2.0] {
+            let out = stretch(&input, 1, 48_000, speed);
+            let want = input.len() as f32 / speed;
+            let slack = (HOP * 2) as f32;
+            assert!(
+                (out.len() as f32 - want).abs() <= slack,
+                "{speed}x: {} frames, want {want}",
+                out.len()
+            );
+            let pitch = crossings(&out[HOP..out.len() - HOP], 48_000);
+            assert!(
+                (pitch - 600.0).abs() < 15.0,
+                "{speed}x: {pitch} crossings/s"
+            );
+        }
+        // Stereo keeps its frames together.
+        let stereo: Vec<f32> = input.iter().flat_map(|&s| [s, -s]).collect();
+        let out = stretch(&stereo, 2, 48_000, 2.0);
+        assert_eq!(out.len() % 2, 0);
+        assert!(out.chunks(2).all(|f| (f[0] + f[1]).abs() < 1e-4));
+    }
+
+    #[test]
+    fn normal_speed_plays_the_source_unchanged() {
+        let input = tone(0.5, 48_000, 440.0);
+        let out = stretch(&input, 1, 48_000, 1.0);
+        assert!(out.len() >= input.len());
+        let worst = input
+            .iter()
+            .zip(&out)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, f32::max);
+        assert!(worst < 1e-4, "{worst}");
+    }
+
+    #[test]
+    fn the_position_counts_source_frames_at_each_speed() {
+        let samples = Arc::new(tone(4.0, 48_000, 200.0));
+        let control = Arc::new(Control::new(0, 1.0));
+        let mut s = Stretch::new(samples, 1, 48_000, control.clone());
+        // One second at 1x is one second of source.
+        s.by_ref().take(48_000).for_each(drop);
+        let at = control.frames() as i64;
+        assert!((at - 48_000).abs() <= 2, "{at}");
+        // One more second of output at 2x covers two seconds of source.
+        control.set_speed(2.0);
+        s.by_ref().take(48_000).for_each(drop);
+        let at = control.frames() as i64;
+        assert!((at - 48_000 * 3).abs() <= HOP as i64 * 2, "{at}");
+        // A seek moves the position at once and the stream follows.
+        control.seek(24_000);
+        assert_eq!(control.frames(), 24_000);
+        control.set_speed(1.0);
+        s.by_ref().take(4_800).for_each(drop);
+        let at = control.frames() as i64;
+        assert!((at - 28_800).abs() <= 2, "{at}");
+    }
+
+    #[test]
+    fn a_seek_fades_in_without_old_samples() {
+        let samples = Arc::new(vec![0.8f32; 96_000]);
+        let control = Arc::new(Control::new(0, 1.0));
+        let mut s = Stretch::new(samples, 1, 48_000, control.clone());
+        s.by_ref().take(1_000).for_each(drop);
+        control.seek(50_000);
+        let after: Vec<f32> = s.by_ref().take(FADE + 10).collect();
+        assert!(after[0].abs() < 0.01, "starts silent: {}", after[0]);
+        assert!(
+            after.windows(2).all(|w| w[1] >= w[0] - 1e-6),
+            "rises smoothly"
+        );
+        assert!((after[FADE + 5] - 0.8).abs() < 1e-4);
     }
 }

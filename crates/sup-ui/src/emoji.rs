@@ -300,6 +300,8 @@ impl Picker {
         } else {
             match pane.get_tab() {
                 t @ 1..=9 => tab(t as usize).into_iter().map(String::from).collect(),
+                // The sticker tab draws its own grid.
+                10 => vec![],
                 _ => self.recent(),
             }
         };

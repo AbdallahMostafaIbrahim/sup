@@ -3,6 +3,7 @@
 // button that turns into a microphone, the reply and edit bar, and the
 // @mention list. See docs/interactions.md, Composer.
 import {Label, Avatar, Theme, Motion, Ease, IconBtn, Tip} from "controls.slint";
+import {RecordBar, Recording} from "voice.slint";
 
 export struct Mention { name:string, initials:string, tint:color, photo:image }
 // What the composer replies to or edits. `kind` is "", "reply", "edit" or
@@ -75,7 +76,8 @@ export component ContextBar inherits Rectangle {
 // The input row. Enter sends and Shift+Enter adds a line. Ctrl+B, Ctrl+I,
 // Ctrl+Shift+X and Ctrl+Shift+M ask `format` to wrap the selection in
 // WhatsApp markers. With an empty field the send button becomes a
-// microphone.
+// microphone: hold it to record and release to send, or click it to
+// record with controls. While recording, the record bar replaces the row.
 export component ComposerField inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> placeholder: "Write a message";
@@ -93,11 +95,15 @@ export component ComposerField inherits Rectangle {
     out property <bool> focused: input.has-focus;
     out property <int> cursor: input.cursor-position-byte-offset;
     out property <int> anchor: input.anchor-position-byte-offset;
-    out property <bool> tall: input.preferred-height > 30px;
+    out property <bool> tall: !root.voicing && input.preferred-height > 30px;
+    // A voice note being recorded or previewed. See voice.slint.
+    in property <Recording> recording;
+    // "down" and "up" on the microphone, "slide:<px>" while held, and the
+    // record bar's buttons.
+    callback record(string);
     callback send();
     callback attach();
     callback emoji();
-    callback mic();
     callback edited();
     // A marker to wrap the selection in: "*", "_", "~" or "```".
     callback format(string);
@@ -109,21 +115,24 @@ export component ComposerField inherits Rectangle {
     callback paste-image() -> bool;
     pure callback emoji-backspace(string, int) -> int;
     forward-focus: input;
-    private property <bool> empty: root.voice && root.text == "" && !root.ready;
+    private property <bool> voicing: root.recording.phase != "";
+    private property <bool> empty: root.voice && root.text == "" && !root.ready && !root.voicing;
     private property <length> lead: (root.show-emoji ? 40px : 0px) + (root.show-attach ? 40px : 0px) + 10px;
-    height: clamp(input.preferred-height + 24px, 48px, 172px);
+    // How far a held microphone press slid left.
+    private property <length> slide;
+    height: root.voicing ? 48px : clamp(input.preferred-height + 24px, 48px, 172px);
     animate height { duration: Motion.base; easing: Ease.settle; }
 
     public function select(a: int, b: int) { input.set-selection-offsets(a, b); }
     public function focus-input() { input.focus(); }
 
     // The buttons keep to the bottom line as the text grows.
-    if root.show-emoji: IconBtn {
+    if root.show-emoji && !root.voicing: IconBtn {
         x: 6px; y: parent.height - 42px; tip-above: true;
         icon: @image-url("../../../assets/icons/smile.svg"); label: "Emoji";
         fired => { root.emoji(); }
     }
-    if root.show-attach: IconBtn {
+    if root.show-attach && !root.voicing: IconBtn {
         x: root.show-emoji ? 44px : 6px; y: parent.height - 42px; tip-above: true;
         icon: @image-url("../../../assets/icons/paperclip.svg"); label: "Attach photos or files";
         fired => { root.attach(); }
@@ -133,12 +142,13 @@ export component ComposerField inherits Rectangle {
         width: parent.width - root.lead - 58px;
         text: root.placeholder; color: Theme.muted; font-size: 15px;
         horizontal-alignment: root.rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
-        opacity: root.text != "" ? 0 : input.has-focus ? 0.6 : 1;
+        opacity: root.text != "" || root.voicing ? 0 : input.has-focus ? 0.6 : 1;
         animate opacity, x { duration: Motion.quick; easing: ease-out; }
         accessible-role: none;
     }
     input := TextInput {
         x: root.lead; y: 12px; width: parent.width - root.lead - 58px; height: parent.height - 24px;
+        visible: !root.voicing;
         font-size: 15px; color: Theme.text;
         vertical-alignment: center; single-line: false; wrap: word-wrap;
         horizontal-alignment: root.rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
@@ -172,22 +182,29 @@ export component ComposerField inherits Rectangle {
         text: root.left < 0 ? (-root.left) + " over" : root.left + " left";
         font-size: 11px; font-weight: 600; color: root.left < 0 ? Theme.danger : Theme.muted;
     }
-    // Send, or the microphone while the field is empty.
+    if root.voicing: RecordBar {
+        x: 0; y: parent.height - 48px; width: parent.width - 52px; height: 48px;
+        rec: root.recording; slide: root.slide;
+        voice(a) => { root.record(a); }
+    }
+    // Send, or the microphone while the field is empty. While a held
+    // press records, it grows and shows the microphone; releasing sends.
     send-btn := Rectangle {
+        property <bool> held: root.recording.hold && root.recording.phase == "recording";
         x: parent.width - 46px; y: parent.height - 44px; width: 40px; height: 40px; border-radius: 20px;
-        background: root.empty ? (send-area.has-hover ? Theme.wash-strong : transparent) : send-area.has-hover ? #8df2d0 : Theme.mint;
+        background: root.empty ? (send-area.has-hover ? Theme.wash-strong : transparent) : send-area.has-hover && !self.held ? #8df2d0 : Theme.mint;
         animate background { duration: Motion.quick; }
-        transform-scale: send-area.pressed ? Motion.press-small : 1;
+        transform-scale: self.held ? (Motion.reduce ? 1 : 1.2) : send-area.pressed ? Motion.press-small : 1;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
-        animate transform-scale { duration: send-area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+        animate transform-scale { duration: self.held ? Motion.pop : send-area.pressed ? Motion.press-in : Motion.press-out; easing: self.held ? Ease.spring : Ease.soft; }
         accessible-role: button;
-        accessible-label: root.empty ? "Record a voice message" : root.send-label;
-        accessible-action-default => { if root.empty { root.mic(); } else { root.send(); } }
+        accessible-label: root.empty ? "Record a voice message" : root.voicing ? "Send voice message" : root.send-label;
+        accessible-action-default => { if root.empty { root.record("click"); } else if root.voicing { root.record("send"); } else { root.send(); } }
         Image {
             width: 20px; height: 20px; source: @image-url("../../../assets/icons/microphone.svg");
-            colorize: send-area.has-hover ? Theme.text : #b8c5cd;
-            opacity: root.empty ? 1 : 0;
-            transform-scale: root.empty ? 1 : (Motion.reduce ? 1 : 0.4);
+            colorize: parent.held ? #0f3028 : send-area.has-hover ? Theme.text : #b8c5cd;
+            opacity: root.empty || parent.held ? 1 : 0;
+            transform-scale: root.empty || parent.held ? 1 : (Motion.reduce ? 1 : 0.4);
             transform-origin: { x: self.width / 2, y: self.height / 2 };
             animate opacity { duration: Motion.quick; }
             animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
@@ -195,17 +212,40 @@ export component ComposerField inherits Rectangle {
         Image {
             x: 11px; width: 20px; height: 20px; source: @image-url("../../../assets/icons/send-horizontal.svg");
             colorize: #0f3028;
-            opacity: root.empty ? 0 : 1;
-            transform-scale: root.empty ? (Motion.reduce ? 1 : 0.4) : 1;
+            opacity: root.empty || parent.held ? 0 : 1;
+            transform-scale: root.empty || parent.held ? (Motion.reduce ? 1 : 0.4) : 1;
             transform-rotation: root.empty && !Motion.reduce ? -45deg : 0deg;
             transform-origin: { x: self.width / 2, y: self.height / 2 };
             animate opacity { duration: Motion.quick; }
             animate transform-scale, transform-rotation { duration: Motion.pop; easing: Ease.spring; }
         }
-        send-area := TouchArea { mouse-cursor: pointer; clicked => { if root.empty { root.mic(); } else { root.send(); } } }
+        send-area := TouchArea {
+            // This press started a recording, so its click is not a send.
+            property <bool> started;
+            mouse-cursor: pointer;
+            pointer-event(e) => {
+                if e.button != PointerEventButton.left { return; }
+                if e.kind == PointerEventKind.down {
+                    self.started = root.empty;
+                    root.slide = 0;
+                    if self.started { root.record("down"); }
+                }
+                if e.kind == PointerEventKind.up && self.started { root.slide = 0; root.record("up"); }
+            }
+            moved => {
+                if self.pressed && self.started && root.recording.hold {
+                    root.slide = min(0px, self.mouse-x - self.pressed-x);
+                    root.record("slide:" + root.slide / 1px);
+                }
+            }
+            clicked => {
+                if self.started { self.started = false; return; }
+                if root.voicing { root.record("send"); } else if !root.empty { root.send(); }
+            }
+        }
         if send-area.has-hover && !send-area.pressed: Tip {
             y: -self.height - 6px; x: parent.width - self.width;
-            text: root.empty ? "Voice message" : root.send-label;
+            text: root.empty ? "Hold to record, or click" : root.voicing ? "Send (Enter)" : root.send-label;
         }
     }
 }

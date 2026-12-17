@@ -313,6 +313,10 @@ impl History {
         });
         // Synced details tell GIFs from videos and music from voice notes.
         let info = m.store_id.and_then(|id| self.media.info(id));
+        let frames = m
+            .store_id
+            .filter(|_| matches!(m.media, Some(Media::Sticker { .. })))
+            .and_then(|id| self.media.frames(id));
         let (kind, file_name, file_meta) = match &m.media {
             None => ("text", String::new(), String::new()),
             Some(Media::Photo { .. }) => ("photo", String::new(), String::new()),
@@ -400,11 +404,20 @@ impl History {
             },
             file_name: file_name.into(),
             file_meta: file_meta.into(),
-            wave: if kind == "voice" {
-                wave(m.id)
-            } else {
-                ModelRc::default()
+            wave: match info.as_ref().filter(|_| kind == "voice") {
+                // The sender's waveform, at 32 bars. 0 to 100 becomes 0 to 1.
+                Some(i) if !i.waveform.is_empty() => {
+                    let levels: Vec<f32> = i.waveform.iter().map(|&v| v as f32 / 100.0).collect();
+                    Rc::new(VecModel::from(crate::voice::bars(&levels, 32))).into()
+                }
+                _ if kind == "voice" => wave(m.id),
+                _ => ModelRc::default(),
             },
+            frames: frames
+                .as_ref()
+                .map(|f| f.images.clone())
+                .unwrap_or_default(),
+            frame_ms: frames.as_ref().map_or(0, |f| f.step_ms),
             reactions: self.chips(m),
             day: if new_day {
                 day_label(m.ts).into()
@@ -419,6 +432,7 @@ impl History {
                 .unwrap_or_default()
                 .into(),
             playing: synced.as_ref().is_some_and(|v| v.playing),
+            preparing: synced.as_ref().is_some_and(|v| v.preparing),
             progress: synced.as_ref().map_or(0.0, |v| v.progress),
             play_time: match &synced {
                 Some(v) => v.time.as_str().into(),

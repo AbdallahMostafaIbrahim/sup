@@ -90,6 +90,7 @@ fn load_icon(name: &str) -> Image {
         "smile-plus" => svg!("smile-plus"),
         "search" => svg!("search"),
         "star" => svg!("star"),
+        "sticker" => svg!("sticker"),
         "pin" => svg!("pin"),
         "bell" => svg!("bell"),
         "bell-off" => svg!("bell-off"),

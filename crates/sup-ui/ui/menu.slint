@@ -1,4 +1,4 @@
-import {ListView} from "std-widgets.slint";
+import {ListView, ScrollView} from "std-widgets.slint";
 import {Theme, Label, MenuItem, Motion, Ease} from "controls.slint";
 
 export struct MenuEntry { action:string, label:string, hint:string, icon:image }
@@ -19,6 +19,70 @@ export global EmojiPane {
     in-out property <int> tab;
     in-out property <int> index;
     callback changed();
+}
+
+// The sticker tab. Rust fills favorites and recent stickers from the
+// archive; see src/inbox/stickers.rs. `frames` animate a sticker on an
+// even clock of `frame-ms`.
+export struct StickerCell { id:int, image:image, frames:[image], frame-ms:int, favorite:bool, animated:bool }
+export global StickerPane {
+    in property <[StickerCell]> favorites;
+    in property <[StickerCell]> recent;
+    in property <bool> loading;
+    // Shown when there are no stickers to list.
+    in property <string> note;
+    // The keyboard position across favorites, then recent.
+    in-out property <int> index;
+    callback pick(int);
+    callback favorite(int);
+}
+
+// One sticker in the tab. A click sends it; the star adds it to
+// favorites or removes it.
+component StickerTile inherits Rectangle {
+    in property <StickerCell> cell;
+    in property <bool> lit;
+    callback pick();
+    callback favorite();
+    callback hover();
+    border-radius: 10px;
+    background: root.lit ? Theme.hover : transparent;
+    animate background { duration: Motion.hover; }
+    accessible-role: button;
+    accessible-label: root.cell.favorite ? "Favorite sticker" : "Sticker";
+    accessible-action-default => { root.pick(); }
+    Rectangle {
+        x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+        transform-scale: root.lit ? 1.06 : 1;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        animate transform-scale { duration: Motion.hover; easing: Ease.settle; }
+        if root.cell.frames.length == 0 || Motion.reduce: Image {
+            width: parent.width; height: parent.height;
+            source: root.cell.image; image-fit: contain;
+        }
+        if root.cell.frames.length > 0 && !Motion.reduce: Image {
+            width: parent.width; height: parent.height;
+            source: root.cell.frames[mod(floor(animation-tick() / (max(root.cell.frame-ms, 20) * 1ms)), root.cell.frames.length)];
+            image-fit: contain;
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pick(); }
+        changed has-hover => { if self.has-hover { root.hover(); } }
+    }
+    if area.has-hover || root.cell.favorite: Rectangle {
+        x: parent.width - self.width - 3px; y: 3px; width: 22px; height: 22px; border-radius: 11px;
+        background: star-area.has-hover ? #45525a : #1d2429e0;
+        accessible-role: button;
+        accessible-label: root.cell.favorite ? "Remove from favorites" : "Add to favorites";
+        accessible-action-default => { root.favorite(); }
+        Image {
+            width: 13px; height: 13px; source: @image-url("../../../assets/icons/star.svg");
+            colorize: root.cell.favorite ? Theme.mint : Theme.text;
+        }
+        star-area := TouchArea { mouse-cursor: pointer; clicked => { root.favorite(); } }
+    }
 }
 
 // Context menu with an optional reaction strip. Arrow keys move, Enter runs,
@@ -152,6 +216,8 @@ export component EmojiPicker inherits Rectangle {
     // For screen readers: "React" or "Insert emoji".
     in property <string> label;
     in property <string> current;
+    // Show the sticker tab, for the composer.
+    in property <bool> stickers;
     callback pick(string);
     callback close();
     // Where the picker grows from, relative to the picker.
@@ -168,9 +234,15 @@ export component EmojiPicker inherits Rectangle {
     private property <length> gutter: 14px;
     private property <length> inset: pad + gutter / 2;
     private property <length> tabs-y: pad + 34px + 6px;
-    private property <length> tab-w: (root.width - inset * 2) / 10;
+    private property <int> tab-count: root.stickers ? 11 : 10;
+    private property <length> tab-w: (root.width - inset * 2) / root.tab-count;
+    // The sticker tab shows unless a search is typed.
+    private property <bool> sticker-mode: root.stickers && EmojiPane.tab == 10 && EmojiPane.query == "";
+    private property <int> sticker-cols: 4;
+    private property <length> sticker-cell: (root.columns * root.cell) / root.sticker-cols;
+    private property <int> sticker-total: StickerPane.favorites.length + StickerPane.recent.length;
     private property <length> grid-y: tabs-y + 36px;
-    private property <[string]> tab-names: ["Recent", "Smileys and emotion", "People", "Animals and nature", "Food and drink", "Activities", "Travel and places", "Objects", "Symbols", "Flags"];
+    private property <[string]> tab-names: ["Recent", "Smileys and emotion", "People", "Animals and nature", "Food and drink", "Activities", "Travel and places", "Objects", "Symbols", "Flags", "Stickers"];
     width: pad * 2 + columns * cell + gutter;
     height: grid-y + 6 * cell + pad;
     border-radius: 12px; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
@@ -192,11 +264,22 @@ export component EmojiPicker inherits Rectangle {
     }
     function show-tab(t: int) {
         EmojiPane.query = "";
-        EmojiPane.tab = mod(t + 10, 10);
+        EmojiPane.tab = mod(t + root.tab-count, root.tab-count);
+        StickerPane.index = 0;
         EmojiPane.changed();
         grid.content-y = 0;
     }
+    function sticker-at(i: int) -> int {
+        return i < StickerPane.favorites.length ? StickerPane.favorites[i].id : StickerPane.recent[i - StickerPane.favorites.length].id;
+    }
     function keys(e: KeyEvent) -> EventResult {
+        if root.sticker-mode && root.sticker-total > 0 {
+            if e.text == Key.RightArrow { StickerPane.index = min(root.sticker-total - 1, StickerPane.index + 1); return accept; }
+            if e.text == Key.LeftArrow { StickerPane.index = max(0, StickerPane.index - 1); return accept; }
+            if e.text == Key.DownArrow { StickerPane.index = min(root.sticker-total - 1, StickerPane.index + root.sticker-cols); return accept; }
+            if e.text == Key.UpArrow { StickerPane.index = max(0, StickerPane.index - root.sticker-cols); return accept; }
+            if e.text == Key.Return { StickerPane.pick(root.sticker-at(StickerPane.index)); return accept; }
+        }
         if e.text == Key.Escape {
             if EmojiPane.query != "" { EmojiPane.query = ""; EmojiPane.changed(); grid.content-y = 0; } else { root.close(); }
             return accept;
@@ -237,6 +320,7 @@ export component EmojiPicker inherits Rectangle {
     }
 
     grid := ListView {
+        visible: !root.sticker-mode;
         x: root.pad; y: root.grid-y; width: root.columns * root.cell + root.gutter; height: 6 * root.cell;
         horizontal-scrollbar-policy: always-off;
         for row in EmojiPane.rows: Rectangle {
@@ -261,7 +345,50 @@ export component EmojiPicker inherits Rectangle {
             }
         }
     }
-    if EmojiPane.count == 0: Label {
+    if root.sticker-mode: ScrollView {
+        property <length> fav-rows: ceil(StickerPane.favorites.length / root.sticker-cols) * root.sticker-cell;
+        property <length> head: 26px;
+        property <length> recent-y: StickerPane.favorites.length > 0 ? self.head + self.fav-rows + 6px : 0px;
+        x: root.pad; y: root.grid-y; width: root.columns * root.cell + root.gutter; height: 6 * root.cell;
+        content-width: self.visible-width;
+        content-height: self.recent-y + (StickerPane.recent.length > 0 ? self.head + ceil(StickerPane.recent.length / root.sticker-cols) * root.sticker-cell : 0px);
+        if StickerPane.favorites.length > 0: Label {
+            x: root.gutter / 2 + 4px; y: 0; height: parent.head; text: "Favorites"; font-size: 12px; font-weight: 600; color: Theme.muted;
+        }
+        for c[i] in StickerPane.favorites: StickerTile {
+            x: root.gutter / 2 + mod(i, root.sticker-cols) * root.sticker-cell;
+            y: parent.head + floor(i / root.sticker-cols) * root.sticker-cell;
+            width: root.sticker-cell; height: root.sticker-cell;
+            cell: c; lit: StickerPane.index == i;
+            pick => { StickerPane.pick(c.id); }
+            favorite => { StickerPane.favorite(c.id); }
+            hover => { StickerPane.index = i; }
+        }
+        if StickerPane.recent.length > 0: Label {
+            x: root.gutter / 2 + 4px; y: parent.recent-y; height: parent.head; text: "Recent"; font-size: 12px; font-weight: 600; color: Theme.muted;
+        }
+        for c[i] in StickerPane.recent: StickerTile {
+            x: root.gutter / 2 + mod(i, root.sticker-cols) * root.sticker-cell;
+            y: parent.recent-y + parent.head + floor(i / root.sticker-cols) * root.sticker-cell;
+            width: root.sticker-cell; height: root.sticker-cell;
+            cell: c; lit: StickerPane.index == StickerPane.favorites.length + i;
+            pick => { StickerPane.pick(c.id); }
+            favorite => { StickerPane.favorite(c.id); }
+            hover => { StickerPane.index = StickerPane.favorites.length + i; }
+        }
+    }
+    if root.sticker-mode && root.sticker-total == 0: VerticalLayout {
+        y: root.grid-y + 56px; height: 90px; width: parent.width; spacing: 10px; alignment: start;
+        HorizontalLayout {
+            alignment: center;
+            Image { width: 28px; height: 28px; source: @image-url("../../../assets/icons/sticker.svg"); colorize: Theme.muted; }
+        }
+        Label {
+            horizontal-alignment: center; height: 20px; font-size: 13px; color: Theme.muted;
+            text: StickerPane.loading ? "Loading stickers" : StickerPane.note;
+        }
+    }
+    if EmojiPane.count == 0 && !root.sticker-mode: Label {
         y: root.grid-y + 40px; height: 20px; width: parent.width;
         horizontal-alignment: center; text: "No emoji found"; color: Theme.muted; font-size: 13px;
     }
@@ -273,7 +400,9 @@ export component EmojiPicker inherits Rectangle {
         @image-url("../../../assets/icons/apple.svg"), @image-url("../../../assets/icons/volleyball.svg"),
         @image-url("../../../assets/icons/car.svg"), @image-url("../../../assets/icons/lightbulb.svg"),
         @image-url("../../../assets/icons/shapes.svg"), @image-url("../../../assets/icons/flag.svg"),
+        @image-url("../../../assets/icons/sticker.svg"),
     ]: Rectangle {
+        visible: i < root.tab-count;
         property <bool> active: EmojiPane.query == "" && EmojiPane.tab == i;
         x: root.inset + i * root.tab-w; y: root.tabs-y; width: root.tab-w; height: 30px; border-radius: 7px;
         background: tab-area.has-hover ? Theme.hover : transparent;

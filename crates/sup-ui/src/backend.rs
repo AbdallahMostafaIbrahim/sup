@@ -348,6 +348,45 @@ pub fn seed_media(server: &MockServer) {
         ));
         server.seed_media(handle, video);
     }
+    // Two voice notes in a row, encoded as WhatsApp sends them, so the
+    // second plays after the first. Then an animated sticker.
+    for (n, seconds, seed) in [(9, 4.0, 1), (10, 6.0, 4)] {
+        let pcm = crate::voice::synthetic_speech(seconds, crate::voice::RATE, seed);
+        let Ok(note) = crate::voice::finish(&pcm) else {
+            continue;
+        };
+        let handle = format!("mock-seed-ptt-{n}");
+        messages.push(item(
+            n,
+            "",
+            MediaInfo {
+                kind: MediaKind::Voice,
+                mime: "audio/ogg; codecs=opus".into(),
+                size: note.bytes.len() as u64,
+                duration: note.seconds,
+                waveform: note.waveform,
+                handle: handle.clone(),
+                ..Default::default()
+            },
+        ));
+        server.seed_media(&handle, note.bytes);
+    }
+    let animated = crate::attach::sample_animated_webp(256, 12);
+    messages.push(item(
+        11,
+        "",
+        MediaInfo {
+            kind: MediaKind::Sticker,
+            mime: "image/webp".into(),
+            size: animated.len() as u64,
+            width: 256,
+            height: 256,
+            animated: true,
+            handle: "mock-seed-animated".into(),
+            ..Default::default()
+        },
+    ));
+    server.seed_media("mock-seed-animated", animated);
     server.seed_media("mock-seed-photo", photo);
     server.seed_media("mock-seed-doc", notes);
     server.seed_media("mock-seed-voice", voice);

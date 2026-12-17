@@ -95,6 +95,8 @@ Files keep the names the UI already used, so some differ from Phosphor's. Button
 | sparkle.svg | sparkle |
 | square.svg | square |
 | star.svg | star |
+| sticker.svg | sticker |
+| stop.svg | stop |
 | storage.svg | hard-drives |
 | sun.svg | sun |
 | text-b.svg | text-b |

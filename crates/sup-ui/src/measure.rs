@@ -381,7 +381,10 @@ mod process {
 /// `profile-business`, `profile-unsaved`, `profile-block`, `group-unsaved`,
 /// `group-details`, `scroll-panel`, `video`, `video-loading`, `video-full`,
 /// `gif` and `audio`. Rich content: `rich-cards`, `rich-business`,
-/// `rich-system`, `rich-media`, `rich-loading` and `bottom`. `a+b`
+/// `rich-system`, `rich-media`, `rich-loading` and `bottom`. Voice notes
+/// and stickers, with synthetic audio: `voice-recording`, `voice-hold`,
+/// `voice-preview`, `voice-settings`, `now-playing`, `stickers` and
+/// `sticker-menu`. `a+b`
 /// runs b two seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
 pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
@@ -467,6 +470,56 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             if name == "video-full" {
                 app.global::<crate::Player>().invoke_toggle_fullscreen();
             }
+        }
+        // The composer recording synthetic speech: with controls, held
+        // down, or paused for the preview.
+        "voice-recording" | "voice-hold" | "voice-preview" => {
+            mira_media(app, &mut s, "voice");
+            s.voice.source = crate::inbox::VoiceSource::Synthetic;
+            s.voice_action(
+                app,
+                if name == "voice-hold" {
+                    "down"
+                } else {
+                    "click"
+                },
+            );
+            s.voice_feed(if name == "voice-preview" { 7.4 } else { 4.2 });
+            match name {
+                "voice-preview" => {
+                    s.voice_action(app, "pause");
+                    s.voice_action(app, "seek:0.35");
+                }
+                _ => s.voice_tick(app),
+            }
+        }
+        "voice-settings" => {
+            s.voice.source = crate::inbox::VoiceSource::Synthetic;
+            app.set_modal("settings".into());
+        }
+        // A voice note from Mira plays while another chat is open.
+        "now-playing" => {
+            let target = mira_media(app, &mut s, "voice");
+            s.act(app, "play", target);
+            let other = s
+                .chats
+                .iter()
+                .position(|c| c.borrow().jid != crate::backend::MIRA && !c.borrow().jid.is_empty());
+            if let Some(other) = other {
+                s.open(app, other);
+            }
+        }
+        // The sticker tab in the composer's emoji picker.
+        "stickers" => {
+            mira_media(app, &mut s, "sticker");
+            s.act(app, "emoji", -1);
+            let pane = app.global::<crate::EmojiPane>();
+            pane.set_tab(10);
+            s.emoji_changed(app);
+        }
+        "sticker-menu" => {
+            let target = mira_media(app, &mut s, "sticker");
+            s.open_menu(app, id(target), 560.0, 260.0, false);
         }
         // An audio file playing in the conversation.
         "audio" => {

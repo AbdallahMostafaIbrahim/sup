@@ -74,7 +74,7 @@ In history, use the arrow keys to move, Shift with arrows to extend a range and 
 
 Support undo, redo, formatting, plain-text paste, mentions, emoji names and mixed Arabic and English input. Preserve each chat's draft, cursor, attachment references and reply context on restart. Keep an optional encrypted draft history. Clicking a quote opens the original message.
 
-The composer is a card. Focus eases in a mint ring and a soft glow, lifts the surface a shade and fades the placeholder. The card grows with the text up to about seven lines, then the text scrolls. Emoji and attach sit on the left. With an empty field, the send button becomes a microphone; voice messages are not built yet, so it says so. A reply or edit bar slides up into the card and slides away when cancelled. Near WhatsApp's limit of 65,536 characters, a hint counts what is left.
+The composer is a card. Focus eases in a mint ring and a soft glow, lifts the surface a shade and fades the placeholder. The card grows with the text up to about seven lines, then the text scrolls. Emoji and attach sit on the left. With an empty field, the send button becomes a microphone. A reply or edit bar slides up into the card and slides away when cancelled. Near WhatsApp's limit of 65,536 characters, a hint counts what is left.
 
 Formatting follows WhatsApp. Ctrl+B, Ctrl+Shift+X and Ctrl+Shift+M wrap the selection in `*`, `~` and three backticks. Ctrl+I wraps it in `_`, but only with text selected; otherwise Ctrl+I keeps opening chat details. The same shortcut on a wrapped selection removes the markers. With nothing selected, Bold, Strikethrough and Monospace insert an empty pair with the cursor inside. Bubbles draw the markers as bold, italic, strikethrough and monospace text and keep text selection. Links in messages open in the browser.
 
@@ -124,6 +124,14 @@ The emoji picker serves reactions and the composer. Typing searches English name
 
 Record voice notes by holding or clicking. Support pause, preview, microphone choice and cancellation. Show a seekable waveform and playback speeds between 0.5x and 2x. Keep playback controls available across chats.
 
+Hold the microphone to record and release to send. Slide left while holding to cancel. A click, Ctrl+Shift+R or a screen reader's action records with controls: delete, a red dot with the time, a live meter and pause. Pause stops the microphone and shows a preview to play, seek or delete; the microphone button records more into the same take. Enter sends, Esc deletes and Space pauses or plays. Notes under a second are dropped. Recording stops at 15 minutes. Switching chats pauses a take and keeps it in its chat. Settings, General, Microphone picks the device; a saved device that is unplugged stays listed.
+
+Sup sends Ogg Opus, mono, 16 kHz at 24 kb/s with the 64-value waveform WhatsApp draws. A blocked microphone, a busy one or a missing one says so in a notice, and so does a take of pure silence.
+
+While a voice note plays, a slim bar under the chat header shows the sender, the time, play or pause, speed and stop, in any chat. Clicking its text opens the message. When a voice note ends, the next one plays if it follows right after it and has not played to the end this session.
+
+The emoji picker opened from the composer has a Stickers tab after Flags: favorites, then up to 32 stickers received lately, one per sticker. Click or Enter sends one as a WebP sticker message, with the reply if one is open. The star on a sticker, or Add to favorites in a sticker's menu, keeps it; its file stays in the cache. Animated stickers play while their row or tile is on screen. Reduced motion shows the first frame.
+
 ## Search and media
 
 Search messages, contacts, chats, filenames, links and captions. Offer visible filters and equivalent queries such as `from:ahmed has:image` and `in:"Work Group" after:2026-01-01 has:document`.
@@ -152,7 +160,7 @@ Photos and videos browse together in the viewer. A video plays inside Sup as it 
 
 In the photo viewer, Left and Right move between items, as before. The mouse wheel zooms a photo and sets a video's volume.
 
-Audio files show a card with the title, a seek bar, the time and a speed control. Voice notes keep their waveform. Click or drag either one to jump; a note that is not playing starts from there.
+Audio files show a card with the title, a seek bar, the time and a speed control. Voice notes keep their waveform. Click or drag either one to jump; a note that is not playing starts from there. Speed changes keep the pitch: Sup time-stretches the audio with WSOLA instead of resampling it. A jump fades in over 8 ms and drops what was queued, so it never clicks or replays old audio. The time comes from the audio actually played. While a note downloads or decodes after Play, a ring turns on its button, and it plays when ready.
 
 ## Background behavior
 

@@ -254,6 +254,7 @@ pub(crate) fn media(message: &wa::Message) -> Option<MediaInfo> {
             size: m.file_length.unwrap_or_default(),
             duration: m.seconds.unwrap_or_default(),
             handle: handle("audio", m),
+            waveform: m.waveform.clone().unwrap_or_default(),
             ..Default::default()
         });
     }
@@ -372,6 +373,7 @@ pub(crate) fn outgoing(
             m.mimetype = mime("audio/ogg; codecs=opus");
             m.seconds = dims(media.duration);
             m.ptt = Some(media.kind == MediaKind::Voice);
+            m.waveform = (!media.waveform.is_empty()).then(|| media.waveform.clone());
             m.context_info = context;
             msg.audio_message = MessageField::some(m);
         }
@@ -405,6 +407,9 @@ pub(crate) fn outgoing(
             m.mimetype = mime("image/webp");
             m.width = dims(media.width);
             m.height = dims(media.height);
+            m.is_animated = Some(media.animated);
+            m.png_thumbnail = thumb;
+            m.sticker_sent_ts = Some(up.media_key_timestamp.saturating_mul(1000));
             m.context_info = context;
             msg.sticker_message = MessageField::some(m);
         }
@@ -2247,6 +2252,7 @@ mod tests {
         let voice = MediaInfo {
             kind: MediaKind::Voice,
             duration: 5,
+            waveform: vec![7; 64],
             ..Default::default()
         };
         let msg = outgoing(&voice, up.clone(), "", None);
@@ -2254,6 +2260,23 @@ mod tests {
         assert_eq!((audio.ptt, audio.seconds), (Some(true), Some(5)));
         assert_eq!(audio.mimetype.as_deref(), Some("audio/ogg; codecs=opus"));
         assert_eq!(audio.streaming_sidecar.as_deref(), Some(&[8u8][..]));
+        assert_eq!(audio.waveform.as_deref(), Some(&[7u8; 64][..]));
+        assert_eq!(media(&msg).unwrap().waveform, [7u8; 64]);
+
+        let sticker = MediaInfo {
+            kind: MediaKind::Sticker,
+            width: 512,
+            height: 512,
+            animated: true,
+            ..Default::default()
+        };
+        let msg = outgoing(&sticker, up.clone(), "", None);
+        let st = msg.sticker_message.as_option().unwrap();
+        assert_eq!(st.mimetype.as_deref(), Some("image/webp"));
+        assert_eq!((st.width, st.is_animated), (Some(512), Some(true)));
+        assert!(st.sticker_sent_ts.is_some_and(|t| t > 0));
+        let back = media(&msg).unwrap();
+        assert_eq!((back.kind, back.animated), (MediaKind::Sticker, true));
 
         let doc = MediaInfo {
             kind: MediaKind::Document,
