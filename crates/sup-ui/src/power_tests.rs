@@ -3,8 +3,8 @@
 
 use super::*;
 use slint::{
-    Model, SharedString,
-    platform::{Key, WindowEvent},
+    LogicalPosition, Model, SharedString,
+    platform::{Key, PointerEventButton, WindowEvent},
 };
 use sup_engine::{Request, Update};
 
@@ -25,7 +25,7 @@ fn key(app: &App, text: impl Into<SharedString>) {
         .dispatch_event(WindowEvent::KeyReleased { text });
 }
 
-fn with(app: &App, modifiers: &[Key], text: &str) {
+fn with(app: &App, modifiers: &[Key], text: impl Into<SharedString>) {
     for m in modifiers {
         app.window()
             .dispatch_event(WindowEvent::KeyPressed { text: (*m).into() });
@@ -35,6 +35,176 @@ fn with(app: &App, modifiers: &[Key], text: &str) {
         app.window()
             .dispatch_event(WindowEvent::KeyReleased { text: (*m).into() });
     }
+}
+
+fn selection(app: &App) -> String {
+    let (a, b) = (
+        app.get_composer_anchor() as usize,
+        app.get_composer_cursor() as usize,
+    );
+    app.get_draft()[a.min(b)..a.max(b)].to_string()
+}
+
+fn drag(app: &App, from: f32, to: f32, button: PointerEventButton) {
+    let at = |x| LogicalPosition::new(app.get_composer_x() + x, app.get_composer_y() + 12.);
+    app.window()
+        .dispatch_event(WindowEvent::PointerMoved { position: at(from) });
+    app.window().dispatch_event(WindowEvent::PointerPressed {
+        position: at(from),
+        button,
+    });
+    if from != to {
+        app.window()
+            .dispatch_event(WindowEvent::PointerMoved { position: at(to) });
+    }
+    app.window().dispatch_event(WindowEvent::PointerReleased {
+        position: at(to),
+        button,
+    });
+}
+
+#[test]
+fn drag_selects_text_and_shift_click_extends_it() {
+    let (app, _) = window();
+    key(&app, "hello world");
+    drag(&app, 1., 320., PointerEventButton::Left);
+    assert_eq!(selection(&app), "hello world");
+    app.window().dispatch_event(WindowEvent::KeyPressed {
+        text: Key::Shift.into(),
+    });
+    drag(&app, 21., 21., PointerEventButton::Left);
+    app.window().dispatch_event(WindowEvent::KeyReleased {
+        text: Key::Shift.into(),
+    });
+    assert!("hello".starts_with(&selection(&app)) && !selection(&app).is_empty());
+}
+
+#[test]
+fn double_click_selects_word_and_triple_click_selects_paragraph() {
+    let (app, _) = window();
+    key(&app, "hello world");
+    for _ in 0..2 {
+        drag(&app, 14., 14., PointerEventButton::Left);
+    }
+    assert_eq!(selection(&app), "hello");
+    drag(&app, 14., 14., PointerEventButton::Left);
+    assert_eq!(selection(&app), "hello world");
+}
+
+#[test]
+fn tab_then_space_or_enter_sends_once_on_release() {
+    let (app, _) = window();
+    for activate in [SharedString::from(" "), Key::Return.into()] {
+        key(&app, "test");
+        key(&app, Key::Tab);
+        assert!(!app.get_composer_focused());
+        let count = app.get_messages().row_count();
+        app.window().dispatch_event(WindowEvent::KeyPressed {
+            text: activate.clone(),
+        });
+        assert_eq!(app.get_messages().row_count(), count);
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: activate });
+        assert_eq!(app.get_messages().row_count(), count + 1);
+        assert!(app.get_composer_focused());
+    }
+}
+
+#[test]
+fn releasing_outside_an_icon_cancels_the_click() {
+    let (app, _) = window();
+    // The emoji button sits 66 logical pixels left of the text.
+    drag(&app, -66., 30., PointerEventButton::Left);
+    assert!(app.get_modal().is_empty());
+    drag(&app, -66., -66., PointerEventButton::Left);
+    assert_eq!(app.get_modal(), "emoji");
+}
+
+#[test]
+fn search_selects_copies_and_pastes_via_the_test_clipboard() {
+    let (app, _) = window();
+    with(&app, &[Key::Control], "f");
+    let query = "find \u{645}\u{631}\u{62d}\u{628}\u{627}";
+    key(&app, query);
+    with(&app, &[Key::Control], "a");
+    with(&app, &[Key::Control], "x");
+    assert!(app.get_query().is_empty());
+    with(&app, &[Key::Control], "v");
+    assert_eq!(app.get_query(), query);
+    key(&app, Key::Escape);
+    assert!(app.get_composer_focused());
+}
+
+#[test]
+fn keyboard_selection_and_clipboard_use_the_native_editor() {
+    let (app, _) = window();
+    // Keep both clipboard directions on Slint's in-memory test backend.
+    app.on_paste_image(|| false);
+    key(&app, "hello");
+    with(&app, &[Key::Shift], Key::LeftArrow);
+    assert_eq!(selection(&app), "o");
+    with(&app, &[Key::Control], "c");
+    key(&app, Key::End);
+    with(&app, &[Key::Control], "v");
+    assert_eq!(app.get_draft(), "helloo");
+    with(&app, &[Key::Control], "a");
+    assert_eq!(selection(&app), "helloo");
+    with(&app, &[Key::Control], "x");
+    assert_eq!(app.get_draft(), "");
+    with(&app, &[Key::Control, Key::Shift], "v");
+    assert_eq!(app.get_draft(), "helloo");
+}
+
+#[test]
+fn composer_menu_preserves_a_backwards_selection_and_cut_is_undoable() {
+    let (app, _) = window();
+    key(&app, "hello world");
+    app.invoke_composer_select(11, 6);
+    drag(&app, 56., 56., PointerEventButton::Right);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(app.get_modal(), "menu");
+    let disabled = |action: &str| {
+        app.get_menu_entries()
+            .iter()
+            .find(|e| e.action == action)
+            .unwrap()
+            .disabled
+    };
+    assert!(!disabled("composer-cut"));
+    assert!(!disabled("composer-copy"));
+    assert!(disabled("composer-redo"));
+    key(&app, Key::Escape);
+    assert_eq!(app.get_composer_anchor(), 11);
+    assert_eq!(app.get_composer_cursor(), 6);
+    with(&app, &[Key::Shift], Key::F10);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(app.get_modal(), "menu");
+    key(&app, Key::Return);
+    assert_eq!(app.get_draft(), "hello ");
+    with(&app, &[Key::Control], "z");
+    assert_eq!(app.get_draft(), "hello world");
+}
+
+#[test]
+fn long_draft_scrolls_with_the_caret_and_the_wheel() {
+    let (app, _) = window();
+    app.global::<Motion>().set_reduce(true);
+    let text = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\neleven\ntwelve";
+    key(&app, text);
+    let bottom = app.get_composer_scroll();
+    assert!(bottom > 0.);
+    app.window().dispatch_event(WindowEvent::PointerScrolled {
+        position: LogicalPosition::new(app.get_composer_x() + 30., app.get_composer_y() + 12.),
+        delta_x: 0.,
+        delta_y: 40.,
+    });
+    assert!(app.get_composer_scroll() < bottom);
+    with(&app, &[Key::Control], Key::Home);
+    assert_eq!(app.get_composer_cursor(), 0);
+    assert_eq!(app.get_composer_scroll(), 0.);
+    with(&app, &[Key::Control, Key::Shift], Key::End);
+    assert_eq!(selection(&app), text);
+    assert!(app.get_composer_scroll() > 0.);
 }
 
 struct Recorder(Rc<RefCell<Vec<Request>>>);
@@ -119,6 +289,18 @@ fn undo_and_redo_step_through_words_and_formatting() {
 }
 
 #[test]
+fn picker_inserts_at_the_selection_and_undo_restores_it() {
+    let (app, _) = window();
+    key(&app, "hello world");
+    app.invoke_composer_select(0, 5);
+    app.invoke_action("emoji".into(), -1);
+    app.invoke_pick_emoji("\u{1f44b}".into());
+    assert_eq!(app.get_draft(), "\u{1f44b} world");
+    with(&app, &[Key::Control], "z");
+    assert_eq!(selection(&app), "hello");
+}
+
+#[test]
 fn emoji_suggestions_complete_a_colon_word() {
     let (app, _) = window();
     key(&app, "nice :smi");
@@ -141,7 +323,7 @@ fn emoji_suggestions_complete_a_colon_word() {
 }
 
 #[test]
-fn misspelled_words_underline_and_the_setting_turns_it_off() {
+fn spelling_suggestions_require_opt_in_and_a_context_menu() {
     let (app, state) = window();
     inbox::SPELL.set(inbox::Speller {
         check: |words| {
@@ -154,11 +336,15 @@ fn misspelled_words_underline_and_the_setting_turns_it_off() {
         add: |_, _| {},
     });
     app.set_draft("teh cat مرحبه".into());
-    state.borrow().spell_refresh(&app);
-    assert!(app.get_spell_on());
-    app.global::<Prefs>().set_spellcheck(false);
-    state.borrow().spell_refresh(&app);
-    assert!(!app.get_spell_on());
+    assert!(!app.global::<Prefs>().get_spellcheck());
+    app.invoke_composer_select(1, 1);
+    state.borrow_mut().composer_menu(&app, 200.0, 200.0);
+    assert!(
+        app.get_menu_entries()
+            .iter()
+            .all(|e| !e.action.starts_with("spell-"))
+    );
+    app.invoke_dismiss();
     app.global::<Prefs>().set_spellcheck(true);
     // A fix from the menu replaces the word under the cursor.
     app.invoke_composer_select(1, 1);

@@ -104,7 +104,19 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
         let data = state.clone();
         app.on_action(move |action, target| {
             let app = weak.unwrap();
+            if app.get_modal() == "menu" {
+                app.invoke_restore_selection();
+            }
             match action.as_str() {
+                // Cut and paste emit edited synchronously, which borrows the inbox.
+                "composer-copy"
+                | "composer-cut"
+                | "composer-paste"
+                | "composer-paste-plain"
+                | "composer-select-all" => {
+                    app.set_modal("".into());
+                    app.invoke_composer_clip(action.trim_start_matches("composer-").into());
+                }
                 "live-accept" => {
                     // The code screen shows at once; the code follows.
                     app.set_onboarding("pairing".into());
@@ -284,19 +296,18 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_emoji_hint_pick, |s, app, i| s.pick_emoji_hint(&app, i));
     on!(on_composer_history, |s, app, redo| s
         .composer_history(&app, redo));
-    on!(on_composer_paste_plain, |s, app| s.paste_plain(&app));
     {
         // A right-click moves the cursor first, as Windows fields do: a
         // left click at the same point, sent after the release, outside
         // any borrow of the inbox.
         let weak = app.as_weak();
         let data = state.clone();
-        app.on_composer_menu(move |x, y| {
+        app.on_composer_menu(move |x, y, pointer| {
             let (weak, data) = (weak.clone(), data.clone());
             Timer::single_shot(Duration::ZERO, move || {
                 use slint::platform::{PointerEventButton, WindowEvent};
                 let Some(app) = weak.upgrade() else { return };
-                if app.get_composer_anchor() == app.get_composer_cursor() {
+                if pointer && app.get_composer_anchor() == app.get_composer_cursor() {
                     let position = slint::LogicalPosition::new(x, y);
                     for event in [
                         WindowEvent::PointerPressed {

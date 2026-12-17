@@ -159,7 +159,7 @@ export component ChatWindow inherits Window {
         tall: input.tall;
         input := ComposerField {
             width: parent.width;
-            show-attach: false; show-emoji: false; voice: false;
+            show-attach: false; show-emoji: false; voice: false; custom-history: false;
             placeholder: root.send-locked ? "Sending is off for this test" : "Write a message";
             rtl: root.text-rtl(self.text);
             send => { root.send(); }

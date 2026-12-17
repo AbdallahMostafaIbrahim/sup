@@ -150,7 +150,7 @@ pub struct Settings {
     pub appear_online: bool,
     /// The "still running in the tray" notice was shown once.
     pub tray_hinted: bool,
-    /// Underline misspelled words in the composer.
+    /// Offer spelling suggestions in the composer menu.
     pub spellcheck: bool,
     /// Load link previews from this PC. Off by default: the site sees the
     /// user's IP address.
@@ -181,7 +181,7 @@ impl Default for Settings {
             send_typing: false,
             appear_online: false,
             tray_hinted: false,
-            spellcheck: true,
+            spellcheck: false,
             link_previews: false,
             received_previews: false,
         }

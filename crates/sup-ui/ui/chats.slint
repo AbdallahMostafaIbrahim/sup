@@ -1,6 +1,6 @@
 // The chat list: rows, the Archived row, view headers and the delete
 // confirmation. See docs/interactions.md, Navigation and selection.
-import {Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem, Tip, Density} from "controls.slint";
+import {KeyButton, Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem, Tip, Density} from "controls.slint";
 
 // One chat or one starred message in the side panel. `marked` means marked
 // unread with no count.
@@ -205,6 +205,7 @@ export component ChipBar inherits Rectangle {
                     background: on ? Theme.mint : Theme.wash-strong;
                     n := Text { text: chip.count > 99 ? "99+" : chip.count; font-size: 10px; font-weight: 700; color: on ? Theme.on-accent : Theme.text-soft; horizontal-alignment: center; vertical-alignment: center; }
                 }
+                KeyButton { radius: 14px; activate => { root.pick(chip.key); } }
                 hit := TouchArea {
                     mouse-cursor: root.drag-from == i ? move : pointer;
                     pointer-event(e) => {
@@ -214,7 +215,7 @@ export component ChipBar inherits Rectangle {
                         if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
                             if root.drag-from == i {
                                 if root.drag-to >= 0 && root.drag-to != i { root.dropped(chip.key, root.drag-to); }
-                            } else if self.has-hover { root.pick(chip.key); }
+                            } else if self.mouse-x >= 0px && self.mouse-x < self.width && self.mouse-y >= 0px && self.mouse-y < self.height { root.pick(chip.key); }
                             root.drag-from = -1; root.drag-to = -1;
                         }
                     }
@@ -232,6 +233,7 @@ export component ChipBar inherits Rectangle {
                 accessible-role: button; accessible-label: "New folder";
                 accessible-action-default => { root.add(); }
                 Image { width: 14px; height: 14px; source: @image-url("../../../assets/icons/plus.svg"); colorize: Theme.icon; }
+                KeyButton { radius: 14px; activate => { root.add(); } }
                 add-hit := TouchArea { mouse-cursor: pointer; clicked => { root.add(); } }
                 if add-hit.has-hover && !add-hit.pressed: Tip { y: parent.height + 6px; x: min(0px, root.width - self.width - parent.x); text: "New folder"; }
             }

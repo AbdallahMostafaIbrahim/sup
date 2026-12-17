@@ -18,6 +18,8 @@ Open menus at the pointer or focused control. Aim for 100 ms for menus, 160 ms f
 
 A right-click always opens a menu for what is under the pointer. If a menu is already open, it closes and the new one opens in the same click. A left click outside a menu only closes it.
 
+Tab and Shift+Tab move between controls. A ring marks the focused button. Press Space or Enter to activate it. Release the mouse outside a button to cancel a click.
+
 A faint doodle pattern sits behind the conversation. It never competes with message text.
 
 Motion tokens live in the `Motion` and `Ease` globals in `controls.slint`. Hover fills take 120 ms, focus rings and composer growth 160 ms, and sliding bars 200 ms. A press shrinks a surface to 98% over 90 ms and springs back over 200 ms. Chat rows, bubbles, menu items and chips use 98%. Icon buttons and chips use 92%, so the change shows on a small target. Tooltips wait 450 ms under a still pointer, then fade in. Reduced motion sets every duration to zero and turns off every scale and slide.
@@ -114,7 +116,7 @@ In history, use the arrow keys to move, Shift with arrows to extend a range and 
 
 Support undo, redo, formatting, plain-text paste, mentions, emoji names and mixed Arabic and English input. Preserve each chat's draft, cursor, attachment references and reply context on restart. Keep an optional encrypted draft history. Clicking a quote opens the original message.
 
-The composer is a card. Focus eases in a mint ring and a soft glow, lifts the surface a shade and fades the placeholder. The card grows with the text up to about seven lines, then the text scrolls. Emoji and attach sit on the left. With an empty field, the send button becomes a microphone. A reply or edit bar slides up into the card and slides away when cancelled. Near WhatsApp's limit of 65,536 characters, a hint counts what is left.
+The composer is a card. Focus eases in a mint ring and a soft glow, lifts the surface a shade and leaves the placeholder visible until you type. The card grows to about seven lines. Use the wheel to scroll a longer draft. Moving the caret brings it back into view. Emoji and attach sit on the left. With an empty field, the send button becomes a microphone. A reply or edit bar slides up into the card and slides away when cancelled. Near WhatsApp's limit of 65,536 characters, a hint counts what is left.
 
 Formatting follows WhatsApp. Ctrl+B, Ctrl+Shift+X and Ctrl+Shift+M wrap the selection in `*`, `~` and three backticks. Ctrl+I wraps it in `_`, but only with text selected; otherwise Ctrl+I keeps opening chat details. The same shortcut on a wrapped selection removes the markers. With nothing selected, Bold, Strikethrough and Monospace insert an empty pair with the cursor inside. Bubbles draw the markers as bold, italic, strikethrough and monospace text and keep text selection. Links in messages open in the browser.
 
@@ -130,7 +132,9 @@ Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. Sup keeps its own history per c
 
 Ctrl+V pastes formatted text with the WhatsApp markers that map: bold, italic, strikethrough, code, paragraphs and list items. Ctrl+Shift+V pastes plain text exactly.
 
-Spell checking uses the Windows dictionary for English and, when its language pack is installed, Arabic. Misspelled words turn coral and underlined after a pause in typing. A right-click moves the cursor there and offers up to five suggestions, "Add to dictionary", cut, copy, paste, paste as plain text, undo and redo. Links, mentions, shortcodes, code and words with digits are skipped. The underline hides while the text scrolls inside the composer. Settings, General, "Check spelling" turns it off.
+Click to place the caret. Drag to select text. Double-click a word or triple-click a paragraph. Shift+click or Shift+Arrow extends the selection. Ctrl+A selects the draft. Right-click or press Shift+F10 for Cut, Copy, Paste, Paste as plain text, Select all, Undo and Redo. Esc closes the menu and keeps the selection. The emoji picker replaces the selected text or inserts at the caret.
+
+Spelling suggestions are off by default. Turn on "Spelling suggestions" in Settings under General. Right-click a word to see Windows suggestions or add it to the dictionary. Sup never marks words in the draft. The checker skips links, mentions, shortcodes, code and words with digits.
 
 The composer card keeps one 20 px radius in every state: empty, several lines, reply, edit, link preview and files. The reply, edit and link bars sit inside it with an 8 px inset and a 12 px radius.
 

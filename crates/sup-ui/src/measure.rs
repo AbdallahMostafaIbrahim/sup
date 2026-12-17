@@ -1066,7 +1066,7 @@ fn power_stage(app: &App, s: &mut Inbox, name: &str) -> bool {
             let text = "Lets meet tomorow by the lake — نلتقي غدا";
             app.invoke_type_here();
             app.set_draft(text.into());
-            s.spell_refresh(app);
+            app.global::<crate::Prefs>().set_spellcheck(true);
             let start = text.find("tomorow").unwrap_or(0);
             app.invoke_composer_select(start as i32, (start + "tomorow".len()) as i32);
             s.composer_menu(app, 360.0, height - 70.0);
@@ -1074,7 +1074,6 @@ fn power_stage(app: &App, s: &mut Inbox, name: &str) -> bool {
         "spell-text" => {
             app.invoke_type_here();
             app.set_draft("Lets meet tomorow by the lake — نلتقي غدا".into());
-            s.spell_refresh(app);
         }
         // `:sun` offers matching emoji above the composer.
         "emoji-hint" => {
@@ -1132,6 +1131,11 @@ fn power_stage(app: &App, s: &mut Inbox, name: &str) -> bool {
             }
         }
         // The composer in each state, one radius throughout.
+        "composer-selection" => {
+            app.invoke_type_here();
+            app.set_draft("Here is the route for Friday.\nSee you at the lake.".into());
+            app.invoke_composer_select(12, 28);
+        }
         "composer-multi" => {
             app.invoke_type_here();
             app.set_draft("First line\nSecond line — السطر الثاني\nThird line".into());

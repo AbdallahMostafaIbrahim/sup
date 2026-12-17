@@ -1,0 +1,53 @@
+// Keep the native menu in its own file. The app also has a MenuItem.
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <length> font-size <=> input.font-size;
+    in property <brush> ink <=> input.color;
+    in property <InputType> input-type <=> input.input-type;
+    in property <color> highlight <=> input.selection-background-color;
+    in property <color> highlighted-text <=> input.selection-foreground-color;
+    in property <string> label;
+    out property <bool> has-focus: input.has-focus;
+    out property <bool> empty: input.text == "" && input.preedit-text == "";
+    callback accepted();
+    callback edited();
+    callback key-pressed(KeyEvent) -> EventResult;
+    forward-focus: input;
+    clip: true;
+
+    ContextMenuArea {
+        Menu {
+            MenuItem { title: "Undo"; activated => { input.undo(); } }
+            MenuItem { title: "Redo"; activated => { input.redo(); } }
+            MenuSeparator {}
+            MenuItem { title: "Cut"; enabled: input.has-selection && root.input-type != InputType.password; activated => { input.cut(); } }
+            MenuItem { title: "Copy"; enabled: input.has-selection && root.input-type != InputType.password; activated => { input.copy(); } }
+            MenuItem { title: "Paste"; activated => { input.paste(); } }
+            MenuItem { title: "Select all"; enabled: root.text != ""; activated => { input.select-all(); } }
+        }
+    }
+
+    input := TextInput {
+        property <length> offset;
+        x: clamp(self.offset, parent.width - self.width - self.text-cursor-width, 0px);
+        width: max(parent.width - self.text-cursor-width, self.preferred-width);
+        height: parent.height;
+        single-line: true;
+        vertical-alignment: center;
+        accessible-label: root.label;
+        cursor-position-changed(p) => {
+            self.offset = clamp(self.x, -p.x, parent.width - p.x - self.text-cursor-width);
+        }
+        accepted => { root.accepted(); }
+        edited => { root.edited(); }
+        key-pressed(e) => {
+            if self.preedit-text != "" { return reject; }
+            if e.modifiers.control && !e.modifiers.alt {
+                let k = e.text.to-lowercase();
+                if k == "v" && e.modifiers.shift { self.paste(); return accept; }
+                if k == "a" || k == "c" || k == "x" || k == "y" || k == "z" { return reject; }
+            }
+            return root.key-pressed(e);
+        }
+    }
+}

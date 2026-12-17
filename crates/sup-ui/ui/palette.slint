@@ -1,5 +1,5 @@
 import {ListView} from "std-widgets.slint";
-import {Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem} from "controls.slint";
+import {SingleLine, Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem} from "controls.slint";
 import {KeyCombo, Cap} from "keys.slint";
 
 // `caps` is the shortcut as keycaps; see `commands::parts`.
@@ -14,11 +14,10 @@ component QueryInput inherits Rectangle {
     forward-focus: input;
     height: 52px;
     Image { x: 18px; width: 18px; height: 18px; source: @image-url("../../../assets/icons/search.svg"); colorize: Theme.muted; }
-    if input.text == "": Label { x: 48px; width: parent.width - 60px; text: root.hint; color: Theme.muted; font-size: 15px; }
-    input := TextInput {
+    if input.empty: Label { x: 48px; width: parent.width - 60px; text: root.hint; color: Theme.muted; font-size: 15px; }
+    input := SingleLine {
         x: 48px; width: parent.width - 60px; height: parent.height;
-        font-size: 15px; color: Theme.text; vertical-alignment: center; single-line: true;
-        selection-background-color: Theme.selection;
+        label: root.hint; font-size: 15px; ink: Theme.text;
         edited => { root.edited(); }
         key-pressed(e) => { return root.key(e); }
     }
@@ -44,7 +43,7 @@ export component Palette inherits Rectangle {
     border-radius: 14px; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
     drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
     opacity: ready ? 1 : 0;
-    transform-scale: ready ? 1 : 0.96;
+    transform-scale: ready || Motion.reduce ? 1 : 0.96;
     animate opacity { duration: Motion.menu; easing: ease-out; }
     animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
     accessible-role: groupbox;
@@ -139,7 +138,7 @@ export component Guide inherits Rectangle {
     border-radius: 16px; background: Theme.dialog; border-width: 1px; border-color: Theme.edge-soft;
     drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
     opacity: ready ? 1 : 0;
-    transform-scale: ready ? 1 : 0.96;
+    transform-scale: ready || Motion.reduce ? 1 : 0.96;
     animate opacity { duration: Motion.menu; easing: ease-out; }
     animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
     accessible-role: groupbox;

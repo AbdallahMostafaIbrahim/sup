@@ -254,6 +254,7 @@ fn list<T: 'static + Clone>(v: Vec<T>) -> ModelRc<T> {
 
 fn entry(label: &str, hint: &str, action: &str, icon_name: &str) -> MenuEntry {
     MenuEntry {
+        disabled: false,
         action: action.into(),
         label: label.into(),
         hint: hint.into(),
@@ -1501,7 +1502,6 @@ impl Inbox {
         }
         app.set_draft(self.chat().draft.as_str().into());
         self.composer_reset(app);
-        self.spell_refresh(app);
         self.render_link_card(app);
         self.want_received_previews(app);
         app.set_query("".into());
@@ -1670,8 +1670,9 @@ impl Inbox {
         }
         match self.picker {
             Picker::Composer => {
-                app.set_draft(format!("{}{emoji}", app.get_draft()).into());
+                app.invoke_restore_selection();
                 app.invoke_type_here();
+                self.insert_text(app, emoji);
             }
             Picker::Message(id) => self.react(app, id, emoji),
         }
@@ -2216,6 +2217,7 @@ impl Inbox {
                 self.picker = Picker::Composer;
                 app.set_menu_reaction("".into());
                 app.set_picker_title("Insert emoji".into());
+                app.invoke_save_selection();
                 app.invoke_picker_for_composer();
                 self.emoji.open(app);
                 self.open_modal(app, "emoji");

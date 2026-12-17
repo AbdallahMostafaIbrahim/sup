@@ -1,6 +1,6 @@
 //! Composer helpers beyond formatting: undo and redo, `:emoji`
 //! autocomplete, mentions as WhatsApp sends them, rich paste, the words
-//! spell checking looks at and the overlay that underlines them. Pure
+//! spell checking looks at. Pure
 //! functions, so the UI and the tests share them.
 
 use std::time::{Duration, Instant};
@@ -67,6 +67,14 @@ impl Undo {
         self.redo.clear();
         self.current = Some(now);
         self.last = Some(at);
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
     }
 
     /// Step back. Returns the state to show.
@@ -381,61 +389,6 @@ pub fn arabic(word: &str) -> bool {
         .any(|c| matches!(c as u32, 0x0600..=0x06FF | 0x0750..=0x077F | 0x08A0..=0x08FF))
 }
 
-/// Markup for the overlay that underlines misspelled words. It lays out
-/// exactly like the composer's text: every character keeps its place and
-/// only the ranges in `marked` show, in `color` and underlined.
-pub fn spell_markup(text: &str, marked: &[(usize, usize)], color: &str) -> String {
-    let mut out = String::with_capacity(text.len() * 2);
-    for (line_start, line) in lines(text) {
-        if line_start > 0 {
-            out.push('\n');
-        }
-        if line.trim().is_empty() {
-            // CommonMark drops blank lines; a no-break space keeps them.
-            out.push('\u{a0}');
-            continue;
-        }
-        let line_end = line_start + line.len();
-        let mut at = line_start;
-        let mut leading = true;
-        while at < line_end {
-            let mark = marked
-                .iter()
-                .find(|(a, b)| *a <= at && at < *b)
-                .map(|(_, b)| (*b).min(line_end));
-            if let Some(end) = mark {
-                out.push_str("<font color=\"");
-                out.push_str(color);
-                out.push_str("\"><u>");
-                for c in text[at..end].chars() {
-                    escape(c, &mut out);
-                }
-                out.push_str("</u></font>");
-                at = end;
-                leading = false;
-                continue;
-            }
-            let c = text[at..].chars().next().expect("not empty");
-            if c == ' ' && (leading || at + 1 == line_end || text[at + 1..].starts_with(' ')) {
-                // Leading, trailing and repeated spaces would collapse.
-                out.push('\u{a0}');
-            } else {
-                escape(c, &mut out);
-                leading = false;
-            }
-            at += c.len_utf8();
-        }
-    }
-    out
-}
-
-fn escape(c: char, out: &mut String) {
-    if c.is_ascii_punctuation() {
-        out.push('\\');
-    }
-    out.push(c);
-}
-
 /// The web links in a text, in order.
 pub fn links(text: &str) -> Vec<String> {
     text.split_whitespace()
@@ -555,20 +508,6 @@ mod tests {
         let found: Vec<&str> = words(text).iter().map(|&(a, b)| &text[a..b]).collect();
         assert_eq!(found, ["Helo", "wrld", "don't", "check", "مرحبا"]);
         assert!(arabic("مرحبا") && !arabic("hello"));
-    }
-
-    #[test]
-    fn the_overlay_keeps_every_character_in_place() {
-        let text = "  teh *cat*\n\nsat";
-        let md = spell_markup(text, &[(2, 5)], "#ff6b6b");
-        assert_eq!(
-            md,
-            "\u{a0}\u{a0}<font color=\"#ff6b6b\"><u>teh</u></font> \\*cat\\*\n\u{a0}\nsat"
-        );
-        assert!(slint::StyledText::from_markdown(&md).is_ok());
-        let ar = "مرحبا بالعالم";
-        let md = spell_markup(ar, &[(0, "مرحبا".len())], "#ff6b6b");
-        assert!(slint::StyledText::from_markdown(&md).is_ok());
     }
 
     #[test]

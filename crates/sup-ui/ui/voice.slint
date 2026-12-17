@@ -1,6 +1,6 @@
 // Voice notes: the composer's recording bar and the now-playing bar under
 // the chat header. Rust owns the state; see src/inbox/voice.rs.
-import {Label, Theme, Motion, Ease, IconBtn} from "controls.slint";
+import {KeyButton, Label, Theme, Motion, Ease, IconBtn} from "controls.slint";
 
 // The composer's take. `phase` is "", "recording" or "preview". `hold`
 // means the microphone is held down and releasing sends. `levels` holds
@@ -16,7 +16,7 @@ component Bars inherits Rectangle {
     in property <[float]> levels;
     in property <float> progress: 1;
     in property <color> lit: Theme.mint;
-    in property <color> dim: #6f7f88;
+    in property <color> dim: Theme.muted;
     for level[i] in root.levels: Rectangle {
         x: i * root.width / max(1, root.levels.length);
         width: 3px; border-radius: 1.5px;
@@ -105,7 +105,7 @@ export component RecordBar inherits Rectangle {
         }
         Rectangle {
             x: 48px; y: (parent.height - self.height) / 2; width: 34px; height: 34px; border-radius: 17px;
-            background: play-area.has-hover ? #8df2d0 : Theme.mint;
+            background: play-area.has-hover ? Theme.mint-hover : Theme.mint;
             animate background { duration: Motion.quick; }
             transform-scale: play-area.pressed ? Motion.press-small : 1;
             transform-origin: { x: self.width / 2, y: self.height / 2 };
@@ -116,13 +116,28 @@ export component RecordBar inherits Rectangle {
             Image {
                 x: rec.playing ? 9px : 10px; width: 16px; height: 16px;
                 source: rec.playing ? @image-url("../../../assets/icons/pause.svg") : @image-url("../../../assets/icons/play.svg");
-                colorize: #0f3028;
+                colorize: Theme.on-accent;
             }
+            KeyButton { radius: 16px; activate => { root.voice("play"); } }
             play-area := TouchArea { mouse-cursor: pointer; clicked => { root.voice("play"); } }
         }
         wave := Bars {
             x: 94px; y: 10px; width: max(0px, parent.width - 94px - 100px); height: parent.height - 20px;
-            levels: rec.levels; progress: rec.progress; lit: Theme.mint; dim: #6f7f88;
+            levels: rec.levels; progress: rec.progress; lit: Theme.mint; dim: Theme.muted;
+        }
+        seek-keys := FocusScope {
+            focus-on-click: false;
+            x: wave.x; y: 4px; width: wave.width; height: parent.height - 8px;
+            accessible-role: slider; accessible-label: "Preview position";
+            accessible-value: round(root.rec.progress * 100) + "%";
+            if seek-keys.has-focus: Rectangle { border-radius: 6px; border-width: 2px; border-color: Theme.mint; }
+            key-pressed(e) => {
+                if e.text == Key.LeftArrow || e.text == Key.RightArrow {
+                    root.voice("seek:" + clamp(root.rec.progress + (e.text == Key.LeftArrow ? -0.05 : 0.05), 0, 1));
+                    return accept;
+                }
+                return reject;
+            }
         }
         // Click or drag the waveform to jump.
         TouchArea {
@@ -150,7 +165,7 @@ export component NowPlayingBar inherits Rectangle {
     in property <length> gap: 16px;
     callback act(string);
     height: 40px;
-    background: jump-area.has-hover ? #1f262b : Theme.panel;
+    background: jump-area.has-hover ? Theme.hover : Theme.panel;
     animate background { duration: Motion.hover; }
     accessible-role: groupbox;
     accessible-label: info.title + " from " + info.sender + ", " + info.time;
@@ -162,7 +177,7 @@ export component NowPlayingBar inherits Rectangle {
     }
     Rectangle {
         x: root.gap - 2px; y: 6px; width: 28px; height: 28px; border-radius: 14px;
-        background: play-area.has-hover ? #8df2d0 : Theme.mint;
+        background: play-area.has-hover ? Theme.mint-hover : Theme.mint;
         animate background { duration: Motion.quick; }
         accessible-role: button;
         accessible-label: info.playing ? "Pause" : "Play";
@@ -170,10 +185,12 @@ export component NowPlayingBar inherits Rectangle {
         Image {
             x: info.playing ? 7px : 8px; width: 14px; height: 14px;
             source: info.playing ? @image-url("../../../assets/icons/pause.svg") : @image-url("../../../assets/icons/play.svg");
-            colorize: #0f3028;
+            colorize: Theme.on-accent;
         }
+        KeyButton { radius: 16px; activate => { root.act("np-toggle"); } }
         play-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("np-toggle"); } }
     }
+    KeyButton { x: root.gap + 36px; width: parent.width - self.x - 130px; activate => { root.act("np-jump"); } }
     jump-area := TouchArea {
         x: root.gap + 36px; width: parent.width - self.x - 130px;
         mouse-cursor: pointer;
@@ -193,11 +210,12 @@ export component NowPlayingBar inherits Rectangle {
     }
     Rectangle {
         x: parent.width - root.gap - 80px; y: 9px; width: 40px; height: 22px; border-radius: 11px;
-        background: speed-area.has-hover ? #ffffff33 : #ffffff1f;
+        background: speed-area.has-hover ? Theme.wash-strong : Theme.wash;
         animate background { duration: Motion.hover; }
         accessible-role: button; accessible-label: "Playback speed " + info.speed;
         accessible-action-default => { root.act("np-speed"); }
         Label { text: info.speed; font-size: 11px; font-weight: 700; horizontal-alignment: center; }
+        KeyButton { radius: 16px; activate => { root.act("np-speed"); } }
         speed-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("np-speed"); } }
     }
     IconBtn {

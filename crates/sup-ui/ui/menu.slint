@@ -1,7 +1,7 @@
 import {ListView, ScrollView} from "std-widgets.slint";
-import {Theme, Label, MenuItem, Motion, Ease} from "controls.slint";
+import {SingleLine, Theme, Label, MenuItem, Motion, Ease} from "controls.slint";
 
-export struct MenuEntry { action:string, label:string, hint:string, icon:image }
+export struct MenuEntry { action:string, label:string, hint:string, icon:image, disabled:bool }
 
 export global Quick {
     out property <[string]> reactions: ["👍", "❤️", "😂", "😮", "😢", "🙏"];
@@ -53,7 +53,7 @@ component StickerTile inherits Rectangle {
     accessible-action-default => { root.pick(); }
     Rectangle {
         x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
-        transform-scale: root.lit ? 1.06 : 1;
+        transform-scale: root.lit && !Motion.reduce ? 1.06 : 1;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         animate transform-scale { duration: Motion.hover; easing: Ease.settle; }
         if root.cell.frames.length == 0 || Motion.reduce: Image {
@@ -116,7 +116,7 @@ export component ContextMenu inherits Rectangle {
     border-radius: 12px; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
     drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow;
     opacity: ready ? 1 : 0;
-    transform-scale: ready ? 1 : 0.9;
+    transform-scale: ready || Motion.reduce ? 1 : 0.9;
     transform-origin: { x: clamp(root.origin-x, 0px, root.width), y: clamp(root.origin-y, 0px, root.height) };
     animate opacity { duration: Motion.menu; easing: ease-out; }
     animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
@@ -124,11 +124,13 @@ export component ContextMenu inherits Rectangle {
     forward-focus: keys;
     accessible-role: list;
 
+    // A click on a disabled command or gap stays inside the menu.
+    TouchArea {}
     function activate(i: int) {
         if i < root.strip-count {
             if i == Quick.reactions.length { root.more(); } else { root.react(Quick.reactions[i]); }
         } else if i - root.strip-count < root.entries.length {
-            root.run(root.entries[i - root.strip-count].action);
+            if !root.entries[i - root.strip-count].disabled { root.run(root.entries[i - root.strip-count].action); }
         }
     }
 
@@ -146,7 +148,7 @@ export component ContextMenu inherits Rectangle {
             if e.text == Key.RightArrow && root.index < root.strip-count - 1 { root.index += 1; return accept; }
             if e.text == Key.LeftArrow && root.index > 0 && root.index < root.strip-count { root.index -= 1; return accept; }
             if e.text == Key.Return || e.text == " " { root.activate(root.index); return accept; }
-            if e.text == Key.Tab { root.index = mod(root.index + 1, root.total); return accept; }
+            if e.text == Key.Tab { root.index = mod(root.index + (e.modifiers.shift ? root.total - 1 : 1), root.total); return accept; }
             return accept;
         }
     }
@@ -162,7 +164,7 @@ export component ContextMenu inherits Rectangle {
             accessible-label: "React with " + emoji;
             // Transform only, so hovering never lays anything out again.
             Rectangle {
-                transform-scale: lit ? 1.2 : 1;
+                transform-scale: lit && !Motion.reduce ? 1.2 : 1;
                 transform-origin: { x: self.width / 2, y: self.height / 2 };
                 animate transform-scale { duration: Motion.hover; easing: Ease.settle; }
                 Label { text: emoji; font-size: 20px; horizontal-alignment: center; }
@@ -199,6 +201,7 @@ export component ContextMenu inherits Rectangle {
         x: root.pad; y: root.items-y; width: parent.width - root.pad * 2; height: root.entries.length * 36px;
         for entry[i] in root.entries: MenuItem {
             border-radius: 6px;
+            enabled: !entry.disabled; tab-stop: false;
             label: entry.label; hint: entry.hint; icon: entry.icon;
             danger: entry.action == "delete" || entry.action == "delete-me" || entry.action == "delete-all" || entry.action == "chat-delete";
             current: root.index == root.strip-count + i;
@@ -273,6 +276,7 @@ export component EmojiPicker inherits Rectangle {
         return i < StickerPane.favorites.length ? StickerPane.favorites[i].id : StickerPane.recent[i - StickerPane.favorites.length].id;
     }
     function keys(e: KeyEvent) -> EventResult {
+        if (e.modifiers.shift || e.modifiers.control) && (e.text == Key.LeftArrow || e.text == Key.RightArrow) { return reject; }
         if root.sticker-mode && root.sticker-total > 0 {
             if e.text == Key.RightArrow { StickerPane.index = min(root.sticker-total - 1, StickerPane.index + 1); return accept; }
             if e.text == Key.LeftArrow { StickerPane.index = max(0, StickerPane.index - 1); return accept; }
@@ -307,12 +311,11 @@ export component EmojiPicker inherits Rectangle {
         border-radius: 8px; background: Theme.base;
         border-width: 1px; border-color: input.has-focus ? Theme.mint.transparentize(50%) : transparent;
         Image { x: 10px; width: 15px; height: 15px; source: @image-url("../../../assets/icons/search.svg"); colorize: Theme.muted; }
-        if input.text == "": Label { x: 35px; width: parent.width - 43px; text: "Search emoji"; color: Theme.muted; font-size: 13px; }
-        input := TextInput {
+        if input.empty: Label { x: 35px; width: parent.width - 43px; text: "Search emoji"; color: Theme.muted; font-size: 13px; }
+        input := SingleLine {
             x: 33px; width: parent.width - 41px; height: parent.height;
-            font-size: 14px; color: Theme.text; vertical-alignment: center; single-line: true;
-            selection-background-color: Theme.selection;
-            accessible-label: "Search emoji";
+            font-size: 14px; ink: Theme.text;
+            label: "Search emoji";
             text <=> EmojiPane.query;
             edited => { EmojiPane.changed(); grid.content-y = 0; }
             key-pressed(e) => { return root.keys(e); }

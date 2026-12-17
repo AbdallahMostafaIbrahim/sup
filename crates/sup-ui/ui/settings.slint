@@ -1,7 +1,7 @@
 // Settings for notifications, privacy, the app lock and the tray.
 // Rust owns the values. Controls report changes through Prefs.set.
 import { ScrollView } from "std-widgets.slint";
-import { Label, Theme, Motion, Ease, IconBtn, Tip, Density } from "controls.slint";
+import {SingleLine,  Label, Theme, Motion, Ease, IconBtn, Tip, Density } from "controls.slint";
 import { KeyCombo, Cap } from "keys.slint";
 import { AboutInfo } from "about.slint";
 import { Storage, StoragePane, ReviewPane, DiagnosticsPane } from "storage.slint";
@@ -32,8 +32,8 @@ export global Prefs {
     in-out property <string> quiet-from: "22:00";
     in-out property <string> quiet-to: "07:00";
     in-out property <bool> privacy;
-    // Underline misspelled words in the composer.
-    in-out property <bool> spellcheck: true;
+    // Offer spelling suggestions in the composer menu.
+    in-out property <bool> spellcheck: false;
     // Fetch link previews from this PC before sending. Off by default.
     in-out property <bool> link-previews;
     // Fetch previews for received links that came without one. Off by
@@ -120,13 +120,15 @@ component Switch inherits Rectangle {
 component Plate inherits Rectangle {
     in property <bool> focused;
     in property <bool> hovered;
+    in property <bool> pressed;
     border-radius: 8px;
-    background: root.hovered ? Theme.wash : transparent;
+    background: root.pressed ? Theme.menu-press : root.hovered ? Theme.wash : transparent;
     border-width: root.focused ? 2px : 0;
     border-color: Theme.mint;
 }
 
 export component ToggleRow inherits FocusScope {
+    focus-on-click: false;
     in property <string> label;
     in property <string> note;
     in property <bool> on;
@@ -143,18 +145,19 @@ export component ToggleRow inherits FocusScope {
         if root.enabled && (e.text == " " || e.text == Key.Return) { root.toggled(); return accept; }
         return reject;
     }
-    Plate { focused: root.has-focus; hovered: area.has-hover && root.enabled; }
+    Plate { focused: root.has-focus; pressed: area.pressed && root.enabled; hovered: area.has-hover && root.enabled; }
     Label { x: 12px; y: root.note == "" ? 0px : 9px; height: root.note == "" ? parent.height : 20px; width: parent.width - 80px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
     if root.note != "": Label { x: 12px; y: 31px; height: 18px; width: parent.width - 80px; text: root.note; font-size: 12px; color: Theme.muted; }
     Switch { x: parent.width - self.width - 12px; on: root.on; enabled: root.enabled; }
     area := TouchArea {
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { if root.enabled { root.focus(); root.toggled(); } }
+        clicked => { if root.enabled { root.toggled(); } }
     }
 }
 
 // One choice out of a few, side by side. Left and Right move it.
 export component ChoiceRow inherits FocusScope {
+    focus-on-click: false;
     in property <string> label;
     in property <string> note;
     in property <[string]> options;
@@ -182,7 +185,7 @@ export component ChoiceRow inherits FocusScope {
         property <length> cell: (self.width - 4px) / max(1, root.options.length);
         Rectangle {
             x: 2px + track.cell * root.current; y: 2px; width: track.cell; height: parent.height - 4px;
-            border-radius: 7px; background: root.enabled ? #62dfb92e : Theme.raised;
+            border-radius: 7px; background: root.enabled ? Theme.mint-deep : Theme.raised;
             animate x { duration: Motion.menu; easing: Ease.settle; }
         }
         for option[i] in root.options: Rectangle {
@@ -194,15 +197,16 @@ export component ChoiceRow inherits FocusScope {
             Label {
                 width: parent.width - 12px; horizontal-alignment: center; text: option; font-size: 13px;
                 font-weight: i == root.current ? 600 : 400;
-                color: !root.enabled ? Theme.muted : i == root.current ? Theme.mint : seg.has-hover ? Theme.text : #c3cdd3;
+                color: !root.enabled ? Theme.muted : i == root.current ? Theme.mint : seg.has-hover ? Theme.text : Theme.text-soft;
             }
-            seg := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.focus(); root.pick(i); } } }
+            seg := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.pick(i); } } }
         }
     }
 }
 
 // One choice in a list: a radio dot and a label. Space or Enter picks it.
 export component RadioRow inherits FocusScope {
+    focus-on-click: false;
     in property <string> label;
     in property <bool> on;
     callback picked();
@@ -216,7 +220,7 @@ export component RadioRow inherits FocusScope {
         if e.text == " " || e.text == Key.Return { root.picked(); return accept; }
         return reject;
     }
-    Plate { focused: root.has-focus; hovered: area.has-hover; }
+    Plate { focused: root.has-focus; pressed: area.pressed && root.enabled; hovered: area.has-hover; }
     Rectangle {
         x: 12px; width: 18px; height: 18px; border-radius: 9px;
         border-width: 2px; border-color: root.on ? Theme.mint : #6f7f88;
@@ -227,11 +231,12 @@ export component RadioRow inherits FocusScope {
         }
     }
     Label { x: 42px; width: parent.width - 54px; text: root.label; }
-    area := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.picked(); } }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.picked(); } }
 }
 
 // A value changed with arrows: Left and Right, or the buttons.
 export component StepRow inherits FocusScope {
+    focus-on-click: false;
     in property <string> label;
     in property <string> value;
     callback step(int);
@@ -251,19 +256,20 @@ export component StepRow inherits FocusScope {
     Plate { focused: root.has-focus; }
     Label { x: 12px; width: parent.width - 226px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
     IconBtn {
-        x: parent.width - 176px; y: 4px; enabled: root.enabled; glyph: 16px; label: "";
+        x: parent.width - 176px; y: 4px; enabled: root.enabled; tab-stop: false; glyph: 16px; label: "Decrease " + root.label;
         icon: @image-url("../../../assets/icons/chevron-left.svg");
-        fired => { root.focus(); root.step(-1); }
+        fired => { root.step(-1); }
     }
     Label { x: parent.width - 140px; width: 96px; horizontal-alignment: center; text: root.value; color: root.enabled ? Theme.text : Theme.muted; }
     IconBtn {
-        x: parent.width - 48px; y: 4px; enabled: root.enabled; glyph: 16px; label: "";
+        x: parent.width - 48px; y: 4px; enabled: root.enabled; tab-stop: false; glyph: 16px; label: "Increase " + root.label;
         icon: @image-url("../../../assets/icons/chevron-right.svg");
-        fired => { root.focus(); root.step(1); }
+        fired => { root.step(1); }
     }
 }
 
 export component Action inherits FocusScope {
+    focus-on-click: false;
     in property <string> label;
     in property <bool> primary;
     callback fired();
@@ -277,14 +283,14 @@ export component Action inherits FocusScope {
     }
     Rectangle {
         border-radius: 8px;
-        background: root.primary ? (area.has-hover ? Theme.mint-hover : Theme.mint) : area.has-hover ? Theme.hover : Theme.surface;
+        background: area.pressed && !root.primary ? Theme.menu-press : root.primary ? (area.has-hover ? Theme.mint-hover : Theme.mint) : area.has-hover ? Theme.hover : Theme.surface;
         animate border-color { duration: Motion.quick; }
         animate background { duration: Motion.hover; }
         border-width: root.has-focus ? 2px : 0;
         border-color: root.primary ? Theme.text : Theme.mint;
     }
     text := Label { text: root.label; color: root.primary ? Theme.on-accent : Theme.text; font-weight: 600; horizontal-alignment: center; }
-    area := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.fired(); } }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
 }
 
 // A passcode field. The text never leaves Slint except through callbacks.
@@ -297,13 +303,12 @@ export component Secret inherits Rectangle {
     height: 40px; border-radius: 9px; background: Theme.field;
     border-width: input.has-focus ? 2px : 1px;
     border-color: input.has-focus ? Theme.mint : Theme.line;
-    if input.text == "": Label { x: 12px; width: parent.width - 24px; text: root.hint; color: Theme.muted; font-size: 13px; }
-    input := TextInput {
+    if input.empty: Label { x: 12px; width: parent.width - 24px; text: root.hint; color: Theme.muted; font-size: 13px; }
+    input := SingleLine {
         x: 12px; width: parent.width - 24px; height: parent.height;
-        input-type: password; single-line: true; vertical-alignment: center;
-        selection-background-color: Theme.selection;
-        accessible-label: root.hint;
-        color: Theme.text; font-size: 15px;
+        input-type: password;
+        label: root.hint;
+        ink: Theme.text; font-size: 15px;
         accepted => { root.accepted(); }
         key-pressed(e) => {
             if e.text == Key.Escape { root.escape(); return accept; }
@@ -344,6 +349,7 @@ component KeyRow inherits Rectangle {
 
 // A row of choices, one picked. Left and Right move.
 component Segmented inherits FocusScope {
+    focus-on-click: false;
     in property <[string]> options;
     in property <int> current;
     in property <string> label;
@@ -371,7 +377,7 @@ component Segmented inherits FocusScope {
             accessible-role: tab; accessible-label: o; accessible-checked: i == root.current;
             accessible-action-default => { root.picked(i); }
             Label { text: o; font-size: 13px; font-weight: i == root.current ? 600 : 500; color: i == root.current ? Theme.text : Theme.muted; horizontal-alignment: center; width: parent.width - 8px; }
-            TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.picked(i); } }
+            TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
         }
     }
 }
@@ -410,6 +416,7 @@ component ThemePreview inherits Rectangle {
 
 // The three theme choices as cards. Left and Right move.
 component ThemeCards inherits FocusScope {
+    focus-on-click: false;
     in property <string> mode;
     in property <color> accent-dark;
     in property <color> accent-light;
@@ -452,12 +459,13 @@ component ThemeCards inherits FocusScope {
             Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
         }
         if root.has-focus && root.at == i: Rectangle { border-radius: 14px; border-width: 2px; border-color: Theme.mint.transparentize(50%); x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; }
-        area := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.picked(id); } }
+        area := TouchArea { mouse-cursor: pointer; clicked => { root.picked(id); } }
     }
 }
 
 // Round accent swatches. Left and Right move.
 component AccentRow inherits FocusScope {
+    focus-on-click: false;
     in property <[Swatch]> items;
     in property <int> current;
     callback picked(int);
@@ -481,13 +489,14 @@ component AccentRow inherits FocusScope {
             if i == root.current: Image { width: 14px; height: 14px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.light ? #ffffff : #0f1a16; }
         }
         if root.has-focus && i == root.current: Rectangle { x: -3px; y: -3px; width: 42px; height: 42px; border-radius: 21px; border-width: 2px; border-color: Theme.mint.transparentize(40%); }
-        hit := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.picked(i); } }
+        hit := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
         if hit.has-hover && !hit.pressed: Tip { y: parent.height + 6px; x: (parent.width - self.width) / 2; text: sw.label; }
     }
 }
 
 // Wallpaper tiles in a grid. Arrows move, Enter or Space picks.
 component WallGrid inherits FocusScope {
+    focus-on-click: false;
     in property <[Swatch]> items;
     in property <string> current;
     // Where the keyboard starts: the tile in use.
@@ -533,7 +542,7 @@ component WallGrid inherits FocusScope {
             }
         }
         if root.has-focus && i == root.at: Rectangle { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-radius: 12px; border-width: 2px; border-color: Theme.mint.transparentize(40%); }
-        hit := TouchArea { mouse-cursor: pointer; clicked => { root.focus(); root.at = i; root.picked(sw.id); } }
+        hit := TouchArea { mouse-cursor: pointer; clicked => { root.at = i; root.picked(sw.id); } }
     }
 }
 
@@ -668,7 +677,7 @@ export component SettingsPanel inherits Rectangle {
                 Heading { text: "Composer"; }
                 Group {
                     ToggleRow {
-                        label: "Check spelling"; note: "English and Arabic, with the Windows dictionary";
+                        label: "Spelling suggestions"; note: "Right-click a word for suggestions from Windows";
                         on: Prefs.spellcheck;
                         toggled => { Prefs.set("spellcheck", Prefs.spellcheck ? "off" : "on"); }
                     }

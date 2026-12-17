@@ -193,13 +193,43 @@ use sup_engine::Request;
 const RECEIVED_SCAN: usize = 40;
 /// `:emoji` suggestions shown at once.
 const EMOJI_HINTS: usize = 6;
-/// Spell checking waits for a pause in typing.
-const SPELL_PAUSE: Duration = Duration::from_millis(250);
 /// A link preview waits for a longer pause, so half-typed links never load.
 const PREVIEW_PAUSE: Duration = Duration::from_millis(700);
-/// Misspelled words: coral, like the danger color, so they read as a
-/// problem without shouting.
-const MISSPELLED: &str = "#ff8a80";
+// Check formats without copying or decoding a clipboard image on right-click.
+#[cfg(all(windows, not(test)))]
+fn clipboard_formats() -> (bool, bool) {
+    use windows_sys::Win32::System::DataExchange::{
+        IsClipboardFormatAvailable, RegisterClipboardFormatW,
+    };
+    // SAFETY: both names are static, nul-terminated strings.
+    unsafe {
+        let plain = IsClipboardFormatAvailable(13) != 0; // CF_UNICODETEXT
+        let html = RegisterClipboardFormatW(windows_sys::core::w!("HTML Format"));
+        let png = RegisterClipboardFormatW(windows_sys::core::w!("PNG"));
+        let paste = plain
+            || [8, 17, html, png]
+                .into_iter()
+                .any(|f| f != 0 && IsClipboardFormatAvailable(f) != 0);
+        (plain, paste)
+    }
+}
+
+#[cfg(all(not(windows), not(test)))]
+fn clipboard_formats() -> (bool, bool) {
+    let Ok(mut clipboard) = arboard::Clipboard::new() else {
+        return (false, false);
+    };
+    let plain = clipboard.get_text().is_ok();
+    (
+        plain,
+        plain || clipboard.get().html().is_ok() || clipboard.get_image().is_ok(),
+    )
+}
+
+#[cfg(test)]
+fn clipboard_formats() -> (bool, bool) {
+    (false, false)
+}
 
 /// The spell checker. Tests swap in a fake so they never reach Windows.
 #[derive(Clone, Copy)]
@@ -256,12 +286,8 @@ pub struct Power {
     /// Mentions picked in each chat's draft, so a send names them.
     picked: RefCell<HashMap<usize, Vec<Picked>>>,
     emoji: Vec<&'static str>,
-    /// Misspelled words in the draft as last checked: range, word and
-    /// whether it is Arabic.
-    marked: RefCell<Vec<(usize, usize, String, bool)>>,
     /// The word under the composer menu, with its suggestions.
     fixing: RefCell<Option<Fix>>,
-    spell_timer: Timer,
     preview_timer: Timer,
     previews: RefCell<HashMap<usize, Preview>>,
     /// Previews for received links, by URL, and URLs already asked for.
@@ -314,7 +340,7 @@ impl Inbox {
     }
 
     /// Replace the selection with `text` and record one undo step.
-    fn insert_text(&mut self, app: &App, text: &str) {
+    pub(super) fn insert_text(&mut self, app: &App, text: &str) {
         let draft = app.get_draft().to_string();
         let a = app.get_composer_anchor().max(0) as usize;
         let b = app.get_composer_cursor().max(0) as usize;
@@ -329,15 +355,6 @@ impl Inbox {
         app.invoke_composer_select(cursor as i32, cursor as i32);
         self.record_undo(app, true);
         self.composer_edited(app);
-    }
-
-    /// Ctrl+Shift+V: the clipboard's plain text, exactly.
-    pub fn paste_plain(&mut self, app: &App) {
-        let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) else {
-            return;
-        };
-        let text = text.replace("\r\n", "\n");
-        self.insert_text(app, &text);
     }
 
     /// Ctrl+V with formatted text: bold, italic, strikethrough and code
@@ -523,71 +540,27 @@ impl Inbox {
         crate::history::MENTIONS.with(|m| *m.borrow_mut() = d);
     }
 
-    /// Check spelling after a pause in typing.
-    fn schedule_spell(&self, app: &App) {
-        let weak = app.as_weak();
-        let me = self.me.clone();
-        self.power
-            .spell_timer
-            .start(TimerMode::SingleShot, SPELL_PAUSE, move || {
-                if let (Some(app), Some(me)) = (weak.upgrade(), me.upgrade())
-                    && let Ok(s) = me.try_borrow()
-                {
-                    s.spell_refresh(&app);
-                }
-            });
-    }
-
-    /// Underline the draft's misspelled words, or hide the underlines when
-    /// spell checking is off.
-    pub fn spell_refresh(&self, app: &App) {
-        let text = app.get_draft().to_string();
-        let on = app.global::<Prefs>().get_spellcheck();
-        let ranges = if on { draft::words(&text) } else { vec![] };
-        let words: Vec<(String, bool)> = ranges
-            .iter()
-            .map(|&(a, b)| (text[a..b].to_string(), draft::arabic(&text[a..b])))
-            .collect();
-        let wrong = if words.is_empty() {
-            vec![]
-        } else {
-            (SPELL.get().check)(words.clone())
-        };
-        let marked: Vec<(usize, usize, String, bool)> = ranges
-            .iter()
-            .zip(words)
-            .zip(wrong)
-            .filter(|(_, bad)| *bad)
-            .map(|((&(a, b), (w, ar)), _)| (a, b, w, ar))
-            .collect();
-        if marked.is_empty() {
-            app.set_spell_on(false);
-        } else {
-            let spans: Vec<(usize, usize)> = marked.iter().map(|m| (m.0, m.1)).collect();
-            let markup = draft::spell_markup(&text, &spans, MISSPELLED);
-            if let Ok(styled) = slint::StyledText::from_markdown(&markup) {
-                app.set_spell(styled);
-                app.set_spell_on(true);
-            } else {
-                app.set_spell_on(false);
-            }
-        }
-        *self.power.marked.borrow_mut() = marked;
-    }
-
-    /// A right-click in the composer: move the cursor there, as Windows
-    /// fields do, then offer spelling fixes and the clipboard.
+    /// Only ask Windows about the word at the caret, and only on request.
     pub fn composer_menu(&mut self, app: &App, x: f32, y: f32) {
-        self.spell_refresh(app);
         let cursor = app.get_composer_cursor().max(0) as usize;
         let has_selection = app.get_composer_anchor() != app.get_composer_cursor();
-        let word = self
-            .power
-            .marked
-            .borrow()
-            .iter()
-            .find(|(a, b, ..)| *a <= cursor && cursor <= *b)
-            .cloned();
+        let text = app.get_draft();
+        let word = app
+            .global::<Prefs>()
+            .get_spellcheck()
+            .then(|| {
+                let (a, b) = draft::words(&text)
+                    .into_iter()
+                    .find(|&(a, b)| a <= cursor && cursor <= b)?;
+                let w = text[a..b].to_owned();
+                let ar = draft::arabic(&w);
+                (SPELL.get().check)(vec![(w.clone(), ar)])
+                    .first()
+                    .copied()
+                    .unwrap_or(false)
+                    .then_some((a, b, w, ar))
+            })
+            .flatten();
         let mut entries = vec![];
         *self.power.fixing.borrow_mut() = None;
         if let Some((a, b, w, ar)) = word {
@@ -606,24 +579,48 @@ impl Inbox {
             ));
             *self.power.fixing.borrow_mut() = Some((a, b, w, ar, suggestions));
         }
-        if has_selection {
-            entries.push(super::entry("Cut", "Ctrl+X", "composer-cut", "x"));
-            entries.push(super::entry("Copy", "Ctrl+C", "composer-copy", "copy"));
+        let undo = self.power.undo.borrow();
+        let history = undo.get(&self.current);
+        let (plain, paste) = clipboard_formats();
+        for (label, key, action, icon, available) in [
+            ("Cut", "Ctrl+X", "cut", "x", has_selection),
+            ("Copy", "Ctrl+C", "copy", "copy", has_selection),
+            ("Paste", "Ctrl+V", "paste", "copy-simple", paste),
+            (
+                "Paste as plain text",
+                "Ctrl+Shift+V",
+                "paste-plain",
+                "type",
+                plain,
+            ),
+            (
+                "Select all",
+                "Ctrl+A",
+                "select-all",
+                "check",
+                !text.is_empty(),
+            ),
+            (
+                "Undo",
+                "Ctrl+Z",
+                "undo",
+                "undo",
+                history.is_some_and(Undo::can_undo),
+            ),
+            (
+                "Redo",
+                "Ctrl+Y",
+                "redo",
+                "redo",
+                history.is_some_and(Undo::can_redo),
+            ),
+        ] {
+            let mut entry = super::entry(label, key, &format!("composer-{action}"), icon);
+            entry.disabled = !available;
+            entries.push(entry);
         }
-        entries.push(super::entry(
-            "Paste",
-            "Ctrl+V",
-            "composer-paste",
-            "copy-simple",
-        ));
-        entries.push(super::entry(
-            "Paste as plain text",
-            "Ctrl+Shift+V",
-            "composer-paste-plain",
-            "type",
-        ));
-        entries.push(super::entry("Undo", "Ctrl+Z", "composer-undo", "undo"));
-        entries.push(super::entry("Redo", "Ctrl+Y", "composer-redo", "redo"));
+        drop(undo);
+        app.invoke_save_selection();
         app.set_menu_reaction("".into());
         app.set_menu_strip(false);
         app.set_menu_entries(list(entries));
@@ -660,17 +657,8 @@ impl Inbox {
                     );
                 }
                 app.invoke_type_here();
-                self.spell_refresh(app);
             }
             "spell-none" => app.invoke_type_here(),
-            "composer-cut" | "composer-copy" | "composer-paste" => {
-                app.invoke_type_here();
-                app.invoke_composer_clip(action.trim_start_matches("composer-").into());
-            }
-            "composer-paste-plain" => {
-                app.invoke_type_here();
-                self.paste_plain(app);
-            }
             "composer-undo" | "composer-redo" => {
                 app.invoke_type_here();
                 self.composer_history(app, action == "composer-redo");
@@ -872,12 +860,11 @@ impl Inbox {
         app.set_link_card(card);
     }
 
-    /// Typing work beyond mentions: undo, emoji suggestions, spelling and
+    /// Typing work beyond mentions: undo, emoji suggestions and
     /// link previews.
     pub(super) fn composer_power(&mut self, app: &App) {
         self.record_undo(app, false);
         self.emoji_hints(app);
-        self.schedule_spell(app);
         self.schedule_preview(app);
     }
 }

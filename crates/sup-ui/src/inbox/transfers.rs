@@ -303,11 +303,12 @@ impl Inbox {
                         .or(m.rules.budget)
                         .unwrap_or(sup_store::media::DEFAULT_BUDGET);
                     let at = storage::budget_step(now);
-                    let to = if value == "+" {
-                        (at + 1).min(storage::BUDGETS.len() - 1)
-                    } else {
-                        at.saturating_sub(1)
-                    };
+                    let to = match value {
+                        "+" => at + 1,
+                        "-" => at.saturating_sub(1),
+                        _ => value.parse::<usize>().unwrap_or(at),
+                    }
+                    .min(storage::BUDGETS.len() - 1);
                     let budget = storage::BUDGETS[to];
                     m.rules.budget = Some(budget);
                     if let Some(r) = m.report.as_mut() {

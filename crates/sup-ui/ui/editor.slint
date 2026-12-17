@@ -1,4 +1,4 @@
-import {Theme, Label, IconBtn, Motion, Ease} from "controls.slint";
+import {SingleLine, Theme, Label, IconBtn, Motion, Ease} from "controls.slint";
 import {EmojiPicker} from "menu.slint";
 
 // Light text over the dark backdrop, whatever the theme.
@@ -472,12 +472,11 @@ export component Editor inherits Rectangle {
                 fired => { EditorView.act("picker:caption"); }
             }
             if EditorView.caption == "": Ink { x: 50px; width: parent.width - 62px; text: "Add a caption"; color: #a0acb4; font-size: 15px; }
-            caption-input := TextInput {
+            caption-input := SingleLine {
                 x: 50px; width: parent.width - 62px; height: parent.height;
                 text <=> EditorView.caption;
-                font-size: 15px; color: #f2f5f5; vertical-alignment: center; single-line: true;
-                selection-background-color: #3a7d6b;
-                accessible-label: "Caption";
+                font-size: 15px; ink: #f2f5f5;
+                label: "Caption";
                 key-pressed(e) => {
                     if e.text == Key.Escape { EditorView.act("escape"); return accept; }
                     if e.text == Key.Return && !e.modifiers.shift { EditorView.act("send"); return accept; }

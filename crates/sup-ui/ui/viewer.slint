@@ -98,8 +98,18 @@ component Track inherits Rectangle {
     callback released(float);
     private property <float> at: clamp(area.mouse-x / max(1px, root.width), 0, 1);
     private property <float> shown: area.pressed ? at : value;
-    private property <bool> hot: area.has-hover || area.pressed;
+    private property <bool> hot: area.has-hover || area.pressed || slider-keys.has-focus;
     height: 24px;
+    slider-keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Home { root.released(0); return accept; }
+            if e.text == Key.End { root.released(1); return accept; }
+            if e.text == Key.LeftArrow || e.text == Key.DownArrow { root.released(max(0, root.value - root.step)); return accept; }
+            if e.text == Key.RightArrow || e.text == Key.UpArrow { root.released(min(1, root.value + root.step)); return accept; }
+            return reject;
+        }
+    }
     accessible-role: slider;
     accessible-label: label;
     accessible-value: round(value * 100) + "%";
@@ -120,6 +130,7 @@ component Track inherits Rectangle {
         x: parent.width * root.shown - self.width / 2; y: (parent.height - self.height) / 2;
         width: 14px; height: 14px; border-radius: 7px; background: #f2f5f5;
         drop-shadow-blur: 4px; drop-shadow-color: #00000066;
+        border-width: slider-keys.has-focus ? 2px : 0; border-color: Theme.bright;
         transform-scale: root.hot ? 1 : 0;
         animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
     }
@@ -131,7 +142,7 @@ component Track inherits Rectangle {
     }
     area := TouchArea {
         mouse-cursor: pointer;
-        moved => { root.moved(root.at); }
+        moved => { if self.pressed { root.moved(root.at); } }
         pointer-event(e) => {
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.down { root.moved(root.at); }
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.up { root.released(root.at); }
