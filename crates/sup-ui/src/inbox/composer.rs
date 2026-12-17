@@ -69,6 +69,7 @@ impl Inbox {
 
     /// The composer text changed: update @mentions and the character hint.
     pub fn composer_edited(&mut self, app: &App) {
+        self.composer_typed(app);
         let text = app.get_draft();
         let left = compose::chars_left(&text).map_or(100_000, |n| n.clamp(-99_999, 99_999) as i32);
         app.set_composer_left(left);

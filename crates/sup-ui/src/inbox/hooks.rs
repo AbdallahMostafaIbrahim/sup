@@ -49,6 +49,26 @@ impl Inbox {
         self.render(app);
     }
 
+    /// Open notification settings for chat `i`. The background fills in
+    /// its values.
+    pub fn open_chat_notify(&mut self, app: &App, i: usize) {
+        let (jid, name, group, muted) = {
+            let c = self.chats[i].borrow();
+            (
+                c.jid.clone(),
+                c.name.clone(),
+                c.is_group(),
+                c.muted(sup_protocol::now_ms()),
+            )
+        };
+        if jid.is_empty() {
+            return self.notify(app, "This chat has no notifications");
+        }
+        crate::background::chat_notify(app, &jid, &name, group, muted);
+        // The menu closed this frame; open the dialog after it.
+        app.set_modal("chat-notify".into());
+    }
+
     /// Whether a quick reply can go out now.
     pub fn can_send(&self) -> bool {
         self.backend.is_some()

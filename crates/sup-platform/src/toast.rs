@@ -21,6 +21,8 @@ pub struct Toast {
     pub reply: Option<String>,
     /// Buttons as (label, arguments).
     pub buttons: Vec<(String, String)>,
+    /// Show without a sound.
+    pub silent: bool,
 }
 
 /// A click on a toast or one of its buttons.
@@ -79,7 +81,11 @@ pub fn xml(toast: &Toast) -> String {
         }
         x.push_str("</actions>");
     }
-    x.push_str("<audio src=\"ms-winsoundevent:Notification.IM\"/></toast>");
+    if toast.silent {
+        x.push_str("<audio silent=\"true\"/></toast>");
+    } else {
+        x.push_str("<audio src=\"ms-winsoundevent:Notification.IM\"/></toast>");
+    }
     x
 }
 
@@ -258,6 +264,7 @@ mod tests {
             launch: "open:a@g.us".into(),
             reply: Some("reply:a@g.us".into()),
             buttons: vec![("Mark as read".into(), "read:a@g.us".into())],
+            silent: false,
         };
         let x = xml(&toast);
         assert!(x.contains("Mira &amp; Sam &lt;group&gt;"));
@@ -269,5 +276,11 @@ mod tests {
             ..Default::default()
         });
         assert!(!plain.contains("<actions>"));
+        assert!(plain.contains("Notification.IM"));
+        let quiet = xml(&Toast {
+            silent: true,
+            ..Default::default()
+        });
+        assert!(quiet.contains("<audio silent=\"true\"/>") && !quiet.contains("Notification.IM"));
     }
 }

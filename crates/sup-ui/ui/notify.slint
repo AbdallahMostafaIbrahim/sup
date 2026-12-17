@@ -1,0 +1,128 @@
+// Notification settings for one chat: which messages notify and whether
+// they play a sound. Opened from the chat menu, the details panel or a
+// profile. Rust owns the values; changes go through Prefs.set.
+import { Label, Theme, Motion, Ease, IconBtn } from "controls.slint";
+import { Prefs, ToggleRow, Action } from "settings.slint";
+
+// One level, as a radio row.
+component LevelRow inherits Rectangle {
+    in property <string> label;
+    in property <string> note;
+    in property <bool> current;
+    in property <bool> focused;
+    callback picked();
+    height: 56px; border-radius: 10px;
+    background: area.pressed ? #ffffff14 : area.has-hover ? Theme.wash : transparent;
+    animate background { duration: Motion.quick; }
+    border-width: root.focused ? 2px : 0px; border-color: Theme.mint;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.current;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-action-default => { root.picked(); }
+    // The radio dot.
+    Rectangle {
+        x: 14px; width: 18px; height: 18px; border-radius: 9px;
+        border-width: 2px; border-color: root.current ? Theme.mint : #7d8a92;
+        animate border-color { duration: Motion.quick; }
+        Rectangle {
+            width: root.current ? 8px : 0px; height: self.width; border-radius: self.width / 2; background: Theme.mint;
+            animate width { duration: Motion.reduce ? 0ms : Motion.menu; easing: Ease.settle; }
+        }
+    }
+    Label { x: 46px; y: 9px; height: 20px; width: parent.width - self.x - 12px; text: root.label; font-weight: root.current ? 600 : 400; }
+    Label { x: 46px; y: 30px; height: 17px; width: parent.width - self.x - 12px; text: root.note; font-size: 12px; color: Theme.muted; }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.picked(); } }
+}
+
+export component ChatNotifyDialog inherits Rectangle {
+    callback close();
+    private property <bool> shown;
+    // The keyboard row: 0 to 2 are levels, 3 is the sound switch.
+    private property <int> slot: Prefs.chat-group ? Prefs.chat-level : Prefs.chat-level == 2 ? 1 : 0;
+    private property <bool> keyed;
+    // Mentions only exists in groups.
+    private property <int> slots: Prefs.chat-group ? 3 : 2;
+    init => { root.shown = true; keys.focus(); }
+    width: 440px;
+    height: col.preferred-height;
+    border-radius: 16px; background: Theme.surface; clip: true;
+    border-width: 1px; border-color: #ffffff12;
+    drop-shadow-blur: 32px; drop-shadow-offset-y: 10px; drop-shadow-color: #000000aa;
+    opacity: root.shown ? 1 : 0;
+    transform-scale: root.shown || Motion.reduce ? 1 : 0.96;
+    transform-origin: { x: self.width / 2, y: self.height / 2 };
+    animate opacity { duration: Motion.base; easing: ease-out; }
+    animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
+    accessible-role: groupbox;
+    accessible-label: "Notifications for " + Prefs.chat-name;
+    TouchArea {}
+    // Up and Down move between rows, Space or Enter picks, Esc closes.
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.close(); return accept; }
+            if e.text == Key.DownArrow { root.keyed = true; root.slot = mod(root.slot + 1, root.slots + 1); return accept; }
+            if e.text == Key.UpArrow { root.keyed = true; root.slot = mod(root.slot + root.slots, root.slots + 1); return accept; }
+            if e.text == " " || e.text == Key.Return {
+                if root.slot == root.slots {
+                    Prefs.set("chat-sound", Prefs.chat-sound ? "off" : "on");
+                } else {
+                    root.pick(root.slot);
+                }
+                if e.text == Key.Return && root.slot != root.slots { root.close(); }
+                return accept;
+            }
+            return reject;
+        }
+    }
+    function pick(i: int) {
+        // Without mentions, the second row is "Nothing".
+        Prefs.set("chat-level", i == 0 ? "all" : i == 1 && Prefs.chat-group ? "mentions" : "none");
+    }
+    col := VerticalLayout {
+        padding: 20px; padding-top: 18px; spacing: 4px;
+        Rectangle {
+            height: 52px;
+            Label { x: 6px; y: 0; height: 26px; width: parent.width - 52px; text: "Notifications"; font-size: 18px; font-weight: 700; }
+            Label { x: 6px; y: 27px; height: 20px; width: parent.width - 52px; text: Prefs.chat-name; color: Theme.muted; font-size: 13px; }
+            IconBtn { x: parent.width - 38px; y: -4px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; tip-end: true; fired => { root.close(); } }
+        }
+        LevelRow {
+            label: "All messages"; note: "Notify for every new message";
+            current: Prefs.chat-level == 0; focused: keys.has-focus && root.keyed && root.slot == 0;
+            picked => { root.slot = 0; root.pick(0); }
+        }
+        if Prefs.chat-group: LevelRow {
+            label: "Mentions and replies"; note: "Only when someone mentions you or replies to you";
+            current: Prefs.chat-level == 1; focused: keys.has-focus && root.keyed && root.slot == 1;
+            picked => { root.slot = 1; root.pick(1); }
+        }
+        LevelRow {
+            label: "Nothing"; note: "New messages still count as unread";
+            current: Prefs.chat-level == 2; focused: keys.has-focus && root.keyed && root.slot == root.slots - 1;
+            picked => { root.slot = root.slots - 1; root.pick(root.slots - 1); }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        Rectangle {
+            height: 46px;
+            // The sound switch. Keyboard focus stays on the dialog.
+            sound := ToggleRow {
+                width: parent.width; height: parent.height;
+                label: "Play a sound"; on: Prefs.chat-sound; enabled: Prefs.chat-level != 2;
+                toggled => { root.slot = root.slots; Prefs.set("chat-sound", Prefs.chat-sound ? "off" : "on"); }
+            }
+            if keys.has-focus && root.keyed && root.slot == root.slots: Rectangle {
+                border-radius: 8px; border-width: 2px; border-color: Theme.mint;
+            }
+        }
+        if Prefs.chat-muted-phone: Label {
+            height: 34px; wrap: word-wrap; font-size: 12px; color: Theme.muted;
+            text: "This chat is muted. Unmute it from the chat menu to get notifications.";
+        }
+        HorizontalLayout {
+            alignment: end; padding-top: 8px;
+            Action { label: "Done"; primary: true; fired => { root.close(); } }
+        }
+    }
+}

@@ -76,6 +76,16 @@ pub enum ChatChange {
     },
 }
 
+/// What someone is doing in a chat, as WhatsApp's chat states say.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Activity {
+    Typing,
+    Recording,
+    /// Stopped typing or recording.
+    #[default]
+    Idle,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
     Delivered,
@@ -173,6 +183,21 @@ pub enum Command {
         oldest_from_me: bool,
         oldest_ts: i64,
         count: u32,
+    },
+    /// Ask for a person's presence: online, last seen and typing in our
+    /// chat. WhatsApp Web sends this when the user opens a one-to-one chat.
+    /// Answers arrive as [`Event::Presence`] and [`Event::Typing`].
+    Subscribe {
+        jid: Jid,
+    },
+    /// Tell a chat that we are typing, recording or stopped.
+    ChatState {
+        chat: Jid,
+        activity: Activity,
+    },
+    /// Announce this account as online or offline.
+    Presence {
+        online: bool,
     },
     Logout,
 }
@@ -361,6 +386,20 @@ pub enum Event {
         chats: usize,
         percent: Option<u32>,
         done: bool,
+    },
+    /// A subscribed person came online or went offline. `last_seen` is in
+    /// Unix milliseconds, when their privacy settings share it.
+    Presence {
+        jid: Jid,
+        online: bool,
+        last_seen: Option<i64>,
+    },
+    /// `sender` is typing, recording or stopped in `chat`. In a one-to-one
+    /// chat the sender is the chat.
+    Typing {
+        chat: Jid,
+        sender: Jid,
+        activity: Activity,
     },
 }
 

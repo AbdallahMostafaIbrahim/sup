@@ -1898,8 +1898,91 @@ fn failure_code(reason: ConnectFailureReason) -> String {
     }
 }
 
+/// A subscribed person's presence. Their LID or number stays as sent; the
+/// engine finds the chat it belongs to.
+pub(crate) fn presence(update: &wacore::types::events::PresenceUpdate) -> Event {
+    use whatsapp_rust::PresenceStatus;
+    Event::Presence {
+        jid: update.from.to_non_ad_string(),
+        online: update.status == PresenceStatus::Available,
+        last_seen: update.last_seen.map(|t| t.as_millis()),
+    }
+}
+
+/// Someone typing, recording or stopping in a chat. Status and broadcast
+/// chats are skipped, as for messages.
+pub(crate) fn typing(update: &wacore::types::events::ChatPresenceUpdate) -> Option<Event> {
+    let source = &update.source;
+    let chat = source.chat.to_non_ad_string();
+    if skipped_chat(&chat) || source.is_from_me {
+        return None;
+    }
+    Some(Event::Typing {
+        chat,
+        sender: source.sender.to_non_ad_string(),
+        activity: activity(update.state),
+    })
+}
+
+pub(crate) fn activity(state: whatsapp_rust::ChatActivity) -> sup_protocol::Activity {
+    use sup_protocol::Activity;
+    use whatsapp_rust::ChatActivity;
+    match state {
+        ChatActivity::Typing => Activity::Typing,
+        ChatActivity::RecordingAudio => Activity::Recording,
+        _ => Activity::Idle,
+    }
+}
+
+pub(crate) fn chat_activity(activity: sup_protocol::Activity) -> whatsapp_rust::ChatActivity {
+    use sup_protocol::Activity;
+    use whatsapp_rust::ChatActivity;
+    match activity {
+        Activity::Typing => ChatActivity::Typing,
+        Activity::Recording => ChatActivity::RecordingAudio,
+        Activity::Idle => ChatActivity::Idle,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn presence_and_chat_states_map_both_ways() {
+        use sup_protocol::Activity;
+        use wacore::types::events::PresenceUpdate;
+        use whatsapp_rust::{ChatActivity, PresenceStatus};
+        let from: whatsapp_rust::Jid = "15550100@s.whatsapp.net".parse().unwrap();
+        let online = PresenceUpdate::builder()
+            .from(from.clone())
+            .status(PresenceStatus::Available)
+            .build();
+        assert_eq!(
+            presence(&online),
+            Event::Presence {
+                jid: "15550100@s.whatsapp.net".into(),
+                online: true,
+                last_seen: None
+            }
+        );
+        let away = PresenceUpdate::builder()
+            .from(from)
+            .status(PresenceStatus::Unavailable)
+            .maybe_last_seen(wacore::time::from_secs(1_700_000_000))
+            .build();
+        assert!(matches!(
+            presence(&away),
+            Event::Presence {
+                online: false,
+                last_seen: Some(1_700_000_000_000),
+                ..
+            }
+        ));
+        for a in [Activity::Typing, Activity::Recording, Activity::Idle] {
+            assert_eq!(activity(chat_activity(a)), a);
+        }
+        assert_eq!(activity(ChatActivity::RecordingAudio), Activity::Recording);
+    }
     use super::*;
     use wacore::proto_helpers::MessageBuilderExt;
     use wacore::types::events::{

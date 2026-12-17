@@ -2,22 +2,32 @@
 //!
 //! Rules:
 //! - Only live incoming messages notify. History imports never reach here.
-//! - Skip our own messages, muted chats, quiet hours and the chat the user
-//!   is reading.
+//! - Skip our own messages, chats set to notify about nothing, chats set to
+//!   mentions only when the message neither mentions nor replies to us,
+//!   quiet hours, Do not disturb and the chat the user is reading.
 //! - One notification per chat. Messages within [`BURST`] of the last one
 //!   for that chat wait, then show together with a count.
 //! - Messages older than [`STALE`] on arrival, such as a backlog after
-//!   sleep, collect into one summary.
+//!   sleep, and messages sent before the connection came up, such as the
+//!   server's offline queue, collect into one silent summary.
+//! - At most [`PER_MINUTE`] chat notifications show in a minute. More
+//!   collect into the summary.
 //! - Privacy mode or previews off: no message text. Locked: no chat name,
 //!   no text and no actions, and one notification for all chats.
 
-use crate::settings::Settings;
+use crate::settings::{Level, Settings};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Coalescing window per chat, in milliseconds.
 pub const BURST: i64 = 5_000;
 /// Older messages count as a backlog, in milliseconds.
 pub const STALE: i64 = 10 * 60_000;
+/// Chat notifications allowed in one minute before the rest collect into
+/// the summary.
+pub const PER_MINUTE: usize = 5;
+/// Messages sent this close before the connection came up still count as
+/// live, in milliseconds.
+pub const CONNECT_SLACK: i64 = 2_000;
 const PREVIEW_CHARS: usize = 120;
 /// The tag for the backlog summary.
 pub const CATCHUP: &str = "catchup";
@@ -43,6 +53,8 @@ pub struct Incoming {
     pub text: String,
     pub ts: i64,
     pub from_me: bool,
+    /// It mentions this account or replies to one of its messages.
+    pub mentions_me: bool,
 }
 
 /// The state of the app when a message arrives or a timer fires.
@@ -57,6 +69,9 @@ pub struct Moment {
     pub reveal: Reveal,
     /// Quick reply is allowed: sending is on and the app is unlocked.
     pub can_reply: bool,
+    /// When the connection came up, in Unix milliseconds. Messages sent
+    /// before then are catch-up. 0 when unknown.
+    pub connected_at: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -64,8 +79,11 @@ pub enum Skip {
     Disabled,
     Mine,
     Muted,
+    /// The chat notifies only for mentions and replies.
+    NotMentioned,
     Reading,
     Quiet,
+    DoNotDisturb,
 }
 
 /// A notification to show. A later one with the same tag replaces it.
@@ -78,6 +96,8 @@ pub struct Notice {
     pub lines: Vec<String>,
     pub reply: bool,
     pub mark_read: bool,
+    /// Show without a sound.
+    pub silent: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -86,6 +106,7 @@ struct Slot {
     group: bool,
     sender: String,
     text: String,
+    silent: bool,
     /// Messages since the chat was last read.
     count: usize,
     shown_at: Option<i64>,
@@ -100,6 +121,8 @@ pub struct Notifications {
     catchup_chats: BTreeSet<String>,
     /// While locked, every chat shares one notification.
     hidden: Slot,
+    /// When chat notifications showed, for [`PER_MINUTE`].
+    recent: std::collections::VecDeque<i64>,
 }
 
 /// A short tag for a chat. Windows limits tags to 64 characters.
@@ -169,14 +192,19 @@ impl Notifications {
         if !settings.notifications {
             return Err(Skip::Disabled);
         }
-        if settings.muted.contains(&m.chat) {
-            return Err(Skip::Muted);
+        match settings.level(&m.chat) {
+            Level::Nothing => return Err(Skip::Muted),
+            Level::Mentions if !m.mentions_me => return Err(Skip::NotMentioned),
+            _ => {}
         }
         if at.reading.as_deref() == Some(m.chat.as_str()) {
             return Err(Skip::Reading);
         }
         if settings.quiet.covers(at.minute) {
             return Err(Skip::Quiet);
+        }
+        if settings.dnd(at.now) {
+            return Err(Skip::DoNotDisturb);
         }
         if at.reveal == Reveal::Hidden {
             self.hidden.count += 1;
@@ -185,7 +213,12 @@ impl Notifications {
             }
             return Ok(vec![]);
         }
-        if at.now - m.ts > STALE {
+        while self.recent.front().is_some_and(|t| at.now - t >= 60_000) {
+            self.recent.pop_front();
+        }
+        let catchup = at.connected_at > 0 && m.ts < at.connected_at - CONNECT_SLACK;
+        let flood = self.recent.len() >= PER_MINUTE && !self.chats.contains_key(&m.chat);
+        if at.now - m.ts > STALE || catchup || flood {
             self.catchup.count += 1;
             self.catchup_chats.insert(m.chat.clone());
             if schedule(&mut self.catchup, at.now) {
@@ -198,6 +231,7 @@ impl Notifications {
         slot.group = m.group;
         slot.sender = m.sender.clone();
         slot.text = m.text.clone();
+        slot.silent = settings.silent.contains(&m.chat);
         slot.count += 1;
         if schedule(slot, at.now) {
             return Ok(vec![self.show(&m.chat, at)]);
@@ -251,6 +285,14 @@ impl Notifications {
         *self = Self::default();
     }
 
+    /// Withdraw the backlog summary, as when the user opens Sup.
+    pub fn read_catchup(&mut self) -> bool {
+        let shown = self.catchup.shown_at.is_some();
+        self.catchup = Slot::default();
+        self.catchup_chats.clear();
+        shown
+    }
+
     fn show_hidden(&mut self, at: &Moment) -> Notice {
         let h = &mut self.hidden;
         h.shown_at = Some(at.now);
@@ -262,10 +304,12 @@ impl Notifications {
             lines: vec![new_messages(h.count)],
             reply: false,
             mark_read: false,
+            silent: false,
         }
     }
 
     fn show(&mut self, chat: &str, at: &Moment) -> Notice {
+        self.recent.push_back(at.now);
         let slot = self.chats.get_mut(chat).expect("slot exists");
         slot.shown_at = Some(at.now);
         slot.due = None;
@@ -279,6 +323,7 @@ impl Notifications {
                 lines: vec![new_messages(count)],
                 reply: false,
                 mark_read: true,
+                silent: slot.silent,
             },
             Reveal::Full => {
                 let text = excerpt(&slot.text);
@@ -298,6 +343,7 @@ impl Notifications {
                     lines,
                     reply: at.can_reply,
                     mark_read: true,
+                    silent: slot.silent,
                 }
             }
         }
@@ -319,6 +365,8 @@ impl Notifications {
             lines: vec![line],
             reply: false,
             mark_read: false,
+            // A flood or a backlog should not ring.
+            silent: true,
         }
     }
 }
@@ -336,6 +384,7 @@ mod tests {
             reading: None,
             reveal: Reveal::Full,
             can_reply: true,
+            connected_at: 0,
         }
     }
 
@@ -348,6 +397,7 @@ mod tests {
             text: text.into(),
             ts,
             from_me: false,
+            mentions_me: false,
         }
     }
 
@@ -393,6 +443,7 @@ mod tests {
                 lines: vec!["Hi there".into()],
                 reply: true,
                 mark_read: true,
+                silent: false,
             }]
         );
         let group = n
@@ -532,6 +583,7 @@ mod tests {
                 lines: vec!["2 new messages".into()],
                 reply: false,
                 mark_read: false,
+                silent: false,
             }]
         );
         let text = format!("{out:?}");
@@ -580,6 +632,92 @@ mod tests {
             ..moment(t + BURST)
         };
         assert!(n.tick(&reading).is_empty());
+    }
+
+    #[test]
+    fn per_chat_levels_sound_and_do_not_disturb() {
+        use crate::settings::Level;
+        let mut n = Notifications::default();
+        let mut s = Settings::default();
+        s.set_level("g@g.us", Level::Mentions);
+        assert_eq!(
+            n.incoming(&msg("g@g.us", "lunch?", NOW), &s, &moment(NOW)),
+            Err(Skip::NotMentioned)
+        );
+        let mention = Incoming {
+            mentions_me: true,
+            ..msg("g@g.us", "@15550100 lunch?", NOW)
+        };
+        assert_eq!(n.incoming(&mention, &s, &moment(NOW)).unwrap().len(), 1);
+        s.set_level("g@g.us", Level::Nothing);
+        assert_eq!(n.incoming(&mention, &s, &moment(NOW)), Err(Skip::Muted));
+        s.silent.insert("a".into());
+        let out = n.incoming(&msg("a", "x", NOW), &s, &moment(NOW)).unwrap();
+        assert!(out[0].silent);
+        s.dnd_until = NOW + 60_000;
+        assert_eq!(
+            n.incoming(&msg("b", "x", NOW), &s, &moment(NOW)),
+            Err(Skip::DoNotDisturb)
+        );
+        let after = NOW + 60_000;
+        assert!(
+            n.incoming(&msg("b", "x", after), &s, &moment(after))
+                .is_ok()
+        );
+        s.dnd_until = -1;
+        assert_eq!(
+            n.incoming(&msg("c", "x", after), &s, &moment(after)),
+            Err(Skip::DoNotDisturb)
+        );
+    }
+
+    #[test]
+    fn catch_up_and_floods_collect_into_a_silent_summary() {
+        let s = Settings::default();
+        // Messages the server held while Sup was offline.
+        let mut n = Notifications::default();
+        let at = Moment {
+            connected_at: NOW,
+            ..moment(NOW + 1_000)
+        };
+        let queued = n
+            .incoming(&msg("a", "sent earlier", NOW - 60_000), &s, &at)
+            .unwrap();
+        assert_eq!(queued[0].tag, CATCHUP);
+        assert!(queued[0].silent);
+        assert!(!format!("{queued:?}").contains("earlier"));
+        // A message sent as the connection came up is live.
+        let live = n.incoming(&msg("b", "hi", NOW - 500), &s, &at).unwrap();
+        assert_eq!(live[0].tag, tag("b"));
+        assert!(n.read_catchup());
+        assert!(!n.read_catchup());
+
+        // Many chats at once: the first few show, the rest collect.
+        let mut n = Notifications::default();
+        let mut shown = 0;
+        for i in 0..12 {
+            let t = NOW + i * 100;
+            for notice in n
+                .incoming(&msg(&format!("c{i}"), "x", t), &s, &moment(t))
+                .unwrap()
+            {
+                if notice.tag != CATCHUP {
+                    shown += 1;
+                }
+            }
+        }
+        assert_eq!(shown, PER_MINUTE);
+        let out = n.tick(&moment(NOW + 60_000));
+        assert!(
+            out.iter()
+                .any(|n| n.tag == CATCHUP && n.lines[0].contains("in 7 chats"))
+        );
+        // A minute later chat notifications show again.
+        let t = NOW + 70_000;
+        assert_eq!(
+            n.incoming(&msg("late", "x", t), &s, &moment(t)).unwrap()[0].tag,
+            tag("late")
+        );
     }
 
     #[test]

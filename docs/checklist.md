@@ -153,3 +153,7 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 ### December 17, 2026. Visual polish
 
 - Built: Phosphor Bold icons, Noto Color Emoji as the emoji font, press and hover motion from one set of tokens, tooltips, a shared composer with a focus ring, a microphone, a sliding reply bar, WhatsApp formatting shortcuts, @mentions and a character hint, formatted and selectable bubble text, double-click to reply on the whole row, an 80% settings dialog with sections, empty states, drafts and ticks in the chat list, member names in group headers and a jump-to-latest button with a count. Synthetic data only; nothing connected to WhatsApp.
+
+### December 17, 2026. Notifications, presence and privacy
+
+- Built: per-chat notification levels and sound, Do not disturb, catch-up and per-minute caps, a taskbar badge, three preview levels, viewport-based read receipts with an off switch, presence and typing behind switches (subscribe on open, on by default; send typing and appear online, off by default) and veiled list previews. Mock and synthetic results only. Stages: `typing`, `presence`, `chat-notify`, `notify-settings`, `quiet` and `activity-settings` with `--mock`.

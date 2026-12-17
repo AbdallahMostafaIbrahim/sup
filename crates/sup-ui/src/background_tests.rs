@@ -534,7 +534,7 @@ fn settings_open_from_the_keyboard_and_save_with_the_prefix() {
     assert_eq!(r.app.get_modal(), "");
 
     let prefs = r.app.global::<Prefs>();
-    prefs.invoke_set("previews".into(), "off".into());
+    prefs.invoke_set("preview".into(), "sender".into());
     prefs.invoke_set_passcode("2468".into(), "2468".into());
     prefs.invoke_set("lock-after".into(), "+".into());
     assert_eq!(prefs.get_lock_after(), "30 min");
@@ -546,7 +546,7 @@ fn settings_open_from_the_keyboard_and_save_with_the_prefix() {
     prefs.invoke_set("autostart".into(), "on".into());
     assert!(prefs.get_autostart());
     let keys: Vec<String> = saved(&r).into_iter().map(|(k, _)| k).collect();
-    assert!(keys.contains(&"settings.previews".into()));
+    assert!(keys.contains(&"settings.preview".into()));
     assert!(keys.contains(&"settings.lock-after".into()));
     assert!(keys.iter().all(|k| k.starts_with("settings.")), "{keys:?}");
     // Removing the passcode clears its key and turns the lock off.
@@ -556,4 +556,213 @@ fn settings_open_from_the_keyboard_and_save_with_the_prefix() {
         saved(&r).last().unwrap(),
         &("settings.passcode".to_string(), None)
     );
+}
+
+fn row(r: &Rig, name: &str) -> crate::Entry {
+    let chats = r.app.get_chats();
+    (0..chats.row_count())
+        .map(|i| chats.row_data(i).unwrap())
+        .find(|c| c.name == name)
+        .unwrap()
+}
+
+#[test]
+fn read_receipts_wait_until_the_message_is_visible() {
+    let r = rig();
+    let reads = |r: &Rig| {
+        r.requests
+            .borrow()
+            .iter()
+            .filter(|q| matches!(q, Request::MarkRead(c) if c == MIRA))
+            .count()
+    };
+    let before = reads(&r);
+    // At the newest message in a focused window: read at once.
+    deliver(&r, Update::Message(message(1, MIRA, "Mira", "one", NOW)));
+    assert_eq!(reads(&r), before + 1);
+    // Locked: nothing on screen counts as read until unlocked.
+    r.app
+        .global::<Prefs>()
+        .invoke_set_passcode("2468".into(), "2468".into());
+    r.bg.lock_now();
+    deliver(&r, Update::Message(message(2, MIRA, "Mira", "two", NOW)));
+    assert_eq!(reads(&r), before + 1);
+    r.app.global::<Locker>().invoke_unlock("2468".into());
+    assert_eq!(reads(&r), before + 2);
+    // Scrolled up: the receipt waits until the reader reaches the bottom.
+    r.app.set_window_active(false);
+    deliver(&r, Update::Message(message(3, MIRA, "Mira", "three", NOW)));
+    assert_eq!(reads(&r), before + 2);
+    r.state.borrow_mut().flush_reads(&r.app);
+    assert_eq!(reads(&r), before + 2, "still in the background");
+    r.app.set_window_active(true);
+    r.app.invoke_reached_bottom();
+    assert_eq!(reads(&r), before + 3);
+}
+
+#[test]
+fn turning_receipts_off_saves_the_engine_switch() {
+    let r = rig();
+    let prefs = r.app.global::<Prefs>();
+    assert!(prefs.get_receipts() && prefs.get_presence());
+    assert!(!prefs.get_send_typing() && !prefs.get_appear_online());
+    prefs.invoke_set("read-receipts".into(), "off".into());
+    prefs.invoke_set("send-typing".into(), "on".into());
+    let s = saved(&r);
+    assert!(s.contains(&(sup_engine::keys::READ_RECEIPTS.into(), Some("off".into()))));
+    assert!(s.contains(&(sup_engine::keys::SEND_TYPING.into(), Some("on".into()))));
+}
+
+#[test]
+fn chat_levels_mentions_and_do_not_disturb() {
+    let r = rig();
+    r.state.borrow_mut().apply(
+        &r.app,
+        Update::Status(sup_engine::Status::Online {
+            account: "15550100999@s.whatsapp.net".into(),
+            name: "Me".into(),
+        }),
+    );
+    // The group's dialog, opened from its menu.
+    r.app.invoke_chat_menu(1, 10.0, 10.0);
+    r.app.invoke_action("chat-notify".into(), -2);
+    assert_eq!(r.app.get_modal(), "chat-notify");
+    let prefs = r.app.global::<Prefs>();
+    assert_eq!(prefs.get_chat_name(), "Mock group");
+    assert!(prefs.get_chat_group());
+    prefs.invoke_set("chat-level".into(), "mentions".into());
+    assert_eq!(prefs.get_chat_level(), 1);
+    prefs.invoke_set("chat-sound".into(), "off".into());
+    assert!(!prefs.get_chat_sound());
+    assert!(saved(&r).contains(&(format!("settings.notify.{GROUP}"), Some("mentions".into()))));
+    assert!(saved(&r).contains(&(format!("settings.sound.{GROUP}"), Some("off".into()))));
+    toasts(&r);
+    deliver(&r, Update::Message(message(1, GROUP, "Sam", "lunch?", NOW)));
+    assert!(toasts(&r).is_empty());
+    deliver(
+        &r,
+        Update::Message(message(2, GROUP, "Sam", "@15550100999 lunch?", NOW)),
+    );
+    assert_eq!(toasts(&r).len(), 1);
+    // Do not disturb holds every chat.
+    prefs.invoke_set("dnd".into(), "+".into());
+    assert!(prefs.get_dnd_on());
+    assert_eq!(prefs.get_dnd(), "Until 13:00");
+    prefs.invoke_set("dnd".into(), "+".into());
+    assert_eq!(prefs.get_dnd(), "Until 15:00");
+    r.app.set_window_active(false);
+    deliver(&r, Update::Message(message(3, MIRA, "Mira", "x", NOW)));
+    assert!(toasts(&r).is_empty());
+    prefs.invoke_set("dnd".into(), "-".into());
+    prefs.invoke_set("dnd".into(), "-".into());
+    assert!(!prefs.get_dnd_on());
+    assert_eq!(prefs.get_dnd(), "Off");
+    deliver(&r, Update::Message(message(4, MIRA, "Mira", "y", NOW)));
+    assert_eq!(toasts(&r).len(), 1);
+}
+
+#[test]
+fn preview_nothing_shows_one_anonymous_notification() {
+    let r = rig();
+    r.app
+        .global::<Prefs>()
+        .invoke_set("preview".into(), "none".into());
+    assert_eq!(r.app.global::<Prefs>().get_preview(), 2);
+    deliver(&r, Update::Message(message(1, GROUP, "Sam", "secret", NOW)));
+    assert_eq!(
+        toasts(&r),
+        vec!["show locked | Sup | New message".to_string()]
+    );
+}
+
+#[test]
+fn typing_and_presence_show_in_the_list_and_header() {
+    let r = rig();
+    // Opening Mira's chat asks the engine to watch her presence.
+    r.app.invoke_open_chat(1);
+    r.app.invoke_open_chat(0);
+    assert!(
+        r.requests
+            .borrow()
+            .contains(&Request::Watch(Some(MIRA.into())))
+    );
+    deliver(
+        &r,
+        Update::Presence {
+            jid: MIRA.into(),
+            online: true,
+            last_seen: None,
+        },
+    );
+    assert_eq!(r.app.get_detail(), "online");
+    assert!(!r.app.get_detail_live());
+    deliver(
+        &r,
+        Update::Typing {
+            chat: GROUP.into(),
+            sender: backend::SAM.into(),
+            name: "Sam Mock".into(),
+            activity: sup_engine::Activity::Typing,
+        },
+    );
+    assert_eq!(row(&r, "Mock group").typing, "Sam is typing…");
+    deliver(
+        &r,
+        Update::Typing {
+            chat: MIRA.into(),
+            sender: MIRA.into(),
+            name: "Mira".into(),
+            activity: sup_engine::Activity::Recording,
+        },
+    );
+    assert_eq!(r.app.get_detail(), "recording audio…");
+    assert!(r.app.get_detail_live());
+    // Her message ends it; the group keeps its typist.
+    deliver(&r, Update::Message(message(1, MIRA, "Mira", "hi", NOW)));
+    assert_eq!(r.app.get_detail(), "online");
+    assert_eq!(row(&r, "Mock group").typing, "Sam is typing…");
+    // Turning the switch off forgets both.
+    r.app
+        .global::<Prefs>()
+        .invoke_set("presence".into(), "off".into());
+    assert_eq!(row(&r, "Mock group").typing, "");
+    assert_ne!(r.app.get_detail(), "online");
+}
+
+#[test]
+fn the_composer_reports_typing_and_privacy_veils_previews() {
+    let r = rig();
+    r.app.set_draft("Hello".into());
+    r.app.invoke_composer_edited();
+    r.app.set_draft("Hello there".into());
+    r.app.invoke_composer_edited();
+    let typing: Vec<Request> = r
+        .requests
+        .borrow()
+        .iter()
+        .filter(|q| matches!(q, Request::Typing { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(
+        typing,
+        vec![Request::Typing {
+            chat: MIRA.into(),
+            activity: sup_engine::Activity::Typing
+        }],
+        "one report per renewal"
+    );
+    r.app.set_draft("".into());
+    r.app.invoke_composer_edited();
+    assert!(r.requests.borrow().contains(&Request::Typing {
+        chat: MIRA.into(),
+        activity: sup_engine::Activity::Idle
+    }));
+    deliver(&r, Update::Message(message(1, GROUP, "Sam", "secret", NOW)));
+    assert!(!row(&r, "Mock group").veiled);
+    r.app
+        .global::<Prefs>()
+        .invoke_set("privacy".into(), "on".into());
+    let veiled = row(&r, "Mock group");
+    assert!(veiled.veiled);
+    assert_eq!(veiled.preview, privacy::HIDDEN_PREVIEW);
 }

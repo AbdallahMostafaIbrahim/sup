@@ -324,7 +324,7 @@ impl Inbox {
         if view.photo.size().width > 0 {
             targets.push("photo".into());
         }
-        targets.extend(["message", "tab", "search", "mute"].map(String::from));
+        targets.extend(["message", "tab", "search", "mute", "notify"].map(String::from));
         if let Some(b) = &business {
             targets.extend((0..b.websites.len()).map(|i| format!("website:{i}")));
             if !b.email.is_empty() {
@@ -517,6 +517,11 @@ impl Inbox {
                     return true;
                 };
                 self.open_in_tab(app, i);
+            }
+            "notify" => {
+                if let Some(i) = self.ensure_profile_chat(app) {
+                    self.open_chat_notify(app, i);
+                }
             }
             "mute" => {
                 if let Some(i) = self.ensure_profile_chat(app) {

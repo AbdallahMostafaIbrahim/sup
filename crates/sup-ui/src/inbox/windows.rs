@@ -145,7 +145,7 @@ impl Inbox {
     }
 
     /// Hide every chat window's content while Sup is locked.
-    pub fn lock_windows(&self, locked: bool) {
+    pub(super) fn lock_windows(&self, locked: bool) {
         for w in &self.windows {
             w.window.set_locked(locked);
         }
