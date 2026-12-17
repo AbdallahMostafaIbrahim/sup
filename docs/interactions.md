@@ -4,7 +4,15 @@
 
 Keep the chat list on the left and the conversation in the center. Open search or chat details on the right. Let users resize or hide panes. Collapse side panes on narrow windows. Restore widths, window position and the selected chat on restart.
 
-Start in compact mode. Offer comfortable and dense layouts, independent text size, light and dark themes, system appearance, accents and per-chat wallpapers.
+Drag the line beside the chat list to resize it, from 240 to 520 px. Drag it past 170 px to collapse the list to avatars. Drag the edge of the details panel to resize it, from 320 to 560 px; it starts at 360 to 392 px, by window width. A double-click on either line resets it. Widths persist.
+
+The chat list collapses to avatars when the window is narrower than 860 px, or when the button at the bottom of the list or "Show avatars only in the chat list" turns it on. A collapsed row shows the unread count on the avatar and the name in a tooltip. Its search button opens Ctrl+K.
+
+Appearance lives in Settings, after General. Layouts are comfortable (the default), compact and dense: they set the chat row height (68, 58 or 48 px), the avatar and the space between messages. Text size runs from 90% to 130% in steps of 10 and scales the chat list, messages and the composer. Ctrl+= or Ctrl++ makes text bigger, Ctrl+- smaller and Ctrl+0 resets it.
+
+Themes are dark, light and Follow Windows, which checks Windows' app mode every 3 seconds. The light theme is its own palette: white panels on a cool gray window, a deep accent that reads as text on white and soft shadows. Six accents: mint (the default), sky, violet, amber, rose and coral. Each has a bright tone for dark surfaces and a deep tone for light ones. Rust owns every color and pushes it into the `Theme` global (`src/appearance.rs`); `controls.slint` holds the dark defaults. A unit test checks WCAG AA contrast for text, icons and accents in both themes and every accent. The photo viewer and photo editor stay dark in both themes.
+
+Wallpapers are the doodle, six solid colors, four gradients or a picture from disk with a dark veil from 0 to 80%. Each preset has a dark and a light tone. "Only this chat" in the wallpaper settings gives the open chat its own wallpaper. Export saves the theme as JSON with its base, accent and every color; Import loads one and keeps the colors that differ from its base. Reset colors drops them.
 
 Open menus at the pointer or focused control. Aim for 100 ms for menus, 160 ms for sidebars and 180 ms for the media viewer. Menus and the emoji picker fade in and scale from where they open over 240 ms, with no overshoot. They never animate their size. Reaction chips and selection checks settle over 240 ms with a small overshoot. Hover feedback uses transforms and color only, never layout. Accept input on the first frame. Reverse or interrupt transitions when the user changes direction. Reduced motion turns every animation off.
 
@@ -28,7 +36,13 @@ Split view shows two chats side by side in one tab. Drag a tab into the right ha
 
 ## Navigation and selection
 
-Support pinning, archiving, muting, marking chats read or unread and applying actions to several chats. Sync favorites and other changes that WhatsApp supports. Store custom folders and their order locally.
+Support pinning, archiving, muting, marking chats read or unread and applying actions to several chats.
+
+Chips above the chat list filter it: All, Unread, Favorites, Groups and custom folders, with each folder's unread count. A search covers every chat whatever the chip. Ctrl+] and Ctrl+[ move between chips. Drag a chip to reorder it, or right-click it to move it, edit its folder or delete the folder. "+" creates a folder: name it, search and tick its chats, then press Enter. The chat menu adds chats to favorites or to a folder. Favorites, folders and their order stay on this PC, under `folders.` in the archive's UI state; they never reach WhatsApp.
+
+With chats selected (Alt+click or Shift+click), a toolbar replaces the search box. It archives, pins, mutes (with a choice of 8 hours, a week or always), marks read or unread, adds to favorites or a folder, or deletes the selected chats. Each button names how many chats it affects. Every change except delete shows a notice with Undo for 6 seconds. Undo restores the chats' state, favorites and folders; marking read cannot take back receipts already sent.
+
+"Messages from this person" in a group member's profile filters the group's history to their messages. A bar under the header names them and counts the messages; its x or Esc shows everyone again. Switching chats clears it.
 
 Keep the reader's place when history loads or images change size. Follow incoming messages only at the bottom. Otherwise show unread and mention counts. Group consecutive messages by sender and keep the date visible while scrolling.
 
@@ -49,6 +63,8 @@ The command menu, shortcut guide and context menus share the same actions. Show 
 | Default | Action |
 | --- | --- |
 | Ctrl+K | Find a chat or run a command |
+| Ctrl+=, Ctrl+- or Ctrl+0 | Make text bigger, smaller or 100% |
+| Ctrl+] or Ctrl+[ | Next or previous chat filter |
 | Ctrl+/ | Open the shortcut guide |
 | Ctrl+F or Ctrl+Shift+F | Search this chat or all chats |
 | Ctrl+I | Show or hide chat details |
@@ -129,6 +145,10 @@ Record voice notes by holding or clicking. Support pause, preview, microphone ch
 Search messages, contacts, chats, filenames, links and captions. Offer visible filters and equivalent queries such as `from:ahmed has:image` and `in:"Work Group" after:2026-01-01 has:document`.
 
 Open profile pictures from avatars. The avatar and name in the chat header open chat details, as do the details button and Ctrl+I. Details show the profile picture, name, phone number or member count, mute, pin and archive toggles, a searchable member list with roles, and the photos, files and links in the loaded messages. The group sidebar includes a searchable member list, roles, shared media, links, documents, voice notes and polls. Let users filter by sender or date and select several items.
+
+Names, phone numbers, usernames, about text and business details in profiles, and the chat name and number in details, are read-only selectable text: drag to select and press Ctrl+C. A copy button shows on hover beside them, beside the group description, member names and file names, and says what it copied in a notice.
+
+Every context menu entry has its own Phosphor Bold icon. A test fails when an action names a missing icon or two actions in one menu share one.
 
 Use one media viewer throughout Sup. If opened from filtered results, arrow keys stay within those results. If opened from a chat, they browse that chat. Esc restores the previous view. "Show in chat" jumps to the original message and keeps a way back.
 

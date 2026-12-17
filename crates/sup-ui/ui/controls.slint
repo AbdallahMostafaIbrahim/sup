@@ -1,35 +1,157 @@
+// Colors. The values here are the dark theme. Rust sets every token when
+// the theme or accent changes; see src/appearance.rs, which also holds the
+// light palette. Keep the two lists in step.
 export global Theme {
-    out property <color> base: #101417;
-    out property <color> panel: #181d21;
-    out property <color> line: #2a3238;
-    out property <color> surface: #242b31;
-    out property <color> raised: #2a333a;
-    out property <color> hover: #343d44;
-    out property <color> text: #f2f5f5;
-    out property <color> muted: #a0acb4;
-    out property <color> mint: #62dfb9;
-    out property <color> mint-deep: #214a40;
-    out property <color> outgoing: #174c41;
-    out property <color> incoming: #232b31;
+    // The light palette is active. Components that mix colors check it.
+    in-out property <bool> light;
+    in-out property <color> base: #101417;
+    in-out property <color> panel: #181d21;
+    in-out property <color> line: #2a3238;
+    in-out property <color> surface: #242b31;
+    in-out property <color> raised: #2a333a;
+    in-out property <color> hover: #343d44;
+    // Dialogs: settings, the folder editor and confirmations.
+    in-out property <color> dialog: #242b31;
+    // Recessed areas: the settings section list, segmented controls and
+    // cards inside a panel.
+    in-out property <color> well: #1d2328;
+    in-out property <color> text: #f2f5f5;
+    // Secondary text that must stay readable: chip labels, previews, pills.
+    in-out property <color> text-soft: #c3cdd3;
+    in-out property <color> muted: #a0acb4;
+    // Icons at rest. They take `text` on hover.
+    in-out property <color> icon: #b8c5cd;
+    // The accent. `mint` keeps its old name; with another accent it holds
+    // that color. On light surfaces it is deep enough for text.
+    in-out property <color> mint: #62dfb9;
+    in-out property <color> mint-hover: #8df2d0;
+    // The accent as drawn over photos: the viewer and the photo editor
+    // stay dark in both themes.
+    in-out property <color> bright: #62dfb9;
+    in-out property <color> mint-deep: #214a40;
+    // Text and icons drawn on an accent fill.
+    in-out property <color> on-accent: #0f3028;
+    in-out property <color> outgoing: #174c41;
+    in-out property <color> incoming: #232b31;
     // Popover borders and the divider inside a menu.
-    out property <color> edge: #455159;
-    out property <color> edge-soft: #3d4950;
+    in-out property <color> edge: #455159;
+    in-out property <color> edge-soft: #3d4950;
     // A selected message's row: a mint tint that lets the doodle show.
-    out property <color> selected: #62dfb91f;
+    in-out property <color> selected: #62dfb91f;
     // The row under the pointer while selecting.
-    out property <color> selectable: #ffffff0a;
+    in-out property <color> selectable: #ffffff0a;
     // A light wash for hovered controls on any surface.
-    out property <color> wash: #ffffff10;
-    out property <color> wash-strong: #ffffff1c;
+    in-out property <color> wash: #ffffff10;
+    in-out property <color> wash-strong: #ffffff1c;
+    // Chat rows: hovered, pressed, the open chat and a selected chat.
+    in-out property <color> row-hover: #22292f;
+    in-out property <color> row-press: #283037;
+    in-out property <color> row-current: #223b37;
+    in-out property <color> row-selected: #284650;
+    // Menu rows: hovered or current, and pressed.
+    in-out property <color> menu-hover: #37434b;
+    in-out property <color> menu-press: #3f4b53;
     // The composer: resting and focused.
-    out property <color> field: #20272c;
-    out property <color> field-focus: #262f35;
-    out property <color> glow: #62dfb933;
-    out property <color> tooltip: #0b0e10;
-    out property <color> read: #53bdeb;
-    out property <color> danger: #ff6b6b;
+    in-out property <color> field: #20272c;
+    in-out property <color> field-focus: #262f35;
+    in-out property <color> glow: #62dfb933;
+    in-out property <color> tooltip: #0b0e10;
+    in-out property <color> tooltip-text: #f2f5f5;
+    // Floating pills over the history: the day, older history, the
+    // jump button.
+    in-out property <color> pill: #1c2328;
+    in-out property <color> pill-hover: #263036;
+    // Inside bubbles: quotes and file rows, the time on your own messages
+    // and links.
+    in-out property <color> inset: #00000024;
+    in-out property <color> inset-hover: #00000038;
+    in-out property <color> meta-out: #add2c8;
+    // Progress inside bubbles: played or filled on your own messages, and
+    // the rest of the track on yours and on others'.
+    in-out property <color> ink-out: #d7fff1;
+    in-out property <color> ink-out-rest: #7fcfb8;
+    in-out property <color> ink-rest: #8a99a2;
+    in-out property <color> link: #7fd8ff;
+    in-out property <color> selection: #3a7d6b;
+    // A row that a quote jump lands on, before it fades.
+    in-out property <color> flash: #2c5d51;
+    // Reaction chips: resting, hovered and your own.
+    in-out property <color> chip: #303a40;
+    in-out property <color> chip-hover: #3a454c;
+    in-out property <color> chip-mine: #1f5a4b;
+    // A switch that is off, and a muted chat's unread count.
+    in-out property <color> track: #3a454c;
+    in-out property <color> badge-muted: #7d8a92;
+    in-out property <color> on-badge-muted: #10161a;
+    in-out property <color> read: #53bdeb;
+    in-out property <color> danger: #ff6b6b;
+    // Red text and icons: delete, failed sends, errors.
+    in-out property <color> danger-ink: #ff8a8a;
+    // "Not in contacts" and other warnings.
+    in-out property <color> warn: #3a301c;
+    in-out property <color> warn-ink: #e9bf6b;
+    // Edits in the composer and channel badges.
+    in-out property <color> info-ink: #8fb6ff;
     // "Draft:" in the chat list, as WhatsApp shows it.
-    out property <color> draft: #f0717e;
+    in-out property <color> draft: #f0717e;
+    // Shadows under popovers and dialogs, and the dim behind dialogs.
+    in-out property <color> shadow: #00000088;
+    in-out property <color> shadow-soft: #00000055;
+    in-out property <color> scrim: #00000090;
+    // The doodle wallpaper's ink and strength.
+    in-out property <color> doodle: #ffffff;
+    in-out property <float> doodle-alpha: 0.045;
+}
+
+// Spacing and text size. Comfortable is the default. Text size runs from
+// 90% to 130% and scales the chat list, messages and the composer.
+export global Density {
+    // 0 comfortable, 1 compact, 2 dense.
+    in-out property <int> level;
+    in-out property <float> scale: 1;
+    // A chat row's height, its avatar and the text inside it.
+    out property <length> row: (level == 0 ? 68px : level == 1 ? 58px : 48px) + (scale - 1) * 44px;
+    out property <length> avatar: level == 0 ? 44px : level == 1 ? 38px : 30px;
+    // Space before a new sender's message, and inside one sender's run.
+    out property <length> gap: level == 0 ? 8px : level == 1 ? 5px : 3px;
+    out property <length> run: level == 2 ? 1px : 2px;
+    // Padding inside a bubble.
+    out property <length> pad-x: level == 0 ? 12px : level == 1 ? 10px : 9px;
+    public pure function px(size: length) -> length { return size * root.scale; }
+}
+
+// The wallpaper behind a conversation.
+export struct Wall {
+    // "doodle", "solid", "gradient" or "image".
+    kind: string,
+    a: color,
+    b: color,
+    picture: image,
+    // How much a dark veil dims a custom image, 0 to 0.8.
+    dim: float,
+}
+
+export component Wallpaper inherits Rectangle {
+    in property <Wall> wall;
+    clip: true;
+    accessible-role: none;
+    background: root.wall.kind == "solid" ? root.wall.a
+        : root.wall.kind == "gradient" ? @linear-gradient(160deg, root.wall.a 0%, root.wall.b 100%)
+        : transparent;
+    if root.wall.kind == "doodle" || root.wall.kind == "": Image {
+        width: parent.width; height: parent.height;
+        source: @image-url("../../../assets/pattern.svg");
+        horizontal-tiling: repeat; vertical-tiling: repeat;
+        colorize: Theme.doodle;
+        opacity: Theme.doodle-alpha;
+        accessible-role: none;
+    }
+    if root.wall.kind == "image": Image {
+        width: parent.width; height: parent.height;
+        source: root.wall.picture; image-fit: cover;
+        accessible-role: none;
+    }
+    if root.wall.kind == "image": Rectangle { background: #000000; opacity: root.wall.dim; }
 }
 
 // Durations follow docs/interactions.md. Reduced motion sets them to zero
@@ -79,11 +201,11 @@ export component Tip inherits Rectangle {
     Timer { interval: Motion.tip-delay; running: !root.shown; triggered => { root.shown = true; } }
     Rectangle {
         border-radius: 7px;
-        background: Theme.tooltip; border-width: 1px; border-color: #ffffff12;
-        drop-shadow-blur: 10px; drop-shadow-offset-y: 3px; drop-shadow-color: #00000066;
+        background: Theme.tooltip; border-width: 1px; border-color: Theme.wash;
+        drop-shadow-blur: 10px; drop-shadow-offset-y: 3px; drop-shadow-color: Theme.shadow-soft;
         opacity: root.shown ? 1 : 0;
         animate opacity { duration: Motion.quick; easing: ease-out; }
-        tip := Text { text: root.text; font-size: 12px; color: Theme.text; vertical-alignment: center; }
+        tip := Text { text: root.text; font-size: 12px; color: Theme.tooltip-text; vertical-alignment: center; }
     }
 }
 
@@ -101,9 +223,9 @@ export component Avatar inherits Rectangle {
     in property <color> tint: Theme.muted;
     border-radius: self.height/2;
     clip: true;
-    background: photo.width > 0 ? transparent : tint.darker(55%);
+    background: photo.width > 0 ? transparent : Theme.light ? tint.transparentize(78%) : tint.darker(55%);
     if photo.width > 0: Image { width: parent.width; height: parent.height; source: root.photo; image-fit: cover; }
-    if photo.width == 0: Label { text: root.initials; color: root.tint; font-weight: 700; font-size: root.height * 0.36; horizontal-alignment: center; }
+    if photo.width == 0: Label { text: root.initials; color: Theme.light ? root.tint.darker(50%) : root.tint; font-weight: 700; font-size: root.height * 0.36; horizontal-alignment: center; }
 }
 
 export component IconBtn inherits Rectangle {
@@ -114,6 +236,8 @@ export component IconBtn inherits Rectangle {
     in property <bool> primary;
     in property <bool> enabled: true;
     in property <length> glyph: 20px;
+    // Over a photo or video: light icons whatever the theme.
+    in property <bool> night;
     // Where the tooltip goes: below by default, above near the bottom of
     // the window, and right-aligned near its right edge.
     in property <bool> tip-above;
@@ -123,9 +247,9 @@ export component IconBtn inherits Rectangle {
     height: 36px;
     border-radius: self.height / 2;
     opacity: root.enabled ? 1 : 0.45;
-    background: root.primary ? (area.has-hover ? #8df2d0 : Theme.mint)
-        : root.active ? (area.has-hover ? #62dfb92e : #62dfb91f)
-        : area.has-hover && root.enabled ? Theme.wash-strong : transparent;
+    background: root.primary ? (area.has-hover ? Theme.mint-hover : Theme.mint)
+        : root.active ? (area.has-hover ? Theme.mint.transparentize(82%) : Theme.mint.transparentize(88%))
+        : area.has-hover && root.enabled ? (root.night ? #ffffff1c : Theme.wash-strong) : transparent;
     animate background { duration: Motion.quick; }
     transform-scale: area.pressed && root.enabled ? Motion.press-small : 1;
     transform-origin: { x: self.width / 2, y: self.height / 2 };
@@ -137,7 +261,7 @@ export component IconBtn inherits Rectangle {
         width: root.glyph;
         height: self.width;
         source: root.icon;
-        colorize: root.primary ? #0f3028 : root.active ? Theme.mint : area.has-hover ? Theme.text : #b8c5cd;
+        colorize: root.primary ? Theme.on-accent : root.active ? Theme.mint : root.night ? (area.has-hover ? #ffffff : #d3dbe0) : area.has-hover ? Theme.text : Theme.icon;
         animate colorize { duration: Motion.quick; }
     }
     area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.fired(); } } }
@@ -161,7 +285,7 @@ export component SearchBox inherits Rectangle {
     background: input.has-focus ? Theme.field-focus : Theme.surface;
     animate background { duration: Motion.base; }
     border-width: 1px;
-    border-color: input.has-focus ? #62dfb999 : #ffffff00;
+    border-color: input.has-focus ? Theme.mint.transparentize(40%) : transparent;
     animate border-color { duration: Motion.base; easing: ease-out; }
     Image {
         x:12px; width:16px; height:16px; source:@image-url("../../../assets/icons/search.svg");
@@ -177,6 +301,7 @@ export component SearchBox inherits Rectangle {
         x:37px; width:parent.width - 72px; height:parent.height;
         font-size:14px; color:Theme.text; vertical-alignment:center;
         single-line: true;
+        selection-background-color: Theme.selection;
         accepted => { root.submit(); }
         edited => { root.changed-query(); }
         key-pressed(e) => { if e.text == Key.Escape { root.close(); return accept; } return root.shortcut(e); }
@@ -196,9 +321,9 @@ export component MenuItem inherits Rectangle {
     in property <bool> danger;
     callback fired();
     callback hovered();
-    private property <color> ink: root.danger ? #ff8a8a : Theme.text;
+    private property <color> ink: root.danger ? Theme.danger-ink : Theme.text;
     height: 36px;
-    background: area.pressed ? #3f4b53 : area.has-hover || root.current ? #37434b : transparent;
+    background: area.pressed ? Theme.menu-press : area.has-hover || root.current ? Theme.menu-hover : transparent;
     animate background { duration: Motion.quick; }
     border-radius: 7px;
     transform-scale: area.pressed ? Motion.press : 1;
@@ -209,7 +334,7 @@ export component MenuItem inherits Rectangle {
     accessible-action-default => { root.fired(); }
     Image {
         x: 10px; width: 16px; height: 16px; source: root.icon;
-        colorize: area.has-hover || root.current ? root.ink : root.danger ? #ff8a8a : #c3cdd3;
+        colorize: area.has-hover || root.current ? root.ink : root.danger ? Theme.danger-ink : Theme.text-soft;
         animate colorize { duration: Motion.quick; }
     }
     Label { x: 36px; text: root.label; color: root.ink; width: parent.width - 48px - hint-text.preferred-width; }
@@ -238,16 +363,16 @@ export component EmptyState inherits Rectangle {
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         animate opacity { duration: Motion.slide; easing: ease-out; }
         animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
-        Rectangle { width: 96px; height: 96px; border-radius: 48px; background: #62dfb90d; border-width: 1px; border-color: #62dfb91a; }
-        Rectangle { width: 68px; height: 68px; border-radius: 34px; background: #62dfb914; }
+        Rectangle { width: 96px; height: 96px; border-radius: 48px; background: Theme.mint.transparentize(95%); border-width: 1px; border-color: Theme.mint.transparentize(90%); }
+        Rectangle { width: 68px; height: 68px; border-radius: 34px; background: Theme.mint.transparentize(92%); }
         Rectangle {
             width: 46px; height: 46px; border-radius: 23px; background: Theme.mint-deep;
-            border-width: 1px; border-color: #62dfb94d;
+            border-width: 1px; border-color: Theme.mint.transparentize(70%);
             Image { width: 22px; height: 22px; source: root.icon; colorize: Theme.mint; }
         }
-        Rectangle { x: 80px; y: 14px; width: 8px; height: 8px; border-radius: 4px; background: #62dfb966; }
-        Rectangle { x: 10px; y: 72px; width: 5px; height: 5px; border-radius: 2.5px; background: #62dfb94d; }
-        Rectangle { x: 16px; y: 18px; width: 4px; height: 4px; border-radius: 2px; background: #ffffff26; }
+        Rectangle { x: 80px; y: 14px; width: 8px; height: 8px; border-radius: 4px; background: Theme.mint.transparentize(60%); }
+        Rectangle { x: 10px; y: 72px; width: 5px; height: 5px; border-radius: 2.5px; background: Theme.mint.transparentize(70%); }
+        Rectangle { x: 16px; y: 18px; width: 4px; height: 4px; border-radius: 2px; background: Theme.wash-strong; }
     }
     Text {
         x: 16px; y: art.height + 14px; width: parent.width - 32px; height: 22px;
@@ -262,5 +387,62 @@ export component EmptyState inherits Rectangle {
         horizontal-alignment: center;
         opacity: root.shown ? 1 : 0;
         animate opacity { duration: Motion.slide; easing: ease-out; }
+    }
+}
+
+// Copying text from details and profiles. Rust puts it on the clipboard
+// and says "Copied".
+export global Clip {
+    // What the text is, such as "Phone number", and the text.
+    callback copy(string, string);
+}
+
+// A small copy button. It shows on hover beside text worth copying.
+export component CopyButton inherits Rectangle {
+    in property <string> what: "Text";
+    in property <string> text;
+    width: 28px; height: 28px; border-radius: 8px;
+    background: area.pressed ? Theme.wash-strong : area.has-hover ? Theme.wash : transparent;
+    animate background { duration: Motion.quick; }
+    transform-scale: area.pressed ? Motion.press-small : 1;
+    animate transform-scale { duration: area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+    accessible-role: button;
+    accessible-label: "Copy " + root.what.to-lowercase();
+    accessible-action-default => { Clip.copy(root.what, root.text); }
+    Image { width: 14px; height: 14px; source: @image-url("../../../assets/icons/copy.svg"); colorize: area.has-hover ? Theme.text : Theme.icon; }
+    area := TouchArea { mouse-cursor: pointer; clicked => { Clip.copy(root.what, root.text); } }
+    if area.has-hover && !area.pressed: Tip { y: -self.height - 4px; x: parent.width - self.width; text: "Copy"; }
+}
+
+// Read-only text that can be selected and copied: drag to select and
+// press Ctrl+C, or use the copy button that shows on hover.
+export component Copyable inherits TouchArea {
+    in property <string> text;
+    in property <string> what: "Text";
+    in property <length> size: 14px;
+    in property <int> weight: 400;
+    in property <color> ink: Theme.text;
+    in property <bool> center;
+    in property <bool> italic;
+    // Keep to one line instead of wrapping.
+    in property <bool> single;
+    private property <length> room: root.center ? 30px : 0px;
+    min-height: max(field.preferred-height, root.size * 1.4);
+    preferred-height: self.min-height;
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    field := TextInput {
+        x: root.room; y: 0; width: parent.width - root.room - 30px; height: parent.height;
+        text: root.text; read-only: true;
+        single-line: root.single; wrap: root.single ? TextWrap.no-wrap : TextWrap.word-wrap;
+        font-size: root.size; font-weight: root.weight; font-italic: root.italic;
+        color: root.ink; vertical-alignment: TextVerticalAlignment.center;
+        horizontal-alignment: root.center ? TextHorizontalAlignment.center : TextHorizontalAlignment.left;
+        selection-background-color: Theme.selection;
+        selection-foreground-color: Theme.text;
+    }
+    if root.has-hover && root.text != "": CopyButton {
+        x: parent.width - self.width; y: min(0px, (parent.height - self.height) / 2);
+        what: root.what; text: root.text;
     }
 }

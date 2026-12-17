@@ -8,10 +8,10 @@ component Point inherits HorizontalLayout {
     in property <image> icon;
     spacing: 12px;
     Rectangle {
-        width: 28px; height: 28px; border-radius: 8px; background: #1d2a27;
+        width: 28px; height: 28px; border-radius: 8px; background: Theme.mint-deep;
         Image { width: 15px; height: 15px; source: root.icon; colorize: Theme.mint; }
     }
-    Text { text: root.text; wrap: word-wrap; color: #c9d3d8; font-size: 14px; vertical-alignment: center; }
+    Text { text: root.text; wrap: word-wrap; color: Theme.text-soft; font-size: 14px; vertical-alignment: center; }
 }
 
 component Step inherits HorizontalLayout {
@@ -30,13 +30,13 @@ component Action inherits Rectangle {
     in property <bool> primary;
     callback fired();
     height: 40px; width: name.preferred-width + 40px; border-radius: 10px;
-    background: root.primary ? (area.pressed ? #4fcaa4 : area.has-hover ? #8df2d0 : Theme.mint) : (area.pressed ? #2b343a : area.has-hover ? #313b42 : Theme.surface);
+    background: root.primary ? (area.pressed ? Theme.mint-hover : area.has-hover ? Theme.mint-hover : Theme.mint) : (area.pressed ? Theme.menu-press : area.has-hover ? Theme.menu-hover : Theme.surface);
     animate background { duration: Motion.hover; }
     accessible-role: button; accessible-label: root.label;
     accessible-action-default => { root.fired(); }
     transform-scale: area.pressed ? 0.97 : 1;
     animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
-    name := Text { text: root.label; font-size: 14px; font-weight: 600; color: root.primary ? #0f3028 : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+    name := Text { text: root.label; font-size: 14px; font-weight: 600; color: root.primary ? Theme.on-accent : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
 }
 
@@ -89,7 +89,7 @@ export component Onboarding inherits Rectangle {
             Rectangle { height: 10px; }
             Text {
                 text: "Sup links to your own WhatsApp account, the way WhatsApp Web does. Your messages stay on this PC in an encrypted archive. There is no Sup account and no Sup server.";
-                font-size: 15px; color: #c9d3d8; wrap: word-wrap;
+                font-size: 15px; color: Theme.text-soft; wrap: word-wrap;
             }
             Rectangle { height: root.height < 600px ? 14px : 22px; }
             VerticalLayout {
@@ -100,17 +100,17 @@ export component Onboarding inherits Rectangle {
             }
             Rectangle { height: root.height < 600px ? 14px : 22px; }
             Rectangle {
-                border-radius: 12px; background: #2a2718; border-width: 1px; border-color: #4f4a2c;
+                border-radius: 12px; background: Theme.warn; border-width: 1px; border-color: Theme.warn-ink.transparentize(65%);
                 VerticalLayout {
                     padding: 14px; padding-left: 16px; spacing: 4px;
                     HorizontalLayout {
                         spacing: 8px; alignment: start;
-                        Image { width: 16px; height: 16px; source: @image-url("../../../assets/icons/circle-alert.svg"); colorize: #e9cf7a; }
-                        Text { text: "The risk"; font-size: 14px; font-weight: 700; color: #f0dfa0; vertical-alignment: center; }
+                        Image { width: 16px; height: 16px; source: @image-url("../../../assets/icons/circle-alert.svg"); colorize: Theme.warn-ink; }
+                        Text { text: "The risk"; font-size: 14px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
                     }
                     Text {
                         text: "Sup is not made by WhatsApp. WhatsApp can ban a number that uses an unofficial app, even with light use, for a while or for good. Link only if you accept that.";
-                        font-size: 13px; color: #e2d6a8; wrap: word-wrap;
+                        font-size: 13px; color: Theme.text-soft; wrap: word-wrap;
                     }
                 }
             }
@@ -148,7 +148,7 @@ export component Onboarding inherits Rectangle {
                 }
                 if root.stage == "linked": Text {
                     text: "Your chats appear as WhatsApp sends them.";
-                    font-size: 15px; color: #c9d3d8; wrap: word-wrap;
+                    font-size: 15px; color: Theme.text-soft; wrap: word-wrap;
                 }
                 Text { text: root.note; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
                 if root.stage != "linked": HorizontalLayout {
@@ -160,7 +160,7 @@ export component Onboarding inherits Rectangle {
                 alignment: center;
                 Rectangle {
                     width: pair.qr-side + 28px; height: self.width; border-radius: 18px; background: white;
-                    drop-shadow-blur: 30px; drop-shadow-offset-y: 10px; drop-shadow-color: #00000066;
+                    drop-shadow-blur: 30px; drop-shadow-offset-y: 10px; drop-shadow-color: Theme.shadow;
                     accessible-role: image; accessible-label: "Pairing code for WhatsApp on your phone";
                     Image {
                         width: pair.qr-side; height: self.width; source: root.qr; image-rendering: pixelated;
@@ -170,7 +170,7 @@ export component Onboarding inherits Rectangle {
                     if root.qr.width == 0 && root.stage != "linked": Text { text: "Waiting for a code…"; color: #4a5358; font-size: 14px; }
                     if root.stage == "linked": Rectangle {
                         width: 72px; height: 72px; border-radius: 36px; background: Theme.mint;
-                        Image { width: 36px; height: 36px; source: @image-url("../../../assets/icons/check.svg"); colorize: #0f3028; }
+                        Image { width: 36px; height: 36px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
                     }
                 }
             }

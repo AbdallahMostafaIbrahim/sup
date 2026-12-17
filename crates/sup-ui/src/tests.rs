@@ -1915,6 +1915,8 @@ fn the_chat_menu_acts_on_one_chat_or_the_selection() {
             "Mute 2 chats always",
             "Archive 2 chats",
             "Mark 2 chats as unread",
+            "Add 2 chats to favorites",
+            "Add 2 chats to a folder",
             "Delete 2 chats"
         ],
         "the labels say how many chats the action affects"

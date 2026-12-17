@@ -185,6 +185,7 @@ impl Inbox {
 
     pub(super) fn render_profile(&mut self, app: &App) {
         let chat = self.profile_chat();
+        let in_group = self.profile_group();
         let Some(state) = self.profile.as_mut() else {
             return;
         };
@@ -235,6 +236,7 @@ impl Inbox {
                 .unwrap_or_else(|| name.split(' ').next().unwrap_or("").to_lowercase())
         };
         let view = ProfileView {
+            in_group: in_group.as_str().into(),
             name: name.as_str().into(),
             push: push.into(),
             phone: card.phone.clone().unwrap_or_default().into(),
@@ -332,6 +334,9 @@ impl Inbox {
             }
         }
         targets.push("media".into());
+        if !in_group.is_empty() {
+            targets.push("sender".into());
+        }
         if !view.phone.is_empty() {
             targets.push("copy".into());
         }
@@ -441,6 +446,32 @@ impl Inbox {
         }
     }
 
+    /// The open group's name when the profile belongs to one of its
+    /// members, so their messages there can be filtered.
+    fn profile_group(&self) -> String {
+        let c = self.chats[self.current].borrow();
+        let Some(state) = &self.profile else {
+            return String::new();
+        };
+        if !c.is_group() || (!state.jid.is_empty() && state.jid == self.account) {
+            return String::new();
+        }
+        let member = c
+            .members
+            .iter()
+            .any(|m| (!state.jid.is_empty() && m.jid == state.jid) || m.name == state.name)
+            || c.messages().iter().any(|m| {
+                !m.mine
+                    && ((!state.jid.is_empty() && m.sender_jid == state.jid)
+                        || m.sender == state.name)
+            });
+        if member {
+            c.name.clone()
+        } else {
+            String::new()
+        }
+    }
+
     /// Profile actions. See `ProfileSheet.act` in profile.slint.
     pub(super) fn profile_action(&mut self, app: &App, action: &str, raw: i32) -> bool {
         let Some(what) = action.strip_prefix("profile-") else {
@@ -510,6 +541,15 @@ impl Inbox {
                         }
                     }
                 }
+            }
+            "sender" => {
+                self.profile = None;
+                app.set_profile_open(false);
+                if app.get_details_open() {
+                    app.invoke_toggle_info();
+                }
+                self.filter_sender(app, &jid, &name);
+                app.invoke_focus_history_quiet();
             }
             "tab" => {
                 let Some(i) = self.ensure_profile_chat(app) else {

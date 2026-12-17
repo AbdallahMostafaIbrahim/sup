@@ -18,7 +18,7 @@ component Snippet inherits Rectangle {
     a := Text {
         x: root.rtl ? root.width - root.pre-w : 0;
         width: root.pre-w; height: parent.height;
-        text: root.pre; color: #c3cdd3; font-size: 13px; vertical-alignment: center; overflow: elide;
+        text: root.pre; color: Theme.text-soft; font-size: 13px; vertical-alignment: center; overflow: elide;
     }
     if root.hit != "": Rectangle {
         x: b.x - 2px; width: root.hit-w + 4px; height: 18px; y: 1px;
@@ -33,7 +33,7 @@ component Snippet inherits Rectangle {
         x: root.rtl ? 0 : root.pre-w + root.hit-w;
         width: max(0px, root.width - root.pre-w - root.hit-w); height: parent.height;
         horizontal-alignment: root.rtl ? right : left;
-        text: root.post; color: #c3cdd3; font-size: 13px; vertical-alignment: center; overflow: elide;
+        text: root.post; color: Theme.text-soft; font-size: 13px; vertical-alignment: center; overflow: elide;
     }
 }
 
@@ -51,7 +51,7 @@ component FilterButton inherits Rectangle {
     name := Label {
         x: 12px; width: self.preferred-width;
         text: chip.label; font-size: 12px; font-weight: 600;
-        color: chip.active ? Theme.mint : #c3cdd3;
+        color: chip.active ? Theme.mint : Theme.text-soft;
     }
     if chip.removable: Image {
         x: parent.width - 22px; width: 12px; height: 12px;
@@ -147,7 +147,7 @@ export component SearchPanel inherits Rectangle {
             height: h.sender == "" ? 58px : 76px;
             Rectangle {
                 x: 8px; width: parent.width - 22px; height: parent.height - 4px; y: 2px; border-radius: 10px;
-                background: i == root.index ? #223b37 : hot.has-hover ? #22292f : transparent;
+                background: i == root.index ? Theme.row-current : hot.has-hover ? Theme.row-hover : transparent;
                 animate background { duration: Motion.hover; }
                 accessible-role: list-item;
                 accessible-label: h.chat + ", " + h.sender + ": " + h.pre + h.hit + h.post + ", " + h.time;

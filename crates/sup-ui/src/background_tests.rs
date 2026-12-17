@@ -522,8 +522,10 @@ fn settings_open_from_the_keyboard_and_save_with_the_prefix() {
     let r = rig();
     press(&r.app, &[Key::Control], ",");
     assert_eq!(r.app.get_modal(), "settings");
-    // The section list has focus. Down opens Notifications, Tab reaches
-    // its first switch and Space turns notifications off.
+    // The section list has focus. Down twice passes Appearance and opens
+    // Notifications, Tab reaches its first switch and Space turns
+    // notifications off.
+    press(&r.app, &[], &SharedString::from(Key::DownArrow));
     press(&r.app, &[], &SharedString::from(Key::DownArrow));
     press(&r.app, &[], &SharedString::from(Key::Tab));
     press(&r.app, &[], " ");

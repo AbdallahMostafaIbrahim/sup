@@ -1,6 +1,6 @@
 // The chat list: rows, the Archived row, view headers and the delete
 // confirmation. See docs/interactions.md, Navigation and selection.
-import {Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem} from "controls.slint";
+import {Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem, Tip, Density} from "controls.slint";
 
 // One chat or one starred message in the side panel. `marked` means marked
 // unread with no count.
@@ -17,6 +17,8 @@ export component ChatRow inherits Rectangle {
     in property <Entry> c;
     in property <bool> current;
     in property <bool> focus-ring;
+    // The chat list is collapsed: the avatar alone, the name in a tooltip.
+    in property <bool> compact;
     // A click: Alt toggles the chat in the selection, Shift extends it.
     callback click(bool, bool);
     // Ctrl+click or a middle click opens the chat in a new tab.
@@ -25,10 +27,19 @@ export component ChatRow inherits Rectangle {
     private property <bool> ctrl;
     private property <bool> alt;
     private property <bool> shift;
-    height: 68px;
+    // Text sizes follow the density and the text size setting.
+    private property <length> name-size: Density.px(Density.level == 0 ? 15px : Density.level == 1 ? 14.5px : 14px);
+    private property <length> line-size: Density.px(Density.level == 2 ? 12.5px : 13px);
+    private property <length> name-h: name-size * 1.42;
+    private property <length> line-h: line-size * 1.45;
+    private property <length> inner: root.height - 4px;
+    private property <length> top: (inner - name-h - 2px - line-h) / 2;
+    private property <length> line-y: top + name-h + 2px;
+    private property <length> av: Density.avatar;
+    height: Density.row;
     Rectangle {
-        width: parent.width; height: 64px; border-radius: 12px;
-        background: c.selected ? #284650 : root.current ? #223b37 : hot.pressed ? #283037 : hot.has-hover ? #22292f : transparent;
+        width: parent.width; height: inner; border-radius: Density.level == 2 ? 9px : 12px;
+        background: c.selected ? Theme.row-selected : root.current ? Theme.row-current : hot.pressed ? Theme.row-press : hot.has-hover ? Theme.row-hover : transparent;
         border-width: root.focus-ring ? 2px : 0px; border-color: Theme.mint;
         animate background { duration: Motion.quick; }
         transform-scale: hot.pressed ? Motion.press : 1;
@@ -50,25 +61,42 @@ export component ChatRow inherits Rectangle {
             }
             clicked => { if root.ctrl && !root.shift { root.open-tab(); } else { root.click(root.alt, root.shift); } }
         }
-        Avatar { x: 10px; width: 44px; height: 44px; photo: c.photo; initials: c.initials; tint: c.tint; }
-        if c.selected: Rectangle {
-            x: 38px; y: 38px; width: 18px; height: 18px; border-radius: 9px; background: Theme.mint;
-            border-width: 2px; border-color: Theme.panel;
-            Image { width: 11px; height: 11px; source: @image-url("../../../assets/icons/check.svg"); colorize: #13372d; }
+        av-box := Avatar {
+            x: root.compact ? (parent.width - self.width) / 2 : (Density.level == 2 ? 8px : 10px);
+            width: av; height: av; photo: c.photo; initials: c.initials; tint: c.tint;
         }
-        Label { x: 66px; y: 10px; text: c.name; font-size: 15px; font-weight: 600; width: parent.width - 124px; }
-        Label { x: parent.width - self.preferred-width - 12px; y: 14px; text: c.time; font-size: 11px; color: c.unread > 0 && !c.muted ? Theme.mint : Theme.muted; }
-        property <bool> has-badge: c.unread > 0 || c.marked;
-        property <length> badge-w: c.unread > 0 ? max(19px, count.preferred-width + 10px) : c.marked ? 12px : 0px;
+        if c.selected: Rectangle {
+            x: av-box.x + av - 16px; y: av-box.y + av - 16px; width: 18px; height: 18px; border-radius: 9px; background: Theme.mint;
+            border-width: 2px; border-color: Theme.panel;
+            Image { width: 11px; height: 11px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
+        }
+        // Collapsed: the unread count sits on the avatar.
+        if root.compact && (c.unread > 0 || c.marked): Rectangle {
+            x: av-box.x + av - self.width + 5px; y: av-box.y - 3px;
+            width: c.unread > 0 ? max(18px, dot-count.preferred-width + 9px) : 12px; height: c.unread > 0 ? 18px : 12px;
+            border-radius: self.height / 2; border-width: 2px; border-color: Theme.panel;
+            background: c.muted ? Theme.badge-muted : Theme.mint;
+            dot-count := Text {
+                visible: c.unread > 0; text: c.unread > 99 ? "99+" : c.unread;
+                color: c.muted ? Theme.on-badge-muted : Theme.on-accent; font-size: 10px; font-weight: 700;
+                horizontal-alignment: center; vertical-alignment: center;
+            }
+        }
+        property <length> text-x: av-box.x + av + (Density.level == 2 ? 10px : 12px);
+        if !root.compact: Label { x: text-x; y: top; height: name-h; text: c.name; font-size: name-size; font-weight: 600; width: parent.width - self.x - time.preferred-width - 18px; }
+        time := Label { visible: !root.compact; x: parent.width - self.preferred-width - 12px; y: top + 2px; height: name-h; text: c.time; font-size: Density.px(11px); color: c.unread > 0 && !c.muted ? Theme.mint : Theme.muted; }
+        property <bool> has-badge: !root.compact && (c.unread > 0 || c.marked);
+        property <length> badge-h: Density.px(19px);
+        property <length> badge-w: c.unread > 0 ? max(badge-h, count.preferred-width + 10px) : c.marked ? 12px : 0px;
         property <length> right: 12px + badge-w + (has-badge ? 6px : 0px);
         property <length> icons-w: (c.pinned ? 20px : 0px) + (c.muted ? 20px : 0px);
         // The preview: a red draft, or your last message with its ticks.
         property <bool> show-draft: c.draft != "" && !root.current;
         property <bool> ticks: !show-draft && c.delivery != "";
         property <length> lead: show-draft ? draft-tag.preferred-width + 4px : ticks ? 20px : 0px;
-        draft-tag := Label { x: 66px; y: 34px; height: 20px; visible: show-draft; text: "Draft:"; font-size: 13px; font-weight: 600; color: Theme.draft; }
-        if ticks: Image {
-            x: 66px; y: 37px; width: 16px; height: 16px;
+        draft-tag := Label { x: text-x; y: line-y; height: line-h; visible: show-draft && !root.compact; text: "Draft:"; font-size: line-size; font-weight: 600; color: Theme.draft; }
+        if ticks && !root.compact: Image {
+            x: text-x; y: line-y + (line-h - 16px) / 2; width: 16px; height: 16px;
             source: c.delivery == "pending" ? @image-url("../../../assets/icons/clock.svg")
                 : c.delivery == "failed" ? @image-url("../../../assets/icons/circle-alert.svg")
                 : c.delivery == "delivered" || c.delivery == "read" ? @image-url("../../../assets/icons/check-check.svg")
@@ -76,30 +104,186 @@ export component ChatRow inherits Rectangle {
             colorize: c.delivery == "read" ? Theme.read : c.delivery == "failed" ? Theme.danger : Theme.muted;
             accessible-role: none;
         }
-        Label {
-            x: 66px + lead; y: 34px; height: 20px; font-size: 13px; width: parent.width - self.x - right - icons-w;
+        if !root.compact: Label {
+            x: text-x + lead; y: line-y; height: line-h; font-size: line-size; width: parent.width - self.x - right - icons-w;
             text: show-draft ? c.draft : c.preview;
-            color: show-draft ? #c3cdd3 : c.unread > 0 ? #c9d3d9 : #aebbc2;
+            color: show-draft ? Theme.text-soft : c.unread > 0 ? Theme.text : Theme.muted;
         }
-        if c.pinned: Image {
-            x: parent.width - right - 16px; y: 36px; width: 15px; height: 15px;
+        if c.pinned && !root.compact: Image {
+            x: parent.width - right - 16px; y: line-y + (line-h - 15px) / 2; width: 15px; height: 15px;
             source: @image-url("../../../assets/icons/pin.svg"); colorize: Theme.muted;
             accessible-role: none;
         }
-        if c.muted: Image {
-            x: parent.width - right - (c.pinned ? 20px : 0px) - 16px; y: 36px; width: 15px; height: 15px;
+        if c.muted && !root.compact: Image {
+            x: parent.width - right - (c.pinned ? 20px : 0px) - 16px; y: line-y + (line-h - 15px) / 2; width: 15px; height: 15px;
             source: @image-url("../../../assets/icons/bell-off.svg"); colorize: Theme.muted;
             accessible-role: none;
         }
         // Muted chats keep their count but drop the accent.
         if has-badge: Rectangle {
-            x: parent.width - self.width - 12px; y: c.unread > 0 ? 34px : 38px;
-            width: badge-w; height: c.unread > 0 ? 19px : 12px; border-radius: self.height / 2;
-            background: c.muted ? #5d6970 : Theme.mint;
+            x: parent.width - self.width - 12px; y: c.unread > 0 ? line-y + (line-h - badge-h) / 2 : line-y + (line-h - 12px) / 2;
+            width: badge-w; height: c.unread > 0 ? badge-h : 12px; border-radius: self.height / 2;
+            background: c.muted ? Theme.badge-muted : Theme.mint;
         }
         count := Label {
-            x: parent.width - badge-w - 12px; y: 34px; width: badge-w; height: 19px;
-            visible: c.unread > 0; text: c.unread; color: c.muted ? #10161a : #13372d; font-weight: 700; font-size: 11px; horizontal-alignment: center;
+            x: parent.width - badge-w - 12px; y: line-y + (line-h - badge-h) / 2; width: badge-w; height: badge-h;
+            visible: c.unread > 0 && !root.compact; text: c.unread; color: c.muted ? Theme.on-badge-muted : Theme.on-accent; font-weight: 700; font-size: Density.px(11px); horizontal-alignment: center;
+        }
+        if root.compact && hot.has-hover && !hot.pressed: Tip { x: parent.width + 4px; y: (parent.height - self.height) / 2; text: c.name; }
+    }
+}
+
+// A filter above the chat list: All, Unread, Favorites, Groups or a
+// folder. `count` is how many of its chats are unread.
+export struct ListChip { key:string, label:string, count:int, custom:bool }
+
+// The chips in one row. A row wider than the panel scrolls sideways.
+// Drag a chip to reorder it; right-click for more.
+export component ChipBar inherits Rectangle {
+    in property <[ListChip]> chips;
+    in property <string> current;
+    callback pick(string);
+    callback menu(string, length, length);
+    callback add();
+    callback dropped(string, int);
+    private property <int> drag-from: -1;
+    private property <int> drag-to: -1;
+    private property <length> drag-x;
+    height: 30px;
+    clip: true;
+    function reveal(x: length, w: length) {
+        if x < -strip.content-x { strip.content-x = -x + 1px; }
+        else if x + w > strip.width - strip.content-x { strip.content-x = min(0px, strip.width - x - w - 34px); }
+    }
+    accessible-role: tab-list;
+    accessible-label: "Chat filters";
+    strip := Flickable {
+        width: parent.width; height: parent.height;
+        content-width: max(self.width, row.preferred-width + 2px);
+        interactive: root.drag-from < 0;
+        row := HorizontalLayout {
+            spacing: 6px; alignment: start; padding-left: 1px;
+            for chip[i] in root.chips: Rectangle {
+                property <bool> on: chip.key == root.current;
+                // Keep the chosen chip in view.
+                changed on => { if self.on { root.reveal(self.x, self.width); } }
+                init => { if self.on { root.reveal(self.x, self.width); } }
+                property <bool> under: root.drag-from >= 0 && root.drag-x >= self.absolute-position.x && root.drag-x < self.absolute-position.x + self.width;
+                changed under => { if self.under { root.drag-to = i; } }
+                width: label.preferred-width + (chip.count > 0 ? badge.width + 6px : 0px) + 24px; height: 28px; y: 1px;
+                border-radius: 14px;
+                background: on ? Theme.mint-deep : hit.has-hover ? Theme.hover : Theme.surface;
+                animate background { duration: Motion.quick; }
+                border-width: 1px; border-color: on ? Theme.mint.transparentize(70%) : root.drag-from >= 0 && root.drag-to == i && root.drag-from != i ? Theme.mint : transparent;
+                opacity: root.drag-from == i ? 0.55 : 1;
+                transform-scale: hit.pressed && root.drag-from < 0 ? Motion.press-small : 1;
+                transform-origin: { x: self.width / 2, y: self.height / 2 };
+                animate transform-scale { duration: hit.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+                accessible-role: tab; accessible-label: chip.label + (chip.count > 0 ? ", " + chip.count + " unread" : ""); accessible-checked: on;
+                accessible-action-default => { root.pick(chip.key); }
+                label := Label {
+                    x: 12px; width: self.preferred-width; text: chip.label; font-size: 13px; font-weight: 600;
+                    color: on ? Theme.mint : Theme.text-soft; overflow: clip;
+                }
+                badge := Rectangle {
+                    visible: chip.count > 0;
+                    x: label.x + label.width + 6px; y: (parent.height - self.height) / 2;
+                    width: max(16px, n.preferred-width + 8px); height: 16px; border-radius: 8px;
+                    background: on ? Theme.mint : Theme.wash-strong;
+                    n := Text { text: chip.count > 99 ? "99+" : chip.count; font-size: 10px; font-weight: 700; color: on ? Theme.on-accent : Theme.text-soft; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                hit := TouchArea {
+                    mouse-cursor: root.drag-from == i ? move : pointer;
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                            root.menu(chip.key, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        }
+                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                            if root.drag-from == i {
+                                if root.drag-to >= 0 && root.drag-to != i { root.dropped(chip.key, root.drag-to); }
+                            } else if self.has-hover { root.pick(chip.key); }
+                            root.drag-from = -1; root.drag-to = -1;
+                        }
+                    }
+                    moved => {
+                        // "All" stays first, so it never drags.
+                        if self.pressed && chip.key != "all" && root.drag-from < 0 && abs(self.mouse-x - self.pressed-x) > 8px { root.drag-from = i; root.drag-to = i; }
+                        if root.drag-from == i { root.drag-x = self.absolute-position.x + self.mouse-x; }
+                    }
+                }
+            }
+            add-chip := Rectangle {
+                width: 28px; height: 28px; y: 1px; border-radius: 14px;
+                background: add-hit.has-hover ? Theme.hover : transparent;
+                border-width: 1px; border-color: Theme.edge-soft;
+                accessible-role: button; accessible-label: "New folder";
+                accessible-action-default => { root.add(); }
+                Image { width: 14px; height: 14px; source: @image-url("../../../assets/icons/plus.svg"); colorize: Theme.icon; }
+                add-hit := TouchArea { mouse-cursor: pointer; clicked => { root.add(); } }
+                if add-hit.has-hover && !add-hit.pressed: Tip { y: parent.height + 6px; x: min(0px, root.width - self.width - parent.x); text: "New folder"; }
+            }
+        }
+    }
+    if row.preferred-width + strip.content-x > strip.width + 2px: Rectangle {
+        x: parent.width - self.width; width: 28px;
+        background: @linear-gradient(90deg, Theme.panel.transparentize(100%) 0%, Theme.panel 100%);
+    }
+    if strip.content-x < -1px: Rectangle {
+        x: 0; width: 20px;
+        background: @linear-gradient(90deg, Theme.panel 0%, Theme.panel.transparentize(100%) 100%);
+    }
+}
+
+// What the selected chats have in common, for the selection toolbar.
+export struct Bulk { count:int, pinned:bool, muted:bool, archived:bool, unread:bool, favorite:bool }
+
+// Replaces the search box and chips while chats are selected. Each button
+// names how many chats it acts on.
+export component BulkBar inherits Rectangle {
+    in property <Bulk> bulk;
+    // An action and where its button sits, for actions that open a menu.
+    callback act(string, length, length);
+    private property <bool> shown;
+    init => { root.shown = true; }
+    height: 78px;
+    accessible-role: groupbox;
+    accessible-label: root.bulk.count + " chats selected";
+    opacity: root.shown ? 1 : 0;
+    animate opacity { duration: Motion.quick; easing: ease-out; }
+    IconBtn { x: 0; y: 0; icon: @image-url("../../../assets/icons/x.svg"); label: "Clear selection (Esc)"; fired => { root.act("bulk-clear", 0, 0); } }
+    Label { x: 44px; y: 0; height: 36px; width: parent.width - 44px; text: root.bulk.count + (root.bulk.count == 1 ? " chat selected" : " chats selected"); font-size: 15px; font-weight: 600; }
+    Rectangle {
+        y: 42px; height: 36px; border-radius: 10px; background: Theme.surface;
+        property <[string]> ids: [
+            root.bulk.archived ? "chat-unarchive" : "chat-archive",
+            root.bulk.pinned ? "chat-unpin" : "chat-pin",
+            root.bulk.muted ? "chat-unmute" : "bulk-mute",
+            root.bulk.unread ? "chat-read" : "chat-unread",
+            root.bulk.favorite ? "chat-unfavorite" : "chat-favorite",
+            "chat-folder",
+            "chat-delete"];
+        property <[string]> labels: [
+            root.bulk.archived ? "Unarchive" : "Archive",
+            root.bulk.pinned ? "Unpin" : "Pin",
+            root.bulk.muted ? "Unmute" : "Mute",
+            root.bulk.unread ? "Mark as read" : "Mark as unread",
+            root.bulk.favorite ? "Remove from favorites" : "Add to favorites",
+            "Add to folder",
+            "Delete"];
+        property <length> step: self.width / 7;
+        for id[i] in self.ids: IconBtn {
+            x: parent.step * i + (parent.step - self.width) / 2; y: 0;
+            tip-end: i >= 5;
+            icon: i == 0 ? @image-url("../../../assets/icons/archive.svg")
+                : i == 1 ? @image-url("../../../assets/icons/pin.svg")
+                : i == 2 ? (root.bulk.muted ? @image-url("../../../assets/icons/bell.svg") : @image-url("../../../assets/icons/bell-off.svg"))
+                : i == 3 ? (root.bulk.unread ? @image-url("../../../assets/icons/check-check.svg") : @image-url("../../../assets/icons/mail.svg"))
+                : i == 4 ? @image-url("../../../assets/icons/heart.svg")
+                : i == 5 ? @image-url("../../../assets/icons/folder-plus.svg")
+                : @image-url("../../../assets/icons/trash-2.svg");
+            active: (i == 1 && root.bulk.pinned) || (i == 4 && root.bulk.favorite);
+            label: parent.labels[i] + " (" + root.bulk.count + ")";
+            fired => { root.act(id, self.absolute-position.x, self.absolute-position.y + self.height); }
         }
     }
 }
@@ -113,7 +297,7 @@ export component ArchivedRow inherits Rectangle {
     height: 52px;
     Rectangle {
         height: 48px; border-radius: 11px;
-        background: hit.pressed ? #283037 : hit.has-hover ? #22292f : transparent;
+        background: hit.pressed ? Theme.row-press : hit.has-hover ? Theme.row-hover : transparent;
         animate background { duration: Motion.quick; }
         transform-scale: hit.pressed ? Motion.press : 1;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
@@ -144,8 +328,9 @@ export component ConfirmDialog inherits Rectangle {
     in property <string> confirm-label;
     callback confirm();
     callback cancel();
-    width: 420px; height: 190px; border-radius: 16px; background: Theme.surface;
-    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
+    width: 420px; height: 190px; border-radius: 16px; background: Theme.dialog;
+    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
+    border-width: 1px; border-color: Theme.edge-soft;
     accessible-role: groupbox; accessible-label: root.title;
     TouchArea {}
     keys := FocusScope {
