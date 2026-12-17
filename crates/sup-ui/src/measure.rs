@@ -865,7 +865,17 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         }
         "onboarding-linked" => app.set_onboarding("linked".into()),
         "details" | "details-media" | "details-files" | "details-chat" => {
-            let chat = if name == "details" { 4 } else { 3 };
+            // The demo has more chats than the mock server: there, the
+            // first chat with media.
+            let demo = if name == "details" { 4 } else { 3 };
+            let chat = if demo < s.chats.len() {
+                demo
+            } else {
+                s.chats
+                    .iter()
+                    .position(|c| c.borrow().messages().iter().any(|m| m.media.is_some()))
+                    .unwrap_or(0)
+            };
             s.open(app, chat);
             drop(s);
             app.invoke_toggle_info();

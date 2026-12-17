@@ -35,6 +35,8 @@ pub const VIEWER_EDGE: u32 = 4096;
 /// Thumbnails are scaled down this far, so they look soft until the photo
 /// arrives.
 const BLUR_EDGE: u32 = 24;
+/// The longest edge of a details grid tile's thumbnail.
+const TILE_EDGE: u32 = 160;
 /// Animated stickers keep their frames at this edge. A sticker shows at
 /// 150 px, so this stays sharp at 150% scaling.
 pub const ANIMATED_EDGE: u32 = 240;
@@ -1387,6 +1389,48 @@ impl MediaStore {
             Image::from_rgba8(pixels(&bytes, 96)?)
         };
         Some(crate::privacy::picture(&key(id), || image))
+    }
+
+    /// A details grid tile for message `id`: the photo or poster when
+    /// decoded, else its thumbnail, decoded now and kept.
+    pub fn tile(&self, id: i64) -> Image {
+        let bytes = {
+            let mut entries = self.entries.borrow_mut();
+            let Some(e) = entries.get_mut(&id) else {
+                return Image::default();
+            };
+            let fresh = !e.full && !e.poster && !self.thumbs.borrow().contains_key(&id);
+            e.thumb_done |= fresh;
+            fresh.then(|| e.info.thumbnail.clone())
+        };
+        if let Some(p) = bytes
+            .filter(|b| !b.is_empty())
+            .and_then(|b| pixels(&b, TILE_EDGE))
+        {
+            self.set_thumb(id, p, false);
+        }
+        self.photos.get(&key(id))
+    }
+
+    /// What a details tile or file row says about message `id`'s file: ""
+    /// when it is on this PC, else "remote", "loading", "expired",
+    /// "failed" or "gone", with a short note.
+    pub fn tile_state(&self, id: i64) -> (&'static str, String) {
+        let entries = self.entries.borrow();
+        let Some(e) = entries.get(&id) else {
+            return ("", String::new());
+        };
+        match &e.state {
+            State::Remote if e.full => ("", String::new()),
+            State::Remote => ("remote", file_size(e.info.size)),
+            State::Loading => ("loading", "Downloading".into()),
+            State::Ready => ("", String::new()),
+            State::Failed(r) if r == sup_protocol::MEDIA_EXPIRED => {
+                ("expired", "Get from phone".into())
+            }
+            State::Failed(_) => ("failed", "Retry".into()),
+            State::Gone(_) => ("gone", "Not on your phone".into()),
+        }
     }
 
     /// How many decoded photos are in memory.

@@ -2,10 +2,23 @@
 //! shared in the loaded messages.
 
 use super::{Inbox, list, plural, profile};
-use crate::{App, Member, Shared, history::sender_color};
-use sup_core::{Media, MessageId, YOU, search_key};
+use crate::{App, Member, Shared, history::sender_color, media::After};
+use slint::Model;
+use sup_core::{Media, MediaKind, MessageId, YOU, search_key};
 use sup_engine::Request;
 use sup_protocol::ChatChange;
+use sup_store::StoredMessage;
+
+/// A photo, video or document the archive listed for the details panel.
+pub(super) struct SharedItem {
+    store_id: i64,
+    /// "photo", "video" or "file".
+    kind: String,
+    title: String,
+    /// A video's length, or a file's size and sender.
+    meta: String,
+    when: String,
+}
 
 /// Messages scanned for shared media, newest first. Older history is not
 /// loaded into memory anyway, and this keeps the panel quick.
@@ -38,6 +51,35 @@ fn size(bytes: u64) -> String {
         b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
         b if b >= 1 << 10 => format!("{} KB", b >> 10),
         b => format!("{b} B"),
+    }
+}
+
+/// A file's download state changed: its tile or row in the details panel
+/// follows without a full redraw.
+pub(super) fn restate(
+    models: &[std::rc::Rc<slint::VecModel<Shared>>],
+    store_id: i64,
+    media: &crate::media::MediaStore,
+) {
+    let Ok(id) = i32::try_from(store_id) else {
+        return;
+    };
+    for model in models {
+        let Some(row) =
+            (0..model.row_count()).find(|&r| model.row_data(r).is_some_and(|s| s.id == id))
+        else {
+            continue;
+        };
+        let Some(mut item) = model.row_data(row) else {
+            continue;
+        };
+        let (state, note) = media.tile_state(store_id);
+        item.state = state.into();
+        item.note = note.into();
+        if item.kind != "file" {
+            item.picture = media.tile(store_id);
+        }
+        model.set_row_data(row, item);
     }
 }
 
@@ -149,16 +191,43 @@ impl Inbox {
             })
             .collect();
         app.set_details_members(list(rows));
-        // What was shared, newest first.
+        // What was shared, newest first. A synced chat lists everything the
+        // archive has, loaded or not; others scan the loaded messages.
         let (mut media, mut files, mut links) = (vec![], vec![], vec![]);
+        if !chat.jid.is_empty()
+            && let Some(backend) = &self.backend
+            && self.shared_asked.borrow_mut().insert(chat.jid.clone())
+            && !backend.request(Request::SharedMedia(chat.jid.clone()))
+        {
+            self.shared_asked.borrow_mut().remove(&chat.jid);
+        }
+        let archived = self.shared.get(&chat.jid);
+        if let Some(items) = archived {
+            for item in items {
+                let msg = chat.by_store_id(item.store_id).map_or(-1, |id| id.ui());
+                let row =
+                    self.shared_row(item.store_id, msg, item.kind.clone(), item.title.clone());
+                match item.kind.as_str() {
+                    "file" => files.push(Shared {
+                        meta: format!("{}  ·  {}", item.meta, item.when).into(),
+                        ..row
+                    }),
+                    _ => media.push(Shared {
+                        meta: item.meta.as_str().into(),
+                        ..row
+                    }),
+                }
+            }
+        }
         for m in chat.messages().iter().rev().take(SCAN) {
             if m.deleted {
                 continue;
             }
             let id = m.id.ui();
+            let store = m.store_id.unwrap_or(-1);
             match &m.media {
                 Some(Media::Photo { key }) | Some(Media::Video { key, .. })
-                    if media.len() < SHARED =>
+                    if archived.is_none() && media.len() < SHARED =>
                 {
                     let video = matches!(m.media, Some(Media::Video { .. }));
                     let meta = match m.media {
@@ -167,43 +236,175 @@ impl Inbox {
                         }
                         _ => String::new(),
                     };
+                    let title = format!(
+                        "{} from {}",
+                        if video { "Video" } else { "Photo" },
+                        m.sender
+                    );
+                    let kind = if video { "video" } else { "photo" };
+                    let mut row = self.shared_row(store, id, kind.into(), title);
+                    if store < 0 {
+                        row.picture = self.photos.get(key);
+                    }
                     media.push(Shared {
-                        id,
-                        kind: if video { "video" } else { "photo" }.into(),
-                        picture: self.photos.get(key),
-                        title: format!(
-                            "{} from {}",
-                            if video { "Video" } else { "Photo" },
-                            m.sender
-                        )
-                        .into(),
                         meta: meta.into(),
+                        ..row
                     });
                 }
-                Some(Media::Document { name, bytes }) if files.len() < SHARED => {
+                Some(Media::Document { name, bytes })
+                    if archived.is_none() && files.len() < SHARED =>
+                {
+                    let row = self.shared_row(store, id, "file".into(), name.clone());
                     files.push(Shared {
-                        id,
-                        kind: "file".into(),
-                        picture: Default::default(),
-                        title: name.as_str().into(),
                         meta: format!("{}  ·  {}  ·  {}", size(*bytes), m.sender, m.time).into(),
+                        ..row
                     })
                 }
                 _ => {}
             }
             if let Some(url) = first_link(&m.text).filter(|_| links.len() < SHARED) {
                 links.push(Shared {
-                    id,
+                    id: -1,
+                    msg: id,
                     kind: "link".into(),
                     picture: Default::default(),
                     title: url.into(),
                     meta: format!("{}  ·  {}", m.sender, m.time).into(),
+                    state: Default::default(),
+                    note: Default::default(),
                 });
             }
         }
-        app.set_details_media(list(media));
-        app.set_details_files(list(files));
+        self.details_media.set_vec(media);
+        self.details_files.set_vec(files);
+        app.set_details_media(self.details_media.clone().into());
+        app.set_details_files(self.details_files.clone().into());
         app.set_details_links(list(links));
+    }
+
+    /// A shared photo, video or file row. `store_id` is -1 for messages
+    /// that are not synced, and `msg` -1 for ones not loaded.
+    fn shared_row(&self, store_id: i64, msg: i32, kind: String, title: String) -> Shared {
+        let (state, note) = if store_id >= 0 {
+            self.media.tile_state(store_id)
+        } else {
+            ("", String::new())
+        };
+        Shared {
+            id: store_id.try_into().unwrap_or(-1),
+            msg,
+            picture: if store_id >= 0 && kind != "file" {
+                self.media.tile(store_id)
+            } else {
+                Default::default()
+            },
+            kind: kind.into(),
+            title: title.into(),
+            meta: Default::default(),
+            state: state.into(),
+            note: note.into(),
+        }
+    }
+
+    /// The archive's photos, videos and documents for a chat arrived.
+    pub(super) fn shared_arrived(&mut self, app: &App, chat: String, messages: Vec<StoredMessage>) {
+        let items = messages
+            .into_iter()
+            .filter_map(|m| {
+                let info = m.media.as_ref()?;
+                self.media.register_in(m.id, info, &m.chat);
+                let sender = if m.from_me {
+                    YOU.to_owned()
+                } else if m.sender_name.is_empty() {
+                    sup_store::names::fallback(&m.sender)
+                } else {
+                    m.sender_name.clone()
+                };
+                let when = chrono::DateTime::from_timestamp_millis(m.ts)
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%-d %b %Y")
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                let (kind, title, meta) = match info.kind {
+                    MediaKind::Photo => (
+                        "photo",
+                        format!("Photo from {sender}, {when}"),
+                        String::new(),
+                    ),
+                    MediaKind::Video => (
+                        "video",
+                        format!("Video from {sender}, {when}"),
+                        if info.gif {
+                            "GIF".to_owned()
+                        } else {
+                            format!("{}:{:02}", info.duration / 60, info.duration % 60)
+                        },
+                    ),
+                    _ => (
+                        "file",
+                        if info.file_name.trim().is_empty() {
+                            "Document".to_owned()
+                        } else {
+                            info.file_name.clone()
+                        },
+                        format!("{}  ·  {sender}", size(info.size)),
+                    ),
+                };
+                Some(SharedItem {
+                    store_id: m.id,
+                    kind: kind.into(),
+                    title,
+                    meta,
+                    when,
+                })
+            })
+            .collect();
+        self.shared.insert(chat.clone(), items);
+        if self.current_jid() == chat && app.get_details_open() {
+            self.render_details(app);
+        }
+    }
+
+    /// New media in `chat`: list it again the next time the panel draws.
+    pub(super) fn shared_stale(&self, chat: &str) {
+        self.shared_asked.borrow_mut().remove(chat);
+    }
+
+    /// A click on a shared photo, video or file: open it when it is on this
+    /// PC, else get it, from the phone when WhatsApp's copy expired.
+    fn shared_click(&mut self, app: &App, row: Shared, file: bool) {
+        let msg = MessageId::from_ui(row.msg).filter(|_| row.msg >= 0);
+        if row.id < 0 {
+            if let Some(id) = msg {
+                self.open_shared(app, id);
+            }
+            return;
+        }
+        let store_id = row.id as i64;
+        match row.state.as_str() {
+            "loading" => {}
+            "gone" => self.notify(app, "Your phone no longer has this file"),
+            "" if file => self.media.fetch(store_id, true, Some(After::Open)),
+            "" => match msg {
+                Some(id) => self.open_shared(app, id),
+                None => {
+                    let jid = self.current_jid();
+                    self.goto_message(app, &jid, store_id);
+                }
+            },
+            _ => self.media.fetch(store_id, false, None),
+        }
+    }
+
+    fn open_shared(&mut self, app: &App, id: MessageId) {
+        let photo = self.chat().get(id).is_some_and(|m| m.photo().is_some());
+        if photo {
+            self.open_photo(app, id, None);
+        } else {
+            self.jump(app, id);
+        }
     }
 
     /// The panel opened or the member search changed. Members on screen
@@ -282,14 +483,36 @@ impl Inbox {
                 );
             }
             "open" => {
-                let Some(id) = MessageId::from_ui(raw) else {
+                if let Some(id) = MessageId::from_ui(raw) {
+                    self.open_shared(app, id);
+                }
+            }
+            "media" | "file" => {
+                let model = if what == "file" {
+                    &self.details_files
+                } else {
+                    &self.details_media
+                };
+                if let Some(row) = model.row_data(raw.max(0) as usize) {
+                    self.shared_click(app, row, what == "file");
+                }
+            }
+            "media-goto" | "file-goto" => {
+                let model = if what == "file-goto" {
+                    &self.details_files
+                } else {
+                    &self.details_media
+                };
+                let Some(row) = model.row_data(raw.max(0) as usize) else {
                     return true;
                 };
-                let photo = self.chat().get(id).is_some_and(|m| m.photo().is_some());
-                if photo {
-                    self.open_photo(app, id, None);
-                } else {
-                    self.jump(app, id);
+                match MessageId::from_ui(row.msg).filter(|_| row.msg >= 0) {
+                    Some(id) => self.jump(app, id),
+                    None if row.id >= 0 => {
+                        let jid = self.current_jid();
+                        self.goto_message(app, &jid, row.id as i64);
+                    }
+                    None => {}
                 }
             }
             _ => return false,

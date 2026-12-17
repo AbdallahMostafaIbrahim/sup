@@ -359,6 +359,9 @@ pub enum Request {
         from: i64,
         before: Option<i64>,
     },
+    /// A chat's photos, videos and documents for the details panel, newest
+    /// first, loaded or not. Arrives as [`Update::SharedMedia`].
+    SharedMedia(String),
     /// The chat on screen, when the user opens one; `None` when none is.
     /// A one-to-one chat subscribes to that person's presence when
     /// [`keys::PRESENCE`] is on.
@@ -433,6 +436,11 @@ pub enum Update {
     },
     /// A message stored for the first time.
     Message(StoredMessage),
+    /// The answer to [`Request::SharedMedia`].
+    SharedMedia {
+        chat: String,
+        messages: Vec<StoredMessage>,
+    },
     /// A stored message changed: delivery, text or deletion.
     Changed(StoredMessage),
     /// A message left the archive.
@@ -579,6 +587,8 @@ pub struct Rename {
 /// Messages loaded around a jump target, and the most a jump may load.
 const JUMP_MARGIN: usize = 20;
 const JUMP_CAP: usize = 3000;
+/// The most photos, videos and documents the details panel lists.
+const SHARED_CAP: usize = 1500;
 
 pub struct Engine {
     tx: mpsc::Sender<Request>,
@@ -2938,6 +2948,13 @@ impl<P: Fn(Update)> Worker<P> {
                     self.report(self.store.media.keep(&m.chat, &m.remote_id));
                 }
                 (self.publish)(Update::Stickers { recent, favorites });
+            }
+            Request::SharedMedia(chat) => {
+                if let Some(messages) =
+                    self.report(self.store.archive.shared_media(&chat, SHARED_CAP))
+                {
+                    (self.publish)(Update::SharedMedia { chat, messages });
+                }
             }
             Request::LoadRange { chat, from, before } => {
                 if let Some(messages) = self.report(self.store.archive.messages_range(

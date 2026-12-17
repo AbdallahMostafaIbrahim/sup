@@ -925,6 +925,40 @@ fn media_details_survive_reload_and_leave_with_revokes() {
 }
 
 #[test]
+fn shared_media_lists_photos_and_files_newest_first() {
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &store.archive;
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    let pic = photo("h1");
+    let doc = sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Document,
+        file_name: "plan.pdf".into(),
+        handle: "h2".into(),
+        ..Default::default()
+    };
+    let voice = sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Voice,
+        handle: "h3".into(),
+        ..Default::default()
+    };
+    for (n, info) in [&pic, &doc, &voice, &pic].into_iter().enumerate() {
+        let id = format!("m{n}");
+        let mut m = note("c1", &id, "");
+        m.media = Some(info);
+        m.ts = 1_000 * (n as i64 + 1);
+        a.insert(&m).unwrap();
+    }
+    a.insert(&note("c1", "t1", "text only")).unwrap();
+    a.revoke("c1", "m3").unwrap();
+    let shared = a.shared_media("c1", 10).unwrap();
+    let ids: Vec<&str> = shared.iter().map(|m| m.remote_id.as_str()).collect();
+    // Voice notes, text and deleted messages stay out.
+    assert_eq!(ids, ["m1", "m0"]);
+    assert_eq!(a.shared_media("c1", 1).unwrap().len(), 1);
+}
+
+#[test]
 fn media_cache_is_encrypted_and_chunked() {
     let root = tempfile::tempdir().unwrap();
     let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();

@@ -2333,6 +2333,22 @@ impl Archive {
         Ok(rows)
     }
 
+    /// A chat's photos, videos and documents, newest first, up to `limit`,
+    /// for the chat details panel. Deleted messages are left out.
+    pub fn shared_media(&self, chat: &str, limit: usize) -> Result<Vec<StoredMessage>> {
+        let mut rows: Vec<StoredMessage> = self.read(|c| {
+            c.prepare_cached(&format!(
+                "SELECT {COLUMNS} FROM messages WHERE chat = ?1 AND deleted = 0
+                     AND media_kind IN ('photo', 'video', 'document')
+                 ORDER BY ts DESC, id DESC LIMIT ?2"
+            ))?
+            .query_map(params![chat, limit as i64], message)?
+            .collect()
+        })?;
+        self.name_rows(&mut rows)?;
+        Ok(rows)
+    }
+
     /// Remote IDs of a chat's media messages up to `until`, so their files
     /// can leave the cache before the rows go.
     pub fn media_ids(&self, jid: &str, until: Option<i64>) -> Result<Vec<String>> {

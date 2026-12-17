@@ -103,6 +103,15 @@ pub struct Inbox {
     invites: HashMap<String, profile::Invite>,
     /// The member each details row shows, for clicks.
     member_rows: RefCell<Vec<(String, String)>>,
+    /// Every photo, video and document the archive has per chat, for the
+    /// details panel.
+    shared: HashMap<String, Vec<details::SharedItem>>,
+    /// Chats whose shared media was asked for since it last changed.
+    shared_asked: RefCell<std::collections::HashSet<String>>,
+    /// The details panel's photo grid and file list. Rows follow their
+    /// download state as it changes.
+    details_media: Rc<VecModel<crate::Shared>>,
+    details_files: Rc<VecModel<crate::Shared>>,
     /// The emoji picker's recent picks.
     emoji: crate::emoji::Picker,
     /// The oldest archive ID already requested for older history, so one
@@ -289,14 +298,21 @@ impl Inbox {
             Rc::downgrade(&split),
         ]));
         let sticker_models = Rc::new(stickers::Models::default());
+        let details_media: Rc<VecModel<crate::Shared>> = Default::default();
+        let details_files: Rc<VecModel<crate::Shared>> = Default::default();
         {
             // Repaint the row of a media message in every view when its
-            // state changes, and its cell in the sticker tab.
+            // state changes, its cell in the sticker tab and its tile in
+            // the details panel.
             let views = views.clone();
             let models = sticker_models.clone();
             let photos = photos.clone();
+            let shared = [details_media.clone(), details_files.clone()];
             *media.changed.borrow_mut() = Some(Box::new(move |store_id| {
-                media::with_store(|store| models.changed(store_id, &photos, store));
+                media::with_store(|store| {
+                    models.changed(store_id, &photos, store);
+                    details::restate(&shared, store_id, store);
+                });
                 views.borrow_mut().retain(|w| w.strong_count() > 0);
                 for history in views.borrow().iter().filter_map(|w| w.upgrade()) {
                     let id = history
@@ -342,6 +358,10 @@ impl Inbox {
             group_info: HashMap::new(),
             invites: HashMap::new(),
             member_rows: Default::default(),
+            shared: HashMap::new(),
+            shared_asked: Default::default(),
+            details_media,
+            details_files,
             emoji: Default::default(),
             loading_before: None,
             read_pending: false,
@@ -642,6 +662,9 @@ impl Inbox {
                 messages,
                 older,
             } => {
+                if messages.iter().any(|m| m.media.is_some()) {
+                    self.shared_stale(&chat);
+                }
                 let i = self.chat_index(&chat, "", sup_protocol::is_group(&chat));
                 if older && i == self.current {
                     if !messages.is_empty() {
@@ -714,7 +737,13 @@ impl Inbox {
                 }
                 self.finish_jump(app);
             }
+            Update::SharedMedia { chat, messages } => {
+                self.shared_arrived(app, chat, messages);
+            }
             Update::Message(m) => {
+                if m.media.is_some() {
+                    self.shared_stale(&m.chat);
+                }
                 self.typed_message(&m.chat, &m.sender);
                 let i = self.chat_index(&m.chat, "", sup_protocol::is_group(&m.chat));
                 let thread = self.chats[i].clone();
