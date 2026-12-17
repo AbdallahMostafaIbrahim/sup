@@ -271,7 +271,7 @@ impl Inbox {
                     .messages()
                     .first()
                     .and_then(|m| m.store_id);
-                self.pending_jump = Some((chat, store_id, Jump::Starred));
+                self.pending_jump = Some((chat, store_id, Jump::Saved));
                 self.ask(
                     app,
                     Request::LoadRange {

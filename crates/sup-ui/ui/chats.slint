@@ -26,6 +26,9 @@ export component ChatRow inherits Rectangle {
     callback click(bool, bool);
     // Ctrl+click or a middle click opens the chat in a new tab.
     callback open-tab();
+    callback drag-chat(int, length, length, bool);
+    private property <bool> moved-away;
+    private property <int> source;
     callback menu(length, length);
     private property <bool> ctrl;
     private property <bool> alt;
@@ -55,14 +58,26 @@ export component ChatRow inherits Rectangle {
             mouse-cursor: pointer;
             pointer-event(e) => {
                 if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                    root.source = root.c.id;
+                    root.moved-away = false;
                     root.ctrl = e.modifiers.control; root.alt = e.modifiers.alt; root.shift = e.modifiers.shift;
+                }
+                if root.moved-away && e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                    root.drag-chat(root.source, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, true);
                 }
                 if e.button == PointerEventButton.middle && e.kind == PointerEventKind.up { root.open-tab(); }
                 if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                     root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 }
             }
-            clicked => { if root.ctrl && !root.shift { root.open-tab(); } else { root.click(root.alt, root.shift); } }
+            moved => {
+                if self.pressed && !root.alt && !root.shift && !root.ctrl
+                    && (root.moved-away || abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px) {
+                    root.moved-away = true;
+                    root.drag-chat(root.source, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, false);
+                }
+            }
+            clicked => { if root.moved-away { return; } if root.ctrl && !root.shift { root.open-tab(); } else { root.click(root.alt, root.shift); } }
         }
         av-box := Avatar {
             x: root.compact ? (parent.width - self.width) / 2 : (Density.level == 2 ? 8px : 10px);

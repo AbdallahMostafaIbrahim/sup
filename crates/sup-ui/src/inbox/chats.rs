@@ -50,7 +50,7 @@ impl Inbox {
                 } else {
                     !c.archived || !key.is_empty()
                 };
-                in_view && c.matches(0, &key) && {
+                in_view && (key.is_empty() || search_key(&c.name).contains(&key)) && {
                     drop(c);
                     self.chip_matches(i, &chip)
                 }
@@ -307,6 +307,7 @@ impl Inbox {
                     "show-starred" => "starred",
                     _ => "",
                 };
+                app.set_search_open(false);
                 app.set_side_view(view.into());
                 self.chat_focus = None;
                 self.chat_selection.clear();
@@ -514,6 +515,7 @@ impl Inbox {
 
     /// Empty a chat, and take it out of the list when `remove` is set.
     fn drop_chat(&mut self, app: &App, i: usize, remove: bool) {
+        self.pins.remove(&i);
         self.chats[i].borrow_mut().clear();
         self.positions.remove(&i);
         if remove {
@@ -655,23 +657,25 @@ impl Inbox {
         };
         match (found, row.store_id) {
             (Some(id), _) => self.jump(app, id),
-            (None, Some(store_id)) if self.synced(row.chat) => {
-                let (jid, oldest) = {
-                    let c = self.chats[row.chat].borrow();
-                    (c.jid.clone(), c.messages().first().and_then(|m| m.store_id))
-                };
-                self.pending_jump = Some((row.chat, store_id, Jump::Starred));
-                self.ask(
-                    app,
-                    Request::LoadRange {
-                        chat: jid,
-                        from: store_id,
-                        before: oldest,
-                    },
-                );
-            }
+            (None, Some(store_id)) if self.synced(row.chat) => self.load_jump(app, store_id),
             _ => self.notify(app, "This message is no longer here"),
         }
+    }
+    /// Both starred messages and pins can predate the loaded page.
+    pub(super) fn load_jump(&mut self, app: &App, store_id: i64) {
+        let (chat, before) = {
+            let c = self.chat();
+            (c.jid.clone(), c.messages().first().and_then(|m| m.store_id))
+        };
+        self.pending_jump = Some((self.current, store_id, Jump::Saved));
+        self.ask(
+            app,
+            Request::LoadRange {
+                chat,
+                from: store_id,
+                before,
+            },
+        );
     }
 }
 

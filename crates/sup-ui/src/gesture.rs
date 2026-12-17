@@ -1,5 +1,5 @@
 //! Pointer gestures over the message history: press and hold to select a
-//! message, a double-click to reply, middle-button autoscroll, and
+//! message, a double-click to select text or reply, middle-button autoscroll, and
 //! right-clicks that replace an open menu.
 //!
 //! Message text takes ordinary presses for text selection, so Slint items
@@ -126,9 +126,8 @@ impl Gestures {
         match button {
             Button::Left => {
                 self.cancel_hold();
-                // The second press of a double-click replies to the row
-                // under it. Slint never sees it, so text under the
-                // pointer does not also select a word.
+                // The row selects its text or replies from the margin.
+                // Consume the second press to skip native word selection.
                 let now = Instant::now();
                 let double =
                     self.state
@@ -248,6 +247,12 @@ impl Gestures {
 
     /// Esc stops autoscroll. Returns true when it did.
     pub fn escape(&self) -> bool {
+        if let Some(app) = self.app.upgrade()
+            && app.get_chat_dragging()
+        {
+            app.invoke_cancel_chat_drag();
+            return true;
+        }
         let scrolling = self.scrolling();
         if scrolling {
             self.stop_scroll();

@@ -468,7 +468,7 @@ impl Inbox {
                 super::Jump::Search => {
                     self.reveal(app, id, app.get_search_overlays() || !app.get_search_open())
                 }
-                super::Jump::Starred => self.jump(app, id),
+                super::Jump::Saved => self.jump(app, id),
             }
         }
     }

@@ -13,6 +13,7 @@ pub(crate) struct ChatWin {
     pub chat: usize,
     pub view: Rc<History>,
     pub window: ChatWindow,
+    pending_pin: Option<i64>,
 }
 
 impl Inbox {
@@ -96,6 +97,15 @@ impl Inbox {
         });
         window.on_text_rtl(|text| crate::compose::rtl(&text));
         let (me, main) = (self.me.clone(), app.as_weak());
+        window.on_jump_pin(move || {
+            let (Some(state), Some(app)) = (me.upgrade(), main.upgrade()) else {
+                return;
+            };
+            if let Ok(mut s) = state.try_borrow_mut() {
+                s.jump_window_pin(&app, chat);
+            }
+        });
+        let (me, main) = (self.me.clone(), app.as_weak());
         window.on_show_in_main(move || {
             let (Some(state), Some(app)) = (me.upgrade(), main.upgrade()) else {
                 return;
@@ -128,7 +138,47 @@ impl Inbox {
             return;
         }
         window.invoke_bottom();
-        self.windows.push(ChatWin { chat, view, window });
+        self.windows.push(ChatWin {
+            chat,
+            view,
+            window,
+            pending_pin: None,
+        });
+    }
+
+    fn jump_window_pin(&mut self, app: &App, chat: usize) {
+        let Some(id) = self.pins.get_mut(&chat).and_then(super::rich::Pins::cycle) else {
+            return;
+        };
+        let Some(w) = self.windows.iter_mut().find(|w| w.chat == chat) else {
+            return;
+        };
+        w.pending_pin = Some(id);
+        if self.chats[chat].borrow().by_store_id(id).is_some() {
+            self.finish_window_jump(chat);
+        } else {
+            let c = self.chats[chat].borrow();
+            self.ask(
+                app,
+                Request::LoadRange {
+                    chat: c.jid.clone(),
+                    from: id,
+                    before: c.messages().first().and_then(|m| m.store_id),
+                },
+            );
+        }
+        self.render(app);
+    }
+
+    pub(super) fn finish_window_jump(&mut self, chat: usize) {
+        if let Some(w) = self.windows.iter_mut().find(|w| w.chat == chat)
+            && let Some(id) = w.pending_pin
+            && let Some(mid) = self.chats[chat].borrow().by_store_id(id)
+            && let Some(row) = w.view.row_of(mid)
+        {
+            w.pending_pin = None;
+            w.window.invoke_reveal(row as i32);
+        }
     }
 
     fn render_window(&self, window: &ChatWindow, chat: usize) {
@@ -136,6 +186,9 @@ impl Inbox {
         window.set_title_text(format!("{} · Sup", e.name).into());
         window.set_person(e);
         window.set_detail(self.detail_of(chat).into());
+        let (_, text, count) = self.pin_bar(chat);
+        window.set_pin_text(text.into());
+        window.set_pin_count(count);
         window.set_send_locked(false);
     }
 

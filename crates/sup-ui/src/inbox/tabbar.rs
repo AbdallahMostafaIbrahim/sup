@@ -132,6 +132,9 @@ impl Inbox {
         let Some((chat, side)) = self.tabs.active().other else {
             return;
         };
+        let (_, text, count) = self.pin_bar(chat);
+        app.set_split_pin_text(text.into());
+        app.set_split_pin_count(count);
         app.set_split_left(side == Side::Left);
         app.set_split_person(self.entry(chat));
         app.set_split_detail(self.detail_of(chat).into());
@@ -393,6 +396,35 @@ impl Inbox {
             "tab-split" => {
                 if let Some(chat) = index.and_then(|i| self.tabs.list().get(i)).map(|t| t.chat) {
                     self.split_with(app, chat, Side::Right);
+                }
+            }
+            "drop-left" | "drop-right" => {
+                if let Some(chat) = index {
+                    self.split_with(
+                        app,
+                        chat,
+                        if action == "drop-left" {
+                            Side::Left
+                        } else {
+                            Side::Right
+                        },
+                    );
+                }
+            }
+            a if a.starts_with("drop-tab:") => {
+                if let Some(chat) = index
+                    && let Ok(slot) = a["drop-tab:".len()..].parse::<usize>()
+                {
+                    let count = self.tabs.len();
+                    self.chat_open_tab(app, chat);
+                    if self.tabs.active().chat == chat {
+                        let from = self.tabs.active_index();
+                        let to = slot
+                            .saturating_sub(usize::from(count == self.tabs.len() && from < slot));
+                        self.tabs.move_tab(from, to);
+                        self.render_tabs(app);
+                        self.persist_tabs();
+                    }
                 }
             }
             "split-pick" => self.open_picker(app, Pick::Split),

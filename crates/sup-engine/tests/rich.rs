@@ -29,8 +29,13 @@ fn server() -> MockServer {
 }
 
 fn start(root: &Path, account: &str, server: &MockServer) -> Client {
+    start_with_page(root, account, server, 100)
+}
+
+fn start_with_page(root: &Path, account: &str, server: &MockServer, page: usize) -> Client {
     let (tx, updates) = mpsc::channel();
     let mut config = Config::new(root.to_path_buf(), account, Arc::new(Unprotected));
+    config.page = page;
     config.backoff = Duration::from_millis(30);
     config.max_backoff = Duration::from_millis(120);
     config.send_gap = Duration::ZERO;
@@ -211,7 +216,7 @@ fn rich_messages_votes_pins_and_sync_progress_reach_the_ui() {
 
     // A restart reads the same content, votes and pin from the archive.
     b.stop();
-    let b = start(db.path(), "b", &s);
+    let mut b = start(db.path(), "b", &s);
     let page = b.wait("cached history", |u| match u {
         Update::History { chat, messages, .. } if chat == A => Some(messages.clone()),
         _ => None,
@@ -221,6 +226,12 @@ fn rich_messages_votes_pins_and_sync_progress_reach_the_ui() {
     assert!(loc.pinned_at > 0);
     let poll = page.iter().find(|m| m.remote_id == "poll-1").unwrap();
     assert_eq!(poll.votes.len(), 2);
+    b.stop();
+    let b = start_with_page(db.path(), "b", &s, 1);
+    b.wait("pin beyond the first page", |u| match u {
+        Update::Changed(m) if m.remote_id == "loc-1" && m.pinned_at > 0 => Some(()),
+        _ => None,
+    });
 }
 
 #[test]

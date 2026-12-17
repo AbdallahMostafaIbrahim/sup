@@ -1388,6 +1388,25 @@ impl<P: Fn(Update)> Worker<P> {
         }
     }
 
+    /// Restore pins outside the first page without loading the intervening history.
+    fn publish_page(&self, chat: &str) {
+        let archive = &self.store.archive;
+        if let Some(messages) = self.report(archive.messages(chat, None, self.config.page)) {
+            let mut pins = self
+                .report(archive.pinned_messages(chat))
+                .unwrap_or_default();
+            pins.retain(|p| !messages.iter().any(|m| m.id == p.id));
+            (self.publish)(Update::History {
+                chat: chat.into(),
+                messages,
+                older: false,
+            });
+            for pin in pins {
+                (self.publish)(Update::Changed(pin));
+            }
+        }
+    }
+
     /// Cached chats and saved UI state go out before any network work.
     fn publish_cache(&self) {
         let archive = &self.store.archive;
@@ -1403,14 +1422,7 @@ impl<P: Fn(Update)> Worker<P> {
             return;
         };
         for chat in &chats {
-            if let Some(messages) = self.report(archive.messages(&chat.jid, None, self.config.page))
-            {
-                (self.publish)(Update::History {
-                    chat: chat.jid.clone(),
-                    messages,
-                    older: false,
-                });
-            }
+            self.publish_page(&chat.jid);
             if chat.is_group
                 && let Some(members) = self.members(&chat.jid)
                 && !members.is_empty()
@@ -2426,15 +2438,7 @@ impl<P: Fn(Update)> Worker<P> {
     /// newest page again.
     fn republish(&self, chat: &str) {
         (self.publish)(Update::Cleared { chat: chat.into() });
-        if let Some(messages) =
-            self.report(self.store.archive.messages(chat, None, self.config.page))
-        {
-            (self.publish)(Update::History {
-                chat: chat.into(),
-                messages,
-                older: false,
-            });
-        }
+        self.publish_page(chat);
     }
 
     async fn command(&mut self, command: Command) {

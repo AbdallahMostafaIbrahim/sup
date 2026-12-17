@@ -364,3 +364,43 @@ fn pins_older_pages_and_sync_progress_show_their_rows() {
     });
     assert!(!s.app.get_syncing());
 }
+
+#[test]
+fn pinned_bar_cycles_by_pin_time_and_loads_an_older_target() {
+    let s = setup();
+    let mut recent = stored(100, Extra::default());
+    recent.text = "First pin".into();
+    recent.pinned_at = 10;
+    history(&s, vec![recent]);
+    let mut old = stored(20, Extra::default());
+    old.text = "Latest pin".into();
+    old.pinned_at = 20;
+    s.apply(Update::Changed(old.clone()));
+    assert_eq!(s.app.get_pinned_count(), 2);
+    assert_eq!(s.app.get_pinned_text(), "Latest pin");
+    assert_eq!(s.rows().len(), 1);
+    let click = || {
+        s.app
+            .invoke_action("pinned-jump".into(), s.app.get_pinned_id())
+    };
+    click();
+    assert!(s.requests().contains(&Request::LoadRange {
+        chat: backend::MIRA.into(),
+        from: 20,
+        before: Some(100)
+    }));
+    s.apply(Update::History {
+        chat: backend::MIRA.into(),
+        messages: vec![old.clone()],
+        older: true,
+    });
+    assert_eq!(s.app.get_flash_id(), s.row_of(20).id);
+    assert_eq!(s.app.get_pinned_text(), "First pin");
+    click();
+    assert_eq!(s.app.get_flash_id(), s.row_of(100).id);
+    assert_eq!(s.app.get_pinned_text(), "Latest pin");
+    old.pinned_at = 0;
+    s.apply(Update::Changed(old));
+    assert_eq!(s.app.get_pinned_count(), 1);
+    assert!(!s.row_of(20).pinned);
+}

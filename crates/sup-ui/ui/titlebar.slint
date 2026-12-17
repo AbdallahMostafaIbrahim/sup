@@ -152,6 +152,9 @@ export component TitleBar inherits Rectangle {
     // Leave at least 48 px of empty bar to grab the window.
     private property <length> strip-room: root.width - root.strip-x - root.buttons-w - 48px - 34px;
     private property <length> tab-w: root.tabs.length == 0 ? 0px : clamp((root.strip-room - (root.tabs.length - 1) * 2px) / root.tabs.length, 40px, 200px);
+    in property <length> chat-x: -1px;
+    out property <int> insert-at: root.chat-x < root.strip-x || root.chat-x >= root.width - root.buttons-w ? -1
+        : clamp(round((root.chat-x - root.strip-x) / (root.tab-w + 2px)), 0, root.tabs.length);
     private property <int> drag-from: -1;
     private property <bool> dragged;
     private property <length> drag-dx;
@@ -273,5 +276,9 @@ export component TitleBar inherits Rectangle {
     if root.controls: CaptionBtn {
         x: parent.width - 46px; kind: "close"; dim: !root.window-active;
         fired => { root.close(); }
+    }
+    if root.insert-at >= 0: Rectangle {
+        x: root.strip-x + root.insert-at * (root.tab-w + 2px) - 2px;
+        width: 3px; height: 28px; border-radius: 1.5px; background: Theme.mint;
     }
 }
