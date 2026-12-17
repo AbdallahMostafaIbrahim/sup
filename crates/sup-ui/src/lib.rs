@@ -24,6 +24,7 @@ mod privacy;
 mod settings;
 mod tabs;
 mod text;
+mod video;
 
 use inbox::Inbox;
 
@@ -113,6 +114,16 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_viewer_step, |s, app, delta| s.viewer_step(&app, delta));
     on!(on_viewer_closed, |s, app| s.viewer_closed(&app));
     on!(on_viewer_show, |s, app| s.viewer_show(&app));
+    {
+        // Save and "Open in system player" act on the viewer's item.
+        let weak = app.as_weak();
+        let data = state.clone();
+        video::install(app, move |action| {
+            if let (Some(app), Ok(mut s)) = (weak.upgrade(), data.try_borrow_mut()) {
+                s.viewer_action(&app, action);
+            }
+        });
+    }
     on!(on_back, |s, app| s.go_back(&app));
     on!(on_shortcut, |s, app, text, ctrl, alt, shift, history| s
         .shortcut(&app, &text, ctrl, alt, shift, history));

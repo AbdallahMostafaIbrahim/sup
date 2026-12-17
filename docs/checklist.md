@@ -141,3 +141,7 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 ### December 17, 2026. Contact profiles
 
 - Profiles from senders, members and the direct chat header; unsaved markers; richer group details; on-demand lookups cached for a day (archive step 9). Mock and synthetic results only: 223 workspace tests and 30 adapter tests pass. Stages: `profile`, `profile-business`, `profile-unsaved`, `profile-block`, `group-unsaved`, `group-details` and `scroll-panel` with `--mock`.
+
+### December 17, 2026. Video player and audio cards
+
+- Built: an in-app video player on Media Foundation, read from memory, with sound through rodio as the clock; GIFs that loop muted; audio file cards; scrubbable waveforms. 213 workspace tests pass, including a synthetic MP4 played from the keyboard. Stages: `video`, `video-loading`, `video-full`, `gif` and `audio`. Open: sound sync, speed pitch and full screen need a real desktop check. See [interactions](interactions.md#search-and-media).

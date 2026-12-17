@@ -235,6 +235,7 @@ pub(crate) fn media(message: &wa::Message) -> Option<MediaInfo> {
             height: m.height.unwrap_or_default(),
             thumbnail: thumb(&m.jpeg_thumbnail),
             handle: handle("video", m),
+            gif: m.gif_playback == Some(true),
             ..Default::default()
         });
     }

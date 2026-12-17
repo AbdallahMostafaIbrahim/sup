@@ -3,7 +3,7 @@ import {Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, MenuItem} from "
 import {Bubble, Row, Chip} from "bubble.slint";
 import {ContextMenu, EmojiPicker, MenuEntry, EmojiPane} from "menu.slint";
 import {AboutPanel, AboutInfo} from "about.slint";
-import {Viewer, Shown} from "viewer.slint";
+import {Viewer, Shown, Player} from "viewer.slint";
 import {Entry, ChatRow, ArchivedRow, ListHeader, ConfirmDialog} from "chats.slint";
 import {SearchPanel, SearchHit, FilterChip} from "search.slint";
 import {Palette, PaletteItem, Guide, GuideRow} from "palette.slint";
@@ -20,6 +20,7 @@ import {ProfileSheet, ProfileView, CommonGroup} from "profile.slint";
 export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker, EmojiPane, AboutInfo }
 export { TabItem, Cap, Member, Shared, ChatWindow }
 export { EditorView, EditOverlay, EditItem }
+export { Player }
 
 export struct Context { kind:string, title:string, text:string, thumb:image, has-thumb:bool }
 export struct Counts { total:int, files:int, text:int, forward:int }
@@ -848,7 +849,9 @@ export component App inherits Window {
     }
 
     if root.modal == "viewer" && !Locker.locked: Viewer {
-        y: root.bar-h; height: root.height - root.bar-h;
+        // Full screen video covers the title bar too, which is drawn later.
+        y: Player.fullscreen ? 0 : root.bar-h; height: root.height - self.y;
+        z: Player.fullscreen ? 1 : 0;
         shown: root.shown;
         from-x: root.from-x; from-y: root.from-y - root.bar-h; from-w: root.from-w; from-h: root.from-h;
         open <=> root.viewer-open;

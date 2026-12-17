@@ -5,7 +5,7 @@
 use crate::{Chip, Row, assets::Photos, media::MediaStore};
 use slint::{Color, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
-use sup_core::{Chat, Delivery, Media, Message, MessageId, duration, file_size};
+use sup_core::{Chat, Delivery, Media, MediaKind, Message, MessageId, duration, file_size};
 
 pub type Thread = Rc<RefCell<Chat>>;
 
@@ -293,10 +293,31 @@ impl History {
             self.media.shown(id);
             self.media.row_view(id)
         });
+        // Synced details tell GIFs from videos and music from voice notes.
+        let info = m.store_id.and_then(|id| self.media.info(id));
         let (kind, file_name, file_meta) = match &m.media {
             None => ("text", String::new(), String::new()),
             Some(Media::Photo { .. }) => ("photo", String::new(), String::new()),
+            Some(Media::Video { .. }) if info.as_ref().is_some_and(|i| i.gif) => {
+                ("gif", String::new(), "GIF".into())
+            }
             Some(Media::Video { seconds, .. }) => ("video", String::new(), duration(*seconds)),
+            Some(Media::Voice { seconds })
+                if info.as_ref().is_some_and(|i| i.kind == MediaKind::Audio) =>
+            {
+                let info = info.as_ref().expect("audio details");
+                let name = info.file_name.trim();
+                let title = match name.rsplit_once('.') {
+                    Some((stem, _)) if !stem.is_empty() => stem.to_string(),
+                    _ if !name.is_empty() => name.to_string(),
+                    _ => "Audio".to_string(),
+                };
+                let meta = match info.size {
+                    0 => duration(*seconds),
+                    bytes => format!("{}  ·  {}", duration(*seconds), file_size(bytes)),
+                };
+                ("audio", title, meta)
+            }
             Some(Media::Document { name, bytes }) => (
                 "document",
                 name.clone(),

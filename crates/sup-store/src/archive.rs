@@ -313,14 +313,24 @@ fn name_search(text: &str, name: Option<&str>) -> String {
     }
 }
 
+/// The media kind stored for a video sent as a GIF.
+const GIF: &str = "gif";
+
 fn media(r: &Row) -> rusqlite::Result<Option<MediaInfo>> {
     let Some(kind) = r.get::<_, Option<String>>(16)? else {
         return Ok(None);
     };
     let number =
         |i: usize| -> rusqlite::Result<i64> { Ok(r.get::<_, Option<i64>>(i)?.unwrap_or_default()) };
+    // A GIF is a video stored under its own kind name, so no column is needed.
+    let gif = kind == GIF;
     Ok(Some(MediaInfo {
-        kind: MediaKind::parse(&kind).unwrap_or(MediaKind::Document),
+        kind: if gif {
+            MediaKind::Video
+        } else {
+            MediaKind::parse(&kind).unwrap_or(MediaKind::Document)
+        },
+        gif,
         mime: r.get::<_, Option<String>>(17)?.unwrap_or_default(),
         size: number(18)?.max(0) as u64,
         file_name: r.get::<_, Option<String>>(19)?.unwrap_or_default(),
@@ -381,7 +391,11 @@ fn set_media(conn: &Connection, id: i64, media: Option<&MediaInfo>) -> rusqlite:
          WHERE id = ?1",
         params![
             id,
-            m.kind.as_str(),
+            if m.gif && m.kind == MediaKind::Video {
+                GIF
+            } else {
+                m.kind.as_str()
+            },
             m.mime,
             m.size as i64,
             m.file_name,

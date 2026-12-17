@@ -457,6 +457,8 @@ impl Background {
             return CloseRequestResponse::HideWindow;
         }
         self.visible.set(false);
+        // A hidden window plays no video.
+        crate::video::pause();
         if !self.settings.borrow().tray_hinted {
             if let Some(t) = &self.toaster {
                 t.show(&Notice {

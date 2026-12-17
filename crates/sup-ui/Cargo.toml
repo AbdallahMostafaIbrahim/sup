@@ -53,4 +53,14 @@ resvg = { version = "0.49", default-features = false }
 i-slint-backend-testing = "=1.19.1"
 
 [target.'cfg(windows)'.dependencies]
+# The video player decodes through Media Foundation, part of Windows. Same
+# crate and version as sup-platform; Microsoft's bindings, MIT or Apache-2.0.
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Media_MediaFoundation",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Variant",
+] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading"] }

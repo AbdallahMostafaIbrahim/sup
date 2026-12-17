@@ -114,6 +114,26 @@ Use one media viewer throughout Sup. If opened from filtered results, arrow keys
 
 Include a filmstrip, zoom around the pointer, pan, rotate, fullscreen playback, copy, save, forward and drag to Explorer.
 
+Photos and videos browse together in the viewer. A video plays inside Sup as it opens, with a seek bar that shows the played and decoded parts, the time, speed, volume and mute, full screen and save. The controls and header fade out while a video plays and the pointer rests, and return when it moves. A spinner shows while the file downloads or decodes. If the video cannot play, the viewer says why and offers "Open in system player". Videos sent as GIFs loop muted with no controls, and their bubbles carry a GIF badge.
+
+| Key in the video viewer | Action |
+| --- | --- |
+| Space or K | Play or pause |
+| Left or Right | Seek 5 seconds back or forward |
+| J or L | Seek 10 seconds back or forward |
+| Up or Down | Volume up or down |
+| M | Mute or unmute |
+| Shift+< or Shift+> | Slower or faster: 0.5x, 1x, 1.5x or 2x |
+| Home | Back to the start |
+| F | Full screen |
+| S | Save the photo or video |
+| Page Up or Page Down | Previous or next photo or video |
+| Esc | Leave full screen, then close the viewer |
+
+In the photo viewer, Left and Right move between items, as before. The mouse wheel zooms a photo and sets a video's volume.
+
+Audio files show a card with the title, a seek bar, the time and a speed control. Voice notes keep their waveform. Click or drag either one to jump; a note that is not playing starts from there.
+
 ## Background behavior
 
 Closing the window releases rendering resources. The tray keeps the connection alive. Quit ends the process. Starting with Windows is optional.
