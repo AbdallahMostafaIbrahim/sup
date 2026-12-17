@@ -21,16 +21,9 @@ const SEED: [&str; 24] = [
 /// How many picks Recent remembers. Four rows with the seed.
 const KEEP: usize = 32;
 
-/// Windows 11's Segoe UI Emoji draws Unicode 15.0. Newer emoji show as boxes.
-const NEWEST: emojis::UnicodeVersion = emojis::UnicodeVersion::new(15, 0);
-
-/// Segoe UI Emoji has no country or region flags. It draws their regional
-/// indicator and tag letters as plain text, so the picker leaves them out.
-fn windows_draws(emoji: &str) -> bool {
-    !emoji
-        .chars()
-        .any(|c| matches!(c, '\u{1F1E6}'..='\u{1F1FF}' | '\u{E0020}'..='\u{E007F}'))
-}
+/// Sup's bundled Noto Color Emoji draws Unicode 16.0 and later, flags
+/// included; see src/fonts.rs. WhatsApp's apps draw 16.0 too.
+const NEWEST: emojis::UnicodeVersion = emojis::UnicodeVersion::new(16, 0);
 
 /// Common Arabic words for search. Stored as typed and normalized at load.
 const ARABIC: &[(&str, &str)] = &[
@@ -160,7 +153,7 @@ fn catalog() -> &'static [Entry] {
     static CATALOG: OnceLock<Vec<Entry>> = OnceLock::new();
     CATALOG.get_or_init(|| {
         let mut list: Vec<Entry> = emojis::iter()
-            .filter(|e| e.unicode_version() <= NEWEST && windows_draws(e.as_str()))
+            .filter(|e| e.unicode_version() <= NEWEST)
             .map(|e| {
                 let mut words: Vec<String> = normalize(e.name())
                     .split(|c: char| !c.is_alphanumeric())
@@ -327,13 +320,10 @@ mod tests {
         assert!(total > 1300, "the full set, {total}");
         assert!(tab(1).contains(&"😀"));
         assert!(tab(9).contains(&"🏁"));
-        assert!(
-            !tab(9).contains(&"🇪🇬"),
-            "Windows draws country flags as letters"
-        );
+        assert!(tab(9).contains(&"🇪🇬"), "the bundled font draws flags");
         assert!(tab(4).contains(&"☕"));
-        // Unicode 15.1 added the phoenix. Windows may not draw it.
-        assert!(!catalog().iter().any(|e| e.emoji == "🐦‍🔥"));
+        // Unicode 15.1 added the phoenix.
+        assert!(catalog().iter().any(|e| e.emoji == "🐦‍🔥"));
     }
 
     #[test]

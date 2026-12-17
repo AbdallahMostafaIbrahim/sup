@@ -1,0 +1,347 @@
+//! Composer text rules: WhatsApp formatting markers, @mentions, text
+//! direction and the markup that bubbles render. Pure functions, so the UI
+//! and the tests share them.
+
+/// WhatsApp's monospace marker. Bold, italic and strikethrough use `*`,
+/// `_` and `~`.
+pub const MONO: &str = "```";
+
+/// WhatsApp refuses longer messages. The composer warns near the end.
+pub const LIMIT: usize = 65_536;
+/// The composer shows how many characters are left below this many.
+pub const WARN_LEFT: usize = 500;
+
+/// Wrap the selection between byte offsets `a` and `b` in `marker`. A
+/// selection already wrapped in it loses the marker instead. With nothing
+/// selected, insert an empty pair and put the cursor inside it.
+///
+/// Returns the new text and the new selection (anchor, cursor).
+pub fn wrap(text: &str, a: usize, b: usize, marker: &str) -> (String, usize, usize) {
+    let (start, end) = (a.min(b).min(text.len()), a.max(b).min(text.len()));
+    let (start, end) = (floor(text, start), floor(text, end));
+    let m = marker.len();
+    let inside = &text[start..end];
+    // The selection includes the markers.
+    if inside.len() >= 2 * m && inside.starts_with(marker) && inside.ends_with(marker) {
+        let inner = &inside[m..inside.len() - m];
+        let out = format!("{}{inner}{}", &text[..start], &text[end..]);
+        return (out, start, start + inner.len());
+    }
+    // The markers sit just outside the selection.
+    if start >= m && text[..start].ends_with(marker) && text[end..].starts_with(marker) {
+        let out = format!("{}{inside}{}", &text[..start - m], &text[end + m..]);
+        return (out, start - m, end - m);
+    }
+    let out = format!("{}{marker}{inside}{marker}{}", &text[..start], &text[end..]);
+    (out, start + m, end + m)
+}
+
+fn floor(text: &str, mut i: usize) -> usize {
+    while i > 0 && !text.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+/// The mention being typed before byte offset `cursor`: the offset of its
+/// "@" and the text after it. The "@" starts the text or follows a space,
+/// and the query has no spaces yet.
+pub fn mention_query(text: &str, cursor: usize) -> Option<(usize, &str)> {
+    let before = text.get(..cursor)?;
+    let at = before.rfind('@')?;
+    let query = &before[at + 1..];
+    if query.chars().any(char::is_whitespace) || query.chars().count() > 30 {
+        return None;
+    }
+    let lead = before[..at].chars().next_back();
+    if lead.is_some_and(|c| !c.is_whitespace() && !"([{\"'".contains(c)) {
+        return None;
+    }
+    Some((at, query))
+}
+
+/// Members whose name has a word starting with `query`, ignoring case. An
+/// empty query lists everyone. "~" marks push names; it never counts.
+pub fn mention_matches<'a>(members: impl IntoIterator<Item = &'a str>, query: &str, max: usize) -> Vec<&'a str> {
+    let q = query.to_lowercase();
+    let mut out: Vec<&str> = members
+        .into_iter()
+        .filter(|name| {
+            q.is_empty()
+                || name
+                    .trim_start_matches('~')
+                    .split_whitespace()
+                    .any(|w| w.trim_start_matches(['~', '+']).to_lowercase().starts_with(&q))
+        })
+        .collect();
+    // Names that start with the query come first.
+    out.sort_by_key(|n| !n.trim_start_matches('~').to_lowercase().starts_with(&q));
+    out.truncate(max);
+    out
+}
+
+/// Replace the "@query" between `at` and `cursor` with "@name " and return
+/// the new text and cursor.
+pub fn insert_mention(text: &str, at: usize, cursor: usize, name: &str) -> (String, usize) {
+    let name = name.trim_start_matches('~').trim_start();
+    let mention = format!("@{name} ");
+    let out = format!("{}{mention}{}", &text[..at], &text[cursor.min(text.len())..]);
+    (out, at + mention.len())
+}
+
+/// True when the first letter with a strong direction is right to left,
+/// as in Arabic or Hebrew. Lines then align to the right.
+pub fn rtl(text: &str) -> bool {
+    for c in text.chars() {
+        let u = c as u32;
+        let strong_rtl = matches!(u,
+            0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF | 0x10800..=0x10FFF | 0x1E800..=0x1EFFF);
+        if strong_rtl {
+            return true;
+        }
+        if c.is_alphabetic() {
+            return false;
+        }
+    }
+    false
+}
+
+/// Characters left before the limit, once the warning starts. `None`
+/// means the hint stays hidden.
+pub fn chars_left(text: &str) -> Option<i64> {
+    let n = text.chars().count();
+    (n + WARN_LEFT > LIMIT).then(|| LIMIT as i64 - n as i64)
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mark {
+    Bold,
+    Italic,
+    Strike,
+}
+
+impl Mark {
+    fn of(c: char) -> Option<Self> {
+        match c {
+            '*' => Some(Mark::Bold),
+            '_' => Some(Mark::Italic),
+            '~' => Some(Mark::Strike),
+            _ => None,
+        }
+    }
+    fn markdown(self) -> &'static str {
+        match self {
+            Mark::Bold => "**",
+            Mark::Italic => "*",
+            Mark::Strike => "~~",
+        }
+    }
+}
+
+/// Convert WhatsApp text to the CommonMark subset that Slint's
+/// `StyledText` renders. `*bold*`, `_italic_`, `~strike~` and
+/// ```` ```mono``` ```` become styles. Everything else stays literal:
+/// punctuation is escaped, lines stay lines and links become clickable.
+pub fn to_markdown(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        if line.trim().is_empty() {
+            // CommonMark drops blank lines. A no-break space keeps them.
+            out.push('\u{a0}');
+            continue;
+        }
+        // Leading spaces would start a code block.
+        let body = line.trim_start_matches(' ');
+        for _ in 0..line.len() - body.len() {
+            out.push('\u{a0}');
+        }
+        inline(body, &mut out);
+    }
+    out
+}
+
+fn inline(line: &str, out: &mut String) {
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let (at, c) = chars[i];
+        // Monospace: ```text```
+        if line[at..].starts_with(MONO)
+            && let Some(rel) = line[at + 3..].find(MONO)
+            && rel > 0
+        {
+            let inner = &line[at + 3..at + 3 + rel];
+            code(inner, out);
+            let end = at + 3 + rel + 3;
+            i = chars.partition_point(|(o, _)| *o < end);
+            continue;
+        }
+        if let Some(mark) = Mark::of(c)
+            && opens(&chars, i)
+            && let Some(j) = closing(&chars, i, c)
+        {
+            let inner = &line[chars[i + 1].0..chars[j].0];
+            out.push_str(mark.markdown());
+            inline(inner, out);
+            out.push_str(mark.markdown());
+            i = j + 1;
+            continue;
+        }
+        if let Some(len) = link_at(&line[at..]) {
+            let url = &line[at..at + len];
+            let target = if url.starts_with("www.") { format!("https://{url}") } else { url.to_string() };
+            out.push('[');
+            escape(url, out);
+            out.push_str("](<");
+            out.push_str(&target.replace(['<', '>'], ""));
+            out.push_str(">)");
+            i = chars.partition_point(|(o, _)| *o < at + len);
+            continue;
+        }
+        escape_char(c, out);
+        i += 1;
+    }
+}
+
+/// A marker opens a span at the start, after a space or punctuation, and
+/// before a letter that is not a space.
+fn opens(chars: &[(usize, char)], i: usize) -> bool {
+    let before = i.checked_sub(1).map(|p| chars[p].1);
+    let after = chars.get(i + 1).map(|p| p.1);
+    before.is_none_or(|b| b.is_whitespace() || (b.is_ascii_punctuation() && b != chars[i].1))
+        && after.is_some_and(|a| !a.is_whitespace() && a != chars[i].1)
+}
+
+/// The closing marker for the span opened at `i`: after a letter that is
+/// not a space, and before the end, a space or punctuation.
+fn closing(chars: &[(usize, char)], i: usize, c: char) -> Option<usize> {
+    (i + 2..chars.len()).find(|&j| {
+        chars[j].1 == c
+            && !chars[j - 1].1.is_whitespace()
+            && chars.get(j + 1).is_none_or(|n| n.1.is_whitespace() || n.1.is_ascii_punctuation())
+    })
+}
+
+fn code(inner: &str, out: &mut String) {
+    // A code span needs a fence longer than any run of backticks inside.
+    let longest = inner.split(|c| c != '`').map(str::len).max().unwrap_or(0);
+    let fence = "`".repeat(longest + 1);
+    out.push_str(&fence);
+    let pad = inner.starts_with('`') || inner.ends_with('`');
+    if pad {
+        out.push(' ');
+    }
+    out.push_str(inner);
+    if pad {
+        out.push(' ');
+    }
+    out.push_str(&fence);
+}
+
+fn escape(text: &str, out: &mut String) {
+    for c in text.chars() {
+        escape_char(c, out);
+    }
+}
+
+/// Escape what CommonMark or Slint's inline HTML would read as markup.
+fn escape_char(c: char, out: &mut String) {
+    if "\\`*_{}[]()<>#+-.!|~&".contains(c) {
+        out.push('\\');
+    }
+    out.push(c);
+}
+
+/// The length of a web link at the start of `s`, if there is one.
+fn link_at(s: &str) -> Option<usize> {
+    let lower = s.get(..8).unwrap_or(s).to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("www.")) {
+        return None;
+    }
+    let mut end = s.find(|c: char| c.is_whitespace() || c == '<' || c == '>').unwrap_or(s.len());
+    // Trailing punctuation usually ends the sentence, not the link.
+    while end > 0 && s[..end].ends_with(['.', ',', '!', '?', ':', ';', ')', '\'', '"']) {
+        end -= 1;
+    }
+    (end > 8).then_some(end)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrap_toggles_markers_around_the_selection() {
+        let (t, a, b) = wrap("make this bold", 5, 9, "*");
+        assert_eq!((t.as_str(), a, b), ("make *this* bold", 6, 10));
+        // Selected again, the markers come off.
+        let (t, a, b) = wrap(&t, a, b, "*");
+        assert_eq!((t.as_str(), a, b), ("make this bold", 5, 9));
+        // A selection that includes the markers unwraps too.
+        let (t, ..) = wrap("_it_", 0, 4, "_");
+        assert_eq!(t, "it");
+        // Backwards selections and monospace.
+        let (t, a, b) = wrap("x code y", 6, 2, MONO);
+        assert_eq!((t.as_str(), a, b), ("x ```code``` y", 5, 9));
+        // Nothing selected: an empty pair with the cursor inside.
+        let (t, a, b) = wrap("hi ", 3, 3, "~");
+        assert_eq!((t.as_str(), a, b), ("hi ~~", 4, 4));
+        // Arabic selections keep whole characters.
+        let s = "قال مرحبا";
+        let (t, ..) = wrap(s, "قال ".len(), s.len(), "*");
+        assert_eq!(t, "قال *مرحبا*");
+    }
+
+    #[test]
+    fn mentions_follow_an_at_sign_after_a_space() {
+        assert_eq!(mention_query("hi @Na", 6), Some((3, "Na")));
+        assert_eq!(mention_query("@", 1), Some((0, "")));
+        assert_eq!(mention_query("mail me@home", 12), None, "inside a word");
+        assert_eq!(mention_query("hi @Nadia S", 11), None, "a space ends it");
+        assert_eq!(mention_query("مرحبا @ن", "مرحبا @ن".len()), Some(("مرحبا ".len(), "ن")));
+        let members = ["Nadia Saleh", "~ Omar", "Lina", "Youssef Nabil", "نور"];
+        assert_eq!(mention_matches(members, "na", 6), ["Nadia Saleh", "Youssef Nabil"]);
+        assert_eq!(mention_matches(members, "om", 6), ["~ Omar"]);
+        assert_eq!(mention_matches(members, "ن", 6), ["نور"]);
+        assert_eq!(mention_matches(members, "", 2).len(), 2);
+        let (t, c) = insert_mention("hi @Na later", 3, 6, "~Nadia");
+        assert_eq!(t, "hi @Nadia  later");
+        assert_eq!(&t[..c], "hi @Nadia ");
+    }
+
+    #[test]
+    fn direction_comes_from_the_first_strong_letter() {
+        assert!(rtl("مرحبا hello"));
+        assert!(rtl("123 — مرحبا"));
+        assert!(!rtl("hello مرحبا"));
+        assert!(!rtl("👍 ok"));
+        assert!(!rtl(""));
+    }
+
+    #[test]
+    fn markdown_matches_whatsapp_rules() {
+        assert_eq!(to_markdown("a *bold* b"), "a **bold** b");
+        assert_eq!(to_markdown("_it_ ~gone~"), "*it* ~~gone~~");
+        assert_eq!(to_markdown("*_both_*"), "***both***");
+        assert_eq!(to_markdown("```let x = *y*```"), "`let x = *y*`");
+        // Markers need a boundary and text that does not start with a space.
+        assert_eq!(to_markdown("2*3*4"), "2\\*3\\*4");
+        assert_eq!(to_markdown("* not bold *"), "\\* not bold \\*");
+        assert_eq!(to_markdown("snake_case_name"), "snake\\_case\\_name");
+        // Markdown syntax that WhatsApp does not use stays literal.
+        assert_eq!(to_markdown("# one\n- two"), "\\# one\n\\- two");
+        assert_eq!(to_markdown("a\n\nb"), "a\n\u{a0}\nb");
+        assert_eq!(to_markdown("*مرحبا* hi"), "**مرحبا** hi");
+        assert_eq!(
+            to_markdown("see https://example.com/a_b."),
+            "see [https://example\\.com/a\\_b](<https://example.com/a_b>)\\."
+        );
+        // Every result parses.
+        for s in ["*a", "a*", "``` ```", "~~", "_*x*_", "www.sup.app", "`one`"] {
+            assert!(slint::StyledText::from_markdown(&to_markdown(s)).is_ok(), "{s}");
+        }
+    }
+}

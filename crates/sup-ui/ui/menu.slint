@@ -136,6 +136,7 @@ export component ContextMenu inherits Rectangle {
         for entry[i] in root.entries: MenuItem {
             border-radius: 6px;
             label: entry.label; hint: entry.hint; icon: entry.icon;
+            danger: entry.action == "delete" || entry.action == "delete-me" || entry.action == "delete-all" || entry.action == "chat-delete";
             current: root.index == root.strip-count + i;
             fired => { root.run(entry.action); }
             hovered => { root.index = root.strip-count + i; }

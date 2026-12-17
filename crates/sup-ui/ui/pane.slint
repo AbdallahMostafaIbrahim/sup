@@ -5,6 +5,7 @@ import {ListView} from "std-widgets.slint";
 import {Label, Avatar, Theme, Motion, IconBtn} from "controls.slint";
 import {Bubble, Row} from "bubble.slint";
 import {Entry} from "chats.slint";
+import {ComposerCard, ComposerField} from "composer.slint";
 
 // Header, wallpaper and history shared by the split pane and chat windows.
 component ChatView inherits Rectangle {
@@ -59,6 +60,7 @@ component ChatView inherits Rectangle {
     }
     Rectangle {
         y: 0; width: parent.width; height: 68px; background: Theme.panel;
+        Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
         Avatar { x: 21px; width: 40px; height: 40px; photo: root.person.photo; initials: root.person.initials; tint: root.person.tint; }
         Label { x: 74px; y: 12px; width: parent.width - self.x - 110px; text: root.person.name; font-weight: 600; font-size: 16px; }
         Label { x: 74px; y: 36px; width: parent.width - self.x - 110px; text: root.detail; color: Theme.muted; font-size: 12px; }
@@ -96,12 +98,12 @@ export component SplitPane inherits Rectangle {
         }
     }
     // The composer as it stands; typing starts after the click.
-    Rectangle {
-        x: view.gap - 6px; width: parent.width - self.x * 2; height: 54px;
-        y: parent.height - self.height - 18px;
-        background: Theme.surface; border-radius: 15px; opacity: 0.82;
+    ComposerCard {
+        x: view.gap - 6px; width: parent.width - self.x * 2; height: 48px;
+        y: parent.height - self.height - 16px;
+        opacity: 0.82;
         Label {
-            x: 18px; width: parent.width - 36px;
+            x: 20px; width: parent.width - 40px;
             text: root.draft != "" ? root.draft : "Click to write to " + root.person.name;
             color: root.draft != "" ? Theme.text : Theme.muted; font-size: 15px;
         }
@@ -122,17 +124,24 @@ export component ChatWindow inherits Window {
     in property <bool> send-locked;
     in property <bool> locked;
     in-out property <string> draft <=> input.text;
+    // Byte offsets of the selection, for formatting.
+    out property <int> anchor: input.anchor;
+    out property <int> cursor: input.cursor;
     callback send();
     callback show-in-main();
+    // Wrap the selection in a WhatsApp marker. See src/compose.rs.
+    callback format(string);
+    pure callback text-rtl(string) -> bool;
+    public function select(a: int, b: int) { input.select(a, b); }
     title: root.title-text;
     icon: @image-url("../../../assets/icon.svg");
     min-width: 400px; min-height: 420px;
     preferred-width: 520px; preferred-height: 720px;
     default-font-size: 14px;
     background: Theme.base;
-    forward-focus: input;
+    init => { input.focus-input(); }
     public function bottom() { view.bottom(); }
-    public function type-here() { input.focus(); }
+    public function type-here() { input.focus-input(); }
 
     view := ChatView {
         visible: !root.locked;
@@ -144,30 +153,23 @@ export component ChatWindow inherits Window {
         icon: @image-url("../../../assets/icons/panel-right.svg"); label: "Show in the main window";
         fired => { root.show-in-main(); }
     }
-    compose := Rectangle {
+    compose := ComposerCard {
         visible: !root.locked;
         x: view.gap - 6px; width: parent.width - self.x * 2;
-        height: clamp(input.preferred-height + 24px, 54px, 140px);
-        y: parent.height - self.height - 18px;
-        background: Theme.surface; border-radius: 15px;
-        if root.draft == "": Label {
-            x: 18px; width: parent.width - 80px;
-            text: root.send-locked ? "Sending is off for this test" : "Write a message"; color: Theme.muted; font-size: 15px;
-        }
-        input := TextInput {
-            x: 18px; width: parent.width - 80px; height: parent.height - 14px;
-            font-size: 15px; color: Theme.text; vertical-alignment: center;
-            single-line: false; wrap: word-wrap;
-            selection-background-color: #3a7d6b;
-            key-pressed(e) => {
-                if e.text == Key.Return && !e.modifiers.shift { root.send(); return accept; }
-                return reject;
-            }
-        }
-        IconBtn {
-            x: parent.width - 45px; primary: true;
-            icon: @image-url("../../../assets/icons/send-horizontal.svg"); label: "Send";
-            fired => { root.send(); }
+        height: input.height;
+        y: parent.height - self.height - 16px;
+        focused: input.focused;
+        tall: input.tall;
+        input := ComposerField {
+            width: parent.width;
+            show-attach: false; show-emoji: false; voice: false;
+            placeholder: root.send-locked ? "Sending is off for this test" : "Write a message";
+            rtl: root.text-rtl(self.text);
+            send => { root.send(); }
+            format(m) => { root.format(m); }
+            paste-image => { return false; }
+            emoji-backspace(t, i) => { return -1; }
+            key(e) => { return reject; }
         }
     }
     if root.locked: Rectangle {

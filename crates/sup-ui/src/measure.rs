@@ -657,6 +657,46 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
                 });
             }
         }
+        // The composer and settings from the polish pass.
+        "settings" => {
+            drop(s);
+            app.set_modal("settings".into());
+        }
+        "mention" => {
+            s.open(app, 1);
+            drop(s);
+            app.invoke_type_here();
+            app.set_draft("Thanks @na".into());
+            app.invoke_composer_select(10, 10);
+            app.invoke_composer_edited();
+        }
+        "format" => {
+            drop(s);
+            for text in [
+                "*Bold* plans, _quiet_ mornings and ~cancelled~ trains. Run ```cargo test``` first.",
+                "سنلتقي *غدا* عند _البحيرة_ — see https://example.com/trail",
+            ] {
+                app.set_draft(text.into());
+                app.invoke_send();
+            }
+            app.set_draft("Let's meet at the lake".into());
+            app.invoke_type_here();
+            app.invoke_composer_select(18, 22);
+            app.invoke_composer_format("*".into());
+        }
+        "composer-arabic" => {
+            drop(s);
+            app.invoke_type_here();
+            app.set_draft("مرحبا، نلتقي عند البحيرة الساعة ٦
+OK, see you there".into());
+        }
+        "emoji-text" => {
+            drop(s);
+            for text in ["😂🎉❤️👍🏽 🇪🇬", "Sunrise hike 🌄 then coffee ☕ and 🥐"] {
+                app.set_draft(text.into());
+                app.invoke_send();
+            }
+        }
         _ => {}
     }
 }

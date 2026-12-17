@@ -310,6 +310,8 @@ impl History {
             id: m.id.ui(),
             kind: kind.into(),
             body: m.text.as_str().into(),
+            styled: styled(&m.text),
+            rtl: crate::compose::rtl(&m.text),
             time: m.time.as_str().into(),
             mine: m.mine,
             edited: m.edited,
@@ -381,6 +383,15 @@ impl History {
             .into(),
         })
     }
+}
+
+/// A message body with WhatsApp formatting, for `StyledText`.
+pub fn styled(text: &str) -> slint::StyledText {
+    if text.is_empty() {
+        return slint::StyledText::default();
+    }
+    slint::StyledText::from_markdown(&crate::compose::to_markdown(text))
+        .unwrap_or_else(|_| slint::StyledText::from_plain_text(text))
 }
 
 fn initials(name: &str) -> String {
