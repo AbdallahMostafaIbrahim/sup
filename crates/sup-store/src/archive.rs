@@ -9,7 +9,7 @@ use std::{
     },
 };
 use sup_core::{
-    Delivery, MediaInfo, MediaKind, index_text,
+    BusinessProfile, Delivery, GroupInfo, MediaInfo, MediaKind, ProfileInfo, index_text,
     query::{Kind, SearchFilter, means_me},
     search_key,
 };
@@ -123,6 +123,38 @@ pub(crate) const STEPS: &[&str] = &[
         bytes BLOB,
         checked INTEGER NOT NULL
     ) STRICT;",
+    // Profiles the user opened: the about text, username and business
+    // details, plus the full-size picture. `checked` is when WhatsApp last
+    // answered, so lookups repeat at most once a day. Group details come
+    // with group metadata. Lists hold one item per line.
+    "CREATE TABLE profiles (
+        jid TEXT PRIMARY KEY,
+        about TEXT,
+        about_at INTEGER,
+        username TEXT,
+        verified_name TEXT,
+        is_business INTEGER NOT NULL DEFAULT 0,
+        business_description TEXT NOT NULL DEFAULT '',
+        business_category TEXT NOT NULL DEFAULT '',
+        business_websites TEXT NOT NULL DEFAULT '',
+        business_email TEXT NOT NULL DEFAULT '',
+        business_address TEXT NOT NULL DEFAULT '',
+        business_hours TEXT NOT NULL DEFAULT '',
+        blocked INTEGER NOT NULL DEFAULT 0,
+        checked INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    CREATE TABLE full_pictures (
+        jid TEXT PRIMARY KEY,
+        picture_id TEXT NOT NULL DEFAULT '',
+        bytes BLOB,
+        checked INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE group_info (
+        jid TEXT PRIMARY KEY,
+        description TEXT NOT NULL DEFAULT '',
+        creator TEXT NOT NULL DEFAULT '',
+        created INTEGER NOT NULL DEFAULT 0
+    ) STRICT;",
 ];
 
 /// WhatsApp allows three pinned chats.
@@ -181,6 +213,18 @@ pub struct Member {
     pub jid: String,
     pub name: String,
     pub role: String,
+    /// In the address book, under either form of the address.
+    pub saved: bool,
+}
+
+/// A cached profile. `checked` is 0 when WhatsApp never answered.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StoredProfile {
+    pub info: ProfileInfo,
+    /// Blocked from Sup. Blocks made on the phone are not known.
+    pub blocked: bool,
+    /// When WhatsApp last answered, in Unix milliseconds.
+    pub checked: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1233,6 +1277,7 @@ impl Archive {
                     let jid: String = r.get(0)?;
                     Ok(Member {
                         name: names.person(&jid, ""),
+                        saved: names.book(&jid).is_some(),
                         jid,
                         role: r.get(1)?,
                     })
@@ -1322,6 +1367,201 @@ impl Archive {
             params![jid, checked],
         )?;
         Ok(())
+    }
+
+    /// The cached full-size picture of `jid`.
+    pub fn full_picture(&self, jid: &str) -> Result<Option<StoredPicture>> {
+        self.read(|c| {
+            c.prepare_cached("SELECT picture_id, bytes, checked FROM full_pictures WHERE jid = ?1")?
+                .query_row([jid], |r| {
+                    Ok(StoredPicture {
+                        id: r.get(0)?,
+                        bytes: r.get(1)?,
+                        checked: r.get(2)?,
+                    })
+                })
+                .optional()
+        })
+    }
+
+    /// Store WhatsApp's full-size picture answer for `jid`. `None` bytes
+    /// record that there is none to show.
+    pub fn set_full_picture(
+        &self,
+        jid: &str,
+        id: &str,
+        bytes: Option<&[u8]>,
+        checked: i64,
+    ) -> Result<()> {
+        self.write().execute(
+            "INSERT INTO full_pictures (jid, picture_id, bytes, checked) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(jid) DO UPDATE SET picture_id = excluded.picture_id,
+                 bytes = excluded.bytes, checked = excluded.checked",
+            params![jid, id, bytes, checked],
+        )?;
+        Ok(())
+    }
+
+    /// WhatsApp confirmed the cached full-size picture is current.
+    pub fn full_picture_checked(&self, jid: &str, checked: i64) -> Result<()> {
+        self.write().execute(
+            "UPDATE full_pictures SET checked = ?2 WHERE jid = ?1",
+            params![jid, checked],
+        )?;
+        Ok(())
+    }
+
+    /// The cached profile of `jid`.
+    pub fn profile(&self, jid: &str) -> Result<Option<StoredProfile>> {
+        self.read(|c| {
+            c.prepare_cached(
+                "SELECT about, about_at, username, verified_name, is_business,
+                        business_description, business_category, business_websites,
+                        business_email, business_address, business_hours, blocked, checked
+                 FROM profiles WHERE jid = ?1",
+            )?
+            .query_row([jid], |r| {
+                let lines = |s: String| -> Vec<String> {
+                    s.lines()
+                        .filter(|l| !l.trim().is_empty())
+                        .map(Into::into)
+                        .collect()
+                };
+                let business = r.get::<_, bool>(4)?.then(|| -> rusqlite::Result<_> {
+                    Ok(BusinessProfile {
+                        description: r.get(5)?,
+                        category: r.get(6)?,
+                        websites: lines(r.get(7)?),
+                        email: r.get(8)?,
+                        address: r.get(9)?,
+                        hours: lines(r.get(10)?),
+                    })
+                });
+                Ok(StoredProfile {
+                    info: ProfileInfo {
+                        about: r.get(0)?,
+                        about_at: r.get(1)?,
+                        username: r.get(2)?,
+                        verified_name: r.get(3)?,
+                        business: business.transpose()?,
+                    },
+                    blocked: r.get(11)?,
+                    checked: r.get(12)?,
+                })
+            })
+            .optional()
+        })
+    }
+
+    /// Store WhatsApp's profile answer for `jid`. The block state stays.
+    pub fn set_profile(&self, jid: &str, info: &ProfileInfo, checked: i64) -> Result<()> {
+        let b = info.business.clone().unwrap_or_default();
+        self.write().execute(
+            "INSERT INTO profiles (jid, about, about_at, username, verified_name, is_business,
+                 business_description, business_category, business_websites, business_email,
+                 business_address, business_hours, checked)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+             ON CONFLICT(jid) DO UPDATE SET about = excluded.about,
+                 about_at = excluded.about_at, username = excluded.username,
+                 verified_name = excluded.verified_name, is_business = excluded.is_business,
+                 business_description = excluded.business_description,
+                 business_category = excluded.business_category,
+                 business_websites = excluded.business_websites,
+                 business_email = excluded.business_email,
+                 business_address = excluded.business_address,
+                 business_hours = excluded.business_hours, checked = excluded.checked",
+            params![
+                jid,
+                info.about,
+                info.about_at,
+                info.username,
+                info.verified_name,
+                info.business.is_some(),
+                b.description,
+                b.category,
+                b.websites.join("\n"),
+                b.email,
+                b.address,
+                b.hours.join("\n"),
+                checked
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Record that Sup blocked or unblocked `jid`.
+    pub fn set_blocked(&self, jid: &str, blocked: bool) -> Result<()> {
+        self.write().execute(
+            "INSERT INTO profiles (jid, blocked) VALUES (?1, ?2)
+             ON CONFLICT(jid) DO UPDATE SET blocked = excluded.blocked",
+            params![jid, blocked],
+        )?;
+        Ok(())
+    }
+
+    pub fn group_info(&self, jid: &str) -> Result<Option<GroupInfo>> {
+        self.read(|c| {
+            c.prepare_cached("SELECT description, creator, created FROM group_info WHERE jid = ?1")?
+                .query_row([jid], |r| {
+                    Ok(GroupInfo {
+                        description: r.get(0)?,
+                        creator: r.get(1)?,
+                        created: r.get(2)?,
+                    })
+                })
+                .optional()
+        })
+    }
+
+    pub fn set_group_info(&self, jid: &str, info: &GroupInfo) -> Result<()> {
+        self.write().execute(
+            "INSERT INTO group_info (jid, description, creator, created) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(jid) DO UPDATE SET description = excluded.description,
+                 creator = excluded.creator, created = excluded.created",
+            params![jid, info.description, info.creator, info.created],
+        )?;
+        Ok(())
+    }
+
+    /// Groups that list `jid` or the other form of its address, with their
+    /// names, sorted by name.
+    pub fn common_groups(&self, jid: &str) -> Result<Vec<(String, String)>> {
+        let names = self.names()?;
+        let mut forms = vec![jid.to_owned()];
+        forms.extend(names.counterpart(jid).map(str::to_owned));
+        let mut groups: Vec<(String, String)> = self
+            .groups_with(&forms)?
+            .into_iter()
+            .map(|g| {
+                let stored = self
+                    .read(|c| {
+                        c.query_row("SELECT name FROM chats WHERE jid = ?1", [&g], |r| {
+                            r.get::<_, String>(0)
+                        })
+                        .optional()
+                    })
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default();
+                let name = names.chat(&g, &stored);
+                (g, name)
+            })
+            .collect();
+        groups.sort_by_key(|(_, name)| name.to_lowercase());
+        Ok(groups)
+    }
+
+    /// Photos, videos and documents kept in a chat.
+    pub fn media_count(&self, chat: &str) -> Result<usize> {
+        self.read(|c| {
+            c.query_row(
+                "SELECT COUNT(*) FROM messages WHERE chat = ?1 AND deleted = 0
+                     AND media_kind IN ('photo', 'video', 'document')",
+                [chat],
+                |r| r.get::<_, i64>(0),
+            )
+        })
+        .map(|n| n as usize)
     }
 
     /// The sender deleted a message for everyone. Its text leaves the

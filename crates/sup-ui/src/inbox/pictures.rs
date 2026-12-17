@@ -18,7 +18,7 @@ const EDGE: u32 = 192;
 
 impl Inbox {
     /// Ask the engine for pictures not asked for yet this session.
-    fn want_pictures(&mut self, jids: impl IntoIterator<Item = String>) {
+    pub(super) fn want_pictures(&mut self, jids: impl IntoIterator<Item = String>) {
         let fresh: Vec<String> = jids
             .into_iter()
             .filter(|j| !j.is_empty() && self.pictures_asked.insert(j.clone()))

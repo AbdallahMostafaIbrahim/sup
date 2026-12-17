@@ -117,6 +117,13 @@ impl Names {
     }
 }
 
+/// Whether a display name marks someone outside the address book: the name
+/// they chose ("~ Name"), a phone number or no name at all. See
+/// [`Names::person`].
+pub fn unsaved(name: &str) -> bool {
+    name.starts_with('~') || name.starts_with('+') || name == UNKNOWN
+}
+
 fn set(map: &mut HashMap<String, String>, jid: &str, name: &str) {
     let name = name.trim();
     if name.is_empty() {

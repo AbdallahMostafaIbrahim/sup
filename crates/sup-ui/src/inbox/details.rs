@@ -1,9 +1,10 @@
 //! The chat details panel: profile, chat state, members and what was
 //! shared in the loaded messages.
 
-use super::{Inbox, list, plural};
+use super::{Inbox, list, plural, profile};
 use crate::{App, Member, Shared, history::sender_color};
 use sup_core::{Media, MessageId, YOU, search_key};
+use sup_engine::Request;
 use sup_protocol::ChatChange;
 
 /// Messages scanned for shared media, newest first. Older history is not
@@ -11,6 +12,9 @@ use sup_protocol::ChatChange;
 const SCAN: usize = 3000;
 /// Items per shared list.
 const SHARED: usize = 300;
+/// Members whose pictures are asked for when the panel opens, about one
+/// screen.
+const MEMBER_PICTURES: usize = 12;
 
 /// A phone number from a WhatsApp address, such as `+20 100…` from
 /// `20100…@s.whatsapp.net`. Other addresses have none.
@@ -20,15 +24,6 @@ pub fn phone_of(jid: &str) -> Option<String> {
     (!number.is_empty() && number.chars().all(|c| c.is_ascii_digit())).then(|| format!("+{number}"))
 }
 
-/// Split a member line into its name and role. Admins carry a suffix; see
-/// `Update::Members` in inbox.rs.
-pub fn member_role(line: &str) -> (&str, &str) {
-    match line.strip_suffix("  ·  admin") {
-        Some(name) => (name, "Admin"),
-        None => (line, ""),
-    }
-}
-
 /// The first link in a message, without trailing punctuation.
 pub fn first_link(text: &str) -> Option<&str> {
     text.split_whitespace()
@@ -36,14 +31,7 @@ pub fn first_link(text: &str) -> Option<&str> {
         .map(|w| w.trim_end_matches(['.', ',', ')', '!', '?', ';', ':']))
 }
 
-fn initials(name: &str) -> String {
-    name.split_whitespace()
-        .filter(|w| w.chars().next().is_some_and(char::is_alphanumeric))
-        .filter_map(|w| w.chars().next())
-        .take(2)
-        .collect::<String>()
-        .to_uppercase()
-}
+use profile::initials;
 
 fn size(bytes: u64) -> String {
     match bytes {
@@ -59,10 +47,45 @@ impl Inbox {
         let chat = self.chats[self.current].borrow();
         let group = chat.is_group();
         app.set_details_group(group);
+        let me = chat
+            .members
+            .iter()
+            .find(|m| !self.account.is_empty() && m.jid == self.account);
+        let role = match me {
+            Some(m) if m.admin => "  ·  You're an admin",
+            Some(_) => "  ·  You're a member",
+            None => "",
+        };
+        let admin = me.is_some_and(|m| m.admin) && self.backend.is_some();
+        let (info, creator) = self.group_info.get(&chat.jid).cloned().unwrap_or_default();
+        app.set_details_description(info.description.trim().into());
+        let by = if !info.creator.is_empty() && info.creator == self.account {
+            "you".to_owned()
+        } else {
+            creator
+        };
+        app.set_details_created(
+            match (by.is_empty(), info.created > 0) {
+                (false, true) => format!("Created by {by} on {}", profile::long_date(info.created)),
+                (false, false) => format!("Created by {by}"),
+                (true, true) => format!("Created on {}", profile::long_date(info.created)),
+                (true, false) => String::new(),
+            }
+            .into(),
+        );
+        app.set_details_admin(admin);
+        let (invite, invite_state) = match self.invites.get(&chat.jid) {
+            Some(profile::Invite::Link(link)) => (link.as_str(), ""),
+            Some(profile::Invite::Loading) => ("", "loading"),
+            Some(profile::Invite::Failed) => ("", "failed"),
+            None => ("", ""),
+        };
+        app.set_details_invite(invite.into());
+        app.set_details_invite_state(invite_state.into());
         app.set_details_line(
             if group {
                 format!(
-                    "Group  ·  {}",
+                    "Group  ·  {}{role}",
                     plural(chat.members.len(), "member", "members")
                 )
             } else {
@@ -80,23 +103,49 @@ impl Inbox {
         app.set_details_muted(chat.muted(now));
         app.set_details_pinned(chat.pinned_at > 0);
         app.set_details_archived(chat.archived);
-        // Members: admins first, then by name, filtered by the search box.
+        // Members: you, then admins, then saved people, then by name,
+        // filtered by the search box.
         let query = search_key(&app.get_details_query());
-        let mut members: Vec<(&str, &str)> = chat.members.iter().map(|m| member_role(m)).collect();
-        members.sort_by_key(|(name, role)| (role.is_empty(), search_key(name)));
+        let you = |m: &sup_core::ChatMember| {
+            m.name == YOU || (!self.account.is_empty() && m.jid == self.account)
+        };
+        let mut members: Vec<&sup_core::ChatMember> = chat.members.iter().collect();
+        members.sort_by_key(|m| (!you(m), !m.admin, !m.saved, search_key(&m.name)));
         app.set_details_member_count(members.len() as i32);
-        let rows: Vec<Member> = members
+        let shown: Vec<&sup_core::ChatMember> = members
             .into_iter()
-            .filter(|(name, _)| query.is_empty() || search_key(name).contains(&query))
-            .map(|(name, role)| Member {
-                name: name.into(),
-                role: role.into(),
-                initials: initials(name).into(),
-                tint: sender_color(name),
-                photo: self
-                    .photos
-                    .get(&name.split(' ').next().unwrap_or_default().to_lowercase()),
-                you: name == YOU,
+            .filter(|m| query.is_empty() || search_key(&m.name).contains(&query))
+            .collect();
+        *self.member_rows.borrow_mut() = shown
+            .iter()
+            .map(|m| (m.jid.clone(), m.name.clone()))
+            .collect();
+        let rows: Vec<Member> = shown
+            .into_iter()
+            .map(|m| {
+                let is_you = you(m);
+                let name = if is_you { YOU } else { m.name.as_str() };
+                // A name the person chose comes with their number.
+                let detail = if m.name.starts_with('~') {
+                    sup_store::names::phone(&m.jid).unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                Member {
+                    name: name.into(),
+                    role: if m.admin { "Admin" } else { "" }.into(),
+                    initials: initials(name).into(),
+                    tint: sender_color(name),
+                    photo: if m.jid.is_empty() {
+                        self.photos
+                            .get(&name.split(' ').next().unwrap_or_default().to_lowercase())
+                    } else {
+                        self.photos.get(&sup_core::picture_key(&m.jid))
+                    },
+                    you: is_you,
+                    saved: m.saved || is_you,
+                    detail: detail.into(),
+                }
             })
             .collect();
         app.set_details_members(list(rows));
@@ -157,8 +206,23 @@ impl Inbox {
         app.set_details_links(list(links));
     }
 
-    /// The member search changed.
-    pub fn details_search(&self, app: &App) {
+    /// The panel opened or the member search changed. Members on screen
+    /// get their pictures.
+    pub fn details_search(&mut self, app: &App) {
+        let jids: Vec<String> = {
+            let chat = self.chats[self.current].borrow();
+            if !chat.is_group() {
+                vec![]
+            } else {
+                chat.members
+                    .iter()
+                    .filter(|m| !m.jid.is_empty() && m.jid != self.account)
+                    .take(MEMBER_PICTURES)
+                    .map(|m| m.jid.clone())
+                    .collect()
+            }
+        };
+        self.want_pictures(jids);
         self.render_details(app);
     }
 
@@ -180,6 +244,43 @@ impl Inbox {
             ),
             "pin" => self.change_chats(app, vec![current], ChatChange::Pin(!pinned)),
             "archive" => self.change_chats(app, vec![current], ChatChange::Archive(!archived)),
+            "member" => {
+                let row = self.member_rows.borrow().get(raw.max(0) as usize).cloned();
+                if let Some((jid, name)) = row {
+                    self.open_profile(app, jid, name);
+                }
+            }
+            "invite" => {
+                let jid = self.current_jid();
+                if !jid.is_empty()
+                    && !matches!(
+                        self.invites.get(&jid),
+                        Some(profile::Invite::Loading | profile::Invite::Link(_))
+                    )
+                    && let Some(backend) = &self.backend
+                    && backend.request(Request::InviteLink(jid.clone()))
+                {
+                    self.invites.insert(jid, profile::Invite::Loading);
+                    self.render_details(app);
+                }
+            }
+            "copy-invite" => {
+                let link = match self.invites.get(&self.current_jid()) {
+                    Some(profile::Invite::Link(link)) => link.clone(),
+                    _ => return true,
+                };
+                let ok = arboard::Clipboard::new()
+                    .and_then(|mut c| c.set_text(link))
+                    .is_ok();
+                self.notify(
+                    app,
+                    if ok {
+                        "Invite link copied"
+                    } else {
+                        "Clipboard unavailable"
+                    },
+                );
+            }
             "open" => {
                 let Some(id) = MessageId::from_ui(raw) else {
                     return true;
@@ -213,8 +314,6 @@ mod tests {
         );
         assert_eq!(phone_of("12345@lid"), None, "LID addresses hide the number");
         assert_eq!(phone_of("123-456@g.us"), None);
-        assert_eq!(member_role("Sara Zaki  ·  admin"), ("Sara Zaki", "Admin"));
-        assert_eq!(member_role("Omar"), ("Omar", ""));
         assert_eq!(
             first_link("see https://example.com/a, ok"),
             Some("https://example.com/a")

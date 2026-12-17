@@ -106,7 +106,7 @@ fn restart_restores_history_and_session() {
         s.session.set("token", b"t-1").unwrap();
     }
     let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
-    assert_eq!(s.archive.version().unwrap(), 8);
+    assert_eq!(s.archive.version().unwrap(), 9);
     assert_eq!(s.archive.message_count().unwrap(), 50);
     assert_eq!(s.archive.chats().unwrap()[0].unread, 50);
     let page = s.archive.messages("c1", None, 20).unwrap();
@@ -994,7 +994,8 @@ fn media_cache_evicts_least_recent_and_never_kept() {
 }
 
 /// The owner's archive is at version 5. Opening it runs the names step (6),
-/// the media step (7) and the pictures step (8), and old rows keep working.
+/// the media step (7), the pictures step (8) and the profiles step (9), and
+/// old rows keep working.
 #[test]
 fn version_five_archive_migrates_through_names_and_media() {
     use sup_core::query::{Kind, SearchFilter};
@@ -1014,7 +1015,7 @@ fn version_five_archive_migrates_through_names_and_media() {
     }
     let a = Archive::open(&path, &key, 1).unwrap();
     assert_eq!(a.version().unwrap(), archive::STEPS.len() as u32);
-    assert_eq!(a.version().unwrap(), 8);
+    assert_eq!(a.version().unwrap(), 9);
     assert!(a.picture("mock-2@s").unwrap().is_none());
 
     // Both steps added their tables and columns.
@@ -1133,4 +1134,136 @@ fn history_backfills_media_on_label_only_rows() {
     // A row that has media already stays as it is.
     assert!(a.backfill_media(&[again]).unwrap().is_empty());
     assert_eq!(a.search("sunset", 5).unwrap().len(), 1);
+}
+
+/// An archive at version 8, as the pictures build left it, gains the
+/// profile tables. Existing rows stay.
+#[test]
+fn version_eight_archive_migrates_to_profiles() {
+    use sup_core::{BusinessProfile, GroupInfo, ProfileInfo};
+    let root = tempfile::tempdir().unwrap();
+    let key = Key::random().unwrap();
+    let path = root.path().join("v8.db");
+    {
+        let mut conn = open_keyed(&path, &key).unwrap();
+        assert_eq!(migrate(&mut conn, &archive::STEPS[..8]).unwrap(), 8);
+        conn.execute_batch(
+            "INSERT INTO chats (jid, name, is_group) VALUES ('g@g.us', 'Group', 1);
+             INSERT INTO members (chat, jid, role) VALUES ('g@g.us', 'p1@s.whatsapp.net', 'admin');
+             INSERT INTO members (chat, jid, role) VALUES ('g@g.us', '9@lid', 'member');
+             INSERT INTO contacts (jid, name) VALUES ('p1@s.whatsapp.net', 'Saved One');
+             INSERT INTO pictures (jid, picture_id, bytes, checked) VALUES ('p1@s.whatsapp.net', 'x', X'01', 5);",
+        )
+        .unwrap();
+    }
+    let a = Archive::open(&path, &key, 1).unwrap();
+    assert_eq!(a.version().unwrap(), 9);
+    assert_eq!(a.picture("p1@s.whatsapp.net").unwrap().unwrap().checked, 5);
+    assert!(a.profile("p1@s.whatsapp.net").unwrap().is_none());
+    assert!(a.group_info("g@g.us").unwrap().is_none());
+
+    // Members carry whether they are saved.
+    let members = a.members("g@g.us").unwrap();
+    assert_eq!(members[0].name, "Saved One");
+    assert!(members[0].saved);
+    assert!(!members[1].saved);
+
+    // A profile keeps its business details, list items one per line.
+    let info = ProfileInfo {
+        about: Some(
+            "Line one
+سطر"
+            .into(),
+        ),
+        about_at: Some(1234),
+        username: Some("saved.one".into()),
+        verified_name: Some("Saved Shop".into()),
+        business: Some(BusinessProfile {
+            description: "Bread".into(),
+            category: "Bakery".into(),
+            websites: vec!["https://a.example".into(), "https://b.example".into()],
+            email: "a@example.com".into(),
+            address: "1 Street".into(),
+            hours: vec!["Mon  09:00–17:00".into(), "Tue  Open 24 hours".into()],
+        }),
+    };
+    a.set_profile("p1@s.whatsapp.net", &info, 1000).unwrap();
+    let stored = a.profile("p1@s.whatsapp.net").unwrap().unwrap();
+    assert_eq!(stored.info, info);
+    assert_eq!(stored.checked, 1000);
+    assert!(!stored.blocked);
+    // Blocking keeps the details, and a later answer keeps the block.
+    a.set_blocked("p1@s.whatsapp.net", true).unwrap();
+    a.set_profile("p1@s.whatsapp.net", &ProfileInfo::default(), 2000)
+        .unwrap();
+    let stored = a.profile("p1@s.whatsapp.net").unwrap().unwrap();
+    assert!(stored.blocked);
+    assert_eq!(stored.info, ProfileInfo::default());
+    // A block for someone never looked up counts as never checked.
+    a.set_blocked("9@lid", true).unwrap();
+    assert_eq!(a.profile("9@lid").unwrap().unwrap().checked, 0);
+
+    a.set_full_picture("p1@s.whatsapp.net", "full", Some(&[9, 9]), 10)
+        .unwrap();
+    a.full_picture_checked("p1@s.whatsapp.net", 20).unwrap();
+    let full = a.full_picture("p1@s.whatsapp.net").unwrap().unwrap();
+    assert_eq!((full.bytes, full.checked), (Some(vec![9, 9]), 20));
+
+    let group = GroupInfo {
+        description: "Plans. خطط".into(),
+        creator: "p1@s.whatsapp.net".into(),
+        created: 99,
+    };
+    a.set_group_info("g@g.us", &group).unwrap();
+    assert_eq!(a.group_info("g@g.us").unwrap().unwrap(), group);
+}
+
+#[test]
+fn common_groups_and_media_counts_come_from_the_archive() {
+    use sup_core::{MediaInfo, MediaKind};
+    let root = tempfile::tempdir().unwrap();
+    let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &s.archive;
+    a.upsert_chat("g1@g.us", "Hikers", true).unwrap();
+    a.upsert_chat("g2@g.us", "Book club", true).unwrap();
+    a.upsert_chat("g3@g.us", "Other", true).unwrap();
+    a.set_members("g1@g.us", &[("5@lid".into(), "member".into())])
+        .unwrap();
+    a.set_members(
+        "g2@g.us",
+        &[("20100@s.whatsapp.net".into(), "member".into())],
+    )
+    .unwrap();
+    // The LID and the number are the same person.
+    a.add_aliases(&[("5@lid".into(), "20100@s.whatsapp.net".into())])
+        .unwrap();
+    assert_eq!(
+        a.common_groups("20100@s.whatsapp.net").unwrap(),
+        vec![
+            ("g2@g.us".to_owned(), "Book club".to_owned()),
+            ("g1@g.us".to_owned(), "Hikers".to_owned()),
+        ]
+    );
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    let photo = MediaInfo {
+        kind: MediaKind::Photo,
+        ..Default::default()
+    };
+    let voice = MediaInfo {
+        kind: MediaKind::Voice,
+        ..Default::default()
+    };
+    a.insert_many(&[
+        NewMessage {
+            media: Some(&photo),
+            ..note("c1", "m1", "")
+        },
+        NewMessage {
+            media: Some(&voice),
+            ..note("c1", "m2", "")
+        },
+        note("c1", "m3", "text"),
+    ])
+    .unwrap();
+    assert_eq!(a.media_count("c1").unwrap(), 1);
 }

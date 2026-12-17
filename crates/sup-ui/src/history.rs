@@ -322,6 +322,9 @@ impl History {
             has_avatar: avatar.size().width > 0,
             avatar,
             initials: initials(&m.sender).into(),
+            unsaved: show_sender
+                && !m.sender_jid.is_empty()
+                && sup_store::names::unsaved(&m.sender),
             selected: chat.selected.contains(&m.id),
             focused: *self.focused.borrow() == Some(m.id),
             quote_id: quote.map_or(-1, |q| q.id.ui()),

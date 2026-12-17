@@ -6,7 +6,7 @@ pub mod mock;
 
 use tokio::sync::mpsc;
 
-pub use sup_core::{MediaInfo, MediaKind};
+pub use sup_core::{BusinessProfile, GroupInfo, MediaInfo, MediaKind, ProfileInfo};
 
 /// A WhatsApp address, such as `name@s.whatsapp.net` or `id@g.us`.
 pub type Jid = String;
@@ -129,12 +129,31 @@ pub enum Command {
         caption: String,
         quote: Option<String>,
     },
-    /// Look up the small profile picture of a person or group. `known` is
-    /// the ID of the picture already cached, so an unchanged picture is not
-    /// sent again. The answer is [`Event::Picture`].
+    /// Look up the profile picture of a person or group. `known` is the ID
+    /// of the picture already cached, so an unchanged picture is not sent
+    /// again. `full` asks for the full-size picture instead of the small
+    /// preview. The answer is [`Event::Picture`].
     Picture {
         jid: Jid,
         known: Option<String>,
+        full: bool,
+    },
+    /// Look up a person's about text, username and business details. Runs
+    /// only when the user opens their profile. The answer is
+    /// [`Event::Profile`].
+    Profile {
+        jid: Jid,
+    },
+    /// Look up a group's invite link without resetting it. Only admins may
+    /// ask. The answer is [`Event::InviteLink`].
+    InviteLink {
+        group: Jid,
+    },
+    /// Block or unblock a person. Only on the user's explicit request. The
+    /// answer is [`Event::BlockChanged`].
+    Block {
+        jid: Jid,
+        block: bool,
     },
     Logout,
 }
@@ -152,6 +171,18 @@ pub enum Picture {
     Failed,
     /// The server asked for fewer lookups. `wait` is its suggested pause.
     Slow { wait: Option<std::time::Duration> },
+}
+
+/// The answer to a lookup the user asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer<T> {
+    Found(T),
+    /// The lookup failed. A later lookup may work.
+    Failed,
+    /// The server asked for fewer lookups. `wait` is its suggested pause.
+    Slow {
+        wait: Option<std::time::Duration>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -258,10 +289,33 @@ pub enum Event {
         chat: Jid,
         id: String,
     },
-    /// The answer to [`Command::Picture`].
+    /// The answer to [`Command::Picture`]. `full` repeats the request.
     Picture {
         jid: Jid,
         picture: Picture,
+        full: bool,
+    },
+    /// The answer to [`Command::Profile`].
+    Profile {
+        jid: Jid,
+        profile: Answer<ProfileInfo>,
+    },
+    /// The answer to [`Command::InviteLink`].
+    InviteLink {
+        group: Jid,
+        link: Answer<String>,
+    },
+    /// The answer to [`Command::Block`]. `ok` is false when WhatsApp
+    /// refused the change.
+    BlockChanged {
+        jid: Jid,
+        blocked: bool,
+        ok: bool,
+    },
+    /// Group details that came with its metadata.
+    GroupInfo {
+        jid: Jid,
+        info: GroupInfo,
     },
 }
 

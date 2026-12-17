@@ -456,6 +456,65 @@ pub fn picture_key(jid: &str) -> String {
     format!("pic:{jid}")
 }
 
+/// A group member as the UI shows it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ChatMember {
+    /// The protocol address. Empty for demo members.
+    pub jid: String,
+    pub name: String,
+    pub admin: bool,
+    /// In the address book. Demo members count as saved.
+    pub saved: bool,
+}
+
+impl ChatMember {
+    /// A demo member, known by name only.
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            saved: true,
+            ..Default::default()
+        }
+    }
+}
+
+/// What a person shares on their profile: the about text, a username and,
+/// for a business, its details. WhatsApp sends it on request.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProfileInfo {
+    /// The about text. `None` when hidden or never set.
+    pub about: Option<String>,
+    /// When the about text was set, in Unix milliseconds, when known.
+    pub about_at: Option<i64>,
+    /// The WhatsApp username, without the `@`.
+    pub username: Option<String>,
+    /// The verified business name.
+    pub verified_name: Option<String>,
+    pub business: Option<BusinessProfile>,
+}
+
+/// A business account's public details.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BusinessProfile {
+    pub description: String,
+    pub category: String,
+    pub websites: Vec<String>,
+    pub email: String,
+    pub address: String,
+    /// Opening hours, one line per day, such as `Mon  09:00–17:00`.
+    pub hours: Vec<String>,
+}
+
+/// Group details beyond the name and members.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GroupInfo {
+    pub description: String,
+    /// The creator's address. Empty when unknown.
+    pub creator: String,
+    /// When the group was created, in Unix milliseconds. 0 when unknown.
+    pub created: i64,
+}
+
 #[derive(Debug, Default)]
 pub struct Chat {
     /// The protocol address. Empty for demo chats.
@@ -463,7 +522,7 @@ pub struct Chat {
     pub group: bool,
     pub name: String,
     pub avatar: String,
-    pub members: Vec<String>,
+    pub members: Vec<ChatMember>,
     pub unread: usize,
     messages: Vec<Message>,
     index: HashMap<MessageId, usize>,
@@ -489,7 +548,7 @@ impl Chat {
         Self {
             name: name.into(),
             avatar: avatar.into(),
-            members: members.iter().map(|m| m.to_string()).collect(),
+            members: members.iter().map(|m| ChatMember::named(m)).collect(),
             next_id: 1,
             ..Default::default()
         }

@@ -8,8 +8,8 @@
 //! real protocol's encryption or framing.
 
 use crate::{
-    Command, Connector, Contact, Event, Incoming, Jid, Link, MediaInfo, Picture, Receipt, is_group,
-    now_ms,
+    Answer, Command, Connector, Contact, Event, GroupInfo, Incoming, Jid, Link, MediaInfo, Picture,
+    ProfileInfo, Receipt, is_group, now_ms,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -32,6 +32,8 @@ pub enum Fault {
     FailNextDownload,
     /// Answer the next picture lookup with a rate limit.
     SlowNextPicture,
+    /// Answer the next profile lookup with a rate limit.
+    SlowNextProfile,
 }
 
 #[derive(Default)]
@@ -84,6 +86,22 @@ struct State {
     pictures: HashMap<Jid, (String, Vec<u8>)>,
     /// Picture lookups answered, in order.
     lookups: Vec<Jid>,
+    /// Full-size picture lookups answered, in order.
+    full_lookups: Vec<Jid>,
+    /// Full-size pictures by address. Without one, the preview serves.
+    full_pictures: HashMap<Jid, (String, Vec<u8>)>,
+    /// About text, usernames and business details by address.
+    profiles: HashMap<Jid, ProfileInfo>,
+    /// Profile lookups answered, in order.
+    profile_lookups: Vec<Jid>,
+    /// Invite link lookups answered, in order.
+    invite_lookups: Vec<Jid>,
+    /// Group details by group address.
+    group_info: HashMap<Jid, GroupInfo>,
+    /// Accounts left out of everyone's address book.
+    strangers: HashSet<Jid>,
+    /// Addresses blocked by any account.
+    blocked: HashSet<Jid>,
 }
 
 #[derive(Clone, Default)]
@@ -171,6 +189,49 @@ impl MockServer {
     /// Addresses whose picture was looked up, in order.
     pub fn picture_lookups(&self) -> Vec<Jid> {
         self.state().lookups.clone()
+    }
+
+    /// Give `jid` a full-size profile picture.
+    pub fn seed_full_picture(&self, jid: &str, id: &str, bytes: Vec<u8>) {
+        self.state()
+            .full_pictures
+            .insert(jid.into(), (id.into(), bytes));
+    }
+
+    /// Addresses whose full-size picture was looked up, in order.
+    pub fn full_picture_lookups(&self) -> Vec<Jid> {
+        self.state().full_lookups.clone()
+    }
+
+    /// Give `jid` an about text, a username or business details.
+    pub fn seed_profile(&self, jid: &str, profile: ProfileInfo) {
+        self.state().profiles.insert(jid.into(), profile);
+    }
+
+    /// Addresses whose profile was looked up, in order.
+    pub fn profile_lookups(&self) -> Vec<Jid> {
+        self.state().profile_lookups.clone()
+    }
+
+    /// Groups whose invite link was looked up, in order.
+    pub fn invite_lookups(&self) -> Vec<Jid> {
+        self.state().invite_lookups.clone()
+    }
+
+    /// Give a group a description, a creator and a creation time.
+    pub fn seed_group_info(&self, jid: &str, info: GroupInfo) {
+        self.state().group_info.insert(jid.into(), info);
+    }
+
+    /// Register an account that no one has in their address book.
+    pub fn register_stranger(&self, jid: &str, name: &str) {
+        self.register(jid, name);
+        self.state().strangers.insert(jid.into());
+    }
+
+    /// Whether any account blocked `jid`.
+    pub fn is_blocked(&self, jid: &str) -> bool {
+        self.state().blocked.contains(jid)
     }
 
     /// The server deletes the file, as WhatsApp does after some weeks.
@@ -386,25 +447,44 @@ impl State {
         let contacts: Vec<Contact> = self
             .accounts
             .iter()
-            .filter(|(j, _)| **j != jid)
+            .filter(|(j, _)| **j != jid && !self.strangers.contains(*j))
             .map(|(j, a)| Contact {
                 jid: j.clone(),
                 name: a.name.clone(),
+            })
+            .collect();
+        // People outside the address book are known by the names they chose.
+        let pushed: Vec<Contact> = self
+            .strangers
+            .iter()
+            .filter(|j| **j != jid)
+            .filter_map(|j| {
+                self.accounts.get(j).map(|a| Contact {
+                    jid: j.clone(),
+                    name: a.name.clone(),
+                })
             })
             .collect();
         let groups: Vec<Event> = self
             .groups
             .iter()
             .filter(|(_, g)| g.members.contains(&jid))
-            .map(|(g_jid, g)| Event::Group {
-                jid: g_jid.clone(),
-                name: g.name.clone(),
-                members: g
-                    .members
-                    .iter()
-                    .enumerate()
-                    .map(|(i, m)| (m.clone(), if i == 0 { "admin" } else { "member" }.into()))
-                    .collect(),
+            .flat_map(|(g_jid, g)| {
+                let group = Event::Group {
+                    jid: g_jid.clone(),
+                    name: g.name.clone(),
+                    members: g
+                        .members
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| (m.clone(), if i == 0 { "admin" } else { "member" }.into()))
+                        .collect(),
+                };
+                let info = self.group_info.get(g_jid).map(|info| Event::GroupInfo {
+                    jid: g_jid.clone(),
+                    info: info.clone(),
+                });
+                std::iter::once(group).chain(info)
             })
             .collect();
         let history = self
@@ -421,6 +501,9 @@ impl State {
             token,
         });
         let _ = c.tx.try_send(Event::Contacts(contacts));
+        if !pushed.is_empty() {
+            let _ = c.tx.try_send(Event::PushNames(pushed));
+        }
         for g in groups {
             let _ = c.tx.try_send(g);
         }
@@ -705,14 +788,25 @@ impl State {
                 };
                 self.reply(client, event);
             }
-            Command::Picture { jid, known } => {
-                self.lookups.push(jid.clone());
+            Command::Picture { jid, known, full } => {
+                if full {
+                    self.full_lookups.push(jid.clone());
+                } else {
+                    self.lookups.push(jid.clone());
+                }
                 let picture = if self.take(Fault::SlowNextPicture) {
                     Picture::Slow {
                         wait: Some(Duration::from_secs(60)),
                     }
                 } else {
-                    match self.pictures.get(&jid) {
+                    let stored = if full {
+                        self.full_pictures
+                            .get(&jid)
+                            .or_else(|| self.pictures.get(&jid))
+                    } else {
+                        self.pictures.get(&jid)
+                    };
+                    match stored {
                         None => Picture::Absent,
                         Some((id, _)) if known.as_ref() == Some(id) => Picture::Unchanged,
                         Some((id, bytes)) => Picture::Found {
@@ -721,7 +815,49 @@ impl State {
                         },
                     }
                 };
-                self.reply(client, Event::Picture { jid, picture });
+                self.reply(client, Event::Picture { jid, picture, full });
+            }
+            Command::Profile { jid } => {
+                self.profile_lookups.push(jid.clone());
+                let profile = if self.take(Fault::SlowNextProfile) {
+                    Answer::Slow {
+                        wait: Some(Duration::from_secs(60)),
+                    }
+                } else if self.accounts.contains_key(&jid) {
+                    Answer::Found(self.profiles.get(&jid).cloned().unwrap_or_default())
+                } else {
+                    Answer::Failed
+                };
+                self.reply(client, Event::Profile { jid, profile });
+            }
+            Command::InviteLink { group } => {
+                self.invite_lookups.push(group.clone());
+                let admin = self
+                    .groups
+                    .get(&group)
+                    .is_some_and(|g| g.members.first() == Some(&me));
+                let link = if admin {
+                    let code: String = group.chars().filter(char::is_ascii_alphanumeric).collect();
+                    Answer::Found(format!("https://chat.whatsapp.com/{code}"))
+                } else {
+                    Answer::Failed
+                };
+                self.reply(client, Event::InviteLink { group, link });
+            }
+            Command::Block { jid, block } => {
+                if block {
+                    self.blocked.insert(jid.clone());
+                } else {
+                    self.blocked.remove(&jid);
+                }
+                self.reply(
+                    client,
+                    Event::BlockChanged {
+                        jid,
+                        blocked: block,
+                        ok: true,
+                    },
+                );
             }
             Command::Read { ids, .. } => {
                 self.reads += 1;

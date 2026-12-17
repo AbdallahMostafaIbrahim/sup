@@ -92,6 +92,17 @@ pub struct Inbox {
     live: bool,
     /// Addresses whose profile picture was asked for this session.
     pictures_asked: std::collections::HashSet<String>,
+    /// This account's address, once online.
+    account: String,
+    /// The profile over the details panel. See inbox/profile.rs.
+    profile: Option<profile::ProfileState>,
+    /// Group descriptions, creators and creation times, with the
+    /// creator's name.
+    group_info: HashMap<String, (sup_core::GroupInfo, String)>,
+    /// Invite links admins asked for this session.
+    invites: HashMap<String, profile::Invite>,
+    /// The member each details row shows, for clicks.
+    member_rows: RefCell<Vec<(String, String)>>,
     /// The emoji picker's recent picks.
     emoji: crate::emoji::Picker,
     /// The oldest archive ID already requested for older history, so one
@@ -130,6 +141,7 @@ pub struct Inbox {
 mod details;
 mod hooks;
 mod pictures;
+mod profile;
 mod tabbar;
 mod windows;
 pub use tabbar::TABS_KEY;
@@ -262,6 +274,11 @@ impl Inbox {
             network: "Mock server".into(),
             live: false,
             pictures_asked: Default::default(),
+            account: String::new(),
+            profile: None,
+            group_info: HashMap::new(),
+            invites: HashMap::new(),
+            member_rows: Default::default(),
             emoji: Default::default(),
             loading_before: None,
             read_pending: false,
@@ -675,14 +692,41 @@ impl Inbox {
                 c.group = true;
                 c.members = members
                     .into_iter()
-                    .map(|m| {
-                        if m.role == "admin" {
-                            format!("{}  ·  admin", m.name)
-                        } else {
-                            m.name
-                        }
+                    .map(|m| sup_core::ChatMember {
+                        admin: m.role == "admin",
+                        jid: m.jid,
+                        name: m.name,
+                        saved: m.saved,
                     })
                     .collect();
+                drop(c);
+                if i == self.current && app.get_details_open() {
+                    self.render_details(app);
+                }
+            }
+            Update::Profile(card) => self.profile_arrived(app, card),
+            Update::FullPicture { jid, bytes } => self.full_picture_arrived(app, &jid, bytes),
+            Update::GroupInfo {
+                chat,
+                info,
+                creator_name,
+            } => {
+                self.group_info.insert(chat.clone(), (info, creator_name));
+                if self.current_jid() == chat && app.get_details_open() {
+                    self.render_details(app);
+                }
+            }
+            Update::InviteLink { chat, link } => {
+                self.invites.insert(
+                    chat.clone(),
+                    match link {
+                        Some(link) => profile::Invite::Link(link),
+                        None => profile::Invite::Failed,
+                    },
+                );
+                if self.current_jid() == chat && app.get_details_open() {
+                    self.render_details(app);
+                }
             }
             Update::State(values) => {
                 self.load_keys(&values);
@@ -723,6 +767,9 @@ impl Inbox {
                 );
             }
             Update::Status(status) => {
+                if let Status::Online { account, .. } = &status {
+                    self.account = account.clone();
+                }
                 let net = &self.network;
                 let text = match &status {
                     Status::Connecting => format!("{net} · connecting"),
@@ -901,7 +948,13 @@ impl Inbox {
         app.set_members(list(
             chat.members
                 .iter()
-                .map(|n| SharedString::from(n.as_str()))
+                .map(|m| {
+                    SharedString::from(if m.admin {
+                        format!("{}  ·  admin", m.name)
+                    } else {
+                        m.name.clone()
+                    })
+                })
                 .collect(),
         ));
         let c = chat.counts();
@@ -1687,6 +1740,7 @@ impl Inbox {
         if self.chat_action(app, action)
             || self.tab_action(app, action, raw)
             || self.details_action(app, action, raw)
+            || self.profile_action(app, action, raw)
         {
             return;
         }
@@ -1777,39 +1831,37 @@ impl Inbox {
                 self.media.next_speed();
                 return;
             }
-            "avatar" | "chat-photo" => {
-                let (key, name) = {
-                    let chat = self.chat();
-                    match id
-                        .and_then(|id| chat.get(id))
-                        .filter(|_| action == "avatar")
-                    {
-                        Some(m) => (m.avatar_key(), m.sender.clone()),
-                        None => (chat.avatar.clone(), chat.name.clone()),
-                    }
-                };
-                let picture = self.photos.get(&key);
-                if picture.size().width == 0 {
-                    return;
+            // A sender's photo or name opens their profile.
+            "avatar" => {
+                let person = id.and_then(|id| {
+                    self.chat()
+                        .get(id)
+                        .map(|m| (m.sender_jid.clone(), m.sender.clone()))
+                });
+                if let Some((jid, name)) = person {
+                    self.open_profile(app, jid, name);
                 }
-                self.viewer.clear();
-                app.set_from_w(0.0);
-                app.set_shown(Shown {
-                    picture: picture.clone(),
-                    caption: "".into(),
-                    sender: name.into(),
-                    time: "Profile photo".into(),
-                    position: 1,
-                    count: 1,
-                    avatar: picture,
-                });
-                app.set_modal("viewer".into());
-                let weak = app.as_weak();
-                Timer::single_shot(Duration::from_millis(16), move || {
-                    if let Some(app) = weak.upgrade() {
-                        app.invoke_show_viewer();
-                    }
-                });
+                return;
+            }
+            // The chat header opens a person's profile, or a group's details.
+            "header" => {
+                let (group, jid, name) = {
+                    let c = self.chat();
+                    (c.is_group(), c.jid.clone(), c.name.clone())
+                };
+                if group {
+                    app.invoke_toggle_info();
+                } else {
+                    self.open_profile(app, jid, name);
+                }
+                return;
+            }
+            "chat-photo" => {
+                let (jid, key, name) = {
+                    let c = self.chat();
+                    (c.jid.clone(), c.avatar.clone(), c.name.clone())
+                };
+                self.show_profile_photo(app, &jid, &key, &name);
                 return;
             }
             "quote" => {

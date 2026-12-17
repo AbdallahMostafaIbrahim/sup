@@ -536,9 +536,176 @@ fn group_rows_show_runs_and_avatars() {
         .unwrap();
     assert!(!mona.has_avatar);
     assert_eq!(mona.initials, "MA");
+    // The photo opens the sender's profile; its picture opens the viewer.
     app.invoke_action("avatar".into(), omar.id);
+    assert!(app.get_profile_open());
+    assert_eq!(app.get_profile().name, "Omar Nabil");
+    assert!(app.get_profile().saved);
+    app.invoke_action("profile-photo".into(), 0);
     assert_eq!(app.get_modal(), "viewer");
     assert_eq!(app.get_shown().sender, "Omar Nabil");
+}
+
+#[test]
+fn profiles_open_from_senders_members_and_the_header() {
+    use backend::{GROUP, KARIM, ME, MIRA};
+    use sup_engine::{ProfileCard, Request, Status, Update};
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    let log = Rc::new(RefCell::new(vec![]));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(log.clone())));
+    app.show().unwrap();
+    let apply = |u: Update| state.borrow_mut().apply(&app, u);
+    let asked = |want: &dyn Fn(&Request) -> bool| log.borrow().iter().any(want);
+
+    apply(Update::Status(Status::Online {
+        account: ME.into(),
+        name: "You".into(),
+    }));
+    apply(Update::Members {
+        chat: GROUP.into(),
+        members: vec![
+            sup_store::Member {
+                jid: ME.into(),
+                name: "~ You".into(),
+                role: "admin".into(),
+                saved: false,
+            },
+            sup_store::Member {
+                jid: MIRA.into(),
+                name: "Mira (mock)".into(),
+                role: "member".into(),
+                saved: true,
+            },
+            sup_store::Member {
+                jid: KARIM.into(),
+                name: "~ Karim".into(),
+                role: "member".into(),
+                saved: false,
+            },
+        ],
+    });
+    let mut from_karim = stored(
+        5,
+        GROUP,
+        "g1",
+        false,
+        "مرحبا, hello",
+        Default::default(),
+        None,
+    );
+    from_karim.sender = KARIM.into();
+    from_karim.sender_name = "~ Karim".into();
+    apply(Update::History {
+        chat: GROUP.into(),
+        messages: vec![from_karim],
+        older: false,
+    });
+    let group = state.borrow().index_of(GROUP).unwrap();
+    app.invoke_open_chat(group as i32);
+
+    // The unsaved sender is marked in the conversation.
+    let karim = row(&app, 0);
+    assert!(karim.unsaved);
+    assert!(karim.show_sender);
+
+    // Group details: your role, members marked, and an invite link on request.
+    app.invoke_toggle_info();
+    app.invoke_details_search();
+    assert!(app.get_details_line().contains("You're an admin"));
+    assert!(app.get_details_admin());
+    let members = app.get_details_members();
+    let rows: Vec<_> = (0..members.row_count())
+        .map(|i| members.row_data(i).unwrap())
+        .collect();
+    assert_eq!(rows[0].name, "You");
+    assert!(rows[0].you && rows[0].saved);
+    let k = rows.iter().position(|m| m.name == "~ Karim").unwrap();
+    assert!(!rows[k].saved);
+    app.invoke_action("details-invite".into(), -1);
+    assert_eq!(app.get_details_invite_state(), "loading");
+    assert!(asked(
+        &|r| matches!(r, Request::InviteLink(g) if g == GROUP)
+    ));
+    apply(Update::InviteLink {
+        chat: GROUP.into(),
+        link: Some("https://chat.whatsapp.com/synthetic".into()),
+    });
+    assert_eq!(
+        app.get_details_invite(),
+        "https://chat.whatsapp.com/synthetic"
+    );
+
+    // A member row opens the profile and asks the engine for its card.
+    app.invoke_action("details-member".into(), k as i32);
+    assert!(app.get_profile_open());
+    assert_eq!(app.get_profile().name, "~ Karim");
+    assert!(asked(
+        &|r| matches!(r, Request::OpenProfile(j) if j == KARIM)
+    ));
+    assert_eq!(app.get_profile().status, "Checking WhatsApp");
+    apply(Update::Profile(ProfileCard {
+        jid: KARIM.into(),
+        chat: KARIM.into(),
+        name: "~ Karim".into(),
+        push: Some("Karim".into()),
+        info: sup_core::ProfileInfo {
+            about: Some("Hey there".into()),
+            username: Some("karim.h".into()),
+            ..Default::default()
+        },
+        checked: sup_protocol::now_ms(),
+        groups: vec![(GROUP.into(), "Mock group".into())],
+        ..Default::default()
+    }));
+    let view = app.get_profile();
+    assert!(!view.saved, "not in the address book");
+    assert_eq!(view.phone, "", "the number is hidden");
+    assert_eq!(view.username, "@karim.h");
+    assert_eq!(view.about, "Hey there");
+    assert_eq!(view.push, "", "the push name is already the display name");
+    assert_eq!(view.status, "Updated today");
+    assert_eq!(app.get_profile_groups().row_count(), 1);
+
+    // Keyboard: Tab moves through the controls, from the back button.
+    app.invoke_action("profile-key-tab".into(), 1);
+    assert_eq!(app.get_profile_focus(), "back");
+    app.invoke_action("profile-key-tab".into(), -1);
+    assert_eq!(app.get_profile_focus(), "block");
+
+    // Blocking asks first, and only the confirmation sends it.
+    app.invoke_action("profile-block".into(), 0);
+    assert!(app.get_profile_confirm());
+    assert_eq!(app.get_profile_focus(), "block-cancel");
+    assert!(!asked(&|r| matches!(r, Request::Block { .. })));
+    app.invoke_action("profile-block-cancel".into(), 0);
+    assert!(!app.get_profile_confirm());
+    app.invoke_action("profile-block".into(), 0);
+    app.invoke_action("profile-block-confirm".into(), 0);
+    assert!(asked(
+        &|r| matches!(r, Request::Block { jid, block: true } if jid == KARIM)
+    ));
+
+    // Esc goes back to the chat details.
+    app.invoke_dismiss();
+    assert!(!app.get_profile_open());
+    assert!(app.get_details_open());
+
+    // The header of a direct chat opens that person's profile.
+    let mira = state.borrow().index_of(MIRA).unwrap();
+    app.invoke_open_chat(mira as i32);
+    app.invoke_action("header".into(), -1);
+    assert!(app.get_profile_open());
+    assert!(asked(
+        &|r| matches!(r, Request::OpenProfile(j) if j == MIRA)
+    ));
+    // Message opens the direct chat and closes the panel.
+    app.invoke_action("profile-message".into(), 0);
+    assert!(!app.get_profile_open());
+    assert_eq!(state.borrow().current_jid(), MIRA);
 }
 
 #[test]
