@@ -158,6 +158,8 @@ pub struct Settings {
     /// Load previews for received links that came without one. Off by
     /// default for the same reason.
     pub received_previews: bool,
+    /// When Sup saves power. See [`crate::perf::PowerMode`].
+    pub power: crate::perf::PowerMode,
 }
 
 impl Default for Settings {
@@ -184,6 +186,7 @@ impl Default for Settings {
             spellcheck: false,
             link_previews: false,
             received_previews: false,
+            power: crate::perf::PowerMode::Auto,
         }
     }
 }
@@ -241,6 +244,7 @@ impl Settings {
                 "spellcheck" => s.spellcheck = on,
                 "link-previews" => s.link_previews = on,
                 "received-previews" => s.received_previews = on,
+                "power" => s.power = crate::perf::PowerMode::decode(value),
                 _ => {}
             }
         }
@@ -271,6 +275,7 @@ impl Settings {
             ("spellcheck", flag(self.spellcheck)),
             ("link-previews", flag(self.link_previews)),
             ("received-previews", flag(self.received_previews)),
+            ("power", self.power.encode().into()),
         ]
         .into_iter()
         .map(|(k, v)| (format!("{PREFIX}{k}"), v))

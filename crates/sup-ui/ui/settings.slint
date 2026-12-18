@@ -40,6 +40,8 @@ export global Prefs {
     // default.
     in-out property <bool> received-previews;
     in-out property <bool> close-to-tray: true;
+    // When Sup saves power: 0 with Windows battery saver, 1 always, 2 never.
+    in-out property <int> power;
     in-out property <bool> autostart;
     // A tray icon exists, so Sup can keep running with the window closed.
     in-out property <bool> tray;
@@ -644,6 +646,24 @@ export component SettingsPanel inherits Rectangle {
                         label: "Start with Windows"; note: "Sup starts in the tray";
                         on: Prefs.autostart; enabled: Prefs.tray;
                         toggled => { Prefs.set("autostart", Prefs.autostart ? "off" : "on"); }
+                    }
+                }
+                Heading { text: "Power"; }
+                Group {
+                    Rectangle {
+                        height: 60px;
+                        Label { x: 12px; y: 9px; height: 20px; text: "Save power"; }
+                        Label {
+                            x: 12px; y: 31px; height: 18px; width: parent.width * 0.4; font-size: 12px; color: Theme.muted; overflow: elide;
+                            text: Prefs.power == 0 ? "When Windows battery saver is on" : Prefs.power == 1 ? "Animations stay off" : "Animations always play";
+                        }
+                        Segmented {
+                            x: parent.width - self.width - 12px; y: 12px; width: min(300px, parent.width * 0.55);
+                            label: "Save power";
+                            options: ["Automatic", "Always", "Never"];
+                            current: Prefs.power;
+                            picked(i) => { Prefs.set("power", i); }
+                        }
                     }
                 }
                 Heading { text: "Microphone"; init => { VoicePrefs.refresh(); } }

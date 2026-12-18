@@ -875,6 +875,7 @@ impl Background {
             "spellcheck" => s.spellcheck = on(value),
             "link-previews" => s.link_previews = on(value),
             "received-previews" => s.received_previews = on(value),
+            "power" => s.power = crate::perf::PowerMode::decode(value),
             "close-to-tray" => s.close_to_tray = on(value),
             "lock-with-windows" => s.lock_with_windows = on(value),
             "hello" => s.hello = on(value) && s.lock_enabled() && self.hello_available.get(),
@@ -988,6 +989,9 @@ impl Background {
             inbox.want_received_previews(&app);
         }
         self.refresh_tray();
+        if let Some(app) = self.app() {
+            crate::perf::set_power_mode(&app, self.settings.borrow().power);
+        }
         let s = self.settings.borrow();
         if s.lock_enabled() && s.lock_after > 0 {
             if !self.idle.running() {
@@ -1035,6 +1039,7 @@ impl Background {
         p.set_spellcheck(s.spellcheck);
         p.set_link_previews(s.link_previews);
         p.set_received_previews(s.received_previews);
+        p.set_power(s.power as i32);
         p.set_close_to_tray(s.close_to_tray);
         p.set_autostart(self.system.autostart());
         p.set_tray(self.tray.borrow().is_some());

@@ -397,32 +397,75 @@ pub fn power_text(p: sup_platform::Power, saving: bool) -> String {
         (true, Some(n)) => format!("On battery, {n}%"),
         (true, None) => "On battery".to_string(),
     };
-    if saving {
-        format!("{source} · battery saver on, animations reduced")
-    } else {
-        source
+    let mode = POWER.with(|w| w.borrow().mode);
+    match (saving, mode) {
+        (true, PowerMode::Save) => format!("{source} · saving power, animations reduced"),
+        (true, _) => format!("{source} · battery saver on, animations reduced"),
+        (false, _) => source,
     }
 }
 
-/// Battery saver: animations off, as with reduced motion. Checked at
-/// start and every 30 seconds, which costs a few microseconds.
+/// When Sup saves power: with Windows battery saver, always, or never.
+/// Saving power turns animations off, as reduced motion does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(i32)]
+pub enum PowerMode {
+    #[default]
+    Auto = 0,
+    Save = 1,
+    Full = 2,
+}
+
+impl PowerMode {
+    pub fn encode(self) -> &'static str {
+        match self {
+            PowerMode::Auto => "auto",
+            PowerMode::Save => "save",
+            PowerMode::Full => "full",
+        }
+    }
+
+    /// Reads a saved value or the settings page's choice, 0 to 2.
+    pub fn decode(value: &str) -> Self {
+        match value {
+            "save" | "1" => PowerMode::Save,
+            "full" | "2" => PowerMode::Full,
+            _ => PowerMode::Auto,
+        }
+    }
+}
+
+/// The power mode and whether Sup saves power now. Checked at start and
+/// every 30 seconds, which costs a few microseconds.
 #[derive(Default)]
 struct PowerWatch {
     timer: Option<Timer>,
     saving: bool,
+    mode: PowerMode,
 }
 
 pub fn saving() -> bool {
     POWER.with(|p| p.borrow().saving)
 }
 
-/// Whether Sup should save power in this state.
-pub fn should_save(p: sup_platform::Power) -> bool {
-    p.saver
+/// Whether Sup should save power in this state and mode.
+pub fn should_save(p: sup_platform::Power, mode: PowerMode) -> bool {
+    match mode {
+        PowerMode::Auto => p.saver,
+        PowerMode::Save => true,
+        PowerMode::Full => false,
+    }
+}
+
+/// Use a new power mode now.
+pub fn set_power_mode(app: &App, mode: PowerMode) {
+    POWER.with(|p| p.borrow_mut().mode = mode);
+    apply_power(app);
 }
 
 fn apply_power(app: &App) {
-    let saving = should_save(sup_platform::power());
+    let mode = POWER.with(|p| p.borrow().mode);
+    let saving = should_save(sup_platform::power(), mode);
     POWER.with(|p| p.borrow_mut().saving = saving);
     app.global::<crate::Motion>()
         .set_reduce(sup_platform::reduced_motion() || saving);
@@ -978,9 +1021,19 @@ mod tests {
     fn battery_saver_saves_power_and_says_so() {
         use sup_platform::Power;
         let saver = Power::parse("saver").unwrap();
-        assert!(should_save(saver));
-        assert!(!should_save(Power::parse("battery").unwrap()));
-        assert!(!should_save(Power::parse("ac").unwrap()));
+        assert!(should_save(saver, PowerMode::Auto));
+        assert!(!should_save(
+            Power::parse("battery").unwrap(),
+            PowerMode::Auto
+        ));
+        assert!(!should_save(Power::parse("ac").unwrap(), PowerMode::Auto));
+        // A picked mode wins over the battery state.
+        assert!(should_save(Power::parse("ac").unwrap(), PowerMode::Save));
+        assert!(!should_save(saver, PowerMode::Full));
+        for mode in [PowerMode::Auto, PowerMode::Save, PowerMode::Full] {
+            assert_eq!(PowerMode::decode(mode.encode()), mode);
+            assert_eq!(PowerMode::decode(&(mode as i32).to_string()), mode);
+        }
         assert_eq!(power_text(Power::parse("ac").unwrap(), false), "Plugged in");
         let half = Power {
             percent: Some(50),
