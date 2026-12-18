@@ -48,17 +48,19 @@ Offer automatic, balanced, performance and battery saver modes. Reduce speculati
 
 ## Performance targets
 
-These are goals. The first measurements, from December 18, 2026, are in [performance measurements](performance.md). They come from the offline mock build with 400 synthetic chats and 200,000 messages, drawn by the software renderer in a background session on a shared machine. Read that page for the hardware, load and caveats.
+These are goals. The latest measurements, from December 19, 2026, are in [performance measurements](performance.md). They come from the offline mock build with 400 synthetic chats and 200,000 messages, drawn by Skia in software in a background session on a quiet machine. Read that page for the hardware, the changes behind these numbers and the caveats.
 
 | Metric | Target | Typical | Slow | Status |
 | --- | --- | --- | --- | --- |
-| Cold launch to usable cached inbox | Under 500 ms | 3,153 ms | 5,405 ms | Measured, miss |
-| Switch to a cached chat | Under 50 ms | 27.7 ms | 39.8 ms | Measured, pass |
-| Input to visible change | Under 16 ms | 15.2 ms | 20.4 ms | Unverified: software render, no display |
-| Scrolling on a 120 Hz display | 120 frames per second | 14.3 ms per step | 17.8 ms | Unverified: no frames reported |
-| Idle memory with the window open | Under 100 MB | 108 MB private | 109 MB | Measured, miss |
-| Tray memory with the window closed | Under 30 MB | 117 MB private, 1 MB working set | 119 MB | Measured, miss |
-| Idle CPU use | Under 0.5% | 0.020% | 0.029% | Measured, pass |
+| Cold launch to usable cached inbox | Under 500 ms | 763 ms | 848 ms | Measured, miss |
+| Switch to a cached chat | Under 50 ms | 22.1 ms | 31.5 ms | Measured, pass |
+| Input to visible change | Under 16 ms | 9.9 ms | 14.0 ms | Unverified: software render, no display |
+| Scrolling on a 120 Hz display | 120 frames per second | 9.4 ms per step | 13.5 ms | Unverified: no frames reported |
+| Idle memory with the window open | Under 100 MB | 30 MB private | 31 MB | Measured, pass |
+| Tray memory with the window closed | Under 30 MB | 32 MB private, 10 MB working set | 34 MB | Measured, miss |
+| Idle CPU use | Under 0.5% | 0.020% | 0.020% | Measured, pass |
+
+Launch and tray memory miss mostly because Skia's GPU and OpenGL attempts fail in that session before it draws in software. Skipping them gave 434 ms and 28 MB.
 
 Search has its own measurements in [the search benchmark](search-benchmark.md).
 

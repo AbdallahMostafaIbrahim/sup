@@ -349,7 +349,7 @@ Audio files show a card with the title, a seek bar, the time and a speed control
 
 ## Background behavior
 
-Closing the window releases rendering resources. The tray keeps the connection alive. Quit ends the process. Starting with Windows is optional.
+Closing the window to the tray drops decoded pictures and keeps only the newest message of chats out of sight. A chat's messages load again when it opens, at the reader's place. At startup, chats other than the open one and the top of the list also hold only their newest message until they open. The tray keeps the connection alive. Quit ends the process. Starting with Windows is optional.
 
 Group Windows notifications by chat. Respect quiet hours, mute settings, mentions and preview preferences. Skip history imports and the conversation the user is reading. Offer reply and mark as read where Windows allows.
 
