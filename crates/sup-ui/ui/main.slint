@@ -86,6 +86,7 @@ export component App inherits Window {
     in-out property <string> details-tab: "members";
     in property <string> details-description;
     in property <string> details-created;
+    in property <string> details-timer;
     in property <bool> details-admin;
     in property <string> details-invite;
     in property <string> details-invite-state;
@@ -188,6 +189,8 @@ export component App inherits Window {
     in property <string> detail;
     // The detail line is typing or recording, drawn in the accent color.
     in property <bool> detail-live;
+    // "Disappearing messages: 7 days" while the chat has a timer, else "".
+    in property <string> chat-timer;
     in property <[string]> members;
     in property <Counts> counts;
     in property <Context> context;
@@ -1012,9 +1015,18 @@ export component App inherits Window {
                 transform-scale: profile.pressed ? Motion.press : 1;
                 transform-origin: { x: self.width / 2, y: self.height / 2 };
                 animate transform-scale { duration: profile.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
-                accessible-role: button; accessible-label: "Open details for " + root.person.name;
+                accessible-role: button; accessible-label: "Open details for " + root.person.name + (root.chat-timer != "" ? ". " + root.chat-timer : "");
                 accessible-action-default => { root.action("header", -1); }
                 Avatar { x: 8px; y: 6px; width: 40px; height: 40px; photo: root.person.photo; initials: root.person.initials; tint: root.person.tint; }
+                // A disappearing chat wears a timer on its picture, as in WhatsApp.
+                if root.chat-timer != "": Rectangle {
+                    x: 32px; y: 30px; width: 20px; height: 20px; border-radius: 10px;
+                    background: Theme.panel;
+                    Rectangle {
+                        width: 16px; height: 16px; border-radius: 8px; background: Theme.mint;
+                        Image { width: 11px; height: 11px; source: @image-url("../../../assets/icons/timer.svg"); colorize: Theme.panel; }
+                    }
+                }
                 name-label := Label { x: 61px; y: 5px; height: 22px; width: parent.width - self.x - 8px; text: root.person.name; font-weight: 600; font-size: 16px; }
                 // Groups list their members, as WhatsApp does.
                 detail-label := Label { x: 61px; y: 27px; height: 18px; width: parent.width - self.x - 8px; text: root.detail; color: root.detail-live ? Theme.mint : Theme.muted; font-size: 12px; }
@@ -1464,7 +1476,7 @@ export component App inherits Window {
         members: root.details-members; member-count: root.details-member-count;
         media: root.details-media; files: root.details-files; links: root.details-links;
         muted: root.details-muted; pinned: root.details-pinned; archived: root.details-archived;
-        description: root.details-description; created: root.details-created;
+        description: root.details-description; created: root.details-created; timer: root.details-timer;
         admin: root.details-admin; invite: root.details-invite; invite-state: root.details-invite-state;
         picking: root.details-picking; pick: root.details-pick;
         member-picks: root.details-member-picks;

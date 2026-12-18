@@ -46,6 +46,8 @@ mod voice;
 use inbox::Inbox;
 
 #[cfg(test)]
+mod coverage_tests;
+#[cfg(test)]
 mod create_tests;
 #[cfg(test)]
 mod editor_tests;

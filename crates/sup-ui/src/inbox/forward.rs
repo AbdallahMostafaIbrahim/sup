@@ -24,15 +24,18 @@ pub struct Forward {
 }
 
 /// Whether a message can be forwarded: WhatsApp allows it and the sender
-/// did not delete it. Polls, notices and calls stay.
+/// did not delete it. Text, files, link previews, contact cards and static
+/// locations go. Polls, events, live locations, other cards, notices and
+/// calls stay.
 pub(crate) fn eligible(m: &Message) -> bool {
     m.forwardable
         && !m.deleted
-        && (m.media.is_some() || m.has_text())
-        && !matches!(
-            m.extra.rich,
-            Some(Rich::Notice(_) | Rich::Call(_) | Rich::Poll(_))
-        )
+        && match &m.extra.rich {
+            None | Some(Rich::Link(_)) => m.media.is_some() || m.has_text(),
+            Some(Rich::Contacts(cards)) => !cards.is_empty(),
+            Some(Rich::Location(l)) => !l.live,
+            Some(_) => false,
+        }
 }
 
 pub(super) fn item(m: &Message) -> ForwardItem {
@@ -42,12 +45,20 @@ pub(super) fn item(m: &Message) -> ForwardItem {
         Some(Media::Voice { .. }) => "microphone",
         Some(Media::Document { .. }) => "file-text",
         Some(Media::Sticker { .. }) => "smile-plus",
+        None if matches!(m.extra.rich, Some(Rich::Contacts(_))) => "user",
+        None if matches!(m.extra.rich, Some(Rich::Location(_))) => "map-pin",
         None if super::has_link(m) => "link",
         None => "message-circle",
     };
     let text = match (&m.media, m.text.lines().next().unwrap_or_default()) {
         (Some(media), "") => media.label(),
         (Some(media), line) => format!("{}: {line}", media.label()),
+        (None, "") => m
+            .extra
+            .rich
+            .as_ref()
+            .map(|r| r.label(m.mine, &|jid| jid.to_owned()))
+            .unwrap_or_default(),
         (None, line) => line.to_string(),
     };
     ForwardItem {
@@ -62,10 +73,15 @@ impl Inbox {
         let synced = self.synced(self.current);
         let items: Vec<MessageId> = {
             let chat = self.chat();
+            // A single album forwards every item, as its selection does.
             let rows: Vec<&Message> = if selection {
                 chat.selection()
             } else {
-                target.and_then(|id| chat.get(id)).into_iter().collect()
+                target
+                    .into_iter()
+                    .flat_map(|id| std::iter::once(id).chain(super::album_members(&chat, id)))
+                    .filter_map(|id| chat.get(id))
+                    .collect()
             };
             rows.into_iter()
                 .filter(|m| eligible(m) && (!synced || m.store_id.is_some()))

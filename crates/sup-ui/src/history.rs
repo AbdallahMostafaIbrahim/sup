@@ -493,6 +493,7 @@ impl History {
             played: m.played,
             aspect: m.aspect,
             gif: m.gif,
+            round: m.round,
             pinned: m.pinned,
             forward: m.extra.forward.label().into(),
             header_title: header.map(|h| h.title.as_str()).unwrap_or_default().into(),

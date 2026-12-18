@@ -258,7 +258,8 @@ pub enum Media {
 }
 
 impl Media {
-    /// Whether "Save" writes this item to a file.
+    /// Whether "Save" writes this item to a file. A sticker saves as its
+    /// WebP file.
     pub fn is_file(&self) -> bool {
         matches!(
             self,
@@ -266,6 +267,7 @@ impl Media {
                 | Media::Video { .. }
                 | Media::Document { .. }
                 | Media::Voice { .. }
+                | Media::Sticker { .. }
         )
     }
     pub fn label(&self) -> String {
