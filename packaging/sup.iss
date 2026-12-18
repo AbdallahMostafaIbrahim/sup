@@ -113,6 +113,9 @@ Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Sup.Desktop"; Flags: uninsd
 [UninstallDelete]
 ; The toast logo Sup renders for Windows notifications, in the data folder.
 Type: files; Name: "{code:DataDirFor}\sup-icon.png"
+; Decrypted copies of files Sup opened in another app. Sup empties this
+; folder at each start; uninstall removes what the last run left.
+Type: filesandordirs; Name: "{%TEMP}\Sup\open"
 #endif
 
 [Run]

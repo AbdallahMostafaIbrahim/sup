@@ -1063,6 +1063,7 @@ impl Inbox {
                 folder,
             } => self.store_failed(app, &reason, &advice, folder),
             Update::Erased => {
+                self.media.forget_all();
                 app.set_connection(format!("{} · history deleted", self.network).into());
                 self.notify(
                     app,

@@ -327,6 +327,75 @@ fn deleted_files_leave_the_downloads_list_and_opened_copies() {
     assert!(!downloads.contains("SECRET-NAME"), "{downloads}");
 }
 
+/// A synthetic document in `chat`, opened in another app: it has a
+/// downloads entry and a decrypted copy in %TEMP%.
+fn opened_document(
+    app: &App,
+    state: &Rc<RefCell<Inbox>>,
+    id: i64,
+    chat: &str,
+    name: &str,
+) -> std::path::PathBuf {
+    let mut doc = stored(id, chat, &format!("r{id}"), "", None);
+    doc.media = Some(sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Document,
+        mime: "text/plain".into(),
+        size: 12,
+        file_name: name.into(),
+        handle: format!("h{id}"),
+        ..Default::default()
+    });
+    state.borrow_mut().apply(
+        app,
+        Update::History {
+            chat: chat.into(),
+            messages: vec![doc],
+            older: false,
+        },
+    );
+    let media = state.borrow().media.clone();
+    media.fetch(id, true, Some(media::After::Open));
+    media::OPENED.with(|o| o.borrow_mut().clear());
+    media.downloaded(id, b"synthetic doc".to_vec());
+    let opened = media::OPENED.with(|o| o.borrow().last().cloned()).unwrap();
+    let opened = std::path::PathBuf::from(opened);
+    assert!(opened.is_file(), "a decrypted copy for another app");
+    assert!(media.transfers.borrow().list().iter().any(|t| t.id == id));
+    opened
+}
+
+#[test]
+fn removed_chats_and_deleted_history_leave_the_downloads_list_and_opened_copies() {
+    let (app, state, log) = synced();
+    let media = state.borrow().media.clone();
+    let mira = opened_document(&app, &state, 21, MIRA, "MIRA-SECRET.txt");
+    let group = opened_document(&app, &state, 22, GROUP, "GROUP-SECRET.txt");
+
+    // Deleting Mira's chat takes her file and only hers.
+    state
+        .borrow_mut()
+        .apply(&app, Update::ChatRemoved { chat: MIRA.into() });
+    assert!(!mira.exists(), "the copy went with the chat");
+    assert!(group.is_file(), "other chats keep theirs");
+    let ids: Vec<i64> = media
+        .transfers
+        .borrow()
+        .list()
+        .iter()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(ids, vec![22]);
+    let downloads = value(&saved(&log), crate::downloads::KEY)
+        .unwrap_or_default()
+        .to_owned();
+    assert!(!downloads.contains("MIRA-SECRET"), "{downloads}");
+
+    // Deleting the history takes everything left.
+    state.borrow_mut().apply(&app, Update::Erased);
+    assert!(!group.exists(), "no decrypted copy outlives the history");
+    assert!(media.transfers.borrow().list().is_empty());
+}
+
 #[test]
 fn files_of_disappearing_messages_cannot_be_saved() {
     let (app, state, log) = synced();
