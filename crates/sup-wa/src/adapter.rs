@@ -15,7 +15,6 @@ use wacore::types::events::{
     Event as WaEvent, EventHandler, EventInterest, EventKind, InboundMessage,
 };
 use wacore::types::presence::ReceiptType;
-use whatsapp_rust::UploadOptions;
 use whatsapp_rust::bot::Bot;
 use whatsapp_rust::download::{ClientDownloadError, DownloadLimits};
 use whatsapp_rust::waproto::whatsapp as wa;
@@ -69,6 +68,8 @@ struct Shared {
     polls: Mutex<Polls>,
     /// Conversations received by history sync, for its progress row.
     synced_chats: AtomicUsize,
+    /// File uploads running or paused. See src/upload.rs.
+    uploads: crate::upload::Uploads,
 }
 
 #[derive(Default)]
@@ -92,6 +93,8 @@ impl Polls {
 
 impl WhatsApp {
     pub fn new(session: std::path::PathBuf, key: &sup_store::Key) -> Self {
+        // Ciphertexts of uploads paused before a restart cannot resume.
+        let _ = std::fs::remove_dir_all(crate::upload::dir());
         Self {
             session,
             key_hex: key.hex(),
@@ -1068,6 +1071,7 @@ impl Adapter {
                 to,
                 media,
                 bytes,
+                source,
                 caption,
                 quote,
                 mentions,
@@ -1079,7 +1083,11 @@ impl Adapter {
                     mentions,
                     forward,
                 };
-                if let Err(reason) = self.send_media(id.clone(), &to, media, bytes, caption, extras)
+                let file = match source {
+                    Some(source) => crate::upload::Plain::Source(source),
+                    None => crate::upload::Plain::Bytes(bytes),
+                };
+                if let Err(reason) = self.send_media(id.clone(), &to, media, file, caption, extras)
                 {
                     self.pending_acks.remove(&id);
                     self.emit(Event::SendFailed { id, reason }).await;
@@ -1141,6 +1149,9 @@ impl Adapter {
             }
             Command::Revoke { chat, id } => {
                 let _ = self.revoke(&chat, &id).await;
+            }
+            Command::PauseUpload { id } => {
+                self.shared.uploads.pause(&id);
             }
             Command::ResyncHistory => {
                 // The phone decides whether to serve it; pages arrive as
@@ -1247,7 +1258,7 @@ impl Adapter {
         id: String,
         to: &str,
         media: sup_protocol::MediaInfo,
-        bytes: Vec<u8>,
+        file: crate::upload::Plain,
         caption: String,
         extras: Extras,
     ) -> Result<(), String> {
@@ -1256,7 +1267,8 @@ impl Adapter {
         let quote = extras.quote.map(|q| self.quote_context(&jid, q));
         let context = map::send_context(quote, &extras.mentions, extras.forward);
         // A forward of a file still on WhatsApp's servers skips the upload.
-        let reuse = if bytes.is_empty() && !media.handle.is_empty() {
+        let empty = matches!(&file, crate::upload::Plain::Bytes(b) if b.is_empty());
+        let reuse = if empty && !media.handle.is_empty() {
             let now = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
@@ -1274,10 +1286,7 @@ impl Adapter {
                 let uploaded = match reuse {
                     Some(reuse) => reuse,
                     None => {
-                        let up = client
-                            .upload(bytes, kind, UploadOptions::default())
-                            .await
-                            .map_err(|e| format!("The upload failed: {e}"))?;
+                        let up = upload(&client, &shared, &tx, &id, file, kind).await?;
                         map::Uploaded {
                             url: up.url,
                             direct_path: up.direct_path,
@@ -1951,6 +1960,80 @@ struct FileOrigin {
     sender: String,
     mine: bool,
     recover: bool,
+}
+
+/// Encrypt and upload a file with progress, or go on with the upload of
+/// the same message that was paused. See src/upload.rs.
+async fn upload(
+    client: &Arc<Client>,
+    shared: &Arc<Shared>,
+    tx: &mpsc::UnboundedSender<Internal>,
+    id: &str,
+    file: crate::upload::Plain,
+    kind: whatsapp_rust::download::MediaType,
+) -> Result<whatsapp_rust::upload::UploadResponse, String> {
+    use crate::upload::{Counted, PAUSED, prepare};
+    let stop = shared.uploads.start(id);
+    let prepared = match shared.uploads.kept(id) {
+        Some(p) => p,
+        None => {
+            let name = id.to_string();
+            let p = tokio::task::spawn_blocking(move || prepare(&name, file, kind))
+                .await
+                .map_err(|e| format!("The file could not be prepared: {e}"))??;
+            let p = Arc::new(p);
+            shared.uploads.keep(id, p.clone());
+            p
+        }
+    };
+    let total = prepared.len();
+    let sent = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let ticker = {
+        let (sent, tx, id) = (sent.clone(), tx.clone(), id.to_string());
+        tokio::spawn(async move {
+            let mut last = u64::MAX;
+            loop {
+                let now = sent.load(Ordering::Relaxed).min(total);
+                if now != last {
+                    last = now;
+                    let event = Event::UploadProgress {
+                        id: id.clone(),
+                        sent: now,
+                        total,
+                    };
+                    if tx.send(Internal::Emit(vec![event])).is_err() {
+                        break;
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        })
+    };
+    let source = Counted {
+        prepared: prepared.clone(),
+        sent,
+        stop: stop.clone(),
+    };
+    let result = client.upload_stream(source, prepared.info(), kind).await;
+    ticker.abort();
+    shared.uploads.stopped(id);
+    match result {
+        Ok(up) => {
+            shared.uploads.finish(id);
+            let _ = tx.send(Internal::Emit(vec![Event::UploadProgress {
+                id: id.to_string(),
+                sent: total,
+                total,
+            }]));
+            Ok(up)
+        }
+        // The ciphertext stays for the resume.
+        Err(_) if stop.load(Ordering::Relaxed) => Err(PAUSED.into()),
+        Err(e) => {
+            shared.uploads.finish(id);
+            Err(format!("The upload failed: {e}"))
+        }
+    }
 }
 
 /// Re-upload requests run one at a time, so a batch of old files never

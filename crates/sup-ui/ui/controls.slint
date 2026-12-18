@@ -159,6 +159,8 @@ export component Wallpaper inherits Rectangle {
 // and turns off every scale and slide.
 export global Motion {
     in-out property <bool> reduce;
+    // The window is minimized or in the tray. Looping animations stop.
+    in-out property <bool> hidden;
     out property <duration> hover: reduce ? 0ms : 85ms;
     out property <duration> menu: reduce ? 0ms : 100ms;
     // Fills and fades on hover, tooltips and placeholders.

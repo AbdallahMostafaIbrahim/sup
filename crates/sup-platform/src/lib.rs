@@ -6,6 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod drag;
 pub mod hello;
 pub mod spell;
 pub mod startup;

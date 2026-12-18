@@ -9,7 +9,7 @@
 
 use crate::{
     Activity, Answer, Command, Connector, Contact, Event, GroupInfo, Incoming, Jid, Link,
-    MediaInfo, Picture, ProfileInfo, Receipt, is_group, now_ms,
+    MediaInfo, Picture, ProfileInfo, Receipt, Source, is_group, now_ms,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -109,6 +109,10 @@ struct State {
     /// While set, downloads wait in `parked` until released.
     hold_downloads: bool,
     parked: Vec<(u64, Command)>,
+    /// While set, file sends wait in `uploading` halfway through, as a slow
+    /// upload would. A pause drops one; releasing sends the rest.
+    hold_uploads: bool,
+    uploading: Vec<(u64, Command)>,
     /// Profile pictures by address: picture ID and bytes.
     pictures: HashMap<Jid, (String, Vec<u8>)>,
     /// Picture lookups answered, in order.
@@ -328,6 +332,30 @@ impl MockServer {
                 s.handle(client, cmd);
             }
         }
+    }
+
+    /// Hold file sends halfway, to observe progress and pauses. Each one
+    /// reports half its bytes sent. Releasing finishes the held ones.
+    pub fn hold_uploads(&self, hold: bool) {
+        let mut s = self.state();
+        s.hold_uploads = hold;
+        if !hold {
+            for (client, cmd) in std::mem::take(&mut s.uploading) {
+                s.handle(client, cmd);
+            }
+        }
+    }
+
+    /// File sends held by [`MockServer::hold_uploads`], by message ID.
+    pub fn held_uploads(&self) -> Vec<String> {
+        self.state()
+            .uploading
+            .iter()
+            .filter_map(|(_, c)| match c {
+                Command::SendMedia { id, .. } => Some(id.clone()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Downloads waiting while [`MockServer::hold_downloads`] is on.
@@ -930,6 +958,28 @@ impl State {
             self.parked.push((client, cmd));
             return true;
         }
+        if let Command::SendMedia {
+            id, bytes, source, ..
+        } = &cmd
+            && self.hold_uploads
+            && !self
+                .uploading
+                .iter()
+                .any(|(_, c)| matches!(c, Command::SendMedia { id: i, .. } if i == id))
+        {
+            let total = source.as_ref().map_or(bytes.len() as u64, Source::len);
+            let id = id.clone();
+            self.uploading.push((client, cmd));
+            self.reply(
+                client,
+                Event::UploadProgress {
+                    id,
+                    sent: total / 2,
+                    total,
+                },
+            );
+            return true;
+        }
         match cmd {
             Command::Send {
                 id,
@@ -954,23 +1004,56 @@ impl State {
                 to,
                 media,
                 bytes,
+                source,
                 caption,
                 quote,
                 forward,
                 ..
-            } => self.route(
-                Some(client),
-                &me,
-                &id,
-                &to,
-                caption,
-                quote,
-                Some((media, bytes)),
-                Extras {
-                    forward,
-                    preview: None,
-                },
-            ),
+            } => {
+                // The mock keeps whole files; a source is read at once.
+                let bytes = match source.map(|s| s.read_all()) {
+                    Some(Ok(all)) => all,
+                    Some(Err(e)) => {
+                        self.reply(
+                            client,
+                            Event::SendFailed {
+                                id,
+                                reason: format!("The file could not be read: {e}"),
+                            },
+                        );
+                        return true;
+                    }
+                    None => bytes,
+                };
+                let total = bytes.len() as u64;
+                if total > 0 {
+                    self.reply(
+                        client,
+                        Event::UploadProgress {
+                            id: id.clone(),
+                            sent: total,
+                            total,
+                        },
+                    );
+                }
+                self.route(
+                    Some(client),
+                    &me,
+                    &id,
+                    &to,
+                    caption,
+                    quote,
+                    Some((media, bytes)),
+                    Extras {
+                        forward,
+                        preview: None,
+                    },
+                )
+            }
+            Command::PauseUpload { id } => {
+                self.uploading
+                    .retain(|(_, c)| !matches!(c, Command::SendMedia { id: i, .. } if *i == id));
+            }
             Command::Download {
                 chat, id, handle, ..
             } => {
@@ -1543,6 +1626,7 @@ mod tests {
                 to: "b@s.whatsapp.net".into(),
                 media: photo,
                 bytes: vec![9; 1000],
+                source: None,
                 caption: "مرحبا sunset".into(),
                 quote: None,
                 mentions: vec![],
@@ -1550,6 +1634,14 @@ mod tests {
             })
             .await
             .unwrap();
+        assert_eq!(
+            next(&mut a).await,
+            Event::UploadProgress {
+                id: "p1".into(),
+                sent: 1000,
+                total: 1000
+            }
+        );
         assert_eq!(next(&mut a).await, Event::Ack { id: "p1".into() });
         let Event::Message(m) = next(&mut b).await else {
             panic!()

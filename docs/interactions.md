@@ -211,7 +211,11 @@ Standard quality sends at most 1600 px on the long edge, as WhatsApp does. HD ke
 | Enter | Send every file. While cropping, finish the crop. With text selected, edit it |
 | Esc | Close the picker, finish the text, leave the tool, then close the editor. With edits or captions, ask first |
 
-Switching chats closes the editor and keeps its files in the composer tray. Click a photo in the tray to edit it again.
+Switching chats closes the editor and keeps its files in the composer tray. Click a photo in the tray to edit it again. Drag a tray item sideways to change the order; the others step aside. With an item focused, Alt+Left and Alt+Right move it, Delete removes it and Enter opens a photo. Captions stay with their files, and the composer text captions whichever file is first.
+
+Files up to 2 GB can be sent. Files over 64 MB stay on disk until they are sent: the engine streams them into the encrypted cache and uploads from there, so no file sits in memory whole. Files over 100 MB go as documents. A file over 2 GB is refused with "is larger than 2 GB, the most WhatsApp sends".
+
+While a photo, video or document uploads, its bubble shows a bar with "Sending 42% of 30.0 MB" and a pause button. Paused uploads stay paused after a restart until Resume. Resuming in the same session continues where WhatsApp's server stopped, for files of 5 MiB or more; after a restart the upload starts over.
 
 Keep searchable emoji, GIFs and stickers together. Include recent items, skin tones, favorites, imported packs and sticker creation. Verify which sticker changes sync with the phone.
 
@@ -264,7 +268,7 @@ Photos and videos browse together in the viewer. A video plays inside Sup as it 
 | M | Mute or unmute |
 | Shift+< or Shift+> | Slower or faster: 0.5x, 1x, 1.5x or 2x |
 | Home | Back to the start |
-| F | Full screen |
+| F or F11 | Full screen, for photos too |
 | S | Save the photo or video |
 | Page Up or Page Down | Previous or next photo or video |
 | Esc | Leave full screen, then close the viewer |
@@ -287,13 +291,15 @@ The wheel zooms around the pointer in small, eased steps. Left-drag pans a zoome
 | S | Save to the save folder |
 | Shift+S | Save as |
 
-Forward opens the forward flow; until the forward picker lands it says forwarding needs a connection. Dragging a photo out to Explorer is not supported: winit 0.30 cannot start a drag from the window, and Slint 1.19 has no drag source.
+Forward opens the forward flow; until the forward picker lands it says forwarding needs a connection.
+
+F, F11, the header button or the menu puts a photo in full screen; Esc leaves full screen before it closes the viewer. Drag a photo or video at its fitted size to drop a copy in Explorer or any app that takes files. Sup writes the decrypted copy to `%TEMP%\Sup\open`, with opened files, and Windows runs the drag. The copy goes when its message is deleted or expires, and the folder empties at startup. Files of disappearing and view-once messages never drag.
 
 Large photos decode on the media thread. A photo over twice the viewer's 4096 px edge shrinks with a fast box filter first. Files claiming more than 30,000 px a side or 1 GiB of pixels are refused. Stepping quickly skips decodes for photos no longer on screen.
 
 ### Downloads
 
-Ctrl+J or "Downloads" in the command menu opens the downloads panel. It lists files the user downloaded, opened, saved or played as video, newest first: name, chat, size, state and a spinner while running. Rows offer cancel, retry, open, "Show in folder" and "Go to message". Up and Down move, Enter opens a finished file or goes to the message, R retries and Delete removes a row. Prefetches and voice notes stay out of the list. Finished entries survive a restart; the list keeps 200.
+Ctrl+J or "Downloads" in the command menu opens the downloads panel. It lists files the user downloaded, opened, saved or played as video, newest first: name, chat, size, state and a spinner while running. Rows offer pause, resume, cancel, retry, open, "Show in folder" and "Go to message". Up and Down move, Enter opens a finished file or goes to the message, P pauses or resumes, R retries and Delete removes a row. whatsapp-rust fetches whole files, so a paused download starts over on resume, and the row says so. Prefetches and voice notes stay out of the list. Finished entries survive a restart; the list keeps 200.
 
 Save (S) writes straight to the save folder, `Downloads\Sup` by default, under a free name. Save as asks where. Saved and opened files are kept in the cache and never evicted.
 

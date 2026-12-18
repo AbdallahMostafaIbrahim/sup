@@ -1088,3 +1088,155 @@ fn an_album_gets_every_file_and_shows_progress() {
     assert!(lead.album_phone);
     assert_eq!(lead.album_get, 4);
 }
+
+#[test]
+fn our_file_shows_upload_progress_and_pauses_from_its_bubble() {
+    let s = setup();
+    let mut mine = stored(
+        30,
+        "",
+        MediaInfo {
+            kind: MediaKind::Document,
+            mime: "application/pdf".into(),
+            size: 24 << 20,
+            file_name: "Survey 2027.pdf".into(),
+            ..Default::default()
+        },
+    );
+    mine.from_me = true;
+    mine.sender = String::new();
+    mine.delivery = sup_core::Delivery::Pending;
+    history(&s, vec![mine.clone()]);
+    s.apply(Update::UploadProgress {
+        id: 30,
+        sent: 12 << 20,
+        total: 24 << 20,
+    });
+    let row = s.row_of(30);
+    assert_eq!(row.media_state, "sending");
+    assert!(
+        row.media_note.starts_with("Sending 50%"),
+        "{}",
+        row.media_note
+    );
+    assert!((row.progress - 0.5).abs() < 0.01);
+    s.requests();
+    s.app.invoke_action("pause-send".into(), row.id);
+    assert_eq!(s.requests(), [Request::PauseSend(30)]);
+    assert_eq!(s.row_of(30).media_state, "paused");
+    // Progress that was on its way does not move a paused bar.
+    s.apply(Update::UploadProgress {
+        id: 30,
+        sent: 20 << 20,
+        total: 24 << 20,
+    });
+    let paused = s.row_of(30);
+    assert!(
+        paused.media_note.starts_with("Paused"),
+        "{}",
+        paused.media_note
+    );
+    assert!((paused.progress - 0.5).abs() < 0.01);
+    s.app.invoke_action("resume-send".into(), row.id);
+    assert_eq!(s.requests(), [Request::ResumeSend(30)]);
+    assert_eq!(s.row_of(30).media_state, "sending");
+    // The server's ack ends the bar.
+    mine.delivery = sup_core::Delivery::Sent;
+    s.apply(Update::Changed(mine));
+    let done = s.row_of(30).media_state;
+    assert!(done != "sending" && done != "paused", "{done}");
+}
+
+#[test]
+fn the_tray_reorders_by_keyboard_and_by_drop() {
+    let s = setup();
+    let chat = s.state.borrow().current;
+    for name in ["a.pdf", "b.pdf", "ج.pdf"] {
+        let file = attach::from_bytes(name, b"%PDF-1.4 synthetic".to_vec());
+        s.state.borrow_mut().staged_done(&s.app, chat, file);
+    }
+    let tray = || {
+        let items = s.app.get_attachments();
+        (0..items.row_count())
+            .map(|i| items.row_data(i).unwrap())
+            .map(|a| (a.name.to_string(), a.x))
+            .collect::<Vec<_>>()
+    };
+    let names = || tray().into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+    assert_eq!(names(), ["a.pdf", "b.pdf", "ج.pdf"]);
+    assert_eq!(
+        tray().iter().map(|(_, x)| *x).collect::<Vec<_>>(),
+        [0.0, 204.0, 408.0],
+        "cards are 196 px with 8 px between"
+    );
+    // Alt+Right on the first item.
+    s.app.invoke_move_attachment(0, 1);
+    assert_eq!(names(), ["b.pdf", "a.pdf", "ج.pdf"]);
+    // Alt+Left past the start stays at the start.
+    s.app.invoke_move_attachment(0, -1);
+    assert_eq!(names(), ["b.pdf", "a.pdf", "ج.pdf"]);
+    // The last card dropped near the left edge goes first.
+    s.app.invoke_drop_attachment(2, 20.0);
+    assert_eq!(names(), ["ج.pdf", "b.pdf", "a.pdf"]);
+    // The order survives a restart: the tray saves paths, so the saved
+    // draft follows the new order.
+    s.state.borrow_mut().remove_attachment(&s.app, 0);
+    assert_eq!(names(), ["b.pdf", "a.pdf"]);
+}
+
+#[test]
+fn photos_go_full_screen_and_drag_out_as_a_copy_unless_restricted() {
+    let s = setup();
+    history(&s, vec![stored(40, "", photo_info(true))]);
+    let png = attach::sample_png(800, 500, 0);
+    let arrive = || {
+        s.apply(Update::Downloaded {
+            chat: backend::MIRA.into(),
+            id: 40,
+            bytes: png.clone(),
+        })
+    };
+    arrive();
+    s.app.invoke_open_photo(s.ui_id(40), 0.0, 0.0, 0.0, 0.0);
+    assert_eq!(s.app.get_modal(), "viewer");
+    // The viewer asks for the file again; it stays in memory for a drag.
+    arrive();
+    let p = s.app.global::<Player>();
+    let key = |text: slint::SharedString| {
+        s.app
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: text.clone() });
+        s.app
+            .window()
+            .dispatch_event(slint::platform::WindowEvent::KeyReleased { text });
+    };
+    key("f".into());
+    assert!(p.get_fullscreen(), "F fills the screen with the photo");
+    key(slint::platform::Key::Escape.into());
+    assert!(!p.get_fullscreen(), "Esc leaves full screen first");
+    assert_eq!(s.app.get_modal(), "viewer");
+    key(slint::platform::Key::F11.into());
+    assert!(p.get_fullscreen(), "F11 works too");
+
+    let media = s.state.borrow().media.clone();
+    assert!(media.holds(40));
+    let path = media.drag_copy(40).unwrap();
+    assert!(path.starts_with(media::open_dir()));
+    assert_eq!(std::fs::read(&path).unwrap(), png);
+    assert_eq!(
+        media.drag_copy(40).unwrap(),
+        path,
+        "a second drag reuses it"
+    );
+    // View-once and disappearing files never leave Sup.
+    media.restrict(40, true);
+    assert_eq!(media.drag_copy(40).unwrap_err(), media::RESTRICTED);
+    media.restrict(40, false);
+    // Closing the viewer ends full screen and lets the file go.
+    s.app.invoke_viewer_closed();
+    assert!(!p.get_fullscreen());
+    assert!(!media.holds(40));
+    // The copy leaves with its message.
+    media.forget(40);
+    assert!(!path.exists());
+}

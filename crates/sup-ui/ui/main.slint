@@ -446,6 +446,8 @@ export component App inherits Window {
     callback viewer-show();
     callback viewer-jump(int);
     callback viewer-act(string);
+    // Drag the viewer's file to Explorer, from (x, y) in window coordinates.
+    callback viewer-drag(length, length);
     // The viewer's filmstrip and the current item's place in it.
     in property <[Thumb]> viewer-strip;
     in property <int> viewer-strip-at;
@@ -492,6 +494,12 @@ export component App inherits Window {
     callback folder-delete();
     callback details-search();
     callback remove-attachment(int);
+    // Reorder the tray: item `from` to index `to`, or a drag dropped with
+    // its center at a point along the tray.
+    callback move-attachment(int, int);
+    callback drop-attachment(int, length);
+    // The tray item to focus after a keyboard move. The tray resets it.
+    in-out property <int> attach-focus: -1;
     // A photo in the tray: open it in the editor.
     callback open-attachment(int);
     // Ctrl+V: attach a clipboard image. False lets the composer paste text.
@@ -1065,6 +1073,7 @@ export component App inherits Window {
                 selecting: root.counts.total > 0;
                 filtered: root.history-filtered;
                 viewport-y: history.content-y;
+                view-height: root.modal == "viewer" ? 0px : history.visible-height;
                 pointer-y: root.dragging ? clamp(root.drag-at, 1px, drag-zone.height - 1px) : drag-zone.has-hover ? drag-zone.mouse-y : -1px;
                 dragging: root.dragging;
                 flash-id: root.flash-id;
@@ -1289,8 +1298,11 @@ export component App inherits Window {
             if root.attachments.length > 0: AttachTray {
                 x: 10px; y: ctx.room + link.room + 8px; width: parent.width - 20px;
                 items: root.attachments;
+                focus-at <=> root.attach-focus;
                 remove(i) => { root.remove-attachment(i); }
                 open(i) => { root.open-attachment(i); }
+                move(from, to) => { root.move-attachment(from, to); }
+                dropped(from, center) => { root.drop-attachment(from, center); }
             }
             field := ComposerField {
                 y: parent.height - self.height; width: parent.width;
@@ -1608,7 +1620,7 @@ export component App inherits Window {
     }
 
     if root.modal == "viewer" && !Locker.locked: Viewer {
-        // Full screen video covers the title bar too, which is drawn later.
+        // Full screen covers the title bar too, which is drawn later.
         y: Player.fullscreen ? 0 : root.bar-h; height: root.height - self.y;
         z: Player.fullscreen ? 1 : 0;
         shown: root.shown;
@@ -1620,6 +1632,7 @@ export component App inherits Window {
         act(a) => { root.viewer-act(a); }
         closed => { root.modal = ""; root.viewer-closed(); }
         show-in-chat => { root.viewer-show(); }
+        drag-out(x, y) => { root.viewer-drag(x, y); }
     }
 
     // Photos and files between picking and sending.

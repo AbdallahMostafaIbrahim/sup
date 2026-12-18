@@ -42,6 +42,9 @@ pub const VIEWER_EDGE: u32 = 4096;
 const BLUR_EDGE: u32 = 24;
 /// The longest edge of a details grid tile's thumbnail.
 const TILE_EDGE: u32 = 160;
+/// The largest file the viewer keeps in memory for a drag to Explorer.
+/// Larger videos still play; they just cannot be dragged out.
+pub const HOLD_BYTES: u64 = 256 * 1024 * 1024;
 /// Animated stickers keep their frames at this edge. A sticker shows at
 /// 150 px, so this stays sharp at 150% scaling.
 pub const ANIMATED_EDGE: u32 = 240;
@@ -287,6 +290,42 @@ pub struct MediaStore {
     /// Messages whose files stay out of saves and exports: view-once and
     /// disappearing messages. See [`MediaStore::restrict`].
     restricted: RefCell<std::collections::HashSet<i64>>,
+    /// The file the viewer shows, so a drag to Explorer can start at once.
+    /// See [`MediaStore::drag_copy`].
+    held: RefCell<Option<(i64, Vec<u8>)>>,
+    /// Our files on their way up, by store ID. See [`MediaStore::upload_progress`].
+    uploads: RefCell<HashMap<i64, Upload>>,
+}
+
+/// An upload the bubble shows: bytes sent of the total, and whether the
+/// user paused it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Upload {
+    pub sent: u64,
+    pub total: u64,
+    pub paused: bool,
+}
+
+impl Upload {
+    pub fn fraction(&self) -> f32 {
+        if self.total == 0 {
+            0.0
+        } else {
+            (self.sent as f64 / self.total as f64).clamp(0.0, 1.0) as f32
+        }
+    }
+
+    /// The bubble's line, short enough for a document row: "Sending 42%
+    /// of 30.0 MB" or "Paused at 42% of 30.0 MB".
+    pub fn note(&self) -> String {
+        let percent = (self.fraction() * 100.0).floor() as u32;
+        let total = file_size(self.total);
+        if self.paused {
+            format!("Paused at {percent}% of {total}")
+        } else {
+            format!("Sending {percent}% of {total}")
+        }
+    }
 }
 
 impl MediaStore {
@@ -324,6 +363,8 @@ impl MediaStore {
             saves: RefCell::new(crate::storage::default_saves()),
             opened: Default::default(),
             restricted: Default::default(),
+            held: Default::default(),
+            uploads: Default::default(),
         });
         STORE.with(|s| *s.borrow_mut() = Rc::downgrade(&store));
         store
@@ -420,6 +461,8 @@ impl MediaStore {
             let _ = std::fs::remove_file(path);
         }
         self.restricted.borrow_mut().remove(&id);
+        self.release_held(Some(id));
+        self.uploads.borrow_mut().remove(&id);
         if self.decoding.get() == Some(id) {
             self.decoding.set(None);
         }
@@ -674,6 +717,9 @@ impl MediaStore {
             }
             e.info.kind
         };
+        if self.viewing.get() == Some(id) && bytes.len() as u64 <= HOLD_BYTES {
+            *self.held.borrow_mut() = Some((id, bytes.clone()));
+        }
         let afters = self.pending.borrow_mut().remove(&id).unwrap_or_default();
         let still = self
             .entries
@@ -1008,6 +1054,7 @@ impl MediaStore {
     /// conversation copy when it arrives.
     pub fn view(&self, id: Option<i64>) {
         self.viewing.set(id);
+        self.release_held(None);
         VIEWING.store(id.unwrap_or(-1), Ordering::Relaxed);
         if crate::video::active()
             && let Some(app) = self.app.borrow().upgrade()
@@ -1025,6 +1072,7 @@ impl MediaStore {
     /// playback stops.
     pub fn view_video(&self, id: i64) {
         self.viewing.set(Some(id));
+        self.release_held(None);
         VIEWING.store(id, Ordering::Relaxed);
         if self.playback.borrow().playing {
             self.stop();
@@ -1041,6 +1089,104 @@ impl MediaStore {
             Some(_) => self.fetch(id, false, Some(After::Video)),
             None => crate::video::fail(&app, id, "This video is not on this PC"),
         }
+    }
+
+    /// Progress of our file `id` on its way up. A paused upload keeps the
+    /// point where it stopped.
+    pub fn upload_progress(&self, id: i64, sent: u64, total: u64) {
+        {
+            let mut uploads = self.uploads.borrow_mut();
+            let u = uploads.entry(id).or_default();
+            if u.paused {
+                return;
+            }
+            u.sent = sent;
+            u.total = total;
+        }
+        self.repaint(id);
+    }
+
+    /// The upload of `id` paused or went on.
+    pub fn upload_paused(&self, id: i64, paused: bool) {
+        let size = self.info(id).map_or(0, |i| i.size);
+        {
+            let mut uploads = self.uploads.borrow_mut();
+            let u = uploads.entry(id).or_insert(Upload {
+                total: size,
+                ..Default::default()
+            });
+            u.paused = paused;
+        }
+        self.repaint(id);
+    }
+
+    /// Our file `id` reached WhatsApp, or its send ended.
+    pub fn upload_done(&self, id: i64) {
+        if self.uploads.borrow_mut().remove(&id).is_some() {
+            self.repaint(id);
+        }
+    }
+
+    /// The upload the bubble of `id` shows, if any.
+    pub fn upload(&self, id: i64) -> Option<Upload> {
+        self.uploads.borrow().get(&id).copied()
+    }
+
+    /// Drop the held file: the one for `id`, or any the viewer moved past.
+    fn release_held(&self, id: Option<i64>) {
+        let mut held = self.held.borrow_mut();
+        let stale = match (id, held.as_ref()) {
+            (Some(id), Some((h, _))) => *h == id,
+            (None, Some((h, _))) => self.viewing.get() != Some(*h),
+            (_, None) => false,
+        };
+        if stale {
+            *held = None;
+        }
+    }
+
+    /// A decrypted copy of the file the viewer shows, for a drag out of
+    /// Sup. It goes in [`open_dir`] with the opened files, so it leaves
+    /// with its message. Files of disappearing and view-once messages
+    /// never get one.
+    pub fn drag_copy(&self, id: i64) -> Result<PathBuf, String> {
+        if self.restricted.borrow().contains(&id) {
+            return Err(RESTRICTED.into());
+        }
+        let held = self.held.borrow();
+        let Some((_, bytes)) = held.as_ref().filter(|(h, _)| *h == id) else {
+            return Err("The file is still loading. Try again in a moment".into());
+        };
+        // A copy from an earlier drag or open is reused.
+        if let Some(path) = self.opened.borrow().get(&id).and_then(|p| {
+            p.iter()
+                .find(|p| std::fs::metadata(p).is_ok_and(|m| m.len() == bytes.len() as u64))
+        }) {
+            return Ok(path.clone());
+        }
+        let info = self.info(id).unwrap_or_default();
+        let dir = open_dir();
+        let path = std::fs::create_dir_all(&dir)
+            .and_then(|()| save_named(&dir, &info.save_name(&format!("Sup-{id}")), bytes))
+            .map_err(|e| format!("Could not prepare the file: {e}"))?;
+        self.opened
+            .borrow_mut()
+            .entry(id)
+            .or_default()
+            .push(path.clone());
+        Ok(path)
+    }
+
+    /// Whether the viewer's file is here to drag.
+    pub fn holds(&self, id: i64) -> bool {
+        self.held.borrow().as_ref().is_some_and(|(h, _)| *h == id)
+    }
+
+    /// A synthetic upload for screenshots and tests. Nothing reaches the
+    /// engine.
+    pub fn stage_upload(&self, id: i64, upload: Upload) {
+        self.uploads.borrow_mut().insert(id, upload);
+        self.repaint(id);
     }
 
     /// The voice note or audio file loaded for playback, playing or paused
@@ -1294,6 +1440,21 @@ impl MediaStore {
             0.0
         } else {
             (at.as_secs_f32() / total.as_secs_f32()).clamp(0.0, 1.0)
+        };
+        // Photos, videos and documents on their way up show a bar.
+        let uploading = matches!(
+            e.info.kind,
+            MediaKind::Photo | MediaKind::Video | MediaKind::Document
+        )
+        .then(|| self.upload(id))
+        .flatten();
+        let (state, note, progress) = match uploading {
+            Some(u) => (
+                if u.paused { "paused" } else { "sending" },
+                u.note(),
+                u.fraction(),
+            ),
+            None => (state, note, progress),
         };
         let secs = |d: Duration| duration(d.as_secs() as u32);
         let preparing = self.decoding.get() == Some(id)
@@ -1974,6 +2135,26 @@ fn open_external(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let path = save_named(&dir, name, bytes)?;
     open_path(&path)?;
     Ok(path)
+}
+
+/// Start a drag of `path` to Explorer once the current event is handled,
+/// while the left button is still down. The system's drag loop takes the
+/// button's release, so Slint gets one at (x, y) when the loop ends.
+pub fn drag_out(app: &App, path: PathBuf, x: f32, y: f32) {
+    let weak = app.as_weak();
+    Timer::single_shot(Duration::ZERO, move || {
+        let result = sup_platform::drag::files(&path);
+        if let Some(app) = weak.upgrade() {
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerReleased {
+                    position: slint::LogicalPosition::new(x, y),
+                    button: slint::platform::PointerEventButton::Left,
+                });
+        }
+        if let Err(e) = result {
+            with_store(|s| s.say(&format!("Could not drag the file: {e}")));
+        }
+    });
 }
 
 /// Open a web link in the default browser. Only `http` and `https` links

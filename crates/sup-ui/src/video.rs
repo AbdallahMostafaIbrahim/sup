@@ -709,6 +709,8 @@ struct View {
     speed: f32,
     moved: Instant,
     fullscreen: bool,
+    /// A GIF paused because the window hid. It loops again on return.
+    held: bool,
 }
 
 thread_local! {
@@ -723,6 +725,7 @@ thread_local! {
         speed: 1.0,
         moved: Instant::now(),
         fullscreen: false,
+        held: false,
     });
     /// Tests play without an output device.
     static SILENT: std::cell::Cell<bool> = const { std::cell::Cell::new(cfg!(test)) };
@@ -839,12 +842,12 @@ fn show_error(app: &App, reason: &str) {
     p.set_chrome(true);
 }
 
-/// The viewer closed or moved to a photo.
+/// The viewer closed or moved to a photo. Full screen stays for the
+/// photo; [`leave_fullscreen`] ends it when the viewer closes.
 pub fn close(app: &App) {
     with_view(|v| {
         v.pending = None;
         v.end_session();
-        v.set_fullscreen_on(app, false);
     });
     let p = app.global::<Player>();
     p.set_video(false);
@@ -877,6 +880,25 @@ pub fn pause() {
             let p = app.global::<Player>();
             p.set_playing(false);
             p.set_chrome(true);
+        }
+    });
+}
+
+/// The window hid or came back. A GIF stops looping while nobody can see
+/// it and goes on from there. Videos keep playing: their sound still counts.
+pub fn set_hidden(hidden: bool) {
+    with_view(|v| {
+        let Some(s) = v.session.as_mut().filter(|s| s.gif && s.ready) else {
+            v.held = false;
+            return;
+        };
+        if hidden && s.playing {
+            View::pause(s);
+            v.held = true;
+        } else if !hidden && v.held {
+            v.held = false;
+            View::play(s);
+            v.run_timer();
         }
     });
 }

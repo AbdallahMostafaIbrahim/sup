@@ -130,6 +130,62 @@ pub enum Activity {
     Idle,
 }
 
+/// Opens a reader over a file from its first byte.
+pub type Opener = dyn Fn() -> std::io::Result<Box<dyn std::io::Read + Send>> + Send + Sync;
+
+/// A file the adapter reads while it uploads, so a large file never sits
+/// in memory whole. Each upload attempt opens it again from the start.
+#[derive(Clone)]
+pub struct Source {
+    len: u64,
+    open: std::sync::Arc<Opener>,
+}
+
+impl Source {
+    pub fn new(
+        len: u64,
+        open: impl Fn() -> std::io::Result<Box<dyn std::io::Read + Send>> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            len,
+            open: std::sync::Arc::new(open),
+        }
+    }
+
+    /// The file's size in bytes.
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// A reader from the first byte.
+    pub fn open(&self) -> std::io::Result<Box<dyn std::io::Read + Send>> {
+        (self.open)()
+    }
+
+    /// The whole file, for the mock server and small files.
+    pub fn read_all(&self) -> std::io::Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(self.len.min(64 << 20) as usize);
+        std::io::Read::read_to_end(&mut self.open()?, &mut out)?;
+        Ok(out)
+    }
+}
+
+impl std::fmt::Debug for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Source").field("len", &self.len).finish()
+    }
+}
+
+impl PartialEq for Source {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && std::sync::Arc::ptr_eq(&self.open, &other.open)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Receipt {
     Delivered,
@@ -214,17 +270,25 @@ pub enum Command {
     /// in `caption`. Acks and failures arrive as for text. With empty
     /// `bytes` and a download handle in `media`, the file is already on
     /// WhatsApp's servers: a forward sends it again without an upload, as
-    /// WhatsApp Web does.
+    /// WhatsApp Web does. A large file comes as `source` with empty
+    /// `bytes`. Progress arrives as [`Event::UploadProgress`].
     SendMedia {
         id: String,
         to: Jid,
         media: MediaInfo,
         bytes: Vec<u8>,
+        source: Option<Source>,
         caption: String,
         quote: Option<String>,
         /// As for [`Command::Send`].
         mentions: Vec<Jid>,
         forward: u32,
+    },
+    /// Stop uploading the file of message `id`. A later
+    /// [`Command::SendMedia`] with the same ID goes on from where the
+    /// server stopped, when the server kept the part it got.
+    PauseUpload {
+        id: String,
     },
     /// Look up the profile picture of a person or group. `known` is the ID
     /// of the picture already cached, so an unchanged picture is not sent
@@ -389,6 +453,13 @@ pub enum Event {
         chat: Jid,
         id: String,
         text: String,
+    },
+    /// Bytes of message `id`'s file sent so far, of `total`. A few times
+    /// a second while it uploads.
+    UploadProgress {
+        id: String,
+        sent: u64,
+        total: u64,
     },
     /// The file of message `id`.
     Downloaded {

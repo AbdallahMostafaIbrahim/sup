@@ -99,6 +99,16 @@ const PICTURE_PAUSE: Duration = Duration::from_secs(5 * 60);
 
 /// Give up on a message after this many send attempts.
 pub const MAX_ATTEMPTS: u32 = 5;
+/// The largest file Sup sends: WhatsApp's limit for documents, 2 GB.
+pub const MAX_SEND_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+/// Cached files larger than this upload from a stream instead of memory.
+pub const STREAM_SEND_BYTES: u64 = 16 << 20;
+/// A large file finished streaming into the cache: its message and why
+/// it failed, if it did.
+type Copied = (i64, Result<(), String>);
+
+/// The UI state key that lists paused uploads by archive ID.
+pub const PAUSED_KEY: &str = "sends.paused";
 /// WhatsApp allows edits for 15 minutes after sending.
 pub const EDIT_WINDOW_MS: i64 = 15 * 60 * 1000;
 /// Delete for everyone is allowed for about two days.
@@ -279,6 +289,22 @@ pub enum Request {
         caption: String,
         quote: Option<String>,
     },
+    /// Send a file too large to hold in memory, read from `path`. It
+    /// streams into the cache first, kept, then uploads from there. The
+    /// message shows at once and waits as pending meanwhile.
+    SendFile {
+        chat: String,
+        media: MediaInfo,
+        path: std::path::PathBuf,
+        caption: String,
+        quote: Option<String>,
+    },
+    /// Stop uploading a pending file. It waits, also across restarts,
+    /// until [`Request::ResumeSend`]. Answers with [`Update::SendPaused`].
+    PauseSend(i64),
+    /// Go on with a paused upload. WhatsApp's server keeps the part of a
+    /// large file it got, so the upload continues from there.
+    ResumeSend(i64),
     /// Get a message's file: from the cache, or from the network. `keep`
     /// protects it from eviction, as for a file the user saves or opens.
     Download {
@@ -559,6 +585,18 @@ pub enum Update {
         id: i64,
         jpeg: Vec<u8>,
     },
+    /// Bytes of message `id`'s file uploaded so far, of `total`.
+    UploadProgress {
+        id: i64,
+        sent: u64,
+        total: u64,
+    },
+    /// Message `id`'s upload paused or went on. Paused uploads also come
+    /// once at startup.
+    SendPaused {
+        id: i64,
+        paused: bool,
+    },
     /// The file of message `id`, from the cache or the network.
     Downloaded {
         chat: String,
@@ -825,6 +863,18 @@ struct Worker<P> {
     reconnect_at: Option<Instant>,
     /// Pending messages held for confirmation, never sent automatically.
     held: HashSet<i64>,
+    /// Files still streaming into the cache before their first send.
+    preparing: HashSet<i64>,
+    /// Uploads the user paused. Saved under [`PAUSED_KEY`].
+    paused: HashSet<i64>,
+    /// Files sent and not yet acknowledged: remote ID to archive ID, for
+    /// progress.
+    uploading: std::collections::HashMap<String, i64>,
+    /// Large files that finished streaming into the cache, or failed.
+    copies: (
+        mpsc::UnboundedSender<Copied>,
+        mpsc::UnboundedReceiver<Copied>,
+    ),
     last_send: Option<Instant>,
     connected_at: Option<Instant>,
     short_sessions: std::collections::VecDeque<Instant>,
@@ -961,7 +1011,13 @@ async fn wait_until(at: Option<Instant>) {
 impl<P: Fn(Update)> Worker<P> {
     fn new(config: Config, store: AccountStore, connector: Arc<dyn Connector>, publish: P) -> Self {
         let locked = config.locked;
-        let rules = storage::Rules::load(&store.archive.states().unwrap_or_default());
+        let states = store.archive.states().unwrap_or_default();
+        let rules = storage::Rules::load(&states);
+        let paused: HashSet<i64> = states
+            .iter()
+            .find(|(k, _)| k == PAUSED_KEY)
+            .map(|(_, v)| v.split(',').filter_map(|id| id.parse().ok()).collect())
+            .unwrap_or_default();
         if let Some(budget) = rules.budget {
             store.media.set_budget(budget);
         }
@@ -977,6 +1033,10 @@ impl<P: Fn(Update)> Worker<P> {
             backoff,
             reconnect_at: Some(Instant::now()),
             held: HashSet::new(),
+            preparing: HashSet::new(),
+            paused,
+            uploading: Default::default(),
+            copies: mpsc::unbounded_channel(),
             last_send: None,
             connected_at: None,
             short_sessions: Default::default(),
@@ -1483,7 +1543,7 @@ impl<P: Fn(Update)> Worker<P> {
                 );
                 match opened {
                     Ok(cache) => {
-                        let old = std::mem::replace(&mut self.store.media, cache);
+                        let old = std::mem::replace(&mut self.store.media, Arc::new(cache));
                         let old_path = old.path().to_path_buf();
                         drop(old);
                         for suffix in ["", "-wal", "-shm"] {
@@ -1643,6 +1703,9 @@ impl<P: Fn(Update)> Worker<P> {
         if let Some(states) = self.report(archive.states()) {
             (self.publish)(Update::State(states));
         }
+        for &id in &self.paused {
+            (self.publish)(Update::SendPaused { id, paused: true });
+        }
         if let Some(pictures) = self.report(archive.pictures())
             && !pictures.is_empty()
         {
@@ -1715,6 +1778,7 @@ impl<P: Fn(Update)> Worker<P> {
                 _ = wait_until(self.presence.online_due), if self.online_wait() => self.pump_online().await,
                 _ = wait_until(self.transfer_due), if self.transfer_due.is_some() => self.check_transfers().await,
                 msg = next_move(&mut self.mover) => self.moved(msg).await,
+                Some((id, result)) = self.copies.1.recv() => self.copied(id, result).await,
                 _ = sweep.tick() => self.sweep(),
                 Some((url, preview)) = self.preview_done.1.recv() => {
                     self.preview_busy = false;
@@ -2086,7 +2150,17 @@ impl<P: Fn(Update)> Worker<P> {
     }
 
     async fn send(&mut self, m: &StoredMessage) {
-        if !self.online || self.link.is_none() {
+        self.send_as(m, true).await;
+    }
+
+    /// Send a queued message. `count` adds an attempt toward
+    /// [`MAX_ATTEMPTS`]; a resumed upload does not.
+    async fn send_as(&mut self, m: &StoredMessage, count: bool) {
+        if !self.online
+            || self.link.is_none()
+            || self.preparing.contains(&m.id)
+            || self.paused.contains(&m.id)
+        {
             return;
         }
         // Pace sends so a long queue does not burst.
@@ -2096,9 +2170,12 @@ impl<P: Fn(Update)> Worker<P> {
                 tokio::time::sleep(wait).await;
             }
         }
-        let attempts = self
-            .report(self.store.archive.count_attempt(m.id))
-            .unwrap_or(0);
+        let attempts = if count {
+            self.report(self.store.archive.count_attempt(m.id))
+                .unwrap_or(0)
+        } else {
+            0
+        };
         if attempts > MAX_ATTEMPTS {
             self.advance(&m.remote_id, Delivery::Failed);
             return;
@@ -2106,12 +2183,35 @@ impl<P: Fn(Update)> Worker<P> {
         let command = match &m.media {
             Some(media) => {
                 // A forwarded file still on WhatsApp's servers goes again
-                // by its handle, without an upload.
-                let bytes = if media.handle.is_empty() {
-                    self.report(self.store.media.get(&m.chat, &m.remote_id, self.now()))
+                // by its handle, without an upload. A large file streams
+                // from the cache.
+                let size = if media.handle.is_empty() {
+                    self.report(self.store.media.size_of(&m.chat, &m.remote_id))
                         .flatten()
                 } else {
+                    None
+                };
+                let mut source = None;
+                let bytes = if !media.handle.is_empty() {
                     Some(Vec::new())
+                } else if let Some(len) = size.filter(|&l| l > STREAM_SEND_BYTES) {
+                    let (media, chat, id) = (
+                        self.store.media.clone(),
+                        m.chat.clone(),
+                        m.remote_id.clone(),
+                    );
+                    source = Some(sup_protocol::Source::new(len, move || {
+                        let now = sup_protocol::now_ms();
+                        match media.reader(&chat, &id, now) {
+                            Ok(Some(r)) => Ok(Box::new(r) as Box<dyn std::io::Read + Send>),
+                            Ok(None) => Err(std::io::ErrorKind::NotFound.into()),
+                            Err(e) => Err(std::io::Error::other(e.to_string())),
+                        }
+                    }));
+                    Some(Vec::new())
+                } else {
+                    self.report(self.store.media.get(&m.chat, &m.remote_id, self.now()))
+                        .flatten()
                 };
                 let Some(bytes) = bytes else {
                     self.advance(&m.remote_id, Delivery::Failed);
@@ -2120,11 +2220,15 @@ impl<P: Fn(Update)> Worker<P> {
                     ));
                     return;
                 };
+                if media.handle.is_empty() {
+                    self.uploading.insert(m.remote_id.clone(), m.id);
+                }
                 Command::SendMedia {
                     id: m.remote_id.clone(),
                     to: m.chat.clone(),
                     media: media.clone(),
                     bytes,
+                    source,
                     caption: m.text.clone(),
                     quote: m.quote.clone(),
                     mentions: self.mentions(&m.chat, &m.text),
@@ -2173,7 +2277,11 @@ impl<P: Fn(Update)> Worker<P> {
         }
         let ready: Vec<_> = fresh
             .into_iter()
-            .filter(|m| !self.held.contains(&m.id))
+            .filter(|m| {
+                !self.held.contains(&m.id)
+                    && !self.preparing.contains(&m.id)
+                    && !self.paused.contains(&m.id)
+            })
             .collect();
         for m in &ready {
             self.send(m).await;
@@ -2705,7 +2813,15 @@ impl<P: Fn(Update)> Worker<P> {
             Event::PollKeys(keys) => {
                 self.report(self.store.archive.set_poll_keys(&keys));
             }
-            Event::Ack { id } => self.advance(&id, Delivery::Sent),
+            Event::Ack { id } => {
+                self.uploading.remove(&id);
+                self.advance(&id, Delivery::Sent)
+            }
+            Event::UploadProgress { id, sent, total } => {
+                if let Some(&id) = self.uploading.get(&id) {
+                    (self.publish)(Update::UploadProgress { id, sent, total });
+                }
+            }
             Event::Receipt { id, status } => self.advance(
                 &id,
                 match status {
@@ -2713,7 +2829,13 @@ impl<P: Fn(Update)> Worker<P> {
                     Receipt::Read => Delivery::Read,
                 },
             ),
-            Event::SendFailed { id, .. } => self.advance(&id, Delivery::Failed),
+            Event::SendFailed { id, .. } => {
+                // A paused upload failing is the pause itself.
+                match self.uploading.remove(&id) {
+                    Some(m) if self.paused.contains(&m) => {}
+                    _ => self.advance(&id, Delivery::Failed),
+                }
+            }
         }
     }
 
@@ -2859,6 +2981,136 @@ impl<P: Fn(Update)> Worker<P> {
         }
     }
 
+    /// Store and queue a large file. The message shows at once; the file
+    /// streams into the cache on another thread, then the send starts in
+    /// [`Self::copied`].
+    fn send_file(
+        &mut self,
+        chat: String,
+        media: &mut MediaInfo,
+        path: std::path::PathBuf,
+        caption: String,
+        quote: Option<String>,
+    ) {
+        let len = match std::fs::metadata(&path) {
+            Ok(m) if m.is_file() => m.len(),
+            _ => {
+                return (self.publish)(Update::Error(
+                    "The file could not be read, so it was not sent".into(),
+                ));
+            }
+        };
+        if len > MAX_SEND_BYTES {
+            return (self.publish)(Update::Error(
+                "Files over 2 GB cannot be sent on WhatsApp".into(),
+            ));
+        }
+        if let Err(sup_store::StoreError::DiskFull { .. }) = self.store.media.check_space(len) {
+            return (self.publish)(Update::Error(
+                "Not enough disk space to send this file. Free some space and try again".into(),
+            ));
+        }
+        self.sent_to(&chat);
+        let group = sup_protocol::is_group(&chat);
+        self.report(self.store.archive.upsert_chat(&chat, "", group));
+        let id = new_message_id();
+        media.handle.clear();
+        media.size = len;
+        let now = self.now();
+        let Some(Inserted::New(m)) = self.report(self.store.archive.insert(&NewMessage {
+            chat: &chat,
+            remote_id: &id,
+            sender_name: sup_core::YOU,
+            from_me: true,
+            text: &caption,
+            ts: now,
+            delivery: Delivery::Pending,
+            quote: quote.as_deref(),
+            media: Some(media),
+            ..Default::default()
+        })) else {
+            return;
+        };
+        self.preparing.insert(m.id);
+        (self.publish)(Update::Message(m.clone()));
+        let cache = self.store.media.clone();
+        let kind = storage::kind_name(media.kind).to_string();
+        let done = self.copies.0.clone();
+        let message = m.id;
+        tokio::task::spawn_blocking(move || {
+            let result = std::fs::File::open(&path)
+                .map_err(|e| e.to_string())
+                .and_then(|file| {
+                    let reader = std::io::BufReader::with_capacity(1 << 20, file);
+                    cache
+                        .put_reader(&chat, &id, reader, len, true, now, &kind)
+                        .map(|_| ())
+                        .map_err(|e| match e {
+                            sup_store::StoreError::DiskFull { .. } => {
+                                "Not enough disk space to send this file. Free some space and try again".to_string()
+                            }
+                            e => e.to_string(),
+                        })
+                });
+            let _ = done.send((message, result));
+        });
+    }
+
+    /// A large file finished streaming into the cache: send it, or fail
+    /// the message and say why.
+    async fn copied(&mut self, id: i64, result: Result<(), String>) {
+        self.preparing.remove(&id);
+        let message = self.report(self.store.archive.get(id)).flatten();
+        match (message, result) {
+            (Some(m), Ok(())) if m.delivery == Delivery::Pending => self.send(&m).await,
+            // Withdrawn while it was copying: the file goes too.
+            (None, Ok(())) => {}
+            (Some(m), Err(reason)) => {
+                self.advance(&m.remote_id, Delivery::Failed);
+                (self.publish)(Update::Error(reason));
+            }
+            _ => {}
+        }
+    }
+
+    /// Stop an upload the user paused. It stays pending and waits.
+    async fn pause_send(&mut self, id: i64) {
+        let Some(Some(m)) = self.report(self.store.archive.get(id)) else {
+            return;
+        };
+        if m.delivery != Delivery::Pending || m.media.is_none() {
+            return;
+        }
+        if self.paused.insert(id) {
+            self.save_paused();
+        }
+        (self.publish)(Update::SendPaused { id, paused: true });
+        if self.uploading.contains_key(&m.remote_id)
+            && let Some(link) = &self.link
+        {
+            let _ = link
+                .commands
+                .send(Command::PauseUpload {
+                    id: m.remote_id.clone(),
+                })
+                .await;
+        }
+    }
+
+    fn save_paused(&self) {
+        let list = self
+            .paused
+            .iter()
+            .map(|id| id.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        self.report(
+            self.store
+                .archive
+                .set_state(PAUSED_KEY, (!list.is_empty()).then_some(list.as_str())),
+        );
+    }
+
     fn advance(&self, id: &str, to: Delivery) {
         if let Some(Some(changed)) = self.report(self.store.archive.set_delivery(id, to)) {
             (self.publish)(Update::Changed(changed));
@@ -2875,6 +3127,7 @@ impl<P: Fn(Update)> Worker<P> {
             | Request::SendWithPreview { .. }
             | Request::Forward { .. }
             | Request::SendMedia { .. }
+            | Request::SendFile { .. }
             | Request::React { .. }
             | Request::Vote { .. }
             | Request::Edit { .. }
@@ -2996,6 +3249,25 @@ impl<P: Fn(Update)> Worker<P> {
                     self.send(&m).await;
                 }
             }
+            Request::SendFile {
+                chat,
+                mut media,
+                path,
+                caption,
+                quote,
+            } => self.send_file(chat, &mut media, path, caption, quote),
+            Request::PauseSend(id) => self.pause_send(id).await,
+            Request::ResumeSend(id) => {
+                if self.paused.remove(&id) {
+                    self.save_paused();
+                    (self.publish)(Update::SendPaused { id, paused: false });
+                    if let Some(Some(m)) = self.report(self.store.archive.get(id))
+                        && m.delivery == Delivery::Pending
+                    {
+                        self.send_as(&m, false).await;
+                    }
+                }
+            }
             Request::Download { id, keep } => {
                 self.download(id, keep, true).await;
             }
@@ -3061,6 +3333,9 @@ impl<P: Fn(Update)> Worker<P> {
             Request::Cancel(id) => match self.report(self.store.archive.cancel(id)) {
                 Some(Some(m)) => {
                     self.held.remove(&id);
+                    if self.paused.remove(&id) {
+                        self.save_paused();
+                    }
                     self.forget_media(&m.chat, &m.remote_id);
                     (self.publish)(Update::Removed {
                         chat: m.chat,

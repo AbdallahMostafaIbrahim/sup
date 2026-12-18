@@ -151,12 +151,100 @@ pub fn free_space_at(path: &Path) -> Option<u64> {
 /// FNV-1a, 64 bits. Duplicates are confirmed byte for byte, so a weak hash
 /// only costs a comparison.
 pub fn hash(bytes: &[u8]) -> i64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in bytes {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    let mut h = Fnv::default();
+    h.add(bytes);
+    h.done()
+}
+
+/// [`hash`] a piece at a time, for files read as a stream.
+#[derive(Clone, Copy)]
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
     }
-    h as i64
+}
+
+impl Fnv {
+    fn add(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 ^= *b as u64;
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+
+    fn done(self) -> i64 {
+        self.0 as i64
+    }
+}
+
+/// The `remote_id` a streamed file has until all of it is stored. A crash
+/// leaves it behind; [`MediaCache::open`] drops such files.
+fn partial_id(remote_id: &str) -> String {
+    format!("{remote_id}\u{0}part")
+}
+
+/// Chunks written per transaction while streaming a file in, so other
+/// cache work goes on between them: 16 MiB.
+const STREAM_BATCH: usize = 16;
+
+/// Reads a cached file one chunk at a time. At the end it checks the size
+/// and hash and fails with `InvalidData` when they do not match, so a
+/// damaged file never goes out as good.
+pub struct CacheReader {
+    cache: std::sync::Arc<MediaCache>,
+    item: i64,
+    size: u64,
+    digest: Option<i64>,
+    seq: i64,
+    read: u64,
+    chunk: Vec<u8>,
+    at: usize,
+    fnv: Fnv,
+}
+
+impl std::io::Read for CacheReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::{Error, ErrorKind};
+        if self.at >= self.chunk.len() {
+            let next: Option<Vec<u8>> = self
+                .cache
+                .conn()
+                .query_row(
+                    "SELECT data FROM chunks WHERE item = ?1 AND seq = ?2",
+                    params![self.item, self.seq],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(Error::other)?;
+            match next {
+                Some(data) => {
+                    self.seq += 1;
+                    self.chunk = data;
+                    self.at = 0;
+                }
+                None => {
+                    let whole =
+                        self.read == self.size && self.digest.is_none_or(|d| d == self.fnv.done());
+                    return if whole {
+                        Ok(0)
+                    } else {
+                        Err(Error::new(
+                            ErrorKind::InvalidData,
+                            "the cached file is damaged",
+                        ))
+                    };
+                }
+            }
+        }
+        let n = buf.len().min(self.chunk.len() - self.at);
+        buf[..n].copy_from_slice(&self.chunk[self.at..self.at + n]);
+        self.fnv.add(&buf[..n]);
+        self.at += n;
+        self.read += n as u64;
+        Ok(n)
+    }
 }
 
 fn read_chunks(conn: &Connection, item: i64, size: i64) -> rusqlite::Result<Vec<u8>> {
@@ -215,6 +303,8 @@ impl MediaCache {
             conn.execute_batch("PRAGMA auto_vacuum = INCREMENTAL;")?;
         }
         migrate(&mut conn, STEPS)?;
+        // Files a crash left half stored.
+        conn.execute("DELETE FROM items WHERE instr(remote_id, char(0)) > 0", [])?;
         Ok(Self {
             conn: Mutex::new(conn),
             budget: AtomicU64::new(budget),
@@ -358,6 +448,187 @@ impl MediaCache {
         }
         self.wrote();
         self.evict()
+    }
+
+    /// Store a file read from `reader`, about `len` bytes, without holding
+    /// all of it in memory. It is written in batches of chunks under a
+    /// temporary name and takes its real one at the end, so a reader never
+    /// sees half a file and other cache work goes on meanwhile. Streamed
+    /// files are not matched against duplicates. Returns what eviction
+    /// removed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_reader(
+        &self,
+        chat: &str,
+        remote_id: &str,
+        mut reader: impl std::io::Read,
+        len: u64,
+        kept: bool,
+        now: i64,
+        kind: &str,
+    ) -> Result<Vec<Cached>> {
+        self.check_space(len)?;
+        let part = partial_id(remote_id);
+        let item = {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            let old: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM items WHERE chat = ?1 AND remote_id = ?2",
+                    params![chat, part],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(old) = old {
+                drop_item(&tx, old)?;
+            }
+            tx.execute(
+                "INSERT INTO items (chat, remote_id, size, kept, used_at, kind)
+                 VALUES (?1, ?2, 0, 0, ?3, ?4)",
+                params![chat, part, now, kind],
+            )?;
+            let item = tx.last_insert_rowid();
+            tx.commit()?;
+            item
+        };
+        let drop_part = |e: StoreError| {
+            let mut conn = self.conn();
+            if let Ok(tx) = conn.transaction() {
+                let _ = drop_item(&tx, item);
+                let _ = tx.commit();
+            }
+            e
+        };
+        let mut fnv = Fnv::default();
+        let mut size: u64 = 0;
+        let mut seq: i64 = 0;
+        let mut buf = vec![0u8; CHUNK];
+        loop {
+            let mut batch: Vec<Vec<u8>> = Vec::with_capacity(STREAM_BATCH);
+            let mut end = false;
+            while batch.len() < STREAM_BATCH {
+                let mut filled = 0;
+                while filled < CHUNK {
+                    match reader.read(&mut buf[filled..]) {
+                        Ok(0) => break,
+                        Ok(n) => filled += n,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(e) => return Err(drop_part(e.into())),
+                    }
+                }
+                if filled > 0 {
+                    fnv.add(&buf[..filled]);
+                    size += filled as u64;
+                    batch.push(buf[..filled].to_vec());
+                }
+                if filled < CHUNK {
+                    end = true;
+                    break;
+                }
+            }
+            // A file that grew while it was read needs the space checked again.
+            if size > len
+                && let Err(e) = self.check_space(size - len)
+            {
+                return Err(drop_part(e));
+            }
+            let written = (|| -> rusqlite::Result<()> {
+                let mut conn = self.conn();
+                let tx = conn.transaction()?;
+                {
+                    let mut insert = tx.prepare_cached(
+                        "INSERT INTO chunks (item, seq, data) VALUES (?1, ?2, ?3)",
+                    )?;
+                    for chunk in &batch {
+                        insert.execute(params![item, seq, chunk])?;
+                        seq += 1;
+                    }
+                }
+                tx.commit()
+            })();
+            if let Err(e) = written {
+                return Err(drop_part(e.into()));
+            }
+            if end {
+                break;
+            }
+        }
+        {
+            let mut conn = self.conn();
+            let tx = conn.transaction()?;
+            let old: Option<(i64, bool)> = tx
+                .query_row(
+                    "SELECT id, kept FROM items WHERE chat = ?1 AND remote_id = ?2",
+                    params![chat, remote_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((id, _)) = old {
+                drop_item(&tx, id)?;
+            }
+            tx.execute(
+                "UPDATE items SET remote_id = ?2, size = ?3, kept = ?4, hash = ?5 WHERE id = ?1",
+                params![
+                    item,
+                    remote_id,
+                    size as i64,
+                    kept || old.is_some_and(|o| o.1),
+                    fnv.done()
+                ],
+            )?;
+            tx.commit()?;
+        }
+        self.wrote();
+        self.evict()
+    }
+
+    /// A cached file's size, without reading it.
+    pub fn size_of(&self, chat: &str, remote_id: &str) -> Result<Option<u64>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT size FROM items WHERE chat = ?1 AND remote_id = ?2",
+                params![chat, remote_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(|s| s.max(0) as u64))
+    }
+
+    /// A reader over a cached file, one chunk at a time, for files too
+    /// large to read whole. Opening it counts as a use for eviction.
+    pub fn reader(
+        self: &std::sync::Arc<Self>,
+        chat: &str,
+        remote_id: &str,
+        now: i64,
+    ) -> Result<Option<CacheReader>> {
+        let conn = self.conn();
+        let found: Option<(i64, i64, Option<i64>, Option<i64>)> = conn
+            .query_row(
+                "SELECT id, size, alias, hash FROM items WHERE chat = ?1 AND remote_id = ?2",
+                params![chat, remote_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((item, size, alias, digest)) = found else {
+            return Ok(None);
+        };
+        conn.execute(
+            "UPDATE items SET used_at = max(used_at, ?2) WHERE id = ?1",
+            params![item, now],
+        )?;
+        Ok(Some(CacheReader {
+            cache: self.clone(),
+            item: source(alias, item),
+            size: size.max(0) as u64,
+            digest,
+            seq: 0,
+            read: 0,
+            chunk: vec![],
+            at: 0,
+            fnv: Fnv::default(),
+        }))
     }
 
     /// The file, when cached. Reading counts as a use for eviction. A file
