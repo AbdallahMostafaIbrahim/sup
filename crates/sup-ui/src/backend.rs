@@ -540,7 +540,6 @@ pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
     server.group(GROUP, "Mock group", &[ME, MIRA, SAM, LAYLA, KARIM, OMAR]);
     server.set_auto_pair(Some(ME));
     seed_media(&server);
-    MOCK.with(|m| *m.borrow_mut() = Some(server.clone()));
     let bots = server.clone();
     std::thread::Builder::new()
         .name("sup-mock-contacts".into())
