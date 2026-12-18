@@ -27,6 +27,7 @@ Each account lives in `%LOCALAPPDATA%\Sup\accounts\<id>\` with `history.db`, `se
 - Media details live on the message row: kind, MIME type, size, file name, length, dimensions, the inline thumbnail and the adapter's download handle. File names are searchable. A revoke clears them with the text. View-once media is never stored.
 - Structured content lives on the row too (step 9): `rich` holds it in a length-prefixed text form, `rich_thumb` its small image, `header` a status or channel header, and `flags` the forward labels and GIF and animated sticker marks. `media_pages` counts document pages and `pinned_at` marks a pin. Poll votes keep one row per voter in `poll_votes`; a newer vote replaces an older one. Place names, contact names, poll questions and card text are searchable. A revoke clears all of it.
 - Each poll's 32-byte secret and its author's address live in `poll_keys` (step 15), keyed by the poll's row. A key leaves with its poll: revoke, delete, clear and expiry remove it. Keys never reach the UI or a log; `PollKey`'s `Debug` prints only the secret's length.
+- Each recipient's delivered, read and played times for our messages live in `receipts`, one row per message and person (the last step). `messages.played` marks a voice note played: by us for incoming ones, by every recipient for ours. See [receipts](#receipts).
 
 ### Media cache
 
@@ -51,6 +52,33 @@ The archive folds Arabic diacritics, tatweel, alef forms, ta marbuta (to ha), al
 - [query.rs](../crates/sup-core/src/query.rs) parses the query syntax: `from:`, `in:"chat"`, `file:`, `link:`, `has:image|video|document|voice|link`, `before:` and `after:` with `YYYY-MM-DD`, and `is:starred`. After is inclusive and before is exclusive, at local midnight.
 - Archive version 13 adds the file and link fields and the sender index. The migration refolds every row in chunks, writes only rows whose fields change, then rebuilds the index once, all in one transaction. It also stores the name each sender's messages carried as their push name when none is stored, so `from:` finds senders older builds never named.
 - `cargo run --release -p sup-bench --example search_scale` builds an encrypted archive of 1,000,000 synthetic messages across 10,000 chats and times queries and the migration. Results are in [the search benchmark](search-benchmark.md).
+
+## Receipts
+
+Status on December 18, 2026: mapping tests on hand-built library receipts, archive tests and engine tests against the mock server. None are live results.
+
+- **Ticks.** One grey check: the server has it. Two grey checks: every recipient got it. Two blue checks: every recipient read it. [WhatsApp's help page](https://faq.whatsapp.com/665923838265756/?locale=en_US) gives the group rule: "the second check mark appears when everyone has received your message. Two blue check marks appear when everyone has read your message." A direct chat has one recipient. A group counts every member but us, listed when the message is stored, so a member who joins later never holds the ticks back. A message stored before this change, or one from history, lists nobody; its ticks move with the first receipt, as before.
+- **Per recipient.** `Archive::record_receipt` keeps the first time of each step per person. A later step fills the ones it implies: a play is also a read and a delivery. Steps never move back. A receipt by phone number finds a row listed by the same person's LID, and the other way round, through the stored aliases.
+- **Voice notes.** Ours counts as played once every recipient played it, and its microphone turns blue. The help page names no group rule for the microphone, so Sup follows the one for blue checks. An incoming one keeps its accent until the user plays it. Voice notes from history, and those stored before this change, count as played: nothing recorded whether they were.
+- **Played receipts.** The UI asks for one when an incoming voice note starts playing, only while the window is focused and unlocked. Otherwise it waits for the user to come back. The archive marks the note once, so the receipt goes once, with the next batch of read receipts. Notes from history never send one. The read receipts switch does not stop them. WhatsApp's help page says turning read receipts off "won't disable the read receipts for group chats or play receipts for voice messages." whatsapp-rust sends `played-self` in a direct chat when the account's own read receipts are off, so the author is not told.
+- **Another device.** A `played-self` receipt from this account's other devices marks the voice note played here and sends nothing.
+- **Message info.** The UI opens one message with `Request::MessageInfo`. The engine answers with `Update::MessageInfo`, the recipients named through the address book, the names they chose, then their numbers, and answers again after each receipt for that message until the panel closes.
+- **Deletion.** Rows leave with their message: delete for me, clear, delete chat and expiry cascade, and a revoke deletes them. A revoked message takes no new receipts. Receipts never reach a log or a notification.
+- whatsapp-rust: receipts arrive as `Event::Receipt` with the type and the actor in `source.sender`, the group participant or the other person. `map::receipt` keeps `delivery`, `inactive` (a delivery to a phone in the background), `read`, `played` and `played-self`, prefers the phone number in `sender_alt` over a LID, and drops our own devices' deliveries, retries and server errors. `Client::mark_as_played` sends played receipts, one per chat and author like read receipts.
+- Unknown until a live test: whether every member's receipt reaches a companion device in large groups, how `inactive` deliveries show on the phone, and whether WhatsApp sends `played-self` for a note played on the phone.
+
+### Checked against the mock and offline
+
+| Check | Test |
+| --- | --- |
+| Receipt types map per person, our own devices drop, `played-self` marks played | `receipts_name_each_recipient_and_drop_our_own_devices`, `a_play_on_another_device_marks_the_voice_note_played` |
+| The mock sends every member's delivery, read and played receipt | `group_receipts_name_each_member`, `two_clients_exchange_messages_with_receipts` (mock) |
+| Group ticks wait for every member, aliases match, receipts survive a restart | `group_ticks_wait_for_every_member_and_receipts_persist` |
+| Receipts leave with their message | `receipts_leave_with_their_message` |
+| A voice note counts as played once, history never asks, older notes count as played | `a_voice_note_counts_as_played_once_and_history_never_asks`, `voice_notes_stored_before_receipts_count_as_played` |
+| Engine: group ticks, live message info, direct chats | `group_ticks_wait_for_every_member_and_message_info_follows`, `a_direct_message_turns_blue_when_the_other_person_reads_it` |
+| Engine: one played receipt, none for history, none for another device's play, read receipts off | `a_played_receipt_goes_once_and_never_for_history` |
+| UI: the panel's lists, times, preview and focus; voice note states; receipts wait for focus and unlock | `receipts_tests.rs` |
 
 ## Engine rules
 
@@ -140,7 +168,7 @@ State that syncs before a chat has messages is kept out of sight. The chat appea
 
 ## Mock server
 
-`sup_protocol::mock::MockServer` links devices with pairing codes, resumes sessions from tokens and handles logout. It routes direct and group messages, acknowledges sends, returns delivery and read receipts and queues messages for offline accounts. It stores sent files and serves downloads. Faults reproduce lost acknowledgments, refused sends, duplicate deliveries, dropped connections, unreachable networks, expired files and interrupted downloads. A switch parks downloads so tests can count how many run at once.
+`sup_protocol::mock::MockServer` links devices with pairing codes, resumes sessions from tokens and handles logout. It routes direct and group messages, acknowledges sends, returns each recipient's delivery, read and played receipts and queues messages for offline accounts. Its scripted contacts read what they get and play voice notes. It stores sent files and serves downloads. Faults reproduce lost acknowledgments, refused sends, duplicate deliveries, dropped connections, unreachable networks, expired files and interrupted downloads. A switch parks downloads so tests can count how many run at once.
 
 `sup --mock` runs the app against it with two scripted contacts. The archive and media cache are real and encrypted. Mira's chat starts with a synthetic photo, document, voice note, sticker and a photo the server no longer has, then two Ogg Opus voice notes in a row with waveforms and an animated sticker.
 
@@ -204,7 +232,7 @@ What it maps, checked by offline unit tests on hand-built messages:
 - Downloads and uploads run on their own tasks. A CDN rejection reports the file as gone. Sends upload through `Client::upload`, then send the media message with Sup's ID, caption, thumbnail and quote.
 - Reactions, edits and deletes, both ways. An edit counts only when the original author sent it.
 - History pages of up to 500 messages, address book names in batches, and joined groups with roles, fetched once per session. A group change refreshes that group at most once a minute.
-- Acks from the server's acknowledgment, refusals as send failures, and read receipts only on Sup's request, grouped by chat and author.
+- Acks from the server's acknowledgment, refusals as send failures, and read and played receipts only on Sup's request, grouped by chat and author. Each recipient's receipts, with group members by participant. See [receipts](#receipts).
 - Bans, replaced sessions, outdated clients, expired pairing codes, refused connects and rate limits end the connection as blocked. The library's own endless reconnect loop is cut off; Sup's engine owns reconnects.
 - A phone number address wins over an anonymous LID address when a message carries both, so a contact keeps one chat.
 - LID and phone-number aliases from every source above, push names apart from address book names, and app state for archive, pin, mute, read state, clear, delete, stars and delete for me.

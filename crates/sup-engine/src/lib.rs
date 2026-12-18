@@ -38,6 +38,7 @@ mod polls;
 mod presence;
 pub mod preview;
 mod profiles;
+mod receipts;
 pub use presence::keys;
 pub mod storage;
 pub use profiles::ProfileCard;
@@ -51,9 +52,7 @@ use std::{
     time::{Duration, Instant},
 };
 use sup_core::{Delivery, MediaInfo, MediaKind, query::SearchFilter};
-use sup_protocol::{
-    ChatChange, Command, Connector, Event, Incoming, Link, Receipt, new_message_id, now_ms,
-};
+use sup_protocol::{ChatChange, Command, Connector, Event, Incoming, Link, new_message_id, now_ms};
 use sup_store::{
     AccountStore, ChatRecord, Inserted, MAX_PINNED, Member, NewMessage, Protector, StoredMessage,
     names::Names,
@@ -330,6 +329,15 @@ pub enum Request {
         send: bool,
     },
     MarkRead(String),
+    /// The user played incoming voice note `id`. The first play marks it
+    /// played and sends WhatsApp a played receipt with the next batch of
+    /// read receipts. History and our own notes never send one. The UI asks
+    /// only while the window is focused and unlocked.
+    Played(i64),
+    /// The message info panel shows our message `id`, or closed. Its
+    /// recipients arrive as [`Update::MessageInfo`], again with each
+    /// receipt.
+    MessageInfo(Option<i64>),
     LoadOlder {
         chat: String,
         before: i64,
@@ -512,6 +520,12 @@ pub enum Update {
     },
     /// A stored message changed: delivery, text or deletion.
     Changed(StoredMessage),
+    /// Who got, read and played our message `id`, for the message info
+    /// panel. See [`Request::MessageInfo`].
+    MessageInfo {
+        id: i64,
+        receipts: Vec<sup_store::StoredReceipt>,
+    },
     /// A message left the archive. `remote_id` lets quotes of it follow
     /// when the message itself is not loaded.
     Removed {
@@ -830,6 +844,11 @@ struct Worker<P> {
     short_sessions: std::collections::VecDeque<Instant>,
     pending_reads: std::collections::BTreeSet<String>,
     read_due: Option<Instant>,
+    /// Played receipts waiting for the next batch: chat, message ID and
+    /// author.
+    pending_played: Vec<(String, String, String)>,
+    /// The message the info panel shows, so its receipts update live.
+    info_open: Option<i64>,
     locked: bool,
     /// Downloads waiting for a free slot, explicit ones first.
     queued: VecDeque<Job>,
@@ -962,6 +981,16 @@ impl<P: Fn(Update)> Worker<P> {
     fn new(config: Config, store: AccountStore, connector: Arc<dyn Connector>, publish: P) -> Self {
         let locked = config.locked;
         let rules = storage::Rules::load(&store.archive.states().unwrap_or_default());
+        // Our own address never counts as a recipient of our messages.
+        if let Some(account) = store
+            .session
+            .get("account")
+            .ok()
+            .flatten()
+            .and_then(|a| String::from_utf8(a).ok())
+        {
+            store.archive.set_account(&account);
+        }
         if let Some(budget) = rules.budget {
             store.media.set_budget(budget);
         }
@@ -982,6 +1011,8 @@ impl<P: Fn(Update)> Worker<P> {
             short_sessions: Default::default(),
             pending_reads: Default::default(),
             read_due: None,
+            pending_played: vec![],
+            info_open: None,
             locked,
             queued: VecDeque::new(),
             active: vec![],
@@ -1915,6 +1946,7 @@ impl<P: Fn(Update)> Worker<P> {
                 let _ = link.commands.send(Command::Read { chat, ids }).await;
             }
         }
+        self.send_played().await;
     }
 
     fn refuse_locked(&self) -> bool {
@@ -2345,6 +2377,7 @@ impl<P: Fn(Update)> Worker<P> {
             } => {
                 self.report(self.store.session.set("token", token.as_bytes()));
                 self.report(self.store.session.set("account", account.as_bytes()));
+                self.store.archive.set_account(&account);
                 self.online = true;
                 self.connected_at = Some(Instant::now());
                 (self.publish)(Update::Status(Status::Online { account, name }));
@@ -2356,6 +2389,7 @@ impl<P: Fn(Update)> Worker<P> {
                     self.lookups.push_front(lookup);
                 }
                 self.flush().await;
+                self.send_played().await;
                 self.pump().await;
                 self.pump_pictures().await;
                 self.pump_lookups().await;
@@ -2706,13 +2740,14 @@ impl<P: Fn(Update)> Worker<P> {
                 self.report(self.store.archive.set_poll_keys(&keys));
             }
             Event::Ack { id } => self.advance(&id, Delivery::Sent),
-            Event::Receipt { id, status } => self.advance(
-                &id,
-                match status {
-                    Receipt::Delivered => Delivery::Delivered,
-                    Receipt::Read => Delivery::Read,
-                },
-            ),
+            Event::Receipt {
+                id,
+                from,
+                status,
+                ts,
+                ..
+            } => self.receipt(&id, &from, status, ts),
+            Event::Played { chat, ids } => self.played_elsewhere(&chat, &ids),
             Event::SendFailed { id, .. } => self.advance(&id, Delivery::Failed),
         }
     }
@@ -3101,6 +3136,8 @@ impl<P: Fn(Update)> Worker<P> {
                     }
                 }
             }
+            Request::Played(id) => self.play(id),
+            Request::MessageInfo(id) => self.message_info(id),
             Request::MarkRead(chat) => {
                 // Collect receipts briefly so a burst of messages gets one
                 // receipt per chat, as WhatsApp Web sends them.

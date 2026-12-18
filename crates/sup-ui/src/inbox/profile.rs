@@ -103,6 +103,8 @@ impl Inbox {
             }
             self.want_pictures([jid.clone()]);
         }
+        // A profile takes the panel's place; message info stays behind.
+        self.forget_message_info(app);
         self.profile = Some(ProfileState {
             jid,
             name,

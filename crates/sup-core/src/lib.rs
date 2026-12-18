@@ -372,6 +372,9 @@ pub struct Message {
     /// Width over height of a photo or video, from the sender's numbers.
     /// 0 when unknown.
     pub aspect: f32,
+    /// A voice note was played: by the user when it is incoming, by every
+    /// recipient when it is ours.
+    pub played: bool,
 }
 
 impl Message {
@@ -400,6 +403,7 @@ impl Message {
             gif: false,
             pages: 0,
             aspect: 0.0,
+            played: false,
         }
     }
 

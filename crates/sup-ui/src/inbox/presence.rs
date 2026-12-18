@@ -17,6 +17,7 @@ use crate::{
 };
 use slint::{ComponentHandle, SharedString, TimerMode};
 use std::time::Duration;
+use sup_core::Media;
 use sup_engine::{Activity as Kind, Request, Update};
 
 /// The composer reports typing again after this long while the user types,
@@ -189,6 +190,7 @@ impl Inbox {
     /// Send receipts held back while the window was away, locked or
     /// scrolled up, once the user can see the chat.
     pub fn flush_reads(&mut self, app: &App) {
+        self.flush_played(app);
         if self.read_pending && self.reading(app) && self.synced(self.current) {
             self.read_pending = false;
             let jid = self.chat().jid.clone();
@@ -203,6 +205,57 @@ impl Inbox {
             self.flush_reads(app);
         } else {
             self.stop_typing(app);
+        }
+    }
+
+    /// The user can act on what they hear: the window is in front and
+    /// unlocked. Played receipts wait for this, like read receipts.
+    fn listening(&self, app: &App) -> bool {
+        app.get_window_active() && !self.locked.get()
+    }
+
+    /// An incoming voice note started playing. The first play turns its
+    /// accent grey and sends WhatsApp a played receipt, at once when the
+    /// user can see Sup, else when they come back. The engine sends it
+    /// once and never for history.
+    pub fn voice_started(&mut self, app: &App, store_id: i64) {
+        let mut found = false;
+        for (i, chat) in self.chats.iter().enumerate() {
+            let mut c = chat.borrow_mut();
+            let Some(id) = c.by_store_id(store_id) else {
+                continue;
+            };
+            let Some(m) = c
+                .get_mut(id)
+                .filter(|m| !m.mine && !m.played && matches!(m.media, Some(Media::Voice { .. })))
+            else {
+                continue;
+            };
+            m.played = true;
+            found = true;
+            drop(c);
+            if i == self.current {
+                self.history.changed(id);
+            }
+            self.mirror(i, |h| h.changed(id));
+        }
+        if !found || self.backend.is_none() {
+            return;
+        }
+        if self.listening(app) {
+            self.ask(app, Request::Played(store_id));
+        } else if !self.played_pending.contains(&store_id) {
+            self.played_pending.push(store_id);
+        }
+    }
+
+    /// Send played receipts held while the window was away or locked.
+    fn flush_played(&mut self, app: &App) {
+        if self.played_pending.is_empty() || !self.listening(app) {
+            return;
+        }
+        for id in std::mem::take(&mut self.played_pending) {
+            self.ask(app, Request::Played(id));
         }
     }
 

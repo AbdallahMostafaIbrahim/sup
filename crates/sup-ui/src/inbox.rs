@@ -98,6 +98,11 @@ pub struct Inbox {
     account: String,
     /// The profile over the details panel. See inbox/profile.rs.
     profile: Option<profile::ProfileState>,
+    /// Message info over the details panel. See inbox/info.rs.
+    info: Option<info::InfoState>,
+    /// Voice notes the user played while the window was away or locked.
+    /// Their played receipts wait until the user is back.
+    played_pending: Vec<i64>,
     /// Group descriptions, creators and creation times, with the
     /// creator's name.
     group_info: HashMap<String, (sup_core::GroupInfo, String)>,
@@ -238,6 +243,7 @@ mod forward;
 mod gone;
 mod home;
 mod hooks;
+mod info;
 mod look;
 mod members;
 mod pick;
@@ -406,6 +412,8 @@ impl Inbox {
             pictures_asked: Default::default(),
             account: String::new(),
             profile: None,
+            info: None,
+            played_pending: vec![],
             group_info: HashMap::new(),
             invites: HashMap::new(),
             member_rows: Default::default(),
@@ -676,6 +684,7 @@ impl Inbox {
             }
         }
         message.delivery = m.delivery;
+        message.played = m.played;
         // View-once notices and deleted rows never forward.
         message.forwardable = !m.deleted && !m.view_once;
         message.remote_id = Some(m.remote_id.clone());
@@ -918,6 +927,7 @@ impl Inbox {
                     if let Some(msg) = c.get_mut(id) {
                         let before = chip_list(msg);
                         msg.delivery = m.delivery;
+                        msg.played = m.played;
                         msg.text = if m.deleted {
                             DELETED.into()
                         } else {
@@ -954,6 +964,7 @@ impl Inbox {
                     self.history.changed(id);
                 }
                 self.mirror(i, |h| h.changed(id));
+                self.info_follow(app, m.id, m.deleted);
             }
             Update::Removed {
                 chat,
@@ -967,6 +978,7 @@ impl Inbox {
                     pins.remove(id);
                 }
                 self.held.remove(&id);
+                self.info_follow(app, id, true);
                 self.message_gone(app, i, id, &remote_id, true);
                 let Some(mid) = self.chats[i].borrow().by_store_id(id) else {
                     self.render(app);
@@ -1004,6 +1016,7 @@ impl Inbox {
                 }
             }
             Update::Profile(card) => self.profile_arrived(app, card),
+            Update::MessageInfo { id, receipts } => self.info_arrived(app, id, receipts),
             Update::FullPicture { jid, bytes } => self.full_picture_arrived(app, &jid, bytes),
             Update::GroupInfo {
                 chat,
@@ -1143,7 +1156,13 @@ impl Inbox {
             Update::ChatRemoved { chat } => self.cleared(app, &chat, true),
             Update::Downloaded { id, bytes, .. } => self.media.downloaded(id, bytes),
             Update::Still { id, jpeg } => self.media.still(id, jpeg),
-            Update::Pictures(pictures) => self.pictures_arrived(pictures),
+            Update::Pictures(pictures) => {
+                self.pictures_arrived(pictures);
+                // Message info shows recipients' photos as they come.
+                if self.info.is_some() {
+                    self.render_message_info(app);
+                }
+            }
             Update::AskedPhone { chat } => self.asked_phone(app, &chat),
             Update::OlderFailed { chat } => {
                 if self.current_jid() == chat {
@@ -1222,6 +1241,20 @@ impl Inbox {
             let me = self.me.clone();
             *self.media.next.borrow_mut() = Some(Box::new(move |id| {
                 me.upgrade()?.try_borrow().ok()?.next_voice(id)
+            }));
+            // A voice note started: the inbox marks it played after the
+            // action that started it lets go of the inbox.
+            let me = self.me.clone();
+            let weak = app.as_weak();
+            *self.media.started.borrow_mut() = Some(Box::new(move |id| {
+                let (me, weak) = (me.clone(), weak.clone());
+                Timer::single_shot(Duration::ZERO, move || {
+                    if let (Some(app), Some(state)) = (weak.upgrade(), me.upgrade())
+                        && let Ok(mut s) = state.try_borrow_mut()
+                    {
+                        s.voice_started(&app, id);
+                    }
+                });
             }));
             let me = self.me.clone();
             let weak = app.as_weak();
@@ -1678,6 +1711,10 @@ impl Inbox {
 
     /// Show another chat at its saved reading position.
     fn switch(&mut self, app: &App, id: usize) {
+        // Message info belongs to the chat it opened in.
+        if self.info.is_some() {
+            self.close_message_info(app, false);
+        }
         // The editor's files wait in the old chat's tray.
         self.hide_editor(app);
         // A sender filter belongs to one chat.
@@ -2356,6 +2393,7 @@ impl Inbox {
             || self.tab_action(app, action, raw)
             || self.details_action(app, action, raw)
             || self.profile_action(app, action, raw)
+            || self.info_action(app, action)
             || self.composer_action(app, action)
         {
             return;
@@ -2375,6 +2413,14 @@ impl Inbox {
             "context" => {
                 if let Some(id) = id {
                     self.show_in_context(app, id);
+                }
+                return;
+            }
+            // From the message menu, the I key, the command menu or a
+            // swipe on our own message.
+            "message-info" => {
+                if let Some(id) = id {
+                    self.open_message_info(app, id);
                 }
                 return;
             }

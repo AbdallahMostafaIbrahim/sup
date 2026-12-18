@@ -467,6 +467,33 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         "menu-photo" => s.open_menu(app, id(find("photo")), 560.0, 200.0, false),
         // The hover button's strip, with no menu items under it.
         "react" => s.open_menu(app, id(find("text")), 560.0, 300.0, true),
+        // Mock mode: our messages with receipts and voice notes in each
+        // played state. Run it before the stages below, as
+        // `receipts-seed+message-info`.
+        "receipts-seed" => crate::backend::mock_receipts(),
+        // Mira's chat with ours played and not, and hers new and played.
+        "voice-states" => {
+            s.open_jid(app, crate::backend::MIRA);
+            crate::inbox::scroll_bottom(app);
+        }
+        // Message info for our group message, or our voice note to Mira.
+        "message-info" | "message-info-voice" => {
+            let (chat, kind) = if name == "message-info" {
+                (crate::backend::GROUP, "text")
+            } else {
+                (crate::backend::MIRA, "voice")
+            };
+            s.open_jid(app, chat);
+            let rows = app.get_messages();
+            let target = (0..rows.row_count())
+                .rev()
+                .filter_map(|i| rows.row_data(i))
+                .find(|r| r.mine && r.kind == kind)
+                .map(|r| r.id);
+            if let Some(target) = target {
+                s.act(app, "message-info", target);
+            }
+        }
         "menu-select" => {
             let picked: Vec<i32> = (0..rows.row_count())
                 .rev()

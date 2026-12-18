@@ -306,7 +306,7 @@ impl History {
         }
     }
 
-    fn row(&self, chat: &Chat, position: usize) -> Option<Row> {
+    pub(crate) fn row(&self, chat: &Chat, position: usize) -> Option<Row> {
         let m = chat.messages().get(position)?;
         let prev = position.checked_sub(1).and_then(|p| chat.messages().get(p));
         // A run is consecutive messages from one sender. Search results
@@ -489,6 +489,7 @@ impl History {
                 .unwrap_or("1x")
                 .into(),
             asked: synced.as_ref().is_some_and(|v| v.asked),
+            played: m.played,
             aspect: m.aspect,
             gif: m.gif,
             pinned: m.pinned,

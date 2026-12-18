@@ -200,6 +200,10 @@ Sup sends Ogg Opus, mono, 16 kHz at 24 kb/s with the 64-value waveform WhatsApp 
 
 While a voice note plays, a slim bar under the chat header shows the sender, the time, play or pause, speed and stop, in any chat. Clicking its text opens the message. When a voice note ends, the next one plays if it follows right after it and has not played to the end this session.
 
+A small microphone next to a voice note's time shows who heard it. Ours stays grey until the recipient plays it, then turns blue; in a group, every member must play it. An incoming one keeps the accent colour until the user plays it, then turns grey. The first play sends a played receipt, at once when the window is in front and unlocked, else when the user comes back.
+
+Message info opens on our own messages from the message menu, I in the history, the command menu, or a swipe right. It slides over the details panel like a profile: the message as it shows in the chat, then for a group "Played by" for voice notes, "Read by" and "Delivered to", each person with their photo, name and time, and how many are still remaining. A direct chat shows one time for each step, or a dash. New receipts update it in place. Esc, or the close button, puts focus back on the message. Up, Down, Page Up and Page Down scroll it.
+
 The emoji picker opened from the composer has a Stickers tab after Flags: favorites, then up to 32 stickers received lately, one per sticker. Click or Enter sends one as a WebP sticker message, with the reply if one is open. The star on a sticker, or Add to favorites in a sticker's menu, keeps it; its file stays in the cache. Animated stickers play while their row or tile is on screen. Reduced motion shows the first frame.
 
 ## Search and media

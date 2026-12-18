@@ -22,6 +22,7 @@ import {Onboarding} from "onboarding.slint";
 import {Details, Member, Shared, PickBar} from "details.slint";
 import {Editor, EditorView, EditOverlay, EditItem} from "editor.slint";
 import {ProfileSheet, ProfileView, CommonGroup} from "profile.slint";
+import {MessageInfo, InfoSection, InfoPerson} from "info.slint";
 import {Spinner} from "cards.slint";
 import {ComposerCard, ComposerField, ContextBar, MentionPopup, Mention, Context, EmojiHintPopup, EmojiHint, LinkBar, LinkCard} from "composer.slint";
 import {ForwardPicker, ForwardChat, ForwardItem} from "forward.slint";
@@ -97,6 +98,13 @@ export component App inherits Window {
     in property <string> profile-key;
     in property <string> profile-focus;
     in property <bool> profile-confirm;
+    // Message info over the details panel. See info.slint.
+    in-out property <bool> info-open;
+    in property <Row> info-preview;
+    in property <bool> info-group;
+    in property <[InfoSection]> info-sections;
+    in property <string> info-key;
+    in property <bool> info-loading;
     // The day of the top visible message, shown while scrolling history.
     in property <string> top-day;
     // An older page of history is loading.
@@ -222,7 +230,10 @@ export component App inherits Window {
     animate onboarding-t { duration: Motion.pop; easing: ease-out; }
     changed width => { root.window-frame("sync", 0, 0); }
     changed height => { root.window-frame("sync", 0, 0); }
-    changed info => { if !root.info { root.profile-open = false; } root.details-changed(); }
+    changed info => {
+        if !root.info { root.profile-open = false; if root.info-open { root.action("info-close", -1); } }
+        root.details-changed();
+    }
     // Command menu and shortcut guide. See src/overlay.rs.
     in property <[PaletteItem]> palette-items;
     in-out property <string> palette-query;
@@ -648,6 +659,8 @@ export component App inherits Window {
             root.type-here();
             return;
         }
+        // Message info closes first and puts focus back on its message.
+        if root.info && root.info-open { root.action("info-close", -1); return; }
         // Picks in the details panel clear first, and focus stays put.
         if root.info && !root.profile-open && (root.details-picking || root.details-pick.count > 0) { root.action("details-pick-clear", 0); return; }
         if root.info && !root.profile-open && root.details-member-picks > 0 { root.action("details-members-clear", 0); return; }
@@ -1423,6 +1436,14 @@ export component App inherits Window {
         view: root.profile; groups: root.profile-groups; key: root.profile-key;
         focus-target: root.profile-focus; confirm-block: root.profile-confirm;
         act(a, i) => { root.action("profile-" + a, i); }
+    }
+    if root.info-t > 0 && root.info-open && !Locker.locked && !root.onboarding-up: MessageInfo {
+        width: root.details-w; x: root.width - self.width * root.info-t;
+        y: root.bar-h; height: root.height - root.bar-h;
+        drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: Theme.shadow;
+        preview: root.info-preview; group: root.info-group; sections: root.info-sections;
+        key: root.info-key; loading: root.info-loading;
+        act(a) => { root.action("info-" + a, -1); }
     }
 
     // Keep results mounted so switching modes preserves their scroll position.

@@ -30,6 +30,8 @@ A message deleted for everyone, an expired disappearing message and a view-once 
 | Search index | Rows leave through triggers. FTS5 `secure-delete` (step 13) removes their tokens instead of marking them. `secure_delete` zeroes freed pages in every database. | `search_index_deletes_for_good` |
 | Media cache | The file goes, kept or not. View-once files are never fetched. | engine `deleted_revoked_and_expired_files_leave_the_cache`, `view_once_media_is_never_stored_or_downloaded` |
 | Stills and posters | Deleted with the message. | `stills_survive_restarts_and_leave_with_their_message` |
+| Receipts and played marks | Each recipient's times leave with the message: delete, clear and expiry cascade, a revoke deletes them and takes no new ones. Never logged. | `receipts_leave_with_their_message` |
+| Message info panel | Closes when its message is deleted or revoked. | `message_info_opens_for_our_messages_and_closes_when_they_go` |
 | Link previews | The card leaves the row. The engine's preview cache is keyed by URL and holds no message. | `revoke_expiry_and_view_once_leave_no_text` (card cleared by `revoke`), reviewed |
 | Quotes in the archive | Read from the quoted row each time: "This message was deleted", or nothing once it expired. | `rows_carry_the_message_they_quote` |
 | Quotes in memory | Excerpt becomes "This message was deleted", or the quote goes. Works when the quoted message is not loaded. | `deleted_and_expired_messages_leave_quotes_replies_and_search` |

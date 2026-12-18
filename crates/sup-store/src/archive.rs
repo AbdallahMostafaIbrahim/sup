@@ -1,5 +1,8 @@
 use crate::names::Names;
 use crate::{Key, Result, Upgrade, migrate_with, open_keyed};
+
+mod receipts;
+pub use receipts::{ReceiptChange, ReceiptStatus, StoredReceipt};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::{
     path::Path,
@@ -238,6 +241,23 @@ pub const STEPS: &[&str] = &[
         creator TEXT NOT NULL,
         secret BLOB NOT NULL
      ) STRICT;",
+    // Each recipient's delivered, read and played times for our messages,
+    // in Unix milliseconds, 0 until it happens. A message sent from Sup
+    // lists its recipients when it is stored, so the ticks wait for every
+    // one of them. Receipts leave with their message. `played` marks a
+    // voice note played: by us for incoming ones, by every recipient for
+    // ours. Voice notes already stored count as played, since nothing
+    // recorded whether they were.
+    "CREATE TABLE receipts (
+        message INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        jid TEXT NOT NULL,
+        delivered INTEGER NOT NULL DEFAULT 0,
+        read INTEGER NOT NULL DEFAULT 0,
+        played INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (message, jid)
+     ) STRICT, WITHOUT ROWID;
+     ALTER TABLE messages ADD COLUMN played INTEGER NOT NULL DEFAULT 0;
+     UPDATE messages SET played = 1 WHERE from_me = 0;",
 ];
 
 /// The archive version that refolds rows and rebuilds the search index.
@@ -357,6 +377,9 @@ pub struct StoredMessage {
     /// When someone pinned it for the chat, in Unix milliseconds. 0 when
     /// not pinned.
     pub pinned_at: i64,
+    /// A voice note was played: by us when it is incoming, by every
+    /// recipient when it is ours.
+    pub played: bool,
     /// The message `quote` points to, when the archive has it. The UI uses
     /// it when the quoted message is not loaded.
     pub quoted: Option<QuotedPreview>,
@@ -495,7 +518,7 @@ fn delivery(rank: i64) -> Delivery {
     }
 }
 
-const COLUMNS: &str = "id, chat, remote_id, sender, sender_name, from_me, text, ts, delivery, quote, attempts, edited, deleted, view_once, expires_at, starred, media_kind, media_mime, media_size, media_name, media_seconds, media_width, media_height, media_thumb, media_handle, rich, rich_thumb, header, flags, media_pages, pinned_at";
+const COLUMNS: &str = "id, chat, remote_id, sender, sender_name, from_me, text, ts, delivery, quote, attempts, edited, deleted, view_once, expires_at, starred, media_kind, media_mime, media_size, media_name, media_seconds, media_width, media_height, media_thumb, media_handle, rich, rich_thumb, header, flags, media_pages, pinned_at, played";
 
 /// What the search index holds for a message: its text and the words of
 /// structured content, such as a place or a poll question; the file name;
@@ -656,6 +679,7 @@ fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
         extra: extra(r)?,
         votes: vec![],
         pinned_at: r.get(30)?,
+        played: r.get::<_, i64>(31)? != 0,
         quoted: None,
         mentions: vec![],
     })
@@ -1004,6 +1028,8 @@ pub struct Archive {
     next: AtomicUsize,
     /// Names and aliases in memory. Cleared when either changes.
     names: Mutex<Option<Arc<Names>>>,
+    /// This account's address, so it never counts as a recipient.
+    account: Mutex<String>,
 }
 
 impl Archive {
@@ -1047,6 +1073,7 @@ impl Archive {
             readers,
             next: AtomicUsize::new(0),
             names: Mutex::new(None),
+            account: Mutex::new(String::new()),
         })
     }
 
@@ -1161,6 +1188,11 @@ impl Archive {
             "UPDATE chats SET updated_at = max(updated_at, ?2), unread = unread + ?3 WHERE jid = ?1",
             params![m.chat, m.ts, !m.from_me as i64],
         )?;
+        // Our message, sent from here or another device, waits for these
+        // people's receipts. History never lists anyone.
+        if m.from_me {
+            self.add_recipients(&tx, id, m.chat)?;
+        }
         let stored = tx.query_row(
             &format!("SELECT {COLUMNS} FROM messages WHERE id = ?1"),
             [id],
@@ -2071,8 +2103,8 @@ impl Archive {
         let mut added = 0;
         {
             let mut insert = tx.prepare_cached(
-                "INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery, quote, seen, expires_at, view_once, search_file, search_link)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, ?14)
+                "INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery, quote, seen, expires_at, view_once, search_file, search_link, played)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, ?14, NOT ?5)
                  ON CONFLICT (chat, remote_id) DO NOTHING",
             )?;
             let mut touch = tx.prepare_cached(
@@ -2667,7 +2699,7 @@ impl Archive {
                  media_kind = NULL, media_mime = NULL, media_size = NULL, media_name = NULL,
                  media_seconds = NULL, media_width = NULL, media_height = NULL,
                  media_thumb = NULL, media_handle = NULL, rich = NULL, rich_thumb = NULL,
-                 header = NULL, flags = 0, media_pages = NULL, pinned_at = 0
+                 header = NULL, flags = 0, media_pages = NULL, pinned_at = 0, played = 0
              WHERE chat = ?1 AND remote_id = ?2 AND deleted = 0",
             params![chat, remote_id],
         )?;
@@ -2686,6 +2718,11 @@ impl Archive {
         )?;
         conn.execute(
             "DELETE FROM poll_keys WHERE message IN
+                 (SELECT id FROM messages WHERE chat = ?1 AND remote_id = ?2)",
+            params![chat, remote_id],
+        )?;
+        conn.execute(
+            "DELETE FROM receipts WHERE message IN
                  (SELECT id FROM messages WHERE chat = ?1 AND remote_id = ?2)",
             params![chat, remote_id],
         )?;

@@ -92,14 +92,17 @@ struct State {
     tokens: HashMap<String, Jid>,
     codes: HashMap<String, u64>,
     clients: HashMap<u64, Client>,
-    /// Message ID to sender and recipients still waiting for delivery.
-    waiting: HashMap<String, (Jid, usize)>,
+    /// Message ID to its sender, the chat as the sender sees it, and the
+    /// recipients still waiting for delivery.
+    waiting: HashMap<String, (Jid, Jid, HashSet<Jid>)>,
     /// Message ID to its author and chat, to route reactions and check
     /// that only the author edits or deletes.
     authors: HashMap<String, (Jid, Jid)>,
     deliveries: HashMap<String, usize>,
     faults: Vec<Fault>,
     reads: usize,
+    /// Played receipts sent, as (listener, message ID), in order.
+    played: Vec<(Jid, String)>,
     auto_pair: Option<Jid>,
     next: u64,
     /// Files by handle, as the media server keeps them.
@@ -473,6 +476,11 @@ impl MockServer {
     }
 
     /// How many read-receipt commands the server received.
+    /// Played receipts the server passed on, as (listener, message ID).
+    pub fn played_receipts(&self) -> Vec<(Jid, String)> {
+        self.state().played.clone()
+    }
+
     pub fn read_commands(&self) -> usize {
         self.state().reads
     }
@@ -683,20 +691,44 @@ impl State {
         }
         if let Event::Message(m) = &event {
             *self.deliveries.entry(m.id.clone()).or_default() += 1;
-            if let Some((sender, left)) = self.waiting.get_mut(&m.id) {
-                *left -= 1;
-                if *left == 0 {
-                    let sender = sender.clone();
+            // Each recipient's phone confirms delivery on its own, as
+            // WhatsApp does. The sender hears from every one.
+            if let Some((sender, chat, left)) = self.waiting.get_mut(&m.id)
+                && left.remove(jid)
+            {
+                let (sender, chat) = (sender.clone(), chat.clone());
+                if left.is_empty() {
                     self.waiting.remove(&m.id);
-                    self.deliver(
-                        &sender,
-                        Event::Receipt {
-                            id: m.id.clone(),
-                            status: Receipt::Delivered,
-                        },
-                    );
                 }
+                self.deliver(
+                    &sender,
+                    Event::Receipt {
+                        chat,
+                        id: m.id.clone(),
+                        from: jid.to_string(),
+                        status: Receipt::Delivered,
+                        ts: now_ms(),
+                    },
+                );
             }
+        }
+    }
+
+    /// Tell each author that `me` read or played their messages. A group
+    /// receipt names the group; a direct one names the reader.
+    fn receipts(&mut self, me: &str, chat: &str, ids: Vec<(String, Jid)>, status: Receipt) {
+        let seen_as = if is_group(chat) { chat } else { me }.to_string();
+        for (id, sender) in ids {
+            self.deliver(
+                &sender,
+                Event::Receipt {
+                    chat: seen_as.clone(),
+                    id,
+                    from: me.to_string(),
+                    status,
+                    ts: now_ms(),
+                },
+            );
         }
     }
 
@@ -887,8 +919,14 @@ impl State {
             },
             ..Default::default()
         };
-        self.waiting
-            .insert(id.clone(), (me.to_string(), recipients.len()));
+        self.waiting.insert(
+            id.clone(),
+            (
+                me.to_string(),
+                to.to_string(),
+                recipients.iter().cloned().collect(),
+            ),
+        );
         self.authors
             .insert(id.clone(), (me.to_string(), to.to_string()));
         for r in recipients {
@@ -1072,17 +1110,15 @@ impl State {
                     },
                 );
             }
-            Command::Read { ids, .. } => {
+            Command::Read { chat, ids } => {
                 self.reads += 1;
-                for (id, sender) in ids {
-                    self.deliver(
-                        &sender,
-                        Event::Receipt {
-                            id,
-                            status: Receipt::Read,
-                        },
-                    );
+                self.receipts(&me, &chat, ids, Receipt::Read);
+            }
+            Command::Played { chat, ids } => {
+                for (id, _) in &ids {
+                    self.played.push((me.clone(), id.clone()));
                 }
+                self.receipts(&me, &chat, ids, Receipt::Played);
             }
             Command::React {
                 chat, id, emoji, ..
@@ -1320,6 +1356,19 @@ pub fn spawn_bot(
                     ids: vec![(m.id.clone(), m.sender.clone())],
                 })
                 .await;
+            // A voice note gets played too, so its microphone turns blue.
+            if m.media
+                .as_ref()
+                .is_some_and(|i| i.kind == crate::MediaKind::Voice)
+            {
+                let _ = link
+                    .commands
+                    .send(Command::Played {
+                        chat: m.chat.clone(),
+                        ids: vec![(m.id.clone(), m.sender.clone())],
+                    })
+                    .await;
+            }
             let to = if is_group(&m.chat) {
                 m.chat.clone()
             } else {
@@ -1499,27 +1548,52 @@ mod tests {
             panic!()
         };
         assert_eq!((m.id.as_str(), m.chat.as_str()), ("m1", "a@s.whatsapp.net"));
-        assert_eq!(
-            next(&mut a).await,
+        let receipt = |e: Event| match e {
             Event::Receipt {
-                id: "m1".into(),
-                status: Receipt::Delivered
+                chat,
+                id,
+                from,
+                status,
+                ts,
+            } => {
+                assert!(ts > 0);
+                (chat, id, from, status)
             }
+            other => panic!("expected a receipt, got {other:?}"),
+        };
+        let b_jid = "b@s.whatsapp.net".to_string();
+        assert_eq!(
+            receipt(next(&mut a).await),
+            (
+                b_jid.clone(),
+                "m1".into(),
+                b_jid.clone(),
+                Receipt::Delivered
+            )
         );
         b.commands
             .send(Command::Read {
+                chat: m.chat.clone(),
+                ids: vec![("m1".into(), m.sender.clone())],
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            receipt(next(&mut a).await),
+            (b_jid.clone(), "m1".into(), b_jid.clone(), Receipt::Read)
+        );
+        b.commands
+            .send(Command::Played {
                 chat: m.chat,
                 ids: vec![("m1".into(), m.sender)],
             })
             .await
             .unwrap();
         assert_eq!(
-            next(&mut a).await,
-            Event::Receipt {
-                id: "m1".into(),
-                status: Receipt::Read
-            }
+            receipt(next(&mut a).await),
+            (b_jid.clone(), "m1".into(), b_jid.clone(), Receipt::Played)
         );
+        assert_eq!(s.played_receipts(), [(b_jid, "m1".to_string())]);
         // A retry with the same ID gets an ack but no second delivery.
         a.commands.send(send("m1")).await.unwrap();
         assert_eq!(next(&mut a).await, Event::Ack { id: "m1".into() });
@@ -1596,6 +1670,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_receipts_name_each_member() {
+        let s = server();
+        s.register("c@s.whatsapp.net", "Cy Mock");
+        s.group(
+            "g@g.us",
+            "Mock group",
+            &["a@s.whatsapp.net", "b@s.whatsapp.net", "c@s.whatsapp.net"],
+        );
+        let (mut a, _) = linked(&s, "a@s.whatsapp.net").await;
+        let (mut b, _) = linked(&s, "b@s.whatsapp.net").await;
+        a.commands
+            .send(Command::Send {
+                id: "g1".into(),
+                to: "g@g.us".into(),
+                text: "voice".into(),
+                quote: None,
+                mentions: vec![],
+                forward: 0,
+                preview: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(next(&mut a).await, Event::Ack { id: "g1".into() });
+        let Event::Message(m) = next(&mut b).await else {
+            panic!()
+        };
+        let mut seen = vec![];
+        let mut take = |e: Event| {
+            let Event::Receipt {
+                chat, from, status, ..
+            } = e
+            else {
+                panic!("expected a receipt, got {e:?}")
+            };
+            assert_eq!(chat, "g@g.us", "group receipts name the group");
+            seen.push((from, status));
+        };
+        take(next(&mut a).await);
+        b.commands
+            .send(Command::Played {
+                chat: m.chat.clone(),
+                ids: vec![(m.id.clone(), m.sender.clone())],
+            })
+            .await
+            .unwrap();
+        take(next(&mut a).await);
+        // C was offline. Its delivery comes when it connects.
+        let (_c, _) = linked(&s, "c@s.whatsapp.net").await;
+        take(next(&mut a).await);
+        assert_eq!(
+            seen,
+            [
+                ("b@s.whatsapp.net".to_string(), Receipt::Delivered),
+                ("b@s.whatsapp.net".to_string(), Receipt::Played),
+                ("c@s.whatsapp.net".to_string(), Receipt::Delivered),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn faults_and_groups() {
         let s = server();
         s.register("c@s.whatsapp.net", "Cy Mock");
@@ -1642,6 +1776,14 @@ mod tests {
         };
         assert_eq!(m1, m2, "the duplicate fault repeats the delivery");
         assert_eq!(m1.chat, "g@g.us");
+        // B's delivery comes once, even for a repeated delivery.
+        assert!(matches!(
+            next(&mut a).await,
+            Event::Receipt {
+                status: Receipt::Delivered,
+                ..
+            }
+        ));
         s.set_reachable("a@s.whatsapp.net", false);
         assert!(
             tokio::time::timeout(Duration::from_secs(2), a.events.recv())

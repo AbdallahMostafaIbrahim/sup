@@ -79,6 +79,8 @@ pub struct Ctx {
     /// A voice note or audio file that plays in Sup, and whether it plays now.
     pub voice: bool,
     pub playing: bool,
+    /// One of our messages, not deleted: message info can open.
+    pub info: bool,
     /// A synced file that is not on this PC yet and can still download.
     pub downloadable: bool,
     /// A synced document, video or audio file that opens in another app.
@@ -778,7 +780,23 @@ pub static ACTIONS: &[Action] = &[
         ),
         "sender filter person",
     ),
-    // Messages, in context menu order.
+    // Messages, in context menu order. Message info comes first on our
+    // own messages, as in WhatsApp.
+    menu(
+        alias(
+            act(
+                "message-info",
+                "Message info",
+                Group::Messages,
+                "I",
+                Scope::History,
+                |c| c.message && c.info,
+            ),
+            "receipts ticks seen delivered",
+        ),
+        Menu::Message,
+        "info",
+    ),
     menu(
         act(
             "reply",

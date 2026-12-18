@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use sup_protocol::{
     Answer, BusinessProfile, ChatChange, Command, Connector, Contact, Event, GroupInfo, Link,
-    Picture, ProfileInfo, Receipt,
+    Picture, ProfileInfo,
 };
 use tokio::sync::{Notify, mpsc};
 use wacore::iq::groups::GroupParticipatingIq;
@@ -14,7 +14,6 @@ use wacore::proto_helpers::{MessageBuilderExt, MessageExt, build_quote_context_w
 use wacore::types::events::{
     Event as WaEvent, EventHandler, EventInterest, EventKind, InboundMessage,
 };
-use wacore::types::presence::ReceiptType;
 use whatsapp_rust::UploadOptions;
 use whatsapp_rust::bot::Bot;
 use whatsapp_rust::download::{ClientDownloadError, DownloadLimits};
@@ -509,19 +508,9 @@ impl Adapter {
                 }
             }
             WaEvent::Receipt(r) => {
-                let status = match r.r#type {
-                    ReceiptType::Delivered => Some(Receipt::Delivered),
-                    ReceiptType::Read => Some(Receipt::Read),
-                    _ => None,
-                };
-                if let Some(status) = status {
-                    for id in &r.message_ids {
-                        self.emit(Event::Receipt {
-                            id: id.as_str().to_owned(),
-                            status,
-                        })
-                        .await;
-                    }
+                self.emit_aliases(source_aliases(&r.source)).await;
+                for event in map::receipt(r, &self.own()) {
+                    self.emit(event).await;
                 }
             }
             WaEvent::ServerAck(ack) => {
@@ -1107,6 +1096,7 @@ impl Adapter {
             Command::InviteLink { group } => self.invite_link(group),
             Command::Block { jid, block } => self.block(jid, block),
             Command::Read { chat, ids } => self.read(&chat, ids).await,
+            Command::Played { chat, ids } => self.played(&chat, ids).await,
             Command::React {
                 chat,
                 id,
@@ -1462,6 +1452,35 @@ impl Adapter {
             let _ = self
                 .client
                 .mark_as_read(&raw_chat, author.as_ref(), &ids)
+                .await;
+        }
+    }
+
+    /// Sends played receipts for voice notes the user played, as WhatsApp
+    /// Web does: one receipt per chat and author. The library sends
+    /// `played-self` in a direct chat when the account's read receipts are
+    /// off, so the author is not told.
+    async fn played(&self, chat: &str, ids: Vec<(String, String)>) {
+        let group = sup_protocol::is_group(chat);
+        let mut batches: HashMap<(String, Option<String>), Vec<String>> = HashMap::new();
+        for (id, sender) in ids {
+            let (raw_chat, raw_sender) = self.addressing(&id, chat, &sender);
+            let author = group.then_some(raw_sender);
+            batches.entry((raw_chat, author)).or_default().push(id);
+        }
+        for ((raw_chat, author), ids) in batches {
+            let Ok(raw_chat) = raw_chat.parse::<Jid>() else {
+                continue;
+            };
+            let author = match author.map(|a| a.parse::<Jid>()) {
+                Some(Ok(author)) => Some(author),
+                Some(Err(_)) => continue,
+                None => None,
+            };
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            let _ = self
+                .client
+                .mark_as_played(&raw_chat, author.as_ref(), &ids)
                 .await;
         }
     }
