@@ -395,6 +395,8 @@ export component App inherits Window {
     callback open-starred(int);
     // Ctrl+click or middle-click on a chat.
     callback chat-open-tab(int);
+    // Ctrl+Alt+click: open the chat side by side with the open one.
+    callback chat-open-split(int);
     // Window buttons and the title bar: "press", "menu", "minimize",
     // "toggle-max", "close" or "sync", with the pointer position.
     callback window-frame(string, length, length);
@@ -701,6 +703,7 @@ export component App inherits Window {
                 focus-ring: c.focused && chat-keys.has-focus;
                 click(toggle, shift) => { root.chat-click(c.id, toggle, shift); }
                 open-tab => { root.chat-open-tab(c.id); }
+                open-split => { root.chat-open-split(c.id); }
                 start-press => { root.chat-cancelled = false; }
                 drag-chat(id, x, y, done) => { root.drag-chat(id, x, y, done); }
                 menu(x, y) => { root.chat-menu(c.id, x, y); }

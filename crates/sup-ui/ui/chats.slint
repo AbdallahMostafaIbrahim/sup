@@ -26,6 +26,8 @@ export component ChatRow inherits Rectangle {
     callback click(bool, bool);
     // Ctrl+click or a middle click opens the chat in a new tab.
     callback open-tab();
+    // Ctrl+Alt+click opens the chat beside the open one.
+    callback open-split();
     callback start-press();
     callback drag-chat(int, length, length, bool);
     private property <bool> moved-away;
@@ -79,7 +81,12 @@ export component ChatRow inherits Rectangle {
                     root.drag-chat(root.source, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, false);
                 }
             }
-            clicked => { if root.moved-away { return; } if root.ctrl && !root.shift { root.open-tab(); } else { root.click(root.alt, root.shift); } }
+            clicked => {
+                if root.moved-away { return; }
+                if root.ctrl && root.alt && !root.shift { root.open-split(); }
+                else if root.ctrl && !root.shift { root.open-tab(); }
+                else { root.click(root.alt, root.shift); }
+            }
         }
         av-box := Avatar {
             x: root.compact ? (parent.width - self.width) / 2 : (Density.level == 2 ? 8px : 10px);

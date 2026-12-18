@@ -222,6 +222,8 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
         .open_starred(&app, row as usize));
     on!(on_chat_open_tab, |s, app, chat| s
         .chat_open_tab(&app, chat as usize));
+    on!(on_chat_open_split, |s, app, chat| s
+        .chat_open_split(&app, chat as usize));
     on!(on_layout_changed, |s, app, what, width| s
         .layout_changed(&app, &what, width));
     on!(on_chip_pick, |s, app, key| s.chip_pick(&app, &key));

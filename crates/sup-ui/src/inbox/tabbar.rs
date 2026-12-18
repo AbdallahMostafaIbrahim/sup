@@ -463,6 +463,14 @@ impl Inbox {
         self.open_in_tab(app, chat);
     }
 
+    /// Ctrl+Alt+click on a chat: show it beside the open chat. Clicking
+    /// the open chat itself does nothing.
+    pub fn chat_open_split(&mut self, app: &App, chat: usize) {
+        self.chat_selection.clear();
+        self.chat_anchor = None;
+        self.split_with(app, chat, crate::tabs::Side::Right);
+    }
+
     /// The working chat changed inside the active tab.
     pub(super) fn tab_shows(&mut self, chat: usize) {
         let tab = self.tabs.active_mut();

@@ -264,6 +264,10 @@ export component Details inherits Rectangle {
                     property <Shared> item: k < root.media.length ? root.media[k] : { id: -1, msg: -1 };
                     property <bool> waiting: self.item.state != "";
                     visible: k < root.media.length;
+                    // Tiles ask for their file as they scroll into view, as
+                    // chat rows do: cached photos load, others follow the
+                    // auto-download rules.
+                    init => { if k < root.media.length { root.act("media-shown", k); } }
                     x: c * (media-box.cell + 4px); width: media-box.cell; height: self.width;
                     border-radius: 8px; clip: true; background: Theme.surface;
                     accessible-role: button;

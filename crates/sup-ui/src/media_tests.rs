@@ -409,12 +409,15 @@ fn decoded_photos_stay_bounded() {
         });
     }
     assert_eq!(media.decoded_count(), media::FULL_IMAGES);
+    // The oldest leaves memory but stays on this PC: it shows a sharp
+    // tile, not its blurred thumbnail and a download button.
     let oldest = s.row_of(100);
     assert_eq!(
-        oldest.media_state, "remote",
-        "the oldest falls back to its thumbnail"
+        oldest.media_state, "",
+        "a dropped photo is still on this PC"
     );
-    assert!(oldest.picture.size().width <= 24);
+    assert_eq!(oldest.picture.size().width, 64);
+    assert_eq!(media.tile_state(100).0, "");
     assert_eq!(s.row_of(100 + count - 1).media_state, "");
 }
 

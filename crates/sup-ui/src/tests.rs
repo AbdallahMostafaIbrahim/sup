@@ -2687,6 +2687,28 @@ fn chat_row_drag_previews_both_halves_and_escape_cancels() {
 }
 
 #[test]
+fn ctrl_alt_click_opens_a_chat_side_by_side() {
+    use slint::platform::PointerEventButton::Left;
+    let (app, _, _) = sized_window();
+    let original = app.get_person().id;
+    let chat = app.get_chats().row_data(1).unwrap();
+    for k in [Key::Control, Key::Alt] {
+        app.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: k.into() });
+    }
+    pointer(&app, 120., 291., Left, true);
+    pointer(&app, 120., 291., Left, false);
+    for k in [Key::Alt, Key::Control] {
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: k.into() });
+    }
+    assert!(app.get_split_open());
+    assert_eq!(app.get_split_person().id, chat.id);
+    assert_eq!(app.get_person().id, original, "the open chat stays put");
+    assert_eq!(app.get_tabs().row_count(), 1, "no new tab");
+}
+
+#[test]
 fn chat_row_drop_inserts_at_the_marker_and_click_still_opens() {
     use slint::platform::PointerEventButton::Left;
     let (app, _, _) = sized_window();

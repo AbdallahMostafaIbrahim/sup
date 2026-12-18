@@ -1168,6 +1168,14 @@ pub static ACTIONS: &[Action] = &[
         never,
     )),
     shown(act(
+        "chat-split-click",
+        "Open a chat side by side",
+        Group::Mouse,
+        "Ctrl+Alt+click chat",
+        Scope::Fixed,
+        never,
+    )),
+    shown(act(
         "autoscroll",
         "Scroll by pointing",
         Group::Mouse,

@@ -497,6 +497,13 @@ impl Inbox {
                     self.shared_click(app, row, what == "file");
                 }
             }
+            "media-shown" => {
+                if let Some(row) = self.details_media.row_data(raw.max(0) as usize)
+                    && row.id >= 0
+                {
+                    self.media.shown(row.id as i64);
+                }
+            }
             "media-goto" | "file-goto" => {
                 let model = if what == "file-goto" {
                     &self.details_files

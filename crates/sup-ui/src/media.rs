@@ -126,6 +126,9 @@ struct Entry {
     explicit: bool,
     /// A sharp still from the video replaced its blurred thumbnail.
     poster: bool,
+    /// The file came from the engine this session, so it is on this PC
+    /// even after its decoded picture leaves memory.
+    cached: bool,
 }
 
 /// A multi-file save in progress.
@@ -180,7 +183,12 @@ enum Job {
 
 enum Done {
     Thumb(i64, Option<SharedPixelBuffer<Rgba8Pixel>>),
-    Full(i64, Option<SharedPixelBuffer<Rgba8Pixel>>),
+    /// The bubble-size picture and a grid-tile copy of it.
+    Full(
+        i64,
+        Option<SharedPixelBuffer<Rgba8Pixel>>,
+        Option<SharedPixelBuffer<Rgba8Pixel>>,
+    ),
     Viewer(i64, Option<SharedPixelBuffer<Rgba8Pixel>>),
     Audio(i64, Result<audio::Pcm, String>),
     Copy(Option<SharedPixelBuffer<Rgba8Pixel>>),
@@ -341,6 +349,7 @@ impl MediaStore {
             asked: false,
             explicit: false,
             poster: false,
+            cached: false,
         });
         entry.info = MediaInfo {
             handle: String::new(),
@@ -560,6 +569,7 @@ impl MediaStore {
             };
             e.asked = true;
             e.explicit = false;
+            e.cached = true;
             if !matches!(e.info.kind, MediaKind::Photo | MediaKind::Sticker) {
                 e.state = State::Ready;
             }
@@ -1138,7 +1148,7 @@ impl MediaStore {
         let entries = self.entries.borrow();
         let e = entries.get(&id)?;
         let (state, note) = match &e.state {
-            State::Remote if e.full => ("", String::new()),
+            State::Remote if e.full || e.cached => ("", String::new()),
             State::Remote => ("remote", file_size(e.info.size)),
             State::Loading => ("loading", "Downloading".into()),
             State::Ready
@@ -1231,7 +1241,7 @@ impl MediaStore {
                     self.set_thumb(id, pixels, true);
                 }
             }
-            Done::Full(id, pixels) => {
+            Done::Full(id, pixels, tile) => {
                 let Some(pixels) = pixels else {
                     // Undecodable: report once and never ask again.
                     if let Some(e) = self.entries.borrow_mut().get_mut(&id) {
@@ -1244,9 +1254,15 @@ impl MediaStore {
                     return;
                 }
                 self.photos.insert(key(id), Image::from_rgba8(pixels));
+                // A small sharp copy stands in once the full picture leaves
+                // memory, in the details grid and in the bubble.
+                if let Some(tile) = tile {
+                    self.thumbs.borrow_mut().insert(id, Image::from_rgba8(tile));
+                }
                 if let Some(e) = self.entries.borrow_mut().get_mut(&id) {
                     e.state = State::Ready;
                     e.full = true;
+                    e.thumb_done = true;
                 }
                 let evicted = {
                     let mut decoded = self.decoded.borrow_mut();
@@ -1376,6 +1392,15 @@ impl MediaStore {
     }
 
     fn set_thumb(&self, id: i64, pixels: SharedPixelBuffer<Rgba8Pixel>, repaint: bool) {
+        // A tile kept from the full photo beats a blurred preview.
+        let sharper = self
+            .thumbs
+            .borrow()
+            .get(&id)
+            .is_some_and(|t| t.size().width > pixels.width());
+        if sharper {
+            return;
+        }
         let image = Image::from_rgba8(pixels);
         self.thumbs.borrow_mut().insert(id, image.clone());
         if !self
@@ -1463,7 +1488,7 @@ impl MediaStore {
             return ("", String::new());
         };
         match &e.state {
-            State::Remote if e.full => ("", String::new()),
+            State::Remote if e.full || e.cached => ("", String::new()),
             State::Remote => ("remote", file_size(e.info.size)),
             State::Loading => ("loading", "Downloading".into()),
             State::Ready => ("", String::new()),
@@ -1490,7 +1515,11 @@ pub fn with_store(f: impl FnOnce(&MediaStore)) {
 fn decode(job: Job) -> Done {
     match job {
         Job::Thumb(id, bytes) => Done::Thumb(id, pixels(&bytes, BLUR_EDGE)),
-        Job::Full(id, bytes, edge) => Done::Full(id, pixels(&bytes, edge)),
+        Job::Full(id, bytes, edge) => {
+            let full = pixels(&bytes, edge);
+            let tile = full.as_ref().and_then(|p| shrink(p, TILE_EDGE));
+            Done::Full(id, full, tile)
+        }
         Job::Viewer(id, _) if VIEWING.load(Ordering::Relaxed) != id => Done::Skipped,
         Job::Viewer(id, bytes) => Done::Viewer(id, pixels(&bytes, VIEWER_EDGE)),
         Job::Audio(id, bytes) => Done::Audio(id, audio::decode(&bytes)),
@@ -1561,6 +1590,22 @@ pub fn animation(bytes: &[u8], edge: u32) -> Option<Animation> {
 /// refused before any pixels are allocated. A photo more than twice the
 /// edge shrinks with a fast box filter first, so a 20 MP photo takes a
 /// fraction of the time a filtered resize would.
+/// A copy of decoded pixels that fits within `edge`.
+fn shrink(p: &SharedPixelBuffer<Rgba8Pixel>, edge: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    if p.width().max(p.height()) <= edge {
+        return Some(p.clone());
+    }
+    let image = image::RgbaImage::from_raw(p.width(), p.height(), p.as_bytes().to_vec())?;
+    let small = image::DynamicImage::ImageRgba8(image)
+        .thumbnail(edge, edge)
+        .to_rgba8();
+    Some(SharedPixelBuffer::clone_from_slice(
+        small.as_raw(),
+        small.width(),
+        small.height(),
+    ))
+}
+
 pub fn pixels(bytes: &[u8], edge: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
