@@ -3262,6 +3262,84 @@ fn right_click_on_text_opens_the_message_menu_and_keeps_the_selection() {
 }
 
 #[test]
+fn ctrl_and_shift_clicks_pick_shared_tiles_and_esc_clears_them() {
+    use slint::platform::PointerEventButton::Left;
+    let (app, state, _) = sized_window();
+    let wait = |ms| i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+    // The one-to-one demo chat with the most photos.
+    let chat = {
+        let s = state.borrow();
+        (0..s.chats.len())
+            .filter(|&i| !s.chats[i].borrow().is_group())
+            .max_by_key(|&i| {
+                let c = s.chats[i].borrow();
+                c.messages().iter().filter(|m| m.photo().is_some()).count()
+            })
+            .expect("a demo chat")
+    };
+    app.invoke_open_chat(chat as i32);
+    app.invoke_toggle_info();
+    app.set_details_tab("media".into());
+    wait(600);
+    let media = app.get_details_media();
+    assert!(media.row_count() >= 3, "three tiles to pick");
+    let (left, top) = (1120.0 - 360.0 + 16.0, 38.0 + 406.0);
+    let cell = (360.0 - 32.0 - 8.0) / 3.0;
+    let click = |k: usize| {
+        let x = left + (k % 3) as f32 * (cell + 4.0) + cell / 2.0;
+        let y = top + (k / 3) as f32 * (cell + 4.0) + cell / 2.0;
+        pointer(&app, x, y, Left, true);
+        pointer(&app, x, y, Left, false);
+        wait(16);
+    };
+    let held = |modifier: Key, k: usize| {
+        app.window().dispatch_event(WindowEvent::KeyPressed {
+            text: modifier.into(),
+        });
+        click(k);
+        app.window().dispatch_event(WindowEvent::KeyReleased {
+            text: modifier.into(),
+        });
+    };
+    let picked = || -> Vec<usize> {
+        (0..media.row_count())
+            .filter(|&i| media.row_data(i).is_some_and(|r| r.picked))
+            .collect()
+    };
+    // Ctrl+click picks a tile instead of opening it.
+    held(Key::Control, 0);
+    assert_eq!(app.get_modal(), "", "the viewer stays closed");
+    assert_eq!(picked(), [0]);
+    assert_eq!(app.get_details_pick().count, 1);
+    // Shift+click adds the range from the last pick.
+    held(Key::Shift, 2);
+    assert_eq!(picked(), [0, 1, 2]);
+    assert_eq!(app.get_details_pick().title, "3 selected");
+    assert!(app.get_details_pick().save_ok, "demo photos save");
+    assert!(!app.get_details_pick().goto, "Show in chat takes one item");
+    // While anything is picked, a plain click toggles.
+    click(1);
+    assert_eq!(picked(), [0, 2]);
+    assert_eq!(app.get_modal(), "");
+    // Esc clears the picks and keeps the panel open.
+    key(&app, Key::Escape);
+    assert!(picked().is_empty());
+    assert_eq!(app.get_details_pick().count, 0);
+    assert!(app.get_details_open());
+
+    // Select mode: a plain click picks, and another tab starts over.
+    app.invoke_action("details-pick-mode".into(), -1);
+    assert!(app.get_details_picking());
+    click(0);
+    assert_eq!(picked(), [0]);
+    assert!(app.get_details_pick().goto);
+    app.set_details_tab("files".into());
+    wait(16);
+    assert!(!app.get_details_picking(), "picks belong to one tab");
+    assert!(picked().is_empty());
+}
+
+#[test]
 fn the_chat_button_on_a_media_tile_stays_under_the_pointer_and_jumps() {
     use slint::platform::PointerEventButton::Left;
     let (app, state, _) = sized_window();
@@ -3286,8 +3364,9 @@ fn the_chat_button_on_a_media_tile_stays_under_the_pointer_and_jumps() {
     let tile = media.row_data(0).unwrap();
     assert!(tile.msg >= 0, "a loaded message");
     // The panel is 360 px wide on a 1120 px window, under the 38 px title
-    // bar. Tiles start 362 px down, 16 px in, three to a row.
-    let (left, top) = (1120.0 - 360.0 + 16.0, 38.0 + 362.0);
+    // bar. Tiles start 406 px down, under the Select row, 16 px in, three
+    // to a row.
+    let (left, top) = (1120.0 - 360.0 + 16.0, 38.0 + 406.0);
     let cell = (360.0 - 32.0 - 8.0) / 3.0;
     let move_to = |x: f32, y: f32| {
         app.window().dispatch_event(WindowEvent::PointerMoved {

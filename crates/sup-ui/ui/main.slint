@@ -19,7 +19,7 @@ import {TitleBar, TabItem} from "titlebar.slint";
 import {Cap} from "keys.slint";
 import {PinBar, SplitPane, ChatWindow} from "pane.slint";
 import {Onboarding} from "onboarding.slint";
-import {Details, Member, Shared} from "details.slint";
+import {Details, Member, Shared, PickBar} from "details.slint";
 import {Editor, EditorView, EditOverlay, EditItem} from "editor.slint";
 import {ProfileSheet, ProfileView, CommonGroup} from "profile.slint";
 import {Spinner} from "cards.slint";
@@ -86,6 +86,9 @@ export component App inherits Window {
     in property <bool> details-admin;
     in property <string> details-invite;
     in property <string> details-invite-state;
+    // Picking shared items in the details panel. See details.slint.
+    in property <bool> details-picking;
+    in property <PickBar> details-pick;
     // A person's profile over the details panel. See profile.slint.
     in-out property <bool> profile-open;
     in property <ProfileView> profile;
@@ -108,6 +111,9 @@ export component App inherits Window {
     in property <bool> syncing;
     in property <string> sync-text;
     in property <float> sync-progress: -1;
+    // An older archive is converting before chats load. The sync banner
+    // shows its progress.
+    in property <bool> upgrading;
     // Messages that arrived below while the reader was scrolled up.
     in-out property <int> new-count;
     // Whether the window has focus. Read receipts wait until it does.
@@ -641,6 +647,8 @@ export component App inherits Window {
             root.type-here();
             return;
         }
+        // Picks in the details panel clear first, and focus stays put.
+        if root.info && !root.profile-open && (root.details-picking || root.details-pick.count > 0) { root.action("details-pick-clear", 0); return; }
         if root.bulk.count > 0 { root.bulk-act("bulk-clear", 0, 0); }
         else if root.side-view != "" { root.action("side-main", 0); }
         else if root.counts.total > 0 { root.action("clear", 0); }
@@ -844,10 +852,12 @@ export component App inherits Window {
                 : root.chip == "favorites" ? @image-url("../../../assets/icons/heart.svg")
                 : root.chip != "all" && root.chip != "unread" && root.chip != "groups" ? @image-url("../../../assets/icons/folder.svg")
                 : @image-url("../../../assets/icons/chats.svg");
-            title: root.side-view == "archived" ? "No archived chats" : find.query != "" ? "No matching chats"
+            title: root.upgrading && root.side-view == "" ? "Your chats are on the way"
+                : root.side-view == "archived" ? "No archived chats" : find.query != "" ? "No matching chats"
                 : root.chip == "unread" ? "No unread chats" : root.chip == "groups" ? "No groups"
                 : root.chip == "favorites" ? "No favorites yet" : root.chip != "all" ? "This folder is empty" : "No chats yet";
-            note: root.side-view == "archived" ? "Archived chats leave the list until you open them here."
+            note: root.upgrading && root.side-view == "" ? "Sup is updating search for this version. Your chats appear when it finishes."
+                : root.side-view == "archived" ? "Archived chats leave the list until you open them here."
                 : find.query != "" ? "Try another name."
                 : root.chip == "favorites" ? "Right-click a chat and choose Add to favorites."
                 : root.chip != "all" && root.chip != "unread" && root.chip != "groups" ? "Right-click a chat and choose Add to folder, or edit this folder."
@@ -1373,6 +1383,7 @@ export component App inherits Window {
         muted: root.details-muted; pinned: root.details-pinned; archived: root.details-archived;
         description: root.details-description; created: root.details-created;
         admin: root.details-admin; invite: root.details-invite; invite-state: root.details-invite-state;
+        picking: root.details-picking; pick: root.details-pick;
         query <=> root.details-query;
         tab <=> root.details-tab;
         close => { root.info = false; root.restore-focus(); }

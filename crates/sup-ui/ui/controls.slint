@@ -237,10 +237,13 @@ export component KeyButton inherits FocusScope {
     in property <color> ink: Theme.mint;
     callback activate();
     out property <bool> down;
+    // Shift was held with the key, for range picks.
+    out property <bool> shift;
     changed has-focus => { if !self.has-focus { self.down = false; } }
     key-pressed(e) => {
         if !e.modifiers.control && !e.modifiers.alt && (e.text == " " || e.text == Key.Return) {
             root.down = true;
+            root.shift = e.modifiers.shift;
             return accept;
         }
         return reject;

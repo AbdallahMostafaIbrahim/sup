@@ -12,6 +12,11 @@ use sup_engine::{MAX_FORWARD, Request};
 pub struct Forward {
     /// The messages that go, in conversation order.
     items: Vec<MessageId>,
+    /// Archive messages that go instead, with how each shows: items picked
+    /// in the details panel need not be loaded.
+    stored: Vec<(i64, ForwardItem)>,
+    /// Opened from the details panel, whose picks clear after sending.
+    details: bool,
     /// Chats picked, in the order picked.
     picked: Vec<usize>,
     /// Chats the list shows, filtered by the search.
@@ -30,7 +35,7 @@ pub(crate) fn eligible(m: &Message) -> bool {
         )
 }
 
-fn item(m: &Message) -> ForwardItem {
+pub(super) fn item(m: &Message) -> ForwardItem {
     let name = match &m.media {
         Some(Media::Photo { .. }) => "image",
         Some(Media::Video { .. }) => "video",
@@ -71,8 +76,25 @@ impl Inbox {
             self.notify(app, "None of these messages can be forwarded");
             return;
         }
+        self.start_forward(app, items, vec![], false);
+    }
+
+    /// Open the picker for loaded messages, or for archive messages in
+    /// `stored`.
+    pub(super) fn start_forward(
+        &mut self,
+        app: &App,
+        items: Vec<MessageId>,
+        stored: Vec<(i64, ForwardItem)>,
+        details: bool,
+    ) {
+        if items.is_empty() && stored.is_empty() {
+            return;
+        }
         self.forward = Some(Forward {
             items,
+            stored,
+            details,
             picked: vec![],
             shown: vec![],
         });
@@ -157,16 +179,18 @@ impl Inbox {
             .iter()
             .map(|&i| self.chats[i].borrow().name.clone())
             .collect();
-        let items: Vec<ForwardItem> = {
+        let items: Vec<ForwardItem> = if f.stored.is_empty() {
             let chat = self.chat();
             f.items
                 .iter()
                 .filter_map(|&id| chat.get(id))
                 .map(item)
                 .collect()
+        } else {
+            f.stored.iter().map(|(_, i)| i.clone()).collect()
         };
         app.set_forward_title(
-            format!("Forward {}", plural(f.items.len(), "message", "messages")).into(),
+            format!("Forward {}", plural(items.len(), "message", "messages")).into(),
         );
         app.set_forward_recipients(names.join(", ").into());
         app.set_forward_picked(f.picked.len() as i32);
@@ -184,19 +208,21 @@ impl Inbox {
             return;
         }
         let f = self.forward.take().expect("picker");
-        let count = f.items.len();
+        let count = f.items.len() + f.stored.len();
         let names: Vec<String> = f
             .picked
             .iter()
             .map(|&i| self.chats[i].borrow().name.clone())
             .collect();
         if self.synced(self.current) {
-            let ids: Vec<i64> = {
+            let ids: Vec<i64> = if f.stored.is_empty() {
                 let chat = self.chat();
                 f.items
                     .iter()
                     .filter_map(|&id| chat.get(id).and_then(|m| m.store_id))
                     .collect()
+            } else {
+                f.stored.iter().map(|(id, _)| *id).collect()
             };
             let to: Vec<String> = f
                 .picked
@@ -227,7 +253,12 @@ impl Inbox {
             );
         }
         app.set_modal("".into());
-        self.set_selection(sup_core::Chat::clear_selection);
+        if f.details {
+            self.details_pick.borrow_mut().clear();
+            self.repaint_picks(app);
+        } else {
+            self.set_selection(sup_core::Chat::clear_selection);
+        }
         self.counts(app);
         self.render(app);
         app.invoke_restore_focus();

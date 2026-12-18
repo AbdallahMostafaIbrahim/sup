@@ -260,6 +260,21 @@ impl Inbox {
             });
     }
 
+    /// An older archive is converting before chats load. The sync banner
+    /// shows it with the search rebuild's percentage, and the empty list
+    /// says chats are on the way.
+    pub(super) fn upgrade_progress(&mut self, app: &App, percent: Option<u32>, done: bool) {
+        app.set_upgrading(!done);
+        if done {
+            app.set_syncing(false);
+            return;
+        }
+        self.sync_timer.stop();
+        app.set_syncing(true);
+        app.set_sync_text(upgrade_text(percent).into());
+        app.set_sync_progress(percent.map_or(-1.0, |p| p.min(100) as f32 / 100.0));
+    }
+
     /// An older page arrived or the request ended.
     pub(super) fn older_loaded(&mut self, app: &App) {
         self.asked_phone = false;
@@ -500,8 +515,23 @@ pub fn sync_text(chats: usize) -> String {
     }
 }
 
+/// What the banner says while an older archive converts.
+pub fn upgrade_text(percent: Option<u32>) -> String {
+    match percent {
+        Some(p) => format!("Updating search… {}%", p.min(100)),
+        None => "Updating the archive…".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upgrade_text_shows_the_percent_when_known() {
+        assert_eq!(super::upgrade_text(Some(42)), "Updating search… 42%");
+        assert_eq!(super::upgrade_text(Some(140)), "Updating search… 100%");
+        assert_eq!(super::upgrade_text(None), "Updating the archive…");
+    }
+
     #[test]
     fn sync_text_counts_chats() {
         assert_eq!(super::sync_text(0), "Syncing chats…");

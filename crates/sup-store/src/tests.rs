@@ -979,6 +979,75 @@ fn version_twelve_archive_refolds_and_splits_fields() {
     assert_eq!(hits("مدرسه"), ["a"]);
 }
 
+#[test]
+fn upgrading_an_older_archive_reports_the_reindex_in_order() {
+    use sup_core::query::Query;
+    let root = tempfile::tempdir().unwrap();
+    let key = Key::random().unwrap();
+    let path = root.path().join("v13.db");
+    let rows = 30_000;
+    {
+        let mut conn = open_keyed(&path, &key).unwrap();
+        assert_eq!(migrate(&mut conn, &archive::STEPS[..13]).unwrap(), 13);
+        conn.execute_batch(&format!(
+            "INSERT INTO chats (jid, name, is_group, updated_at) VALUES ('g@g.us', 'Old group', 1, 1000);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {rows})
+             INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery)
+                 SELECT 'g@g.us', 'r' || i, 'old@s', 'Old Sender', 0, 'مدرسة ' || i || ' meeting',
+                     ' مدرسة ' || i || ' meeting ', i, 0 FROM n;",
+        ))
+        .unwrap();
+    }
+    let mut heard = vec![];
+    let a = Archive::open_with(&path, &key, 1, &mut |u| heard.push(u)).unwrap();
+    let last = archive::STEPS.len() as u32;
+    assert_eq!(a.version().unwrap(), last);
+    assert_eq!(
+        heard.first(),
+        Some(&Upgrade {
+            version: 14,
+            last,
+            percent: None
+        }),
+        "the step says it started before any percentage"
+    );
+    let percents: Vec<u32> = heard.iter().filter_map(|u| u.percent).collect();
+    assert_eq!(percents.first(), Some(&0));
+    assert_eq!(percents.last(), Some(&100));
+    assert!(
+        percents.windows(2).all(|w| w[0] < w[1]),
+        "each percent once, rising: {percents:?}"
+    );
+    assert!(
+        percents.len() >= 8,
+        "chunks report along the way: {percents:?}"
+    );
+    assert!(heard.iter().all(|u| u.version == 14 && u.last == last));
+    // The index filled in chunks holds every row, as a rebuild would.
+    let hits = a
+        .search_filtered(&Query::parse("مدرسه").filter(0), None, 50)
+        .unwrap();
+    assert_eq!(hits.len(), 50);
+    let count: i64 = a
+        .read(|c| {
+            c.query_row(
+                "SELECT count(*) FROM messages_tri WHERE messages_tri MATCH 'meeting'",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(count, rows);
+    drop(a);
+
+    // A current archive and a new one have nothing to report.
+    let mut again = vec![];
+    drop(Archive::open_with(&path, &key, 1, &mut |u| again.push(u)).unwrap());
+    let mut fresh = vec![];
+    drop(Archive::open_with(&root.path().join("new.db"), &key, 1, &mut |u| fresh.push(u)).unwrap());
+    assert!(again.is_empty() && fresh.is_empty(), "{again:?} {fresh:?}");
+}
+
 const LID: &str = "100000000000007@lid";
 const PHONE: &str = "201001234567@s.whatsapp.net";
 

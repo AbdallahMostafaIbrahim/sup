@@ -419,6 +419,26 @@ fn pins_older_pages_and_sync_progress_show_their_rows() {
         done: true,
     });
     assert!(!s.app.get_syncing());
+
+    // An older archive converting shows in the same banner.
+    s.apply(Update::Upgrading {
+        percent: None,
+        done: false,
+    });
+    assert!(s.app.get_syncing() && s.app.get_upgrading());
+    assert_eq!(s.app.get_sync_text(), "Updating the archive…");
+    assert_eq!(s.app.get_sync_progress(), -1.0);
+    s.apply(Update::Upgrading {
+        percent: Some(42),
+        done: false,
+    });
+    assert_eq!(s.app.get_sync_text(), "Updating search… 42%");
+    assert_eq!(s.app.get_sync_progress(), 0.42);
+    s.apply(Update::Upgrading {
+        percent: Some(100),
+        done: true,
+    });
+    assert!(!s.app.get_syncing() && !s.app.get_upgrading());
 }
 
 #[test]

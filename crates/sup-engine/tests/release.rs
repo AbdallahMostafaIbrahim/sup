@@ -172,6 +172,51 @@ fn erasing_after_an_unlink_deletes_the_account_folder() {
 }
 
 #[test]
+fn an_older_archive_reports_its_upgrade_before_chats_load() {
+    let s = server();
+    let da = tempfile::tempdir().unwrap();
+    let dir = da.path().join("accounts").join("a");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("history.db");
+    let key = sup_store::KeyFiles::new(&dir, &Unprotected)
+        .load_or_create_for("history", &[&path])
+        .unwrap();
+    {
+        // A version 13 archive with synthetic rows, as an older build left it.
+        let mut conn = sup_store::open_keyed(&path, &key).unwrap();
+        sup_store::migrate(&mut conn, &sup_store::ARCHIVE_STEPS[..13]).unwrap();
+        conn.execute_batch(&format!(
+            "INSERT INTO chats (jid, name, is_group, updated_at) VALUES ('{B}', 'Bo Mock', 0, 1000);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+             INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery)
+                 SELECT '{B}', 'r' || i, '{B}', 'Bo Mock', 0, 'synthetic ' || i,
+                     ' synthetic ' || i || ' ', i, 0 FROM n;"
+        ))
+        .unwrap();
+    }
+    let (tx, updates) = mpsc::channel();
+    let mut config = Config::new(da.path().to_path_buf(), "a", Arc::new(Unprotected));
+    config.upgrade_quiet = Duration::ZERO;
+    let _engine = Engine::start(config, Arc::new(s.clone()), move |u| {
+        let _ = tx.send(u);
+    });
+    let mut heard = vec![];
+    loop {
+        match updates.recv_timeout(Duration::from_secs(20)) {
+            Ok(Update::Upgrading { percent, done }) => heard.push((percent, done)),
+            Ok(Update::Chats(chats)) if chats.iter().any(|c| c.jid == B) => break,
+            Ok(_) => {}
+            Err(_) => panic!("timed out waiting for chats; heard {heard:?}"),
+        }
+    }
+    assert_eq!(heard.first(), Some(&(None, false)), "{heard:?}");
+    assert_eq!(heard.last(), Some(&(Some(100), true)), "{heard:?}");
+    let percents: Vec<u32> = heard.iter().filter_map(|(p, _)| *p).collect();
+    assert!(percents.windows(2).all(|w| w[0] <= w[1]), "{percents:?}");
+    assert!(percents.len() >= 4, "progress along the way: {percents:?}");
+}
+
+#[test]
 fn an_archive_that_does_not_open_stops_the_engine_and_changes_nothing() {
     let s = server();
     let da = tempfile::tempdir().unwrap();

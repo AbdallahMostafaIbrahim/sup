@@ -81,7 +81,7 @@ pub(crate) fn keep(chat: &Chat, filter: &str, sender: Option<&str>) -> Vec<sup_c
 }
 
 impl Inbox {
-    fn put_clipboard(&self, app: &App, text: String, done: &str, empty: &str) {
+    pub(super) fn put_clipboard(&self, app: &App, text: String, done: &str, empty: &str) {
         let result = if text.is_empty() {
             empty.to_string()
         } else if arboard::Clipboard::new()
@@ -185,13 +185,6 @@ impl Inbox {
     /// Save the selected files into one ZIP archive. Demo photos go in as
     /// PNG; synced files download first if they are not on this PC.
     fn save_zip(&mut self, app: &App) {
-        let default = format!(
-            "Sup {} {}.zip",
-            self.chat()
-                .name
-                .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], " "),
-            chrono::Local::now().format("%Y-%m-%d")
-        );
         let synced = self.synced(self.current);
         let (fetch, extra, missing) = if synced {
             (self.selected_files(), vec![], 0)
@@ -213,6 +206,26 @@ impl Inbox {
             }
             (vec![], extra, missing)
         };
+        self.zip_files(app, fetch, extra, missing);
+    }
+
+    /// Ask where to save a ZIP of the chat's files, then write it once the
+    /// synced files in `fetch` arrive. `extra` files are already here;
+    /// `missing` counts files left out because they are not on this PC.
+    pub(super) fn zip_files(
+        &mut self,
+        app: &App,
+        fetch: Vec<(i64, String)>,
+        extra: Vec<(String, Vec<u8>)>,
+        missing: usize,
+    ) {
+        let default = format!(
+            "Sup {} {}.zip",
+            self.chat()
+                .name
+                .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], " "),
+            chrono::Local::now().format("%Y-%m-%d")
+        );
         if fetch.is_empty() && extra.is_empty() {
             self.notify(app, "None of these files are on this PC");
             return;

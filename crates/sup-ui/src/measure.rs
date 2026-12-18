@@ -384,7 +384,8 @@ mod process {
 /// `gif` and `audio`. Rich content: `rich-cards`, `rich-business`,
 /// `rich-system`, `rich-media`, `rich-loading`, `older-phone`, `filter`,
 /// `doc-preview`, `details-docs`, `album-get`, `album-progress` and
-/// `bottom`. Voice notes
+/// `bottom`. Picking in the details panel, after a details stage:
+/// `pick` and `pick-mode`. Voice notes
 /// and stickers, with synthetic audio: `voice`, `voice-playing`,
 /// `voice-mine`, `voice-recording`, `voice-hold`,
 /// `voice-preview`, `voice-settings`, `now-playing`, `stickers` and
@@ -1081,6 +1082,21 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             drop(s);
             app.invoke_toggle_info();
             app.set_details_tab("files".into());
+        }
+        // Switch the open details panel's tab: `details+tab-links`.
+        "tab-media" | "tab-files" | "tab-links" => {
+            drop(s);
+            app.set_details_tab(name.trim_start_matches("tab-").into());
+        }
+        // Pick shared items in the open details tab: `details-media+pick`,
+        // or only turn on select mode with `pick-mode`.
+        "pick" | "pick-mode" => {
+            s.act(app, "details-pick-mode", -1);
+            if name == "pick" {
+                for row in [0, 1, 3] {
+                    s.act(app, "details-pick", row);
+                }
+            }
         }
         // Scroll the history to the newest message, as after `rich-cards`.
         "bottom" => {

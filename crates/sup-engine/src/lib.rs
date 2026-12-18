@@ -189,6 +189,8 @@ pub struct Config {
     pub online_gap: Duration,
     /// Builds link previews when the user turns them on. Tests replace it.
     pub preview: preview::Fetcher,
+    /// An archive upgrade reports progress once it has run this long.
+    pub upgrade_quiet: Duration,
 }
 
 impl Config {
@@ -226,6 +228,7 @@ impl Config {
             typing_renew: Duration::from_secs(10),
             online_gap: Duration::from_secs(5),
             preview: Arc::new(preview::fetch),
+            upgrade_quiet: UPGRADE_QUIET,
         }
     }
 }
@@ -616,6 +619,14 @@ pub enum Update {
     },
     /// A media cache move made progress, finished or failed.
     CacheMove(storage::MoveState),
+    /// An older archive is being converted before chats can load.
+    /// `percent` is how far the search index rebuild got, when the
+    /// running step measures it; `done` ends it. Sent only when the
+    /// conversion takes longer than [`Config::upgrade_quiet`].
+    Upgrading {
+        percent: Option<u32>,
+        done: bool,
+    },
     /// The first history sync after linking. `chats` counts the
     /// conversations received so far; `done` ends it.
     Syncing {
@@ -668,6 +679,60 @@ const JUMP_CAP: usize = 3000;
 /// The most photos, videos and documents the details panel lists.
 const SHARED_CAP: usize = 1500;
 
+/// An archive upgrade shorter than this shows nothing, so a quick one
+/// does not flash a banner.
+pub const UPGRADE_QUIET: Duration = Duration::from_millis(400);
+
+/// Open the account's databases. An upgrade of an older archive runs on a
+/// helper thread while this one passes its progress on, at most one
+/// update per whole percent, once it has run for [`Config::upgrade_quiet`].
+fn open_store(config: &Config, publish: &impl Fn(Update)) -> sup_store::Result<AccountStore> {
+    let (tx, rx) = std::sync::mpsc::channel::<sup_store::Upgrade>();
+    let (root, account, protector) = (
+        config.root.clone(),
+        config.account.clone(),
+        config.protector.clone(),
+    );
+    let opening = std::thread::Builder::new()
+        .name("sup-open".into())
+        .spawn(move || {
+            AccountStore::open_with(&root, &account, protector.as_ref(), &mut |u| {
+                let _ = tx.send(u);
+            })
+        })
+        .expect("open thread");
+    let started = Instant::now();
+    let mut latest: Option<sup_store::Upgrade> = None;
+    let mut shown: Option<Option<u32>> = None;
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(u) => latest = Some(u),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            // The open finished and dropped its sender.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if let Some(u) = latest
+            && started.elapsed() >= config.upgrade_quiet
+            && shown != Some(u.percent)
+        {
+            shown = Some(u.percent);
+            publish(Update::Upgrading {
+                percent: u.percent,
+                done: false,
+            });
+        }
+    }
+    if shown.is_some() {
+        publish(Update::Upgrading {
+            percent: Some(100),
+            done: true,
+        });
+    }
+    opening
+        .join()
+        .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
 pub struct Engine {
     tx: Option<mpsc::Sender<Request>>,
     thread: Option<JoinHandle<()>>,
@@ -688,11 +753,7 @@ impl Engine {
                     .build()
                     .expect("engine runtime");
                 runtime.block_on(async move {
-                    match AccountStore::open(
-                        &config.root,
-                        &config.account,
-                        config.protector.as_ref(),
-                    ) {
+                    match open_store(&config, &publish) {
                         Ok(store) => {
                             store.media.set_budget(config.media_budget);
                             if let Some(probe) = config.space_probe.clone() {

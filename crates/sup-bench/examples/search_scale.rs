@@ -4,7 +4,7 @@
 //! across 10,000 chats and 5,000 people), then times representative
 //! queries: English, Arabic, short words, filters, one chat and a second
 //! page. It checks that edits, revokes and expiry change results, and
-//! times the version 13 migration on an archive built at version 12.
+//! times the migration of an archive built at version 12.
 //!
 //! Arguments: `[messages] [migration messages]`. The migration archive
 //! defaults to 100,000 messages; pass 0 to skip it. Files go to a temporary
@@ -13,7 +13,9 @@
 use std::path::Path;
 use std::time::Instant;
 use sup_core::{Delivery, MediaInfo, MediaKind, index_text, query::Query};
-use sup_store::{ARCHIVE_STEPS, Archive, Key, NewMessage, migrate, open_keyed};
+use sup_store::{
+    ARCHIVE_STEPS, Archive, Key, KeyFiles, NewMessage, WindowsUser, migrate, open_keyed,
+};
 
 const ENGLISH: &[&str] = &[
     "meeting", "tomorrow", "Cairo", "station", "coffee", "train", "photos", "invoice", "project",
@@ -566,12 +568,26 @@ fn main() {
 }
 
 /// Build an archive at version 12 the way that build stored rows, then
-/// time the open that migrates it to version 13.
+/// time the open that migrates it to the current version, with when the
+/// search rebuild reached each tenth.
+///
+/// `SUP_BENCH_APP_DIR=<data folder>` writes the version 12 archive as the
+/// mock account's archive there instead, keyed for this Windows user, and
+/// stops. `SUP_DATA_DIR=<data folder> sup --mock` then shows the upgrade.
 fn migrate_v12(total: usize) {
-    let dir = std::env::temp_dir().join(format!("sup-search-v12-{}", std::process::id()));
+    let app = std::env::var_os("SUP_BENCH_APP_DIR").map(std::path::PathBuf::from);
+    let dir = match &app {
+        Some(root) => root.join("mock").join("accounts").join("mock-you"),
+        None => std::env::temp_dir().join(format!("sup-search-v12-{}", std::process::id())),
+    };
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("history.db");
-    let key = Key::random().unwrap();
+    let key = match &app {
+        Some(_) => KeyFiles::new(&dir, &WindowsUser)
+            .load_or_create_for("history", &[&path])
+            .unwrap(),
+        None => Key::random().unwrap(),
+    };
     {
         let mut conn = open_keyed(&path, &key).unwrap();
         migrate(&mut conn, &ARCHIVE_STEPS[..12]).unwrap();
@@ -613,11 +629,29 @@ fn migrate_v12(total: usize) {
         }
         tx.commit().unwrap();
     }
+    if app.is_some() {
+        println!(
+            "Wrote a version 12 archive of {total} messages to {}",
+            path.display()
+        );
+        return;
+    }
     let before = folder_size(&dir);
     let t = Instant::now();
-    let archive = Archive::open(&path, &key, 2).unwrap();
+    let mut marks: Vec<(u32, f64)> = vec![];
+    let archive = Archive::open_with(&path, &key, 2, &mut |u| {
+        if let Some(p) = u.percent.filter(|p| p % 10 == 0) {
+            marks.push((p, t.elapsed().as_secs_f64()));
+        }
+    })
+    .unwrap();
     let took = t.elapsed();
-    assert_eq!(archive.version().unwrap(), 13);
+    assert_eq!(archive.version().unwrap(), ARCHIVE_STEPS.len() as u32);
+    let marks: Vec<String> = marks
+        .iter()
+        .map(|(p, s)| format!("{p}% at {s:.1} s"))
+        .collect();
+    println!("Search rebuild progress: {}", marks.join(", "));
     let hits = archive
         .search_filtered(&Query::parse("file:report").filter(0), None, 40)
         .unwrap()
@@ -626,7 +660,8 @@ fn migrate_v12(total: usize) {
     let after = folder_size(&dir);
     println!();
     println!(
-        "Migration from version 12 to 13 on {total} messages: {:.1} s, {:.0} MB before, {:.0} MB after, `file:report` finds {hits}",
+        "Migration from version 12 to {} on {total} messages: {:.1} s, {:.0} MB before, {:.0} MB after, `file:report` finds {hits}",
+        ARCHIVE_STEPS.len(),
         took.as_secs_f64(),
         mb(before),
         mb(after)
