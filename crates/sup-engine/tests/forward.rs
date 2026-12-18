@@ -292,6 +292,88 @@ fn forwarding_too_many_or_ineligible_reports_per_chat() {
 }
 
 #[test]
+fn a_forwarded_link_keeps_its_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = start(dir.path(), no_fetch());
+    let preview = LinkPreview {
+        url: "https://example.com/a".into(),
+        title: "A page".into(),
+        ..Default::default()
+    };
+    let mut linked = match incoming("L1", MIRA, MIRA, "see https://example.com/a") {
+        Event::Message(m) => m,
+        _ => unreachable!(),
+    };
+    linked.extra.rich = Some(Rich::Link(preview.clone()));
+    c.net.play(Event::Message(linked));
+    let got = c.message("see https://example.com/a");
+    c.request(Request::Forward {
+        ids: vec![got.id],
+        to: vec![NADIA.into()],
+    });
+    let sends = c.net.sends(1);
+    let Command::Send {
+        preview: sent,
+        forward,
+        ..
+    } = &sends[0]
+    else {
+        panic!("a text send")
+    };
+    assert_eq!(sent.as_ref(), Some(&preview));
+    assert_eq!(*forward, 1);
+}
+
+#[test]
+fn only_text_files_and_link_previews_forward() {
+    use sup_core::rich::{Card, ContactCard, Location, Poll};
+    let text = StoredMessage {
+        text: "hi".into(),
+        ..Default::default()
+    };
+    let with = |rich: Rich| StoredMessage {
+        extra: sup_core::Extra {
+            rich: Some(rich),
+            ..Default::default()
+        },
+        ..text.clone()
+    };
+    let photo = StoredMessage {
+        media: Some(MediaInfo {
+            kind: MediaKind::Photo,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(sup_engine::forwardable(&text));
+    assert!(sup_engine::forwardable(&photo));
+    assert!(sup_engine::forwardable(&with(Rich::Link(
+        LinkPreview::default()
+    ))));
+    for rich in [
+        Rich::Location(Location::default()),
+        Rich::Contacts(vec![ContactCard::default()]),
+        Rich::Poll(Poll::default()),
+        Rich::Card(Card {
+            kind: Card::EVENT.into(),
+            ..Default::default()
+        }),
+    ] {
+        assert!(!sup_engine::forwardable(&with(rich.clone())), "{rich:?}");
+    }
+    let once = StoredMessage {
+        view_once: true,
+        ..text.clone()
+    };
+    let gone = StoredMessage {
+        deleted: true,
+        ..text.clone()
+    };
+    assert!(!sup_engine::forwardable(&once));
+    assert!(!sup_engine::forwardable(&gone));
+}
+
+#[test]
 fn previews_load_once_per_link_and_the_composer_goes_first() {
     let dir = tempfile::tempdir().unwrap();
     let fetched = Arc::new(Mutex::new(Vec::<String>::new()));

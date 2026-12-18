@@ -3348,6 +3348,57 @@ mod tests {
     }
 
     #[test]
+    fn outgoing_videos_and_audio_files_read_back() {
+        let up = Uploaded {
+            url: "https://mmg.whatsapp.net/x".into(),
+            direct_path: "/v/x".into(),
+            media_key: vec![4; 32],
+            file_sha256: vec![5; 32],
+            file_enc_sha256: vec![6; 32],
+            file_length: 900,
+            media_key_timestamp: 1_700_000_000,
+            streaming_sidecar: None,
+        };
+        let video = MediaInfo {
+            kind: MediaKind::Video,
+            duration: 12,
+            width: 640,
+            height: 360,
+            thumbnail: vec![3],
+            ..Default::default()
+        };
+        let msg = outgoing(&video, up.clone(), "رحلة trip", None);
+        let v = msg.video_message.as_option().unwrap();
+        assert_eq!(v.mimetype.as_deref(), Some("video/mp4"));
+        assert_eq!(v.caption.as_deref(), Some("رحلة trip"));
+        assert_eq!(
+            (v.seconds, v.width, v.height),
+            (Some(12), Some(640), Some(360))
+        );
+        let back = media(&msg).unwrap();
+        assert_eq!(
+            (back.kind, back.duration, back.size, back.gif),
+            (MediaKind::Video, 12, 900, false)
+        );
+        assert!(params(&back.handle).is_ok());
+
+        let song = MediaInfo {
+            kind: MediaKind::Audio,
+            mime: "audio/mpeg".into(),
+            duration: 200,
+            ..Default::default()
+        };
+        let msg = outgoing(&song, up, "", None);
+        let a = msg.audio_message.as_option().unwrap();
+        assert_eq!(a.ptt, Some(false), "an audio file is not a voice note");
+        assert_eq!(a.mimetype.as_deref(), Some("audio/mpeg"));
+        let back = media(&msg).unwrap();
+        assert_eq!((back.kind, back.duration), (MediaKind::Audio, 200));
+        assert_eq!(upload_type(MediaKind::Video), MediaType::Video);
+        assert_eq!(upload_type(MediaKind::Audio), MediaType::Audio);
+    }
+
+    #[test]
     fn unknown_content_is_skipped() {
         assert_eq!(
             classify(origin(ALICE, ALICE), &wa::Message::default()),
