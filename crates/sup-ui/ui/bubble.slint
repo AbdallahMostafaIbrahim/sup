@@ -359,7 +359,7 @@ export component Bubble inherits Rectangle {
             msg.kind == "document" ? 300px : 0px,
             msg.kind == "voice" || msg.kind == "audio" ? 330px : 0px,
             root.inline ? body-text.preferred-width + root.stamp-w + 28px : body-text.preferred-width + 20px,
-            name.preferred-width + 28px,
+            msg.show-sender ? name.preferred-width + 28px : 0px,
             quoted ? 245px : 0px));
         height: root.inline ? body.y + body.height + 5px : stamp.y + stamp.height + 5px;
         background: sticker ? transparent : root.msg.mine ? Theme.outgoing : Theme.incoming;
