@@ -1283,6 +1283,7 @@ impl Adapter {
                 sender,
                 mine,
                 recover,
+                sink,
             } => self.download(
                 chat,
                 id,
@@ -1292,6 +1293,7 @@ impl Adapter {
                     mine,
                     recover,
                 },
+                sink,
             ),
             Command::Picture { jid, known, full } => self.picture(jid, known, full),
             Command::Profile { jid } => self.profile(jid),
@@ -1548,12 +1550,33 @@ impl Adapter {
     /// Fetches and decrypts a file on its own task. The engine limits how
     /// many run at once. When WhatsApp's copy has expired and the user
     /// asked for the file, the phone is asked to upload it again, one file
-    /// at a time, as WhatsApp Web does.
-    fn download(&self, chat: String, id: String, handle: String, origin: FileOrigin) {
+    /// at a time, as WhatsApp Web does. With a sink the file streams into
+    /// it with progress, and the answer carries no bytes.
+    fn download(
+        &self,
+        chat: String,
+        id: String,
+        handle: String,
+        origin: FileOrigin,
+        sink: Option<sup_protocol::Sink>,
+    ) {
         let client = self.client.clone();
         let tx = self.internal.0.clone();
         tokio::spawn(async move {
-            let event = match fetch(&client, &chat, &id, &handle, &origin).await {
+            let result = match sink {
+                Some(sink) => {
+                    let report = Reporter {
+                        tx: tx.clone(),
+                        chat: chat.clone(),
+                        id: id.clone(),
+                    };
+                    fetch_into(&client, &chat, &id, &handle, &origin, &sink, report)
+                        .await
+                        .map(|()| vec![])
+                }
+                None => fetch(&client, &chat, &id, &handle, &origin).await,
+            };
+            let event = match result {
                 Ok(bytes) => Event::Downloaded { chat, id, bytes },
                 Err((reason, gone)) => Event::DownloadFailed {
                     chat,
@@ -2454,6 +2477,92 @@ async fn fetch(
         .download(&params, DownloadLimits::default())
         .await
         .map_err(|_| ("The download failed. Try again".to_string(), false))
+}
+
+/// Sends a streamed download's progress to the engine.
+#[derive(Clone)]
+struct Reporter {
+    tx: mpsc::UnboundedSender<Internal>,
+    chat: String,
+    id: String,
+}
+
+impl Reporter {
+    fn report(&self) -> crate::stream::Report {
+        let this = self.clone();
+        Box::new(move |received, total| {
+            let _ = this.tx.send(Internal::Emit(vec![Event::DownloadProgress {
+                chat: this.chat.clone(),
+                id: this.id.clone(),
+                received,
+                total,
+            }]));
+        })
+    }
+}
+
+/// [`fetch`], streaming into `sink`. Each attempt opens a fresh writer, so
+/// a failed one takes what it wrote with it. The file is stored only once
+/// whatsapp-rust checked its MAC and SHA-256.
+async fn fetch_into(
+    client: &Arc<Client>,
+    chat: &str,
+    id: &str,
+    handle: &str,
+    origin: &FileOrigin,
+    sink: &sup_protocol::Sink,
+    report: Reporter,
+) -> Result<(), (String, bool)> {
+    let file = map::file_ref(handle).map_err(|reason| (reason, true))?;
+    let total = file.len;
+    let failure = crate::stream::Failure::default();
+    let open = || -> Result<crate::stream::Stream, (String, bool)> {
+        let writer = sink.open().map_err(|e| (e.to_string(), false))?;
+        Ok(crate::stream::Stream::new(
+            writer,
+            total,
+            report.report(),
+            failure.clone(),
+        ))
+    };
+    // A failure the sink caused, such as a full disk or a cancel, says so;
+    // the rest is the network's.
+    let failed = |_: ClientDownloadError| {
+        let own = failure.lock().unwrap_or_else(|e| e.into_inner()).take();
+        (
+            own.unwrap_or_else(|| "The download failed. Try again".into()),
+            false,
+        )
+    };
+    let store = |stream: crate::stream::Stream| async move {
+        tokio::task::spawn_blocking(move || stream.finish())
+            .await
+            .map_err(|e| (format!("The file could not be stored: {e}"), false))?
+            .map_err(|reason| (reason, false))
+    };
+    if file.direct() {
+        let params = file.params().map_err(|reason| (reason, true))?;
+        match client
+            .download_to_writer(&params, open()?, DownloadLimits::default())
+            .await
+        {
+            Ok(stream) => return store(stream).await,
+            Err(ClientDownloadError::ReferenceRejected(_)) => {}
+            Err(e) => return Err(failed(e)),
+        }
+    }
+    if !origin.recover {
+        return Err((sup_protocol::MEDIA_EXPIRED.into(), false));
+    }
+    let path = reupload(client, chat, id, &file, origin).await?;
+    let params = file.reupload(path).map_err(|reason| (reason, true))?;
+    match client
+        .download_to_writer(&params, open()?, DownloadLimits::default())
+        .await
+    {
+        Ok(stream) => store(stream).await,
+        Err(e) => Err(failed(e)),
+    }
 }
 
 /// Asks the phone to upload a file again and returns its new server path.

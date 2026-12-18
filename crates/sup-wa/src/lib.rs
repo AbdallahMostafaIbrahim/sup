@@ -13,6 +13,8 @@ mod adapter;
 #[cfg(feature = "whatsapp")]
 mod map;
 #[cfg(feature = "whatsapp")]
+mod stream;
+#[cfg(feature = "whatsapp")]
 mod upload;
 #[cfg(feature = "whatsapp")]
 pub use adapter::WhatsApp;

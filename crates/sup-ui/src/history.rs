@@ -479,6 +479,7 @@ impl History {
             playing: synced.as_ref().is_some_and(|v| v.playing),
             preparing: synced.as_ref().is_some_and(|v| v.preparing),
             progress: synced.as_ref().map_or(0.0, |v| v.progress),
+            download: synced.as_ref().map_or(0.0, |v| v.download),
             play_time: match &synced {
                 Some(v) => v.time.as_str().into(),
                 None => SharedString::default(),

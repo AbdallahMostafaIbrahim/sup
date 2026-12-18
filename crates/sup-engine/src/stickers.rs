@@ -323,6 +323,7 @@ impl<P: Fn(Update)> Worker<P> {
                 sender: String::new(),
                 mine: false,
                 recover: false,
+                sink: None,
             })
             .await;
         }

@@ -20,7 +20,7 @@ pub use archive::{
     pack_exif, pack_info,
 };
 pub use keys::{Key, KeyFiles, Protector, Unprotected, WindowsUser};
-pub use media::{CacheReader, MediaCache};
+pub use media::{CacheReader, CacheWriter, MediaCache};
 pub use stats::{Stats, Tally, TopChat};
 
 use rusqlite::{Connection, OpenFlags};
@@ -49,6 +49,10 @@ pub enum StoreError {
     /// A cache write would leave less than [`media::RESERVE`] free.
     #[error("the disk is almost full: {free} bytes free, {need} bytes needed")]
     DiskFull { free: u64, need: u64 },
+    /// A streamed file's chunks did not add up to what was written to it,
+    /// so it was dropped.
+    #[error("the file did not store whole")]
+    Incomplete,
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;
@@ -81,6 +85,7 @@ impl StoreError {
                  up Sup, or move the account folder aside to start fresh."
             }
             Self::DiskFull { .. } => "The disk is almost full. Free some space and try again.",
+            Self::Incomplete => "A file did not store whole. Try again.",
             Self::BadAccount | Self::Sql(_) => {
                 "Sup could not open its archive. Start Sup again, or move the account folder \
                  aside to start fresh."

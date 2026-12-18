@@ -393,7 +393,8 @@ pub(crate) mod process {
 /// `emoji-tone`, `emoji-toned`, `stickers-mine` and `sticker-editor`. Downloads and storage: `downloads`, `viewer-strip`,
 /// `viewer-zoom`, `viewer-menu`, `settings-storage`, `storage-chats`,
 /// `storage-chat`, `settings-diagnostics` and, with `--mock`,
-/// `video-poster`. The tray, uploads and the viewer: `attach-many`,
+/// `video-poster` and `download-progress`, with `+downloads-open` for the
+/// list. The tray, uploads and the viewer: `attach-many`,
 /// `attach-focus`, `viewer-full` and, with `--mock`, `upload` and
 /// `upload-pause`. Structured messages: `attach-menu`, `create-poll`,
 /// `create-contacts`, `create-location`, `create-event` and, with `--mock`,
@@ -703,6 +704,33 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
                 s.open_sticker_editor(app, file);
             }
         }
+        // Mock downloads held partway: a 30 MB document and a 24 MB video
+        // fill their rings and show their bytes. Add `+downloads-open` for
+        // the list.
+        "download-progress" => {
+            crate::backend::mock_big_files();
+            mira_media(app, &mut s, "document");
+            let weak = app.as_weak();
+            let data = state.clone();
+            slint::Timer::single_shot(std::time::Duration::from_millis(600), move || {
+                let (Some(app), Ok(mut s)) = (weak.upgrade(), data.try_borrow_mut()) else {
+                    return;
+                };
+                // Held from here, so photo prefetches do not take the slots.
+                crate::backend::hold_downloads(true);
+                let rows = app.get_messages();
+                for kind in ["document", "video"] {
+                    let row = (0..rows.row_count())
+                        .rev()
+                        .filter_map(|i| rows.row_data(i))
+                        .find(|r| r.kind == kind && r.media_state == "remote");
+                    if let Some(row) = row {
+                        s.act(&app, "download", row.id);
+                    }
+                }
+            });
+        }
+        "downloads-open" => s.open_downloads(app),
         // The downloads panel with a running, a slow, a finished and a
         // failed file. Synthetic entries; nothing downloads.
         "downloads" => {
@@ -1622,8 +1650,8 @@ fn downloads_stage(s: &Inbox) {
     let now = sup_protocol::now_ms();
     let entries = [
         (
-            "Quarterly plan.pdf",
-            2_400_000,
+            "Site plans 2027.pdf",
+            31_457_280,
             MediaKind::Document,
             State::Running,
             false,
@@ -1695,6 +1723,8 @@ fn downloads_stage(s: &Inbox) {
             _ => {}
         }
     }
+    // The first file has 12.4 of its 30.0 MB.
+    list.progress(900_000, 13_002_342, 31_457_280);
 }
 
 /// Move the pointer to a window point, for hover screenshots.

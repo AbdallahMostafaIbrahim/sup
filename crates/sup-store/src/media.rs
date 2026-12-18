@@ -185,6 +185,11 @@ fn partial_id(remote_id: &str) -> String {
     format!("{remote_id}\u{0}part")
 }
 
+/// Numbers writers, so two writers for one file never share a temporary
+/// name: a download cut off by a reconnect may still be writing when its
+/// retry starts.
+static WRITERS: AtomicU64 = AtomicU64::new(0);
+
 /// Chunks written per transaction while streaming a file in, so other
 /// cache work goes on between them: 16 MiB.
 const STREAM_BATCH: usize = 16;
@@ -244,6 +249,244 @@ impl std::io::Read for CacheReader {
         self.at += n;
         self.read += n as u64;
         Ok(n)
+    }
+}
+
+/// Stores a file written to it a piece at a time, without holding all of
+/// it in memory. Chunks go in under a temporary name, [`STREAM_BATCH`] at a
+/// time, so other cache work goes on meanwhile and no reader sees half a
+/// file. [`CacheWriter::finish`] checks that the stored chunks add up to the
+/// bytes written, matches the file against duplicates and gives it its real
+/// name. Dropping the writer before that drops what it stored.
+pub struct CacheWriter<C: std::ops::Deref<Target = MediaCache> = std::sync::Arc<MediaCache>> {
+    cache: C,
+    chat: String,
+    remote_id: String,
+    /// The size the writer expects, for the space check.
+    len: u64,
+    kept: bool,
+    item: i64,
+    seq: i64,
+    /// The chunk being filled.
+    chunk: Vec<u8>,
+    /// Full chunks waiting for the next transaction.
+    batch: Vec<Vec<u8>>,
+    fnv: Fnv,
+    size: u64,
+    done: bool,
+}
+
+impl<C: std::ops::Deref<Target = MediaCache>> CacheWriter<C> {
+    fn start(
+        cache: C,
+        chat: &str,
+        remote_id: &str,
+        len: u64,
+        kept: bool,
+        now: i64,
+        kind: &str,
+    ) -> Result<Self> {
+        cache.check_space(len)?;
+        let n = WRITERS.fetch_add(1, Ordering::Relaxed);
+        let part = format!("{}{n}", partial_id(remote_id));
+        let item = {
+            let conn = cache.conn();
+            conn.execute(
+                "INSERT INTO items (chat, remote_id, size, kept, used_at, kind)
+                 VALUES (?1, ?2, 0, 0, ?3, ?4)",
+                params![chat, part, now, kind],
+            )?;
+            conn.last_insert_rowid()
+        };
+        Ok(Self {
+            cache,
+            chat: chat.into(),
+            remote_id: remote_id.into(),
+            len,
+            kept,
+            item,
+            seq: 0,
+            chunk: Vec::with_capacity(CHUNK),
+            batch: Vec::with_capacity(STREAM_BATCH),
+            fnv: Fnv::default(),
+            size: 0,
+            done: false,
+        })
+    }
+
+    /// Bytes written since the start or the last [`Self::restart`].
+    pub fn written(&self) -> u64 {
+        self.size
+    }
+
+    /// Add the next bytes of the file.
+    pub fn push(&mut self, mut bytes: &[u8]) -> Result<()> {
+        while !bytes.is_empty() {
+            let n = bytes.len().min(CHUNK - self.chunk.len());
+            self.chunk.extend_from_slice(&bytes[..n]);
+            self.fnv.add(&bytes[..n]);
+            self.size += n as u64;
+            bytes = &bytes[n..];
+            if self.chunk.len() == CHUNK {
+                let full = std::mem::replace(&mut self.chunk, Vec::with_capacity(CHUNK));
+                self.batch.push(full);
+                if self.batch.len() >= STREAM_BATCH {
+                    self.flush_batch()?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Store the waiting chunks in one transaction.
+    fn flush_batch(&mut self) -> Result<()> {
+        // A file larger than expected needs the space checked again.
+        if self.size > self.len {
+            self.cache.check_space(self.size - self.len)?;
+        }
+        if self.batch.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.cache.conn();
+        let tx = conn.transaction()?;
+        {
+            let mut insert =
+                tx.prepare_cached("INSERT INTO chunks (item, seq, data) VALUES (?1, ?2, ?3)")?;
+            for chunk in &self.batch {
+                insert.execute(params![self.item, self.seq, chunk])?;
+                self.seq += 1;
+            }
+        }
+        tx.commit()?;
+        self.batch.clear();
+        Ok(())
+    }
+
+    /// Forget everything written so far. The next byte starts the file
+    /// again, as when a download retries.
+    pub fn restart(&mut self) -> Result<()> {
+        self.cache
+            .conn()
+            .execute("DELETE FROM chunks WHERE item = ?1", [self.item])?;
+        self.seq = 0;
+        self.chunk.clear();
+        self.batch.clear();
+        self.fnv = Fnv::default();
+        self.size = 0;
+        Ok(())
+    }
+
+    /// The whole file is written. Check it, store it under its name and
+    /// evict down to the budget. Returns what eviction removed. A file
+    /// whose stored chunks do not add up to the bytes written is dropped
+    /// with [`StoreError::Incomplete`].
+    pub fn finish(mut self) -> Result<Vec<Cached>> {
+        if !self.chunk.is_empty() {
+            let last = std::mem::take(&mut self.chunk);
+            self.batch.push(last);
+        }
+        self.flush_batch()?;
+        let (item, size, digest) = (self.item, self.size as i64, self.fnv.done());
+        {
+            let mut conn = self.cache.conn();
+            let tx = conn.transaction()?;
+            let (chunks, stored): (i64, i64) = tx.query_row(
+                "SELECT count(*), coalesce(sum(length(data)), 0) FROM chunks WHERE item = ?1",
+                [item],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            if chunks != self.seq || stored != size {
+                return Err(StoreError::Incomplete);
+            }
+            let old: Option<(i64, bool)> = tx
+                .query_row(
+                    "SELECT id, kept FROM items WHERE chat = ?1 AND remote_id = ?2",
+                    params![self.chat, self.remote_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((id, _)) = old {
+                drop_item(&tx, id)?;
+            }
+            // A file already here under another message is shared.
+            let candidates: Vec<i64> = tx
+                .prepare_cached(
+                    "SELECT id FROM items
+                     WHERE hash = ?1 AND size = ?2 AND alias IS NULL AND id != ?3",
+                )?
+                .query_map(params![digest, size, item], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let mut alias = None;
+            for c in candidates {
+                if same_chunks(&tx, c, item)? {
+                    alias = Some(c);
+                    break;
+                }
+            }
+            if alias.is_some() {
+                tx.execute("DELETE FROM chunks WHERE item = ?1", [item])?;
+            }
+            // A cleanup can remove the unfinished file under the writer.
+            let renamed = tx.execute(
+                "UPDATE items SET remote_id = ?2, size = ?3, kept = ?4, hash = ?5, alias = ?6
+                 WHERE id = ?1",
+                params![
+                    item,
+                    self.remote_id,
+                    size,
+                    self.kept || old.is_some_and(|o| o.1),
+                    digest,
+                    alias
+                ],
+            )?;
+            if renamed != 1 {
+                return Err(StoreError::Incomplete);
+            }
+            tx.commit()?;
+        }
+        self.done = true;
+        self.cache.wrote();
+        self.cache.evict()
+    }
+}
+
+impl<C: std::ops::Deref<Target = MediaCache>> std::io::Write for CacheWriter<C> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.push(buf).map_err(std::io::Error::other)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<C: std::ops::Deref<Target = MediaCache>> Drop for CacheWriter<C> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let mut conn = self.cache.conn();
+        if let Ok(tx) = conn.transaction() {
+            let _ = drop_item(&tx, self.item);
+            let _ = tx.commit();
+        }
+    }
+}
+
+/// Whether two items hold the same bytes, read a chunk at a time. Files
+/// are always split at [`CHUNK`], so equal files have equal chunks.
+fn same_chunks(conn: &Connection, a: i64, b: i64) -> rusqlite::Result<bool> {
+    let mut select = conn.prepare_cached("SELECT data FROM chunks WHERE item = ?1 AND seq = ?2")?;
+    let mut seq = 0i64;
+    loop {
+        let x: Option<Vec<u8>> = select.query_row(params![a, seq], |r| r.get(0)).optional()?;
+        let y: Option<Vec<u8>> = select.query_row(params![b, seq], |r| r.get(0)).optional()?;
+        match (x, y) {
+            (None, None) => return Ok(true),
+            (Some(x), Some(y)) if x == y => seq += 1,
+            _ => return Ok(false),
+        }
     }
 }
 
@@ -451,10 +694,7 @@ impl MediaCache {
     }
 
     /// Store a file read from `reader`, about `len` bytes, without holding
-    /// all of it in memory. It is written in batches of chunks under a
-    /// temporary name and takes its real one at the end, so a reader never
-    /// sees half a file and other cache work goes on meanwhile. Streamed
-    /// files are not matched against duplicates. Returns what eviction
+    /// all of it in memory. See [`CacheWriter`]. Returns what eviction
     /// removed.
     #[allow(clippy::too_many_arguments)]
     pub fn put_reader(
@@ -467,119 +707,32 @@ impl MediaCache {
         now: i64,
         kind: &str,
     ) -> Result<Vec<Cached>> {
-        self.check_space(len)?;
-        let part = partial_id(remote_id);
-        let item = {
-            let mut conn = self.conn();
-            let tx = conn.transaction()?;
-            let old: Option<i64> = tx
-                .query_row(
-                    "SELECT id FROM items WHERE chat = ?1 AND remote_id = ?2",
-                    params![chat, part],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(old) = old {
-                drop_item(&tx, old)?;
-            }
-            tx.execute(
-                "INSERT INTO items (chat, remote_id, size, kept, used_at, kind)
-                 VALUES (?1, ?2, 0, 0, ?3, ?4)",
-                params![chat, part, now, kind],
-            )?;
-            let item = tx.last_insert_rowid();
-            tx.commit()?;
-            item
-        };
-        let drop_part = |e: StoreError| {
-            let mut conn = self.conn();
-            if let Ok(tx) = conn.transaction() {
-                let _ = drop_item(&tx, item);
-                let _ = tx.commit();
-            }
-            e
-        };
-        let mut fnv = Fnv::default();
-        let mut size: u64 = 0;
-        let mut seq: i64 = 0;
+        let mut writer = CacheWriter::start(self, chat, remote_id, len, kept, now, kind)?;
         let mut buf = vec![0u8; CHUNK];
         loop {
-            let mut batch: Vec<Vec<u8>> = Vec::with_capacity(STREAM_BATCH);
-            let mut end = false;
-            while batch.len() < STREAM_BATCH {
-                let mut filled = 0;
-                while filled < CHUNK {
-                    match reader.read(&mut buf[filled..]) {
-                        Ok(0) => break,
-                        Ok(n) => filled += n,
-                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(e) => return Err(drop_part(e.into())),
-                    }
-                }
-                if filled > 0 {
-                    fnv.add(&buf[..filled]);
-                    size += filled as u64;
-                    batch.push(buf[..filled].to_vec());
-                }
-                if filled < CHUNK {
-                    end = true;
-                    break;
-                }
-            }
-            // A file that grew while it was read needs the space checked again.
-            if size > len
-                && let Err(e) = self.check_space(size - len)
-            {
-                return Err(drop_part(e));
-            }
-            let written = (|| -> rusqlite::Result<()> {
-                let mut conn = self.conn();
-                let tx = conn.transaction()?;
-                {
-                    let mut insert = tx.prepare_cached(
-                        "INSERT INTO chunks (item, seq, data) VALUES (?1, ?2, ?3)",
-                    )?;
-                    for chunk in &batch {
-                        insert.execute(params![item, seq, chunk])?;
-                        seq += 1;
-                    }
-                }
-                tx.commit()
-            })();
-            if let Err(e) = written {
-                return Err(drop_part(e.into()));
-            }
-            if end {
-                break;
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => writer.push(&buf[..n])?,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                // Dropping the writer drops what it stored.
+                Err(e) => return Err(e.into()),
             }
         }
-        {
-            let mut conn = self.conn();
-            let tx = conn.transaction()?;
-            let old: Option<(i64, bool)> = tx
-                .query_row(
-                    "SELECT id, kept FROM items WHERE chat = ?1 AND remote_id = ?2",
-                    params![chat, remote_id],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
-            if let Some((id, _)) = old {
-                drop_item(&tx, id)?;
-            }
-            tx.execute(
-                "UPDATE items SET remote_id = ?2, size = ?3, kept = ?4, hash = ?5 WHERE id = ?1",
-                params![
-                    item,
-                    remote_id,
-                    size as i64,
-                    kept || old.is_some_and(|o| o.1),
-                    fnv.done()
-                ],
-            )?;
-            tx.commit()?;
-        }
-        self.wrote();
-        self.evict()
+        writer.finish()
+    }
+
+    /// A [`CacheWriter`] for a file of about `len` bytes, for a download
+    /// that arrives a piece at a time on another thread.
+    pub fn writer(
+        self: &std::sync::Arc<Self>,
+        chat: &str,
+        remote_id: &str,
+        len: u64,
+        kept: bool,
+        now: i64,
+        kind: &str,
+    ) -> Result<CacheWriter> {
+        CacheWriter::start(self.clone(), chat, remote_id, len, kept, now, kind)
     }
 
     /// A cached file's size, without reading it.
@@ -819,7 +972,8 @@ impl MediaCache {
             let rows: Vec<(i64, Cached, String)> = tx
                 .prepare(
                     "SELECT id, chat, remote_id, size, kept, kind FROM items
-                     WHERE (?1 IS NULL OR chat = ?1) AND size >= ?2 AND (?3 = 0 OR kept = 0)",
+                     WHERE (?1 IS NULL OR chat = ?1) AND size >= ?2 AND (?3 = 0 OR kept = 0)
+                       AND instr(remote_id, char(0)) = 0",
                 )?
                 .query_map(
                     params![what.chat, what.min_size as i64, what.skip_kept],
@@ -947,7 +1101,7 @@ impl MediaCache {
                 let candidates: Vec<(i64, i64)> = tx
                     .prepare(
                         "SELECT i.id, i.size FROM items i
-                         WHERE i.kept = 0 AND i.alias IS NULL
+                         WHERE i.kept = 0 AND i.alias IS NULL AND instr(i.remote_id, char(0)) = 0
                            AND NOT EXISTS (SELECT 1 FROM items a WHERE a.alias = i.id AND a.kept = 1)
                          ORDER BY (SELECT max(g.used_at) FROM items g WHERE g.id = i.id OR g.alias = i.id), i.id",
                     )?

@@ -27,6 +27,11 @@
 //!   text selects text; from a control, the control keeps the drag.
 //! - A press held still for [`HOLD`] selects its message. Moving up or down
 //!   after that extends the selection from it and never removes it.
+//! - A press on a photo, video or document that leaves the history drags
+//!   the file out of Sup, unless it already selects messages or was held:
+//!   [`Press::left`]. Most such presses leave sideways, over the chat list
+//!   or past the window's edge, since up or down picks rows first. A swipe
+//!   under way springs back.
 
 use crate::App;
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -120,15 +125,23 @@ pub enum Spot {
     /// A control that keeps a drag or a click of its own: a voice note's
     /// waveform, the sender's name, chips, the avatar, the reaction button.
     Control,
+    /// A photo, video or document in the bubble, or an album's tile. It
+    /// acts as [`Spot::Bubble`], and a press on it can drag the file out.
+    Media,
 }
 
 impl Spot {
-    fn parse(spot: &str) -> Self {
-        match spot {
-            "bubble" => Self::Bubble,
-            "text" => Self::Text,
-            "control" => Self::Control,
-            _ => Self::Row,
+    /// The spot a row reported, and for `media:<id>` the message whose
+    /// file a drag carries.
+    fn parse(spot: &str) -> (Self, i32) {
+        match spot.split_once(':') {
+            Some(("media", file)) => (Self::Media, file.parse().unwrap_or(-1)),
+            _ => match spot {
+                "bubble" => (Self::Bubble, -1),
+                "text" => (Self::Text, -1),
+                "control" => (Self::Control, -1),
+                _ => (Self::Row, -1),
+            },
         }
     }
 }
@@ -146,6 +159,9 @@ pub struct Target {
     /// The bubble's top and bottom, in window coordinates.
     pub top: f32,
     pub bottom: f32,
+    /// The message whose file a drag out of Sup carries: this one, or an
+    /// album tile's. -1 off a file.
+    pub file: i32,
 }
 
 impl Target {
@@ -158,6 +174,7 @@ impl Target {
             swipe: false,
             top: f32::MIN,
             bottom: f32::MAX,
+            file: -1,
         }
     }
 }
@@ -172,6 +189,8 @@ pub enum Mode {
     Swipe,
     /// The text or a control under the press keeps the drag.
     Owned,
+    /// The press left the history with a file: Windows runs the drag.
+    Out,
     /// The press does nothing more, for example after Esc.
     Idle,
 }
@@ -184,6 +203,8 @@ pub enum Step {
     Rows,
     StartSwipe,
     Swipe,
+    /// Drag the file under the press out of Sup.
+    DragOut,
 }
 
 /// The bubble's slide for a sideways move of `dx`, slower past [`REACH`].
@@ -281,7 +302,7 @@ impl Press {
         match self.mode {
             Mode::Rows => Step::Rows,
             Mode::Swipe => Step::Swipe,
-            Mode::Idle => Step::Wait,
+            Mode::Idle | Mode::Out => Step::Wait,
             // Text keeps the drag until it leaves the bubble up or down.
             Mode::Owned => match self.target {
                 Some(t) if t.spot == Spot::Text && (y < t.top || y >= t.bottom) => {
@@ -349,10 +370,31 @@ impl Press {
         swipe_action(self.pointer.0 - self.at.0, t.mine)
     }
 
+    /// The pointer is outside the history. A press on a file that neither
+    /// selects messages nor was held drags the file out of Sup, once. A
+    /// swipe under way gives way to the drag.
+    pub fn left(&mut self) -> Step {
+        let on_file = self
+            .target
+            .is_some_and(|t| t.spot == Spot::Media && t.file >= 0);
+        if on_file && !self.held && matches!(self.mode, Mode::Still | Mode::Swipe) {
+            self.mode = Mode::Out;
+            return Step::DragOut;
+        }
+        Step::Wait
+    }
+
+    /// The file a drag out of Sup carries, once the press left with one.
+    pub fn file(&self) -> Option<i32> {
+        self.target
+            .filter(|_| self.mode == Mode::Out)
+            .map(|t| t.file)
+    }
+
     /// Slint must not see the pointer move: the press already acted, so
     /// the text or control under it must not drag too.
     pub fn swallows(&self) -> bool {
-        self.held || matches!(self.mode, Mode::Rows | Mode::Swipe)
+        self.held || matches!(self.mode, Mode::Rows | Mode::Swipe | Mode::Out)
     }
 }
 
@@ -405,15 +447,17 @@ impl Gestures {
         let weak = Rc::downgrade(&this);
         app.on_probed(move |request, id, mine, spot, swipe, top, bottom| {
             if let Some(this) = weak.upgrade() {
+                let (spot, file) = Spot::parse(&spot);
                 this.probed(
                     request,
                     Target {
                         id,
                         mine,
-                        spot: Spot::parse(&spot),
+                        spot,
                         swipe,
                         top,
                         bottom,
+                        file,
                     },
                 );
             }
@@ -657,10 +701,24 @@ impl Gestures {
 
     /// Returns true when Slint must not see the move.
     pub fn moved(&self, x: f32, y: f32) -> bool {
+        // Outside the history, a press on a file may turn into a drag out
+        // of Sup. Inside, it goes on as usual.
+        let outside = self.state.borrow().press.is_some()
+            && self
+                .app
+                .upgrade()
+                .is_some_and(|app| !app.invoke_in_history(x, y));
         let (step, press) = {
             let mut s = self.state.borrow_mut();
             s.pointer = (x, y);
-            let step = s.press.as_mut().map(|p| p.moved(x, y, Instant::now()));
+            let now = Instant::now();
+            let step = s.press.as_mut().map(|p| {
+                if outside && p.left() == Step::DragOut {
+                    Step::DragOut
+                } else {
+                    p.moved(x, y, now)
+                }
+            });
             (step, s.press)
         };
         if let (Some(step), Some(p), Some(app)) = (step, press, self.app.upgrade()) {
@@ -668,6 +726,16 @@ impl Gestures {
                 self.hold_timer.stop();
             }
             match step {
+                Step::DragOut => {
+                    self.hold_timer.stop();
+                    if app.get_swipe_live() {
+                        self.end_swipe(&app);
+                    }
+                    app.set_held(false);
+                    if let Some(file) = p.file() {
+                        app.invoke_drag_file(file, x, y);
+                    }
+                }
                 Step::StartRows => {
                     app.set_held(true);
                     app.invoke_drag_from(p.at.1, p.held);
@@ -1004,6 +1072,7 @@ mod press_tests {
             swipe: true,
             top: 100.0,
             bottom: 160.0,
+            file: if spot == Spot::Media { 7 } else { -1 },
         }
     }
 
@@ -1193,5 +1262,80 @@ mod press_tests {
         );
         p.answer(3, target(Spot::Bubble, false));
         assert_eq!(p.moved(500.0, 151.0, later), Step::StartRows);
+    }
+
+    #[test]
+    fn a_row_reports_a_file_with_the_message_that_holds_it() {
+        assert_eq!(Spot::parse("media:42"), (Spot::Media, 42));
+        assert_eq!(Spot::parse("media:"), (Spot::Media, -1));
+        assert_eq!(Spot::parse("bubble"), (Spot::Bubble, -1));
+        assert_eq!(Spot::parse("text"), (Spot::Text, -1));
+        assert_eq!(Spot::parse("anything"), (Spot::Row, -1));
+    }
+
+    #[test]
+    fn a_file_acts_as_the_bubble_inside_the_history() {
+        // Up or down selects messages.
+        let (mut p, now) = press(target(Spot::Media, false));
+        assert_eq!(p.moved(502.0, 140.0, now), Step::StartRows);
+        // Sideways the way it slides swipes to reply.
+        let (mut p, now) = press(target(Spot::Media, false));
+        assert_eq!(p.moved(512.0, 132.0, now), Step::StartSwipe);
+        assert_eq!(p.action(), None);
+        p.moved(500.0 + REACH, 132.0, now);
+        assert_eq!(p.action(), Some("reply"));
+        // A hold still selects it.
+        let (mut p, _) = press(target(Spot::Media, false));
+        assert!(p.hold());
+    }
+
+    #[test]
+    fn a_press_on_a_file_that_leaves_the_history_drags_it_out_once() {
+        // An incoming photo pulled left, over the chat list: it cannot
+        // slide that way, so the press is still free when it leaves.
+        let (mut p, now) = press(target(Spot::Media, false));
+        assert_eq!(p.moved(470.0, 132.0, now), Step::Wait);
+        assert_eq!(p.left(), Step::DragOut);
+        assert_eq!((p.mode, p.file()), (Mode::Out, Some(7)));
+        assert!(p.swallows(), "Slint must not see the drag");
+        assert_eq!(p.left(), Step::Wait, "once per press");
+        assert_eq!(p.moved(300.0, 140.0, now), Step::Wait);
+        assert_eq!(p.action(), None, "the release does nothing");
+
+        // Your photo swiped right past the window's edge: the swipe gives
+        // way to the drag and never acts.
+        let (mut p, now) = press(target(Spot::Media, true));
+        assert_eq!(p.moved(520.0, 131.0, now), Step::StartSwipe);
+        p.moved(900.0, 131.0, now);
+        assert_eq!(p.left(), Step::DragOut);
+        assert_eq!(p.action(), None, "no message info after a drag");
+    }
+
+    #[test]
+    fn leaving_the_history_while_selecting_text_rows_or_after_a_hold_stays_put() {
+        // Rows picked first: edge scrolling keeps the drag.
+        let (mut p, now) = press(target(Spot::Media, false));
+        p.moved(500.0, 150.0, now);
+        assert_eq!(p.left(), Step::Wait);
+        assert_eq!(p.mode, Mode::Rows);
+        // A held press selected its message; leaving does not drag.
+        let (mut p, _) = press(target(Spot::Media, false));
+        p.hold();
+        assert_eq!(p.left(), Step::Wait);
+        // Off a file, leaving never drags.
+        for spot in [Spot::Bubble, Spot::Row, Spot::Text, Spot::Control] {
+            let (mut p, now) = press(target(spot, false));
+            p.moved(470.0, 131.0, now);
+            assert_eq!(p.left(), Step::Wait, "{spot:?}");
+        }
+        // Before the row answers, the press cannot know it is on a file.
+        let now = Instant::now();
+        let mut p = Press::new(500.0, 130.0, 1, now);
+        assert_eq!(p.left(), Step::Wait);
+        // Esc ended the press.
+        let (mut p, now) = press(target(Spot::Media, true));
+        p.moved(520.0, 131.0, now);
+        p.mode = Mode::Idle;
+        assert_eq!(p.left(), Step::Wait);
     }
 }

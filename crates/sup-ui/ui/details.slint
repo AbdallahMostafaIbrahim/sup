@@ -208,6 +208,10 @@ export component Details inherits Rectangle {
     // "member" with a row, "invite" or "copy-invite". Picking sends
     // "pick" and "pick-range" with a row, and "pick-…" for the bar.
     callback act(string, int);
+    // A press on a photo, video or file left the panel: drag a copy out of
+    // Sup. "media" or "file", the item's place, and the pointer in window
+    // coordinates.
+    callback drag-out(string, int, length, length);
     background: Theme.panel;
     accessible-role: groupbox;
     accessible-label: "Chat details";
@@ -223,6 +227,12 @@ export component Details inherits Rectangle {
         if shift { root.act("pick-range", k); }
         else if ctrl || root.choosing { root.act("pick", k); }
         else { root.act(what, arg); }
+    }
+    // A press that leaves the panel drags its item out of Sup. Up and down
+    // scroll the list first, so most leave sideways, over the chat.
+    pure function outside(x: length, y: length) -> bool {
+        return x < root.absolute-position.x || x >= root.absolute-position.x + root.width
+            || y < root.absolute-position.y || y >= root.absolute-position.y + root.height;
     }
     TouchArea {}
     Rectangle { x: 0; width: 1px; height: parent.height; background: Theme.line; }
@@ -448,6 +458,8 @@ export component Details inherits Rectangle {
                     // Modifiers held when the press began.
                     property <bool> shift;
                     property <bool> ctrl;
+                    // This press already handed its file to a drag.
+                    property <bool> out;
                     visible: k < root.media.length;
                     // Tiles ask for their file as they scroll into view, as
                     // chat rows do: cached photos load, others follow the
@@ -494,9 +506,18 @@ export component Details inherits Rectangle {
                         pointer-event(e) => {
                             if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
                                 parent.shift = e.modifiers.shift; parent.ctrl = e.modifiers.control;
+                                parent.out = false;
                             }
                         }
-                        clicked => { if k < root.media.length { root.tap("media", k, k, parent.shift, parent.ctrl); } }
+                        moved => {
+                            let x = self.absolute-position.x + self.mouse-x;
+                            let y = self.absolute-position.y + self.mouse-y;
+                            if self.pressed && !parent.out && k < root.media.length && root.outside(x, y) {
+                                parent.out = true;
+                                root.drag-out("media", k, x, y);
+                            }
+                        }
+                        clicked => { if k < root.media.length && !parent.out { root.tap("media", k, k, parent.shift, parent.ctrl); } }
                     }
                     tile-goto := GotoButton {
                         visible: k < root.media.length && (item.id >= 0 || item.msg >= 0) && hot && !root.choosing;
@@ -524,6 +545,8 @@ export component Details inherits Rectangle {
                 // Modifiers held when the press began.
                 property <bool> shift;
                 property <bool> ctrl;
+                // This press already handed its file to a drag.
+                property <bool> out;
                 accessible-role: button; accessible-label: f.title + (f.note != "" ? ". " + f.note : "") + (f.picked ? ", selected" : "");
                 accessible-checkable: root.choosing; accessible-checked: f.picked;
                 accessible-action-default => { root.tap(self.what, i, self.arg, false, false); }
@@ -570,9 +593,18 @@ export component Details inherits Rectangle {
                     pointer-event(e) => {
                         if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
                             parent.shift = e.modifiers.shift; parent.ctrl = e.modifiers.control;
+                            parent.out = false;
                         }
                     }
-                    clicked => { root.tap(parent.what, i, parent.arg, parent.shift, parent.ctrl); }
+                    moved => {
+                        let x = self.absolute-position.x + self.mouse-x;
+                        let y = self.absolute-position.y + self.mouse-y;
+                        if self.pressed && !parent.out && parent.file && root.outside(x, y) {
+                            parent.out = true;
+                            root.drag-out("file", i, x, y);
+                        }
+                    }
+                    clicked => { if !parent.out { root.tap(parent.what, i, parent.arg, parent.shift, parent.ctrl); } }
                 }
                 row-goto := GotoButton {
                     visible: hot && f.kind == "file" && !root.choosing;
