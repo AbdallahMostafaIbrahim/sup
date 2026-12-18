@@ -59,7 +59,7 @@ This review follows [the timeline](timeline.md) in order. Done means the listed 
 | 5. Voice and playback | Partial | [Voice tests](../crates/sup-ui/src/voice_tests.rs) use synthetic audio. [Video tests](../crates/sup-ui/src/video.rs) decode a generated MP4. Verify a microphone, real audio sync, round video and codec distribution. |
 | 5. Emoji and stickers | Partial | Desktop, voice and engine tests cover search, aliases, recents, skin tones, packs, import, creation, favorites and phone sync against the mock. Check favorite sync with a real phone. |
 | 5. Structured messages | Partial | [Card tests](../crates/sup-ui/src/rich_tests.rs) and [protocol notes](protocol.md#structured-messages) cover incoming cards and actions. Verify event edits, cancellation, RSVP and business buttons. |
-| 5. Coverage matrix | Partial | Protocol notes list supported content. Record each operation and expiry rule for every [V1 type](../PRODUCT.md#v1-scope). |
+| 5. Coverage matrix | Done | [The coverage table](protocol.md#coverage) names a test, or what the user sees, for each operation and expiry rule of every [V1 type](../PRODUCT.md#v1-scope). Mock checks only; no manual record exists. [Gaps](protocol.md#gaps) lists the cheap fixes. |
 | Exit check | Open | No complete matrix run records duplicate-free partial retries and restricted exports. |
 
 ### Week 6. Search, groups and Windows

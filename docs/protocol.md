@@ -375,3 +375,135 @@ Gaps:
 ### Blocked
 
 whatsapp-rust's end-to-end tests use the `bartender` mock server image from `ghcr.io/whiskeysockets-devtools`. The image requires credentials. Until the owner gets access, the adapter is compiled and unit tested, but it has not exchanged a message with any server. The first live run is the owner's manual test. Sup never tests against the owner's account.
+
+## Coverage
+
+Status on December 18, 2026. One row per [V1 message type](../PRODUCT.md#v1-scope), one column per operation. Each cell's evidence follows the table, by test name. No cell is a live result.
+
+| Value | Meaning |
+| --- | --- |
+| Mock | A test covers it with the mock server, a scripted connection or synthetic data. |
+| Mock* | A test covers the shared code path, using another type. The evidence names that type. |
+| Mock (refused) | A test checks that Sup refuses it on purpose. |
+| Manual | Checked only by hand, with a written record. None exists yet: [the live test](live-test.md) records no results. |
+| Untested | Sup does it, but no test or record covers it. |
+| Unsupported | Sup does not do it. The evidence says what the user sees. |
+| n/a | The operation does not apply. |
+
+- **Receive**: the adapter maps a hand-built WhatsApp message, or the engine stores one from the mock or a scripted connection.
+- **Render**: the history draws it in Slint's testing backend.
+- **Create**: the user can make it in the interface.
+- **Send**: the engine sends it through the mock or a scripted connection, and the adapter builds the WhatsApp message offline.
+- **Edit**: the sender changes it after sending.
+- **Forward**: the forward picker copies it to another chat.
+- **Save**: Save, Save as or a ZIP writes its file.
+- **Expiry**: a disappearing message's timer removes it, with its file, key and notification.
+
+| Type | Receive | Render | Create | Send | Edit | Forward | Save | Expiry |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Text and formatting | Mock | Mock | Mock | Mock | Mock | Mock | n/a | Mock |
+| Mentions | Mock | Mock | Mock | Mock | Untested | n/a | n/a | n/a |
+| Reply (quote) | Mock | Mock | Mock | Mock | n/a | n/a | n/a | Mock |
+| Reaction | Mock | Mock | Mock | Mock | Mock | n/a | n/a | n/a |
+| Edit | Mock | Mock | Mock | Mock | n/a | n/a | n/a | n/a |
+| Delete for everyone | Mock | Mock | Mock | Mock | n/a | n/a | n/a | n/a |
+| Delete for me | Mock | Mock | Mock* | Unsupported | n/a | n/a | n/a | n/a |
+| Photo | Mock | Mock | Mock | Mock | Untested | Mock | Mock | Mock |
+| Album | Mock | Mock | Mock | Mock[^album] | n/a | Unsupported | Unsupported | Mock* |
+| Video | Mock | Mock | Mock | Mock | Untested | Mock* | Mock | Mock* |
+| GIF | Mock | Mock | Unsupported | Unsupported | n/a | Unsupported | Mock* | Mock* |
+| Round video (PTV) | Mock[^round] | Mock* | Unsupported | Unsupported | n/a | Unsupported | Mock* | Mock* |
+| Voice note | Mock | Mock | Mock | Mock | n/a | Mock* | Mock* | Mock* |
+| Audio file | Mock | Mock | Mock | Mock | n/a | Mock* | Mock* | Mock* |
+| Document | Mock | Mock | Mock | Mock | Untested | Mock* | Mock | Mock* |
+| Sticker, static or animated | Mock | Mock | Mock | Mock | n/a | Mock* | Unsupported | Mock* |
+| Contact cards | Mock | Mock | Mock | Mock | n/a | Unsupported | n/a | Mock* |
+| Location | Mock | Mock | Mock | Mock | n/a | Unsupported | n/a | Mock* |
+| Live location | Mock | Mock[^live] | Unsupported | Unsupported | n/a | Unsupported | n/a | Mock* |
+| Poll | Mock | Mock | Mock | Mock | n/a | Unsupported | n/a | Mock* |
+| Poll vote | Mock | Mock | Mock | Mock | Mock | n/a | n/a | n/a |
+| Event | Mock | Mock | Mock | Mock | Unsupported | Unsupported | n/a | Mock* |
+| Event answer (RSVP) | Mock | Mock | Mock | Mock | Mock | n/a | n/a | n/a |
+| Link preview | Mock | Mock | Mock | Mock | Untested | Mock | n/a | Mock* |
+| View-once | Mock | Mock | Unsupported | Unsupported | n/a | n/a | n/a | n/a |
+| Disappearing message | Mock | Mock | Unsupported | Unsupported | n/a | n/a | Mock (refused) | Mock |
+| Forwarded label | Mock | Mock | Mock | Mock | n/a | Mock | n/a | n/a |
+| Status reply or channel forward header | Mock | Mock | Unsupported | Unsupported | n/a | n/a | n/a | n/a |
+| System notice | Mock[^gp2] | Mock | n/a | n/a | n/a | n/a | n/a | n/a |
+| Call record | Mock | Mock | n/a | n/a | n/a | n/a | n/a | n/a |
+| Pin | Mock | Mock | Unsupported | Unsupported | n/a | n/a | n/a | n/a |
+| Business message, buttons or list | Mock | Mock | n/a | Unsupported | n/a | Unsupported | n/a | Mock* |
+| Other types | Mock | Mock | n/a | n/a | n/a | Unsupported | n/a | Mock* |
+
+Totals: 264 cells in 33 rows. 150 Mock, of which 27 are Mock* and 1 is a refusal. 0 Manual. 29 Unsupported. 5 Untested. 80 n/a.
+
+[^album]: Each item goes as its own message. Sup sends no album key, so a recipient's app groups the items by time, if at all.
+[^round]: A round video maps to a plain video and plays in a rectangle.
+[^live]: A static card at the first position. Later position updates are not followed.
+[^gp2]: Live group notices come from library events that unit tests cannot build. They need a live check.
+
+### Evidence
+
+Mock* cells name the type their test uses. "As text" or "as photo" points to that row.
+
+- **Text and formatting.** Receive: `plain_text_becomes_a_message`, `two_clients_exchange_messages_with_receipts`. Render: `every_whatsapp_format_renders`, `markdown_matches_whatsapp_rules`, `direction_comes_from_the_first_strong_letter`. Create: `formatting_shortcuts_wrap_the_selection`, `wrap_toggles_markers_around_the_selection`, `rich_paste_keeps_whatsapp_formatting`. Send: `two_clients_exchange_messages_with_receipts`, `offline_queue_and_restart_mid_send`, `refused_send_can_be_retried`. Edit: `reactions_edits_and_deletes_travel_both_ways`, `synced_reactions_edits_and_deletes_go_through_the_engine`. Forward: `forwards_keep_order_label_and_reuse_files`. Save: copying covers text (`transcripts_name_the_sender_and_time`). Expiry: `revokes_and_disappearing_messages_leave_the_archive`, `revoke_expiry_and_view_once_leave_no_text`.
+- **Mentions.** Receive: `mentions_resolve_through_aliases`. Sup reads the `@` numbers in the text; it does not store the `mentionedJid` list. Render: `mentions_draw_as_names`. Create: `mentions_suggest_group_members_and_insert_a_name`, `mentions_follow_an_at_sign_after_a_space`. Send: `mentions_name_members_by_number_or_lid`, `picked_mentions_send_as_numbers`, `mentions_forwards_and_previews_build_extended_text`. Edit: the adapter sends every edit as plain text (`wa::Message::text`), so an edit carries no mention list. No test edits a message with mentions. Forward, save and expiry follow the text row.
+- **Reply (quote).** Receive: `extended_text_with_a_quote_keeps_the_quoted_id`, `two_clients_exchange_messages_with_receipts`. Render: `quote_jumps_to_source_and_back`, `rows_carry_the_message_they_quote`. Create: `compose_switch_reply_and_edit`, `swiping_a_message_replies_to_it`, `double_click_on_a_bubble_outside_the_text_replies`, `a_take_waits_in_its_chat_and_replies_carry_the_quote`. Send: `two_clients_exchange_messages_with_receipts`, `outgoing_media_carries_upload_fields_caption_and_quote`. Edit follows the text row. Forward: a forward drops the quote. Expiry: `deleted_and_expired_messages_leave_quotes_replies_and_search`.
+- **Reaction.** Receive: `reaction_becomes_a_reaction_event`, `empty_reaction_removes_it`. Render and create: `reactions_add_replace_remove_from_menu`, `reactions_add_replace_remove_and_group`. Send: `reactions_edits_and_deletes_travel_both_ways`, `synced_reactions_edits_and_deletes_go_through_the_engine`. Edit, to replace or remove: `reactions_add_replace_remove_and_group`, `reactions_edits_and_local_deletes`. Expiry: a reaction leaves with its message.
+- **Edit.** Receive: `edit_becomes_an_edited_event`, `a_group_member_cannot_edit_someone_elses_message`. Render: `synced_reactions_edits_and_deletes_go_through_the_engine`, the edited mark. Create: `compose_switch_reply_and_edit`. Send: `reactions_edits_and_deletes_travel_both_ways`, own messages within 15 minutes; `queued_messages_can_change_or_be_withdrawn`.
+- **Delete for everyone.** Receive: `revoke_becomes_a_revoked_event`, `a_dm_peer_cannot_revoke_our_message`, `revokes_and_disappearing_messages_leave_the_archive`, `deleted_revoked_and_expired_files_leave_the_cache`. Render: `deleted_media_leaves_the_row`, `deleted_and_expired_messages_leave_quotes_replies_and_search`. Create: `synced_reactions_edits_and_deletes_go_through_the_engine`. Send: `reactions_edits_and_deletes_travel_both_ways`.
+- **Delete for me.** Receive, from the phone: `synced_chat_state_applies_without_receipts`, `app_state_becomes_chat_state`. Render: `expired_photos_leave_the_viewer_and_filmstrip`, the same removal. Create: Mock*. `synced_reactions_edits_and_deletes_go_through_the_engine` checks the menu item and drives the shared handler for delete for everyone. Send: unsupported. The message leaves this PC only; the phone keeps it (`reactions_edits_and_deletes_travel_both_ways`). See [chat state](#chat-state).
+- **Photo.** Receive: `photos_carry_details_thumbnail_and_a_working_handle`, `media_sends_download_once_and_stay_cached`. Render: `photos_show_a_thumbnail_prefetch_and_then_the_photo`, `decoded_photos_stay_bounded`. Create: `attachments_stage_caption_and_send`, `stage_edit_and_send_two_photos`, `pasted_pixels_become_a_png_photo`. Send: `media_sends_download_once_and_stay_cached`, `outgoing_media_carries_upload_fields_caption_and_quote`. Edit: the menu offers Edit for a caption, and the adapter sends it as plain text. No test edits a caption. Forward: `forwards_keep_order_label_and_reuse_files`, `a_forward_reuses_the_file_on_the_server`. Save: `mixed_selection_counts_and_save_report`, `photos_go_full_screen_and_drag_out_as_a_copy_unless_restricted`. Expiry: `deleted_revoked_and_expired_files_leave_the_cache`.
+- **Album.** Receive: each item arrives as its own message; `an_hd_copy_names_the_standard_copy_it_upgrades` keeps every item of an album. Render: `four_close_photos_form_an_album`, `three_photos_or_a_long_pause_stay_apart`, `structured_messages_draw_cards_pills_and_albums`, `an_album_gets_every_file_and_shows_progress`. Create: `stage_edit_and_send_two_photos`, `the_tray_reorders_by_keyboard_and_by_drop`. Send: `attachments_stage_caption_and_send`, then as photo. Forward and save: unsupported. Selecting an album selects its first item, so both act on that item only. Expiry: as photo.
+- **Video.** Receive: `voice_audio_video_documents_and_stickers_map`, `kept_stills_come_back_after_a_restart_without_the_file`. Render: `videos_and_gifs_open_in_the_viewer_and_audio_gets_a_card`, `the_viewer_plays_a_synthetic_video_from_the_keyboard`, `downloaded_videos_show_a_sharp_still`. Create: `other_files_go_as_documents_audio_or_video`, `large_files_stay_on_disk_and_the_limit_is_two_gigabytes`. Send: `outgoing_videos_and_audio_files_read_back`; the engine's media path is the photo's. Edit: as photo. Forward and expiry: as photo. Save: `full_queue_reports_video_batch_and_star_failures`.
+- **GIF.** Receive: `gifs_animated_stickers_and_page_counts_map`. Render: `videos_and_gifs_open_in_the_viewer_and_audio_gets_a_card`. It loops muted. Create and send: unsupported. A `.gif` file goes as a document (`attach::kind_for`), and Sup has no GIF search. Forward: unsupported. The copy arrives as a plain video, because `map::outgoing` never sets `gifPlayback`. Save: as video. Expiry: as photo.
+- **Round video (PTV).** Receive: `voice_audio_video_documents_and_stickers_map` maps it to a plain video. Render and save: as video. Create and send: unsupported. Sup records no video. Forward: unsupported. The copy arrives as a plain video. Expiry: as photo.
+- **Voice note.** Receive: `voice_audio_video_documents_and_stickers_map`, `a_played_receipt_goes_once_and_never_for_history`. Render: `voice_rows_draw_the_senders_waveform`, `documents_voice_and_stickers_render_and_act`, `voice_notes_show_who_played_them`. Create: `a_clicked_recording_sends_an_opus_voice_note_with_its_waveform`, `holding_records_a_quick_press_locks_and_sliding_cancels`, `pausing_previews_the_take_and_resuming_records_more`. Send: `a_clicked_recording_sends_an_opus_voice_note_with_its_waveform`, `outgoing_media_carries_upload_fields_caption_and_quote`; the engine's media path is the photo's. Forward and expiry: as photo. Save: as document.
+- **Audio file.** Receive: `voice_audio_video_documents_and_stickers_map`. Render: `videos_and_gifs_open_in_the_viewer_and_audio_gets_a_card`. Create: `other_files_go_as_documents_audio_or_video`. Send: `outgoing_videos_and_audio_files_read_back`; the engine's media path is the photo's. Forward and expiry: as photo. Save: as document.
+- **Document.** Receive: `voice_audio_video_documents_and_stickers_map`. Render: `documents_voice_and_stickers_render_and_act`, `documents_show_their_first_page`. Create: `attachments_stage_caption_and_send`. Send: `a_large_file_streams_pauses_across_a_restart_and_resumes`, `outgoing_media_carries_upload_fields_caption_and_quote`. Edit: as photo. Forward and expiry: as photo. Save: `saving_several_files_reports_each_failure`, `download_saves_to_the_sup_folder_and_shows_it_in_explorer`.
+- **Sticker.** Receive: `voice_audio_video_documents_and_stickers_map`, `gifs_animated_stickers_and_page_counts_map`. Render: `documents_voice_and_stickers_render_and_act`, `sticker_messages_offer_favorites_and_animated_ones_get_frames`, `animated_webp_decodes_into_fitted_frames`. Create: `the_sticker_tab_lists_sections_and_sends_a_picked_sticker`, `imported_files_become_my_stickers`, `the_editor_makes_a_square_sticker_and_gives_the_tray_back`, `gifs_stay_animated_and_decode_back`. Send: `stickers_send_as_media_and_group_by_the_pack_in_their_files`, `outgoing_media_carries_upload_fields_caption_and_quote`. Forward and expiry: as photo. Save: unsupported. The menu has no Save for a sticker (`Media::is_file`); Add to favorites keeps it in Sup.
+- **Contact cards.** Receive: `contact_cards_read_vcards`. Render: `card_actions_open_maps_links_and_contacts`. Create: `the_contact_picker_searches_the_address_book_and_shares_cards`, `contact_cards_round_trip_through_a_vcard`. Send: `created_polls_events_contacts_and_locations_round_trip`, `created_content_builds_as_whatsapp_sends_it_and_reads_back`. Forward: unsupported. The forward picker skips it, and the engine refuses it with "This message cannot be forwarded" (`only_text_files_and_link_previews_forward`). Expiry: as text. Expiry deletes the whole row, whatever it holds.
+- **Location.** Receive: `locations_and_live_locations_become_cards`. Render: `structured_messages_draw_cards_pills_and_albums`, `card_actions_open_maps_links_and_contacts`. Create: `the_location_dialog_reads_coordinates_and_map_links`, `coordinates_come_from_text_and_map_links`. Send: as contact cards. Forward: unsupported, as contact cards. Expiry: as text.
+- **Live location.** Receive: `locations_and_live_locations_become_cards`. Render: `incoming_only_content_draws_its_kind_and_labels`. Create and send: unsupported. Sharing live location is outside V1; the location dialog sends static coordinates. Forward: unsupported. Expiry: as text.
+- **Poll.** Receive: `polls_keep_options_and_their_secret_stays_in_memory`, `history_carries_poll_votes_pins_and_secrets`, `rich_messages_votes_pins_and_sync_progress_reach_the_ui`. Render: `structured_messages_draw_cards_pills_and_albums`, `poll_options_vote_through_the_engine_and_show_the_result`. Create: `the_poll_dialog_checks_options_and_sends_a_poll`, `polls_take_two_to_twelve_distinct_options`. Send: as contact cards. Forward: unsupported, as contact cards. Expiry: as text. `poll_keys_survive_a_reopen_and_leave_with_their_poll` checks that the key leaves on a revoke or clear.
+- **Poll vote.** Receive: `our_votes_encrypt_and_open_with_the_poll_key`, the decrypt path for live votes; `history_carries_poll_votes_pins_and_secrets`, `rich_messages_votes_pins_and_sync_progress_reach_the_ui`. Render: `polls_tally_votes_and_mark_ours`, `poll_options_vote_through_the_engine_and_show_the_result`. Create: `poll_options_vote_through_the_engine_and_show_the_result`, `the_offline_demo_votes_in_place`. Send: `votes_apply_at_once_send_with_the_stored_key_and_revert_on_failure`, `our_votes_encrypt_and_open_with_the_poll_key`. Edit, to change or withdraw: `a_tap_swaps_adds_or_withdraws_our_vote`, `votes_apply_at_once_send_with_the_stored_key_and_revert_on_failure`.
+- **Event.** Receive: `business_and_event_messages_become_read_only_cards`, `history_carries_event_answers_and_event_keys`. Render: `event_cards_show_answers_and_send_ours`, `event_cards_stored_before_end_times_still_read`. Create: `the_event_dialog_needs_a_group_a_name_and_a_future_start`, `events_need_a_name_and_a_future_start`, `the_attach_menu_offers_events_in_groups_only`. Send: as contact cards. Edit: unsupported. Sup cannot edit or cancel an event. Later edits and cancellations from others are not mapped, so the card keeps its first details. An event that arrives cancelled shows it (`business_and_event_messages_become_read_only_cards`). Forward: unsupported, as contact cards. Expiry: as text.
+- **Event answer (RSVP).** Receive: `event_answers_encrypt_and_open_with_the_event_key`, `history_carries_event_answers_and_event_keys`, `created_polls_events_contacts_and_locations_round_trip`. Render: `event_cards_show_answers_and_send_ours`, `event_answers_count_once_per_person_and_name_ours`. Create: `event_cards_show_answers_and_send_ours`. Send: `created_polls_events_contacts_and_locations_round_trip`, where a refused answer reverts; `event_answers_encrypt_and_open_with_the_event_key`. Edit, to change the answer: `event_cards_show_answers_and_send_ours`, `events_keep_a_key_and_one_answer_per_person`.
+- **Link preview.** Receive: `link_previews_keep_text_title_and_thumbnail`. Render: `card_actions_open_maps_links_and_contacts`, `received_links_get_previews_only_when_turned_on`. Create: `previews_load_once_per_link_and_the_composer_goes_first`, `only_public_https_links_load`, `open_graph_wins_over_the_title`. Send: `a_send_with_a_preview_carries_it_and_keeps_it_across_retries`, `mentions_forwards_and_previews_build_extended_text`. Edit: the adapter sends the edit as plain text. No test edits a message with a preview. Forward: `a_forwarded_link_keeps_its_preview`. Expiry: as text.
+- **View-once.** Receive: `view_once_keeps_only_the_notice`, `view_once_media_is_never_stored_or_downloaded`. Render: `incoming_only_content_draws_its_kind_and_labels` shows "View-once message. Open it on your phone." Create and send: unsupported. The attach tray has no view-once switch. Forward: the engine refuses it (`only_text_files_and_link_previews_forward`). Save and expiry: nothing is stored (`revoke_expiry_and_view_once_leave_no_text`).
+- **Disappearing message.** Receive: `disappearing_messages_carry_an_expiry`, `revokes_and_disappearing_messages_leave_the_archive`. Render: a timer change shows as a pill (`pins_and_disappearing_settings_map`, `notices_read_as_sentences`). Bubbles carry no timer mark. Create: unsupported. Sup cannot turn a chat's timer on or off. Send: unsupported. Sup sends no timer with its messages and stores none for them, so Sup keeps its own messages in a disappearing chat. Whether other devices delete them is unknown until a live test. Save: `files_of_disappearing_messages_cannot_be_saved`, `photos_go_full_screen_and_drag_out_as_a_copy_unless_restricted`. Expiry: `revokes_and_disappearing_messages_leave_the_archive`, `deleted_revoked_and_expired_files_leave_the_cache`, `a_deleted_or_expired_message_withdraws_its_notification`, `deleted_and_expired_messages_leave_quotes_replies_and_search`, `expired_and_revoked_messages_leave_the_statistics`, `hours_of_idle_do_no_work_beyond_expiring_messages`.
+- **Forwarded label.** Receive: `forwards_channels_and_status_replies_get_labels`. Render: `structured_messages_draw_cards_pills_and_albums`. Create: `forwarding_a_synced_selection_asks_the_engine`, `forwarding_in_the_demo_copies_with_the_label`. Send: `forwards_keep_order_label_and_reuse_files`, `recipients_see_forwarded_messages`, `mentions_forwards_and_previews_build_extended_text`. Forward: `forwards_keep_order_label_and_reuse_files`. "Forwarded many times" holds, but a second hop sends score 1, not 2.
+- **Status reply or channel forward header.** Receive: `forwards_channels_and_status_replies_get_labels`. Render: `structured_messages_draw_cards_pills_and_albums` for a channel, `incoming_only_content_draws_its_kind_and_labels` for a status reply. Create and send: unsupported. Status and Channels are outside V1. Forward: a forward drops the header.
+- **System notice.** Receive: `history_stubs_become_notices_and_calls`, `pins_and_disappearing_settings_map`. Render: `structured_messages_draw_cards_pills_and_albums`, `notices_read_as_sentences`. Forward: refused (`forwarding_too_many_or_ineligible_reports_per_chat`, `only_forwardable_content_goes`).
+- **Call record.** Receive: `call_logs_become_call_rows`, `calls_that_ring_here_become_call_records`, `history_stubs_become_notices_and_calls`, `address_book_and_missed_calls_reach_the_ui`. Render: `structured_messages_draw_cards_pills_and_albums`, `calls_name_direction_and_outcome`, `missed_calls_notify_by_name_and_calls_elsewhere_stay_quiet`. Calls are outside V1.
+- **Pin.** Receive: `pins_and_disappearing_settings_map`, `history_carries_poll_votes_pins_and_secrets`, `pins_wait_for_their_history_chunk_and_respect_unpin`. Render: `pinned_bar_cycles_by_pin_time_and_loads_an_older_target`, `pins_older_pages_and_sync_progress_show_their_rows`. Create and send: unsupported. Sup shows pins but cannot pin or unpin.
+- **Business message, buttons or list.** Receive: `business_and_event_messages_become_read_only_cards`. Render: `incoming_only_content_draws_its_kind_and_labels`. Send: unsupported. Buttons and list rows are labels; a click sends nothing. Forward: unsupported. The engine refuses cards, as for contact cards. Expiry: as text.
+- **Other types.** Invoices, scheduled calls, sticker packs and others. Receive: `business_and_event_messages_become_read_only_cards`, `protocol_traffic_never_shows_as_a_bubble`, `unknown_content_is_skipped`. Render: `incoming_only_content_draws_its_kind_and_labels` shows the type's name and "Open on your phone to see this message". Forward: unsupported. Expiry: as text.
+
+### Gaps
+
+Proposals, not built. Each one is an Unsupported or Untested cell that looks cheap to support or test.
+
+- **Disappearing sends.** Keep each chat's timer from its timer notice and history. Set `contextInfo.expiration` and a local `expires_at` on every send. Test with the mock.
+- **Forwarded GIFs and round videos.** Set `gifPlayback` from `MediaInfo.gif` in `map::outgoing`. Add a round flag for `ptvMessage`. One adapter test.
+- **Edits of captions, mentions and previews.** Add a mock test that edits a photo caption. Check in the live test how WhatsApp shows a plain-text edit of a caption.
+- **Sticker save.** Add stickers to `Media::is_file`, so Save writes the WebP file.
+- **Album forward and save.** Select every item when the user selects an album.
+- **Forward contacts and locations.** Copy them through the `Request::SendRich` path with the forward label.
+- **Forward score.** Store the score, not only the label, so a second hop sends 2.
+- **Send a GIF.** Offer "Send as GIF" for short MP4 files and set `gifPlayback`.
+
+### Test counts
+
+Counted on December 18, 2026, with `cargo nextest list --release --workspace --locked`, and with `--features whatsapp` for sup-wa. All passed with `cargo nextest run`.
+
+| Crate | Tests | What they cover |
+| --- | --- | --- |
+| sup-ui | 385 | The interface in Slint's testing backend |
+| sup-engine | 103 | 9 unit tests and 94 against the mock server or a scripted connection |
+| sup-store | 84 | The encrypted archive, search, receipts and the media cache |
+| sup-core | 35 | Message types, structured content and the query syntax |
+| sup-platform | 6 | Windows keys, free space, startup, the taskbar badge and notifications |
+| sup-protocol | 6 | The mock server |
+| **Workspace** | **619** | 619 passed in 37.4 s |
+| sup-wa, with `--features whatsapp` | 59 | The adapter's mapping of hand-built WhatsApp messages. 59 passed in 30.4 s |
