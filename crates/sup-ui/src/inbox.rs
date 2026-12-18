@@ -42,8 +42,17 @@ pub struct Anchor {
 
 #[derive(Default)]
 struct Drag {
+    /// A drag is under way: `base` holds the selection from before it.
+    active: bool,
+    /// The row under the press, and the row under the pointer now. Rows
+    /// report them in any order; the span between them applies once both
+    /// are known.
     origin: Option<MessageId>,
+    last: Option<MessageId>,
     base: BTreeSet<MessageId>,
+    /// The press already selected its row by holding still, so the drag
+    /// adds rows even though it starts on a selected one.
+    keep: bool,
     /// The drag started on a selected row, so it removes rows.
     unselect: bool,
 }
@@ -2037,22 +2046,43 @@ impl Inbox {
         }
     }
 
-    /// Drag selection in the margin. A drag that starts on a selected row
-    /// unselects the rows it covers. Any other drag adds them.
+    /// Start drag selection. The selection as it stands is the base the
+    /// drag adds to or removes from. `keep` says the press already selected
+    /// its row by holding still: the drag then extends from that row and
+    /// never removes it.
+    pub fn drag_begin(&mut self, keep: bool) {
+        let base = self.chat().selected.clone();
+        self.drag = Drag {
+            active: true,
+            base,
+            keep,
+            ..Drag::default()
+        };
+    }
+
+    /// Drag selection over the rows. `start` marks the row under the press;
+    /// other calls name the row under the pointer. A drag that starts on a
+    /// selected row unselects the rows it covers. Any other drag adds them.
     pub fn drag_over(&mut self, app: &App, id: MessageId, start: bool) {
+        if !self.drag.active {
+            self.drag_begin(false);
+        }
         if start || self.drag.origin.is_none() {
             self.drag.origin = Some(id);
-            let base = self.chat().selected.clone();
-            self.drag.unselect = base.contains(&id);
-            self.drag.base = base;
+            self.drag.unselect = !self.drag.keep && self.drag.base.contains(&id);
         }
-        let origin = self.drag.origin.unwrap();
+        if !start || self.drag.last.is_none() {
+            self.drag.last = Some(id);
+        }
+        let (Some(origin), Some(last)) = (self.drag.origin, self.drag.last) else {
+            return;
+        };
         let visible = self.visible();
         let base = self.drag.base.clone();
         if self.drag.unselect {
-            self.set_selection(|c| c.unselect_span(&base, origin, id, visible.as_deref()));
+            self.set_selection(|c| c.unselect_span(&base, origin, last, visible.as_deref()));
         } else {
-            self.set_selection(|c| c.select_span(&base, origin, id, visible.as_deref()));
+            self.set_selection(|c| c.select_span(&base, origin, last, visible.as_deref()));
         }
         self.counts(app);
     }
@@ -2069,13 +2099,12 @@ impl Inbox {
     }
 
     pub fn drag_end(&mut self, app: &App) {
-        self.drag.origin = None;
+        self.drag = Drag::default();
         self.render(app);
     }
 
     pub fn drag_cancel(&mut self, app: &App) {
-        let base = std::mem::take(&mut self.drag.base);
-        self.drag.origin = None;
+        let base = std::mem::take(&mut self.drag).base;
         self.set_selection(|c| {
             c.selected = base;
             if c.selected.is_empty() {
@@ -2776,6 +2805,9 @@ impl Inbox {
                 app.invoke_type_here();
                 return;
             }
+            // Opens message info; see the receipts work. A swipe right on
+            // one of your messages sends it.
+            "message-info" => return,
             "reply" => {
                 let Some(id) = id else { return };
                 {

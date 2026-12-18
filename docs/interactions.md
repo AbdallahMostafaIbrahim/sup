@@ -52,7 +52,7 @@ With chats selected (Alt+click or Shift+click), a toolbar replaces the search bo
 
 Keep the reader's place when history loads or images change size. Follow incoming messages only at the bottom. Otherwise show unread and mention counts. Group consecutive messages by sender and keep the date visible while scrolling.
 
-Right-clicking a selected message acts on the selection. Right-clicking another message acts on that message alone. Keep text selection separate from message selection. Support dragging across text and selecting messages in the gutter. A gutter drag that starts on a selected message unselects the messages it covers. Pressing a message for 450 ms without moving adds it to the selection. Moving or releasing sooner keeps the press a click or a text drag.
+Right-clicking a selected message acts on the selection. Right-clicking another message acts on that message alone. Keep text selection separate from message selection. A press and drag up or down selects messages; see [Press, drag and swipe](#press-drag-and-swipe).
 
 While messages are selected, a click anywhere on a message's row, including its text and the empty space beside it, toggles that message. Selected rows take a faint mint tint that lets the doodle show through, and each row shows a check in the margin.
 
@@ -150,9 +150,34 @@ A message's direction comes from its first letter with a strong direction. Arabi
 
 ### Select text or reply
 
-Double-click the text of a message to select it all. Press Ctrl+C to copy it. Double-click the empty space beside the bubble to reply. The two presses must fall within Windows' double-click time and 6 px of each other.
+Double-click a word in a message to select it. Triple-click to select the whole text. Press Ctrl+C to copy it. Double-click anywhere else on the message's row to reply: beside the bubble, its edges, the time, or the free space in a voice note or audio card. The two presses must fall within Windows' double-click time and 6 px of each other.
 
-Media, quotes, reactions and avatars keep their single-click actions. While selecting messages, each click toggles the row.
+Photos, documents, cards, quotes, the sender's name, reactions and avatars keep their single-click actions, so a double-click there does not reply. While selecting messages, each click toggles the row.
+
+### Press, drag and swipe
+
+A left press on a message's row picks what it does once the pointer moves 8 px. It keeps that choice until the release.
+
+| The press lands on | Up or down | Sideways |
+|---|---|---|
+| Space beside the bubble | Selects messages | Swipes to reply, or for message info |
+| The bubble, outside its text | Selects messages | Swipes to reply, or for message info |
+| The text | Selects text, until the pointer leaves the bubble above or below; then selects messages from this one | Selects text |
+| A voice note, an audio card, the name, a reaction, the avatar | Selects messages | The control keeps it, for example to seek |
+
+A move counts as sideways when it goes further across than up or down.
+
+**Hold.** A press held still for 450 ms adds its message to the selection. It never removes one, however long the hold lasts. Moving up or down after the hold extends the selection from that message, even over text; sideways does nothing. Moving more than 6 px before 450 ms cancels the hold.
+
+**Drag selection.** The drag covers every row between the pressed one and the one under the pointer. A drag that starts on a message that was already selected before the press unselects the rows it covers. Near the top or bottom edge, the history scrolls. Esc cancels the drag and restores the selection from before it. The release never clicks what lies under it.
+
+**Swipe to reply.** Like WhatsApp on a phone, an incoming message slides right to reply, and your own slides left to reply. An incoming message does nothing when slid left. A reply icon grows in the space the bubble leaves and fills with the accent at 64 px. Past that point the bubble follows more slowly, up to 110 px. Releasing there replies; releasing sooner or pressing Esc only springs back. The bubble springs back over 240 ms; reduced motion snaps it back. Swipes are off while messages are selected, in filter results and on system messages.
+
+**Swipe for message info.** Your own message slides right for message info, with the same reach, slide and spring back. An info icon replaces the reply arrow. The release sends the `message-info` action for that message. The message info sidebar is not built yet, so the action does nothing for now.
+
+A sideways touchpad scroll, or a tilting wheel, over a message slides it the same way. Up and down scrolling waits until the swipe ends. The swipe ends 160 ms after the last sideways scroll, and acts if it went past 64 px.
+
+In split view, the first press on the second pane makes it the working pane and goes on there: it can hold, drag or swipe once the rows settle, about 60 ms later. The R key replies from the keyboard.
 
 ### Pinned messages
 

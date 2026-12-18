@@ -82,9 +82,24 @@ export component Bubble inherits Rectangle {
     in property <int> tap-request;
     in property <length> tap-y;
     in property <bool> tap-shift;
+    // A left press at (probe-x, probe-y), in window coordinates. The row
+    // under it answers through `probed` with what the press landed on, so
+    // src/gesture.rs can tell a message drag or a swipe from text selection.
+    in property <int> probe-request;
+    in property <length> probe-x;
+    in property <length> probe-y;
+    // Swipe to reply: src/gesture.rs slides the bubble by `swipe`. Incoming
+    // messages slide right to reply. Yours slide left to reply and right for
+    // message info. While `swipe-live` it follows the pointer; then it
+    // springs back. At `swipe-reach` (gesture::REACH) the icon fills, and a
+    // release there acts.
+    in property <length> swipe;
+    in property <bool> swipe-live;
+    out property <length> swipe-reach: 64px;
     // A double-click at (reply-x, reply-y), in window coordinates. The row
-    // under it replies, unless the point is on media, a quote, a chip or
-    // another control that handles clicks itself.
+    // under it replies, unless the point is on its text, which selects a
+    // word, or on media, a quote, a chip or another control that handles
+    // clicks itself.
     in property <int> reply-request;
     in property <length> reply-x;
     in property <length> reply-y;
@@ -118,6 +133,10 @@ export component Bubble inherits Rectangle {
     callback react(string);
     callback open-photo(length, length, length, length);
     callback drag-over();
+    // The answer to `probe-request`: the request, the spot (row, bubble,
+    // text or control), whether a swipe can reply, and the bubble's top and
+    // bottom in window coordinates.
+    callback probed(int, string, bool, length, length);
     callback top(length);
     callback align-to(length);
     callback key(KeyEvent) -> EventResult;
@@ -196,14 +215,22 @@ export component Bubble inherits Rectangle {
             root.action(root.tap-shift ? "range" : "select");
         }
     }
-    // A double-click beside the bubble replies. On the text it selects a
-    // word, which the text does itself.
+    // A double-click on the row replies: beside the bubble, on its edges,
+    // its time or media that does nothing on a click. On the text it selects
+    // a word, which the text does itself.
     changed reply-request => {
         let top = self.absolute-position.y + root.header;
         if root.reply-y >= top && root.reply-y < self.absolute-position.y + self.height && !root.selecting
                 && !root.filtered && !root.msg.system && !root.on-control(root.reply-x, root.reply-y)
-                && (root.reply-x < bubble.absolute-position.x || root.reply-x >= bubble.absolute-position.x + bubble.width) {
+                && !root.on-text(root.reply-x, root.reply-y) {
             root.action("reply");
+        }
+    }
+    changed probe-request => {
+        if !root.msg.hidden && root.within(root.probe-x, root.probe-y, self.absolute-position.x, self.absolute-position.y, self.width, self.height) {
+            root.probed(root.probe-request, root.spot(root.probe-x, root.probe-y),
+                !root.msg.system && !root.selecting && !root.filtered,
+                bubble.absolute-position.y, bubble.absolute-position.y + bubble.height);
         }
     }
     // A triple-click on the text selects all of it, ready to copy.
@@ -231,17 +258,53 @@ export component Bubble inherits Rectangle {
     pure function within(x: length, y: length, ax: length, ay: length, w: length, h: length) -> bool {
         return x >= ax && x < ax + w && y >= ay && y < ay + h;
     }
-    // Media, quotes, chips, the avatar and the reaction button act on a
-    // click, so a double-click there never replies.
+    // Media, quotes, the sender's name, chips, the avatar and the reaction
+    // button act on a click, so a double-click there never replies. Voice
+    // notes and audio cards leave the space around their controls free.
     pure function on-control(x: length, y: length) -> bool {
         let bx = bubble.absolute-position.x;
         let by = bubble.absolute-position.y;
-        return (media.height > 0 && root.within(x, y, bx + media.x, by + media.y, media.width, media.height))
+        let mx = x - bx - media.x;
+        let my = y - by - media.y;
+        return (media.height > 0 && root.within(x, y, bx + media.x, by + media.y, media.width, media.height)
+                && !(msg.kind == "voice" && mx >= 52px && mx < media.width - 52px && my >= 38px)
+                && !(msg.kind == "audio" && mx >= 56px && mx < media.width - 50px && my < 26px))
             || (root.quoted && root.within(x, y, bx + 5px, by + name.y + name.height, bubble.width - 10px, 48px))
+            || root.on-handle(x, y);
+    }
+    // Controls that take a drag or a click of their own, so a press there
+    // never slides the bubble: voice and audio controls, and the handles.
+    pure function on-grip(x: length, y: length) -> bool {
+        return ((msg.kind == "voice" || msg.kind == "audio") && media.height > 0
+                && root.within(x, y, bubble.absolute-position.x + media.x, bubble.absolute-position.y + media.y, media.width, media.height))
+            || root.on-handle(x, y);
+    }
+    // The sender's name, chips, the avatar and the reaction button.
+    pure function on-handle(x: length, y: length) -> bool {
+        let bx = bubble.absolute-position.x;
+        let by = bubble.absolute-position.y;
+        return (root.msg.show-sender && root.within(x, y, bx + name.x, by + name.y, name.width, name.height))
             || (root.msg.reactions.length > 0 && root.within(x, y, chips.absolute-position.x, chips.absolute-position.y, chips.preferred-width, 24px))
             || (root.msg.show-avatar && root.within(x, y, self.absolute-position.x + root.margin, by, 30px, 30px))
             || (root.hot && root.within(x, y, react-area.absolute-position.x, react-area.absolute-position.y, 30px, 30px));
     }
+    // The message text, which takes presses for text selection.
+    pure function on-text(x: length, y: length) -> bool {
+        return root.msg.body != "" && !root.selecting && !root.filtered
+            && root.within(x, y, body.absolute-position.x, body.absolute-position.y, body.width, body.height);
+    }
+    // What a press at (x, y) lands on. See `probed`.
+    pure function spot(x: length, y: length) -> string {
+        if root.msg.system { return "row"; }
+        if root.on-text(x, y) { return "text"; }
+        if root.on-grip(x, y) { return "control"; }
+        if root.within(x, y, bubble.absolute-position.x, bubble.absolute-position.y, bubble.width, bubble.height) { return "bubble"; }
+        return "row";
+    }
+    // The bubble's slide, which springs back once the swipe ends.
+    private property <length> shift: root.swipe;
+    animate shift { duration: root.swipe-live ? 0ms : Motion.pop; easing: Ease.soft; }
+    changed dragging => { if self.dragging && root.msg.body != "" { body-text.clear-selection(); } }
     changed align-request => {
         if root.msg.id == root.align-id { root.align-to(root.align-offset - root.lead-y); }
     }
@@ -350,7 +413,7 @@ export component Bubble inherits Rectangle {
     bubble := Rectangle {
         visible: !msg.system;
         y: root.gap;
-        x: root.msg.mine ? parent.width - self.width - root.margin : root.margin + root.lead;
+        x: (root.msg.mine ? parent.width - self.width - root.margin : root.margin + root.lead) + root.shift;
         width: sticker ? 150px : min(root.max-w, max(64px,
             photo-kind ? root.photo-w : 0px,
             album ? 330px : 0px,
@@ -386,7 +449,7 @@ export component Bubble inherits Rectangle {
             commands: "M 0 0 H 9.4 Q 12 0 10.4 2.4 L 3 13";
         }
         // A press on the bubble dips it a little, then springs back.
-        transform-scale: zone.pressed && !root.dragging ? Motion.press : 1;
+        transform-scale: zone.pressed && !root.dragging && !root.held ? Motion.press : 1;
         transform-origin: { x: root.msg.mine ? self.width : 0px, y: self.height / 2 };
         animate transform-scale { duration: zone.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
 
@@ -908,6 +971,28 @@ export component Bubble inherits Rectangle {
             }
             chip-area := TouchArea { mouse-cursor: pointer; clicked => { if !chip.leaving { root.react(chip.emoji); } } }
             if chip-area.has-hover && !chip-area.pressed: Tip { y: -32px; x: 0; text: chip.who; }
+        }
+    }
+
+    // Swipe to reply or, on your messages slid right, for message info. The
+    // icon grows in the space the bubble leaves and fills with the accent
+    // once a release would act.
+    if root.shift != 0px: Rectangle {
+        property <float> reach: min(1, abs(root.shift) / root.swipe-reach);
+        property <bool> info: root.msg.mine && root.shift > 0;
+        width: 30px; height: 30px; border-radius: 15px;
+        x: (root.shift > 0 ? bubble.x : bubble.x + bubble.width) - root.shift / 2 - 15px;
+        y: bubble.y + (min(bubble.height, 64px) - 30px) / 2;
+        opacity: reach;
+        transform-scale: 0.5 + 0.5 * reach;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        background: reach >= 1 ? Theme.mint : Theme.chip;
+        animate background { duration: Motion.hover; }
+        accessible-role: none;
+        Image {
+            width: 16px; height: 16px;
+            source: parent.info ? @image-url("../../../assets/icons/info.svg") : @image-url("../../../assets/icons/reply.svg");
+            colorize: reach >= 1 ? Theme.on-accent : Theme.muted;
         }
     }
 

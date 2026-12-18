@@ -1,14 +1,32 @@
 //! Pointer gestures over the message history: press and hold to select a
-//! message, a double-click beside it to reply, a triple-click to select all
-//! its text, middle-button autoscroll, and right-clicks that open a
-//! message's menu, text included, or replace an open menu. In split view
-//! the second pane takes the same clicks: the first press makes it the
-//! working pane, whose history then sits under the pointer.
+//! message, a press and drag up or down to select a run of messages, a
+//! sideways drag to swipe a message into a reply, a double-click to reply,
+//! a triple-click to select all its text, middle-button autoscroll, and
+//! right-clicks that open a message's menu, text included, or replace an
+//! open menu. In split view the second pane takes the same clicks: the
+//! first press makes it the working pane, whose history then sits under
+//! the pointer, and the press goes on there.
 //!
 //! Message text takes ordinary presses for text selection, so Slint items
 //! never see a press that lands on it. These gestures watch the window's raw
 //! pointer events instead (see [`install`]) and hand hit testing back to the
-//! UI through `hold-at` and `in-history`.
+//! UI through `hold-at`, `probe` and `in-history`.
+//!
+//! A left press in the history is a [`Press`], a small state machine kept
+//! free of Slint so it can be tested on its own. It asks the row under it
+//! what the press landed on (`probe`): empty space beside the bubble, the
+//! bubble, its text, or a control. Once the pointer moves past [`LOCK`] it
+//! picks an axis and keeps it:
+//!
+//! - Up or down from anywhere but the text selects messages. From the text,
+//!   the drag selects text until it leaves the bubble above or below, then
+//!   it selects messages from the pressed one.
+//! - Sideways from the bubble or the space beside it slides the message.
+//!   Released past [`REACH`], an incoming message slid right, or yours slid
+//!   left, replies; yours slid right opens message info. Sideways from the
+//!   text selects text; from a control, the control keeps the drag.
+//! - A press held still for [`HOLD`] selects its message. Moving up or down
+//!   after that extends the selection from it and never removes it.
 
 use crate::App;
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -23,6 +41,23 @@ pub const HOLD: Duration = Duration::from_millis(450);
 /// Movement, in logical pixels, that cancels a hold or turns a middle click
 /// into a middle drag.
 const SLOP: f32 = 6.0;
+/// Movement past which a left press picks its axis: up and down select
+/// messages, sideways swipes.
+pub const LOCK: f32 = 8.0;
+/// How far a message slides before its release acts. The bubble's icon
+/// fills at the same distance (`swipe-reach` in bubble.slint).
+pub const REACH: f32 = 64.0;
+/// Past [`REACH`] the bubble follows the pointer at this rate, up to
+/// [`MAX_SLIDE`], so the slide feels held back.
+const PULL: f32 = 0.3;
+pub const MAX_SLIDE: f32 = 110.0;
+/// The longest a press waits for its row to say what lies under it. Past
+/// that, it counts as a press beside the bubble that cannot swipe.
+pub const PROBE_WAIT: Duration = Duration::from_millis(120);
+/// A touchpad swipe ends when no sideways scroll arrives for this long.
+const WHEEL_IDLE: Duration = Duration::from_millis(160);
+/// Logical pixels per wheel line, for sideways scrolls that come in lines.
+const LINE: f32 = 40.0;
 /// Distance around the autoscroll anchor that does not scroll.
 const DEAD: f32 = 12.0;
 /// Scroll speed per pixel past the dead zone, in pixels per second. It
@@ -35,7 +70,7 @@ pub const MAX_SPEED: f32 = 9000.0;
 const TAP: Duration = Duration::from_millis(350);
 const FRAME: Duration = Duration::from_millis(16);
 /// How long the history takes to lay out the second pane's chat after a
-/// right-click there makes it the working pane.
+/// click there makes it the working pane.
 const SETTLE: Duration = Duration::from_millis(60);
 
 /// The longest gap between the two clicks of a double-click: Windows'
@@ -71,6 +106,264 @@ pub fn speed(offset: f32) -> f32 {
     offset.signum() * (past * GAIN + past * past * CURVE).min(MAX_SPEED)
 }
 
+/// What a left press in the history landed on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spot {
+    /// Empty space in the row: beside the bubble, a date pill or a system
+    /// message.
+    Row,
+    /// The bubble outside its text and controls: its edges, the time,
+    /// photos and cards.
+    Bubble,
+    /// The message text, which takes the press for text selection.
+    Text,
+    /// A control that keeps a drag or a click of its own: a voice note's
+    /// waveform, the sender's name, chips, the avatar, the reaction button.
+    Control,
+}
+
+impl Spot {
+    fn parse(spot: &str) -> Self {
+        match spot {
+            "bubble" => Self::Bubble,
+            "text" => Self::Text,
+            "control" => Self::Control,
+            _ => Self::Row,
+        }
+    }
+}
+
+/// The row under a press, as it reports itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Target {
+    pub id: i32,
+    /// The message is yours, on the right: it swipes to the left.
+    pub mine: bool,
+    pub spot: Spot,
+    /// A swipe can reply. Not while selecting, in filter results or on a
+    /// system message.
+    pub swipe: bool,
+    /// The bubble's top and bottom, in window coordinates.
+    pub top: f32,
+    pub bottom: f32,
+}
+
+impl Target {
+    /// A row that never answered: treat it as space beside a bubble.
+    fn unknown() -> Self {
+        Self {
+            id: -1,
+            mine: false,
+            spot: Spot::Row,
+            swipe: false,
+            top: f32::MIN,
+            bottom: f32::MAX,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    /// The press has not picked what it does yet.
+    Still,
+    /// Up or down: selecting messages.
+    Rows,
+    /// Sideways: the message slides toward a reply.
+    Swipe,
+    /// The text or a control under the press keeps the drag.
+    Owned,
+    /// The press does nothing more, for example after Esc.
+    Idle,
+}
+
+/// What a pointer move asks of the UI.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Wait,
+    StartRows,
+    Rows,
+    StartSwipe,
+    Swipe,
+}
+
+/// The bubble's slide for a sideways move of `dx`, slower past [`REACH`].
+/// Incoming messages slide right only. Yours slide both ways.
+pub fn slide(dx: f32, mine: bool) -> f32 {
+    let d = if mine { dx } else { dx.max(0.0) };
+    let far = d.abs();
+    let far = if far <= REACH {
+        far
+    } else {
+        (REACH + (far - REACH) * PULL).min(MAX_SLIDE)
+    };
+    far.copysign(d)
+}
+
+/// The UI action a release after a sideways move of `dx` sends, if it went
+/// past [`REACH`]: an incoming message slid right, or yours slid left,
+/// replies. Yours slid right opens message info.
+pub fn swipe_action(dx: f32, mine: bool) -> Option<&'static str> {
+    if dx.abs() < REACH {
+        return None;
+    }
+    match (mine, dx > 0.0) {
+        (false, true) | (true, false) => Some("reply"),
+        (true, true) => Some("message-info"),
+        (false, false) => None,
+    }
+}
+
+/// A left press in the history. See the module docs for its rules.
+#[derive(Clone, Copy, Debug)]
+pub struct Press {
+    /// Where the press started, in window coordinates.
+    pub at: (f32, f32),
+    pub pointer: (f32, f32),
+    /// The probe the row's answer must carry, and when it was sent.
+    request: i32,
+    probed: Instant,
+    pub target: Option<Target>,
+    /// The press never moved past [`SLOP`], so a hold can still fire.
+    still: bool,
+    /// The press selected its message by holding still.
+    pub held: bool,
+    pub mode: Mode,
+}
+
+impl Press {
+    pub fn new(x: f32, y: f32, request: i32, now: Instant) -> Self {
+        Self {
+            at: (x, y),
+            pointer: (x, y),
+            request,
+            probed: now,
+            target: None,
+            still: true,
+            held: false,
+            mode: Mode::Still,
+        }
+    }
+
+    /// The row under the press answered `request`.
+    pub fn answer(&mut self, request: i32, target: Target) {
+        if request == self.request {
+            self.target = Some(target);
+        }
+    }
+
+    /// Ask again, after the rows under the press changed.
+    pub fn reprobe(&mut self, request: i32, now: Instant) {
+        self.request = request;
+        self.probed = now;
+        self.target = None;
+    }
+
+    /// The hold timer fired. True when the press is still and selects its
+    /// message.
+    pub fn hold(&mut self) -> bool {
+        if self.still && self.mode == Mode::Still {
+            self.held = true;
+        }
+        self.held
+    }
+
+    pub fn still(&self) -> bool {
+        self.still
+    }
+
+    pub fn moved(&mut self, x: f32, y: f32, now: Instant) -> Step {
+        self.pointer = (x, y);
+        let (dx, dy) = (x - self.at.0, y - self.at.1);
+        let far = dx.hypot(dy);
+        if far > SLOP {
+            self.still = false;
+        }
+        match self.mode {
+            Mode::Rows => Step::Rows,
+            Mode::Swipe => Step::Swipe,
+            Mode::Idle => Step::Wait,
+            // Text keeps the drag until it leaves the bubble up or down.
+            Mode::Owned => match self.target {
+                Some(t) if t.spot == Spot::Text && (y < t.top || y >= t.bottom) => {
+                    self.start(Mode::Rows)
+                }
+                _ => Step::Wait,
+            },
+            // A held press already selected its message. Up or down extends
+            // the selection from it. Sideways does nothing.
+            Mode::Still if self.held => {
+                if dy.abs() > LOCK {
+                    self.start(Mode::Rows)
+                } else {
+                    Step::Wait
+                }
+            }
+            Mode::Still => {
+                if far <= LOCK {
+                    return Step::Wait;
+                }
+                let target = match self.target {
+                    Some(t) => t,
+                    None if now.duration_since(self.probed) < PROBE_WAIT => return Step::Wait,
+                    None => Target::unknown(),
+                };
+                let sideways = dx.abs() > dy.abs();
+                match target.spot {
+                    Spot::Text => {
+                        self.mode = Mode::Owned;
+                        self.moved(x, y, now)
+                    }
+                    Spot::Control if sideways => {
+                        self.mode = Mode::Owned;
+                        Step::Wait
+                    }
+                    _ if !sideways => self.start(Mode::Rows),
+                    // A way the message can slide starts a swipe. The other
+                    // way waits: only a move up or down can still start
+                    // something.
+                    _ if target.swipe && slide(dx, target.mine) != 0.0 => self.start(Mode::Swipe),
+                    _ => Step::Wait,
+                }
+            }
+        }
+    }
+
+    fn start(&mut self, mode: Mode) -> Step {
+        self.mode = mode;
+        match mode {
+            Mode::Rows => Step::StartRows,
+            Mode::Swipe => Step::StartSwipe,
+            _ => Step::Wait,
+        }
+    }
+
+    /// The bubble's slide now.
+    pub fn slide(&self) -> f32 {
+        self.target
+            .map_or(0.0, |t| slide(self.pointer.0 - self.at.0, t.mine))
+    }
+
+    /// The action a release now sends: "reply", "message-info" or none.
+    pub fn action(&self) -> Option<&'static str> {
+        let t = self.target.filter(|_| self.mode == Mode::Swipe)?;
+        swipe_action(self.pointer.0 - self.at.0, t.mine)
+    }
+
+    /// Slint must not see the pointer move: the press already acted, so
+    /// the text or control under it must not drag too.
+    pub fn swallows(&self) -> bool {
+        self.held || matches!(self.mode, Mode::Rows | Mode::Swipe)
+    }
+}
+
+/// A sideways scroll over a message, from a touchpad or a tilting wheel,
+/// that slides it like a swipe.
+struct Wheel {
+    request: i32,
+    target: Option<Target>,
+    dx: f32,
+}
+
 struct Scroll {
     anchor: (f32, f32),
     since: Instant,
@@ -81,10 +374,9 @@ struct Scroll {
 #[derive(Default)]
 struct State {
     pointer: (f32, f32),
-    /// Where a pending hold started.
-    hold: Option<(f32, f32)>,
-    /// The current press already selected a message.
-    held: bool,
+    /// The left press in the history, until its release.
+    press: Option<Press>,
+    wheel: Option<Wheel>,
     scroll: Option<Scroll>,
     /// A press this module consumed. Its release is consumed too.
     swallow: Option<Button>,
@@ -98,16 +390,35 @@ pub struct Gestures {
     state: Rc<RefCell<State>>,
     hold_timer: Timer,
     scroll_timer: Timer,
+    wheel_timer: Timer,
 }
 
 impl Gestures {
     pub fn new(app: &App) -> Rc<Self> {
-        Rc::new(Self {
+        let this = Rc::new(Self {
             app: app.as_weak(),
             state: Default::default(),
             hold_timer: Timer::default(),
             scroll_timer: Timer::default(),
-        })
+            wheel_timer: Timer::default(),
+        });
+        let weak = Rc::downgrade(&this);
+        app.on_probed(move |request, id, mine, spot, swipe, top, bottom| {
+            if let Some(this) = weak.upgrade() {
+                this.probed(
+                    request,
+                    Target {
+                        id,
+                        mine,
+                        spot: Spot::parse(&spot),
+                        swipe,
+                        top,
+                        bottom,
+                    },
+                );
+            }
+        });
+        this
     }
 
     pub fn pointer(&self) -> (f32, f32) {
@@ -116,6 +427,12 @@ impl Gestures {
 
     pub fn scrolling(&self) -> bool {
         self.state.borrow().scroll.is_some()
+    }
+
+    /// The left press under way, for tests.
+    #[cfg(test)]
+    pub fn press_state(&self) -> Option<Press> {
+        self.state.borrow().press
     }
 
     /// Returns true when the press is consumed and Slint must not see it.
@@ -132,7 +449,8 @@ impl Gestures {
         }
         match button {
             Button::Left => {
-                self.cancel_hold();
+                // A press whose release never came ends here.
+                self.finish(&app, false);
                 // Clicks count up while each lands soon after the last, at
                 // the same spot: 1, 2, 3, then 1 again.
                 let now = Instant::now();
@@ -152,16 +470,25 @@ impl Gestures {
                     clicks
                 };
                 // The second pane becomes the working pane on the first
-                // press. Further clicks land on its messages in the main
+                // press. Its history moves under the pointer, so the press
+                // goes on there: it can hold, drag or swipe once the rows
+                // settle. Further clicks land on its messages in the main
                 // history, so double- and triple-clicks work as there.
                 if app.invoke_split_target(x, y) {
                     app.invoke_split_activate();
                     self.state.borrow_mut().swallow = Some(Button::Left);
+                    self.begin_press(&app, x, y);
+                    let weak = Rc::downgrade(self);
+                    Timer::single_shot(SETTLE, move || {
+                        if let Some(this) = weak.upgrade() {
+                            this.reprobe(x, y);
+                        }
+                    });
                     return true;
                 }
                 if clicks > 1 && app.invoke_hold_target(x, y) && app.get_counts().total == 0 {
                     if clicks == 2 {
-                        // Beside the bubble this replies. On the text the
+                        // Outside the text this replies. On the text the
                         // press goes on, and the text selects a word.
                         app.invoke_reply_at(x, y);
                     } else {
@@ -173,18 +500,12 @@ impl Gestures {
                     }
                 }
                 if app.invoke_hold_target(x, y) {
-                    self.state.borrow_mut().hold = Some((x, y));
-                    let this = Rc::downgrade(self);
-                    self.hold_timer.start(TimerMode::SingleShot, HOLD, move || {
-                        if let Some(this) = this.upgrade() {
-                            this.fire_hold();
-                        }
-                    });
+                    self.begin_press(&app, x, y);
                 }
                 false
             }
             Button::Middle => {
-                self.cancel_hold();
+                self.hold_timer.stop();
                 if !app.invoke_in_history(x, y) {
                     return false;
                 }
@@ -193,7 +514,7 @@ impl Gestures {
                 true
             }
             Button::Right => {
-                self.cancel_hold();
+                self.hold_timer.stop();
                 // A right-click closes the open menu or picker, so the item
                 // under it opens its own menu at once. The menu's
                 // full-window backdrop never sees it.
@@ -227,27 +548,70 @@ impl Gestures {
                 false
             }
             Button::Other => {
-                self.cancel_hold();
+                self.hold_timer.stop();
                 false
             }
         }
     }
 
+    /// Start tracking a left press at (x, y): ask its row what lies there
+    /// and start the hold timer.
+    fn begin_press(self: &Rc<Self>, app: &App, x: f32, y: f32) {
+        let request = app.invoke_probe(x, y);
+        self.state.borrow_mut().press = Some(Press::new(x, y, request, Instant::now()));
+        let this = Rc::downgrade(self);
+        self.hold_timer.start(TimerMode::SingleShot, HOLD, move || {
+            if let Some(this) = this.upgrade() {
+                this.fire_hold();
+            }
+        });
+    }
+
+    fn reprobe(&self, x: f32, y: f32) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let pressed = self
+            .state
+            .borrow()
+            .press
+            .is_some_and(|p| p.at == (x, y) && p.mode == Mode::Still);
+        if pressed {
+            let request = app.invoke_probe(x, y);
+            if let Some(p) = self.state.borrow_mut().press.as_mut() {
+                p.reprobe(request, Instant::now());
+            }
+        }
+    }
+
+    /// A row answered a probe.
+    fn probed(&self, request: i32, target: Target) {
+        let mut s = self.state.borrow_mut();
+        if let Some(p) = s.press.as_mut() {
+            p.answer(request, target);
+        }
+        let Some(w) = s.wheel.as_mut() else { return };
+        if w.request != request || w.target.is_some() {
+            return;
+        }
+        w.target = Some(target);
+        let dx = w.dx;
+        drop(s);
+        if target.swipe
+            && let Some(app) = self.app.upgrade()
+        {
+            app.set_swipe_id(target.id);
+            app.set_swipe_live(true);
+            app.set_swipe_dx(slide(dx, target.mine));
+        }
+    }
+
     /// Returns true when the release is consumed.
     pub fn release(&self, button: Button) -> bool {
-        if button == Button::Left {
-            self.cancel_hold();
-            let held = std::mem::take(&mut self.state.borrow_mut().held);
-            if held {
-                // Slint handles this release after we return. Clear the flag
-                // afterwards, so the release does not toggle the selection.
-                let app = self.app.clone();
-                Timer::single_shot(Duration::ZERO, move || {
-                    if let Some(app) = app.upgrade() {
-                        app.set_held(false);
-                    }
-                });
-            }
+        if button == Button::Left
+            && let Some(app) = self.app.upgrade()
+        {
+            self.finish(&app, true);
         }
         let mut s = self.state.borrow_mut();
         if s.swallow != Some(button) {
@@ -264,15 +628,71 @@ impl Gestures {
         true
     }
 
-    pub fn moved(&self, x: f32, y: f32) {
-        let mut s = self.state.borrow_mut();
-        s.pointer = (x, y);
-        if let Some((hx, hy)) = s.hold
-            && ((x - hx).powi(2) + (y - hy).powi(2)).sqrt() > SLOP
+    /// End the left press. `commit` lets a swipe reply; a press cut short
+    /// only springs back.
+    fn finish(&self, app: &App, commit: bool) {
+        self.hold_timer.stop();
+        let press = self.state.borrow_mut().press.take();
+        if let Some(p) = press
+            && p.mode == Mode::Swipe
         {
-            s.hold = None;
-            self.hold_timer.stop();
+            self.end_swipe(app);
+            if commit && let (Some(action), Some(t)) = (p.action(), p.target) {
+                app.invoke_action(action.into(), t.id);
+            }
         }
+        if app.get_held() || app.get_dragging() {
+            // Slint handles this release after we return. End the drag and
+            // clear the flag afterwards, so the release does not toggle the
+            // selection or click what lies under it.
+            let weak = self.app.clone();
+            Timer::single_shot(Duration::ZERO, move || {
+                if let Some(app) = weak.upgrade() {
+                    app.invoke_drag_stop();
+                    app.set_held(false);
+                }
+            });
+        }
+    }
+
+    /// Returns true when Slint must not see the move.
+    pub fn moved(&self, x: f32, y: f32) -> bool {
+        let (step, press) = {
+            let mut s = self.state.borrow_mut();
+            s.pointer = (x, y);
+            let step = s.press.as_mut().map(|p| p.moved(x, y, Instant::now()));
+            (step, s.press)
+        };
+        if let (Some(step), Some(p), Some(app)) = (step, press, self.app.upgrade()) {
+            if !p.still() {
+                self.hold_timer.stop();
+            }
+            match step {
+                Step::StartRows => {
+                    app.set_held(true);
+                    app.invoke_drag_from(p.at.1, p.held);
+                    app.invoke_drag_to(y);
+                }
+                Step::Rows if app.get_dragging() => app.invoke_drag_to(y),
+                Step::Rows => {
+                    // Esc ended the drag. The rest of the press does nothing.
+                    if let Some(p) = self.state.borrow_mut().press.as_mut() {
+                        p.mode = Mode::Idle;
+                    }
+                }
+                Step::StartSwipe => {
+                    if let Some(t) = p.target {
+                        app.set_held(true);
+                        app.set_swipe_id(t.id);
+                        app.set_swipe_live(true);
+                        app.set_swipe_dx(p.slide());
+                    }
+                }
+                Step::Swipe => app.set_swipe_dx(p.slide()),
+                Step::Wait => {}
+            }
+        }
+        let mut s = self.state.borrow_mut();
         if let Some(sc) = &mut s.scroll {
             let offset = y - sc.anchor.1;
             if offset.abs() > SLOP || (x - sc.anchor.0).abs() > SLOP {
@@ -291,14 +711,107 @@ impl Gestures {
                 app.set_autoscroll_dir(dir);
             }
         }
+        press.is_some_and(|p| p.swallows())
     }
 
-    /// Esc stops autoscroll. Returns true when it did.
+    /// A wheel or touchpad scroll of (dx, dy) logical pixels; positive dx
+    /// moves content right. A sideways scroll over a message slides it like
+    /// a swipe; it ends when the scroll stops, or at `done`. Returns true
+    /// when Slint must not see the scroll.
+    pub fn wheel(self: &Rc<Self>, dx: f32, dy: f32, done: bool) -> bool {
+        let Some(app) = self.app.upgrade() else {
+            return false;
+        };
+        let mut s = self.state.borrow_mut();
+        if let Some(w) = s.wheel.as_mut() {
+            if w.target.is_some_and(|t| !t.swipe) && dy.abs() > dx.abs() {
+                // Nothing here slides: the scroll goes on as a scroll.
+                s.wheel = None;
+                drop(s);
+                self.wheel_timer.stop();
+                return false;
+            }
+            // The axis is locked: up and down wait for the swipe to end.
+            w.dx += dx;
+            let shown = w.target.filter(|t| t.swipe).map(|t| slide(w.dx, t.mine));
+            drop(s);
+            if let Some(px) = shown {
+                app.set_swipe_dx(px);
+            }
+        } else {
+            if dx.abs() <= dy.abs() || s.press.is_some() || s.scroll.is_some() {
+                return false;
+            }
+            let (x, y) = s.pointer;
+            drop(s);
+            if !app.invoke_hold_target(x, y) || app.get_counts().total > 0 {
+                return false;
+            }
+            let request = app.invoke_probe(x, y);
+            self.state.borrow_mut().wheel = Some(Wheel {
+                request,
+                target: None,
+                dx,
+            });
+        }
+        if done {
+            self.end_wheel(true);
+        } else {
+            let this = Rc::downgrade(self);
+            self.wheel_timer
+                .start(TimerMode::SingleShot, WHEEL_IDLE, move || {
+                    if let Some(this) = this.upgrade() {
+                        this.end_wheel(true);
+                    }
+                });
+        }
+        true
+    }
+
+    fn end_wheel(&self, commit: bool) {
+        self.wheel_timer.stop();
+        let Some(w) = self.state.borrow_mut().wheel.take() else {
+            return;
+        };
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if let Some(t) = w.target.filter(|t| t.swipe) {
+            self.end_swipe(&app);
+            if commit && let Some(action) = swipe_action(w.dx, t.mine) {
+                app.invoke_action(action.into(), t.id);
+            }
+        }
+    }
+
+    /// The sliding message springs back.
+    fn end_swipe(&self, app: &App) {
+        app.set_swipe_live(false);
+        app.set_swipe_id(-1);
+        app.set_swipe_dx(0.0);
+    }
+
+    /// Esc stops autoscroll and cancels a swipe. Returns true when it did.
     pub fn escape(&self) -> bool {
-        if let Some(app) = self.app.upgrade()
-            && app.get_chat_dragging()
-        {
+        let Some(app) = self.app.upgrade() else {
+            return false;
+        };
+        if app.get_chat_dragging() {
             app.invoke_cancel_chat_drag();
+            return true;
+        }
+        let swiping = {
+            let mut s = self.state.borrow_mut();
+            let pressed = s.press.as_mut().filter(|p| p.mode == Mode::Swipe);
+            let swiping = pressed.is_some();
+            if let Some(p) = pressed {
+                p.mode = Mode::Idle;
+            }
+            swiping || s.wheel.as_ref().is_some_and(|w| w.target.is_some())
+        };
+        if swiping {
+            self.end_wheel(false);
+            self.end_swipe(&app);
             return true;
         }
         let scrolling = self.scrolling();
@@ -310,34 +823,38 @@ impl Gestures {
 
     /// Stop everything, for example when the window loses focus.
     pub fn cancel(&self) {
-        if let Some(app) = self.app.upgrade()
-            && app.get_chat_dragging()
-        {
-            app.invoke_cancel_chat_drag();
+        if let Some(app) = self.app.upgrade() {
+            if app.get_chat_dragging() {
+                app.invoke_cancel_chat_drag();
+            }
+            self.finish(&app, false);
         }
-        self.cancel_hold();
+        self.end_wheel(false);
         self.stop_scroll();
         let mut s = self.state.borrow_mut();
         s.swallow = None;
         s.last_click = None;
     }
 
-    fn cancel_hold(&self) {
-        self.state.borrow_mut().hold = None;
-        self.hold_timer.stop();
-    }
-
     fn fire_hold(&self) {
-        let Some((x, y)) = self.state.borrow_mut().hold.take() else {
-            return;
+        let at = {
+            let s = self.state.borrow();
+            let Some(p) = s.press else { return };
+            if !p.still() || p.mode != Mode::Still {
+                return;
+            }
+            p.at
         };
         let Some(app) = self.app.upgrade() else {
             return;
         };
+        let (x, y) = at;
         if !app.invoke_hold_target(x, y) {
             return;
         }
-        self.state.borrow_mut().held = true;
+        if let Some(p) = self.state.borrow_mut().press.as_mut() {
+            p.hold();
+        }
         app.set_held(true);
         app.invoke_hold_at(x, y);
     }
@@ -399,7 +916,7 @@ pub fn install(app: &App, gestures: Rc<Gestures>, on_focus: impl Fn(bool) + 'sta
     use slint::winit_030::{
         EventResult, WinitWindowAccessor,
         winit::{
-            event::{ElementState, MouseButton, TouchPhase, WindowEvent},
+            event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
             keyboard::{Key, NamedKey},
         },
     };
@@ -408,8 +925,17 @@ pub fn install(app: &App, gestures: Rc<Gestures>, on_focus: impl Fn(bool) + 'sta
         let consumed = match event {
             WindowEvent::CursorMoved { position, .. } => {
                 let p = position.to_logical::<f32>(scale);
-                gestures.moved(p.x, p.y);
-                false
+                gestures.moved(p.x, p.y)
+            }
+            WindowEvent::MouseWheel { delta, phase, .. } => {
+                let (dx, dy) = match delta {
+                    MouseScrollDelta::LineDelta(x, y) => (x * LINE, y * LINE),
+                    MouseScrollDelta::PixelDelta(p) => {
+                        let p = p.to_logical::<f32>(scale);
+                        (p.x, p.y)
+                    }
+                };
+                gestures.wheel(dx, dy, *phase == TouchPhase::Ended)
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let button = match button {
@@ -430,10 +956,7 @@ pub fn install(app: &App, gestures: Rc<Gestures>, on_focus: impl Fn(bool) + 'sta
                 let p = touch.location.to_logical::<f32>(scale);
                 match touch.phase {
                     TouchPhase::Started => gestures.press(Button::Left, p.x, p.y),
-                    TouchPhase::Moved => {
-                        gestures.moved(p.x, p.y);
-                        false
-                    }
+                    TouchPhase::Moved => gestures.moved(p.x, p.y),
                     TouchPhase::Ended | TouchPhase::Cancelled => gestures.release(Button::Left),
                 }
             }
@@ -462,4 +985,208 @@ pub fn install(app: &App, gestures: Rc<Gestures>, on_focus: impl Fn(bool) + 'sta
             EventResult::Propagate
         }
     });
+}
+
+#[cfg(test)]
+mod press_tests {
+    use super::*;
+
+    fn target(spot: Spot, mine: bool) -> Target {
+        Target {
+            id: 7,
+            mine,
+            spot,
+            swipe: true,
+            top: 100.0,
+            bottom: 160.0,
+        }
+    }
+
+    /// A press at (500, 130) whose row answered with `target`.
+    fn press(target: Target) -> (Press, Instant) {
+        let now = Instant::now();
+        let mut p = Press::new(500.0, 130.0, 1, now);
+        p.answer(1, target);
+        (p, now)
+    }
+
+    #[test]
+    fn a_move_past_the_lock_picks_an_axis() {
+        let (mut p, now) = press(target(Spot::Bubble, false));
+        assert_eq!(p.moved(503.0, 135.0, now), Step::Wait, "inside the lock");
+        assert_eq!(p.mode, Mode::Still);
+        assert!(!p.swallows());
+        assert_eq!(p.moved(502.0, 140.0, now), Step::StartRows);
+        assert_eq!(p.moved(520.0, 150.0, now), Step::Rows);
+        assert_eq!(
+            p.moved(700.0, 140.0, now),
+            Step::Rows,
+            "sideways later stays a row drag"
+        );
+        assert!(p.swallows());
+
+        let (mut p, now) = press(target(Spot::Row, false));
+        assert_eq!(p.moved(510.0, 133.0, now), Step::StartSwipe);
+        assert_eq!(
+            p.moved(520.0, 260.0, now),
+            Step::Swipe,
+            "up and down stay a swipe"
+        );
+        assert_eq!(p.slide(), 20.0);
+    }
+
+    #[test]
+    fn holding_still_selects_and_a_drag_extends_from_it() {
+        let (mut p, now) = press(target(Spot::Bubble, false));
+        assert_eq!(p.moved(502.0, 128.0, now), Step::Wait);
+        assert!(p.hold(), "a small wobble still holds");
+        assert!(p.held && p.swallows());
+        // Sideways after a hold neither swipes nor drags.
+        assert_eq!(p.moved(560.0, 131.0, now), Step::Wait);
+        assert_eq!(p.mode, Mode::Still);
+        assert_eq!(p.moved(560.0, 100.0, now), Step::StartRows);
+        assert!(p.held, "the drag knows the press already selected its row");
+
+        let (mut p, now) = press(target(Spot::Bubble, false));
+        p.moved(500.0, 140.0, now);
+        assert!(!p.hold(), "a press that moved never holds");
+    }
+
+    #[test]
+    fn a_hold_on_text_drags_messages_at_once() {
+        let (mut p, now) = press(target(Spot::Text, false));
+        assert!(p.hold());
+        assert_eq!(p.moved(500.0, 145.0, now), Step::StartRows);
+    }
+
+    #[test]
+    fn text_keeps_the_drag_until_it_leaves_the_bubble() {
+        let (mut p, now) = press(target(Spot::Text, false));
+        assert_eq!(
+            p.moved(540.0, 132.0, now),
+            Step::Wait,
+            "sideways selects text"
+        );
+        assert_eq!(p.mode, Mode::Owned);
+        assert!(!p.swallows());
+        assert_eq!(p.moved(420.0, 159.0, now), Step::Wait, "still inside");
+        assert_eq!(
+            p.moved(420.0, 160.0, now),
+            Step::StartRows,
+            "below the bubble"
+        );
+        assert_eq!(p.moved(420.0, 300.0, now), Step::Rows);
+
+        let (mut p, now) = press(target(Spot::Text, true));
+        assert_eq!(p.moved(500.0, 110.0, now), Step::Wait);
+        assert_eq!(
+            p.moved(500.0, 99.0, now),
+            Step::StartRows,
+            "above the bubble"
+        );
+    }
+
+    #[test]
+    fn controls_keep_sideways_drags() {
+        let (mut p, now) = press(target(Spot::Control, false));
+        assert_eq!(p.moved(520.0, 131.0, now), Step::Wait);
+        assert_eq!(p.mode, Mode::Owned);
+        assert_eq!(
+            p.moved(520.0, 400.0, now),
+            Step::Wait,
+            "a seek drag stays a seek"
+        );
+
+        let (mut p, now) = press(target(Spot::Control, false));
+        assert_eq!(p.moved(500.0, 150.0, now), Step::StartRows);
+    }
+
+    #[test]
+    fn swipes_go_toward_the_reply_only() {
+        // Incoming messages slide right.
+        let (mut p, now) = press(target(Spot::Bubble, false));
+        assert_eq!(p.moved(490.0, 131.0, now), Step::Wait, "left does nothing");
+        assert_eq!(p.mode, Mode::Still);
+        assert_eq!(
+            p.moved(480.0, 160.0, now),
+            Step::StartRows,
+            "a later vertical move still drags"
+        );
+
+        // Yours slide left to reply and right for message info.
+        let (mut p, now) = press(target(Spot::Bubble, true));
+        assert_eq!(p.moved(470.0, 131.0, now), Step::StartSwipe);
+        assert_eq!(p.slide(), -30.0);
+        assert_eq!(p.action(), None, "short of the reach");
+        p.moved(500.0 - REACH, 131.0, now);
+        assert_eq!(p.action(), Some("reply"));
+        p.moved(530.0, 131.0, now);
+        assert_eq!(p.slide(), 30.0, "back past the start, to the right");
+        assert_eq!(p.action(), None);
+        p.moved(500.0 + REACH, 131.0, now);
+        assert_eq!(p.action(), Some("message-info"));
+        let (mut p, now) = press(target(Spot::Bubble, true));
+        assert_eq!(p.moved(510.0, 131.0, now), Step::StartSwipe);
+
+        // An incoming message has no message info.
+        let (mut p, now) = press(target(Spot::Bubble, false));
+        p.moved(500.0 + REACH, 131.0, now);
+        assert_eq!(p.action(), Some("reply"));
+        p.moved(500.0 - REACH, 131.0, now);
+        assert_eq!(p.slide(), 0.0);
+        assert_eq!(p.action(), None);
+
+        // No swipe while selecting: only up and down start something.
+        let mut quiet = target(Spot::Bubble, false);
+        quiet.swipe = false;
+        let (mut p, now) = press(quiet);
+        assert_eq!(p.moved(560.0, 131.0, now), Step::Wait);
+        assert_eq!(p.mode, Mode::Still);
+    }
+
+    #[test]
+    fn the_slide_holds_back_past_the_reach() {
+        assert_eq!(slide(30.0, false), 30.0);
+        assert_eq!(slide(-30.0, false), 0.0);
+        assert_eq!(slide(-30.0, true), -30.0);
+        assert_eq!(slide(30.0, true), 30.0);
+        assert_eq!(slide(REACH, false), REACH);
+        let past = slide(REACH + 50.0, false);
+        assert!(past > REACH && past < REACH + 50.0);
+        assert_eq!(slide(1000.0, false), MAX_SLIDE);
+        assert_eq!(slide(-1000.0, true), -MAX_SLIDE);
+        assert_eq!(slide(1000.0, true), MAX_SLIDE);
+        assert_eq!(swipe_action(REACH, false), Some("reply"));
+        assert_eq!(swipe_action(-REACH, true), Some("reply"));
+        assert_eq!(swipe_action(REACH, true), Some("message-info"));
+        assert_eq!(swipe_action(-REACH, false), None);
+        assert_eq!(swipe_action(REACH - 1.0, false), None);
+        assert_eq!(swipe_action(1.0 - REACH, true), None);
+    }
+
+    #[test]
+    fn a_press_waits_for_its_row_then_treats_it_as_empty_space() {
+        let now = Instant::now();
+        let mut p = Press::new(500.0, 130.0, 1, now);
+        assert_eq!(p.moved(520.0, 131.0, now), Step::Wait, "no answer yet");
+        p.answer(2, target(Spot::Bubble, false));
+        assert_eq!(p.target, None, "an old probe's answer is ignored");
+        let later = now + PROBE_WAIT;
+        assert_eq!(
+            p.moved(530.0, 131.0, later),
+            Step::Wait,
+            "no swipe without a row"
+        );
+        assert_eq!(p.moved(530.0, 170.0, later), Step::StartRows);
+
+        let mut p = Press::new(500.0, 130.0, 1, now);
+        p.reprobe(3, later);
+        assert_eq!(
+            p.moved(500.0, 150.0, later),
+            Step::Wait,
+            "a new probe waits again"
+        );
+        p.answer(3, target(Spot::Bubble, false));
+        assert_eq!(p.moved(500.0, 151.0, later), Step::StartRows);
+    }
 }
