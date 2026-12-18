@@ -480,3 +480,225 @@ fn votes_apply_at_once_send_with_the_stored_key_and_revert_on_failure() {
     wait_votes(&s, 4);
     assert_eq!(s.votes().last().unwrap().options, ["كشري"]);
 }
+
+const G: &str = "hikers@g.us";
+
+/// Wait until `pick` holds for the server, polling.
+fn until(what: &str, mut pick: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !pick() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn created_polls_events_contacts_and_locations_round_trip() {
+    use sup_core::create;
+    use sup_core::rich::{Rsvp, rsvp_tally};
+    let s = server();
+    s.group(G, "Hikers", &[A, B]);
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = start(da.path(), "a", &s);
+    a.pair(&s, A);
+    let b = start(db.path(), "b", &s);
+    b.pair(&s, B);
+
+    // Ada creates a poll in the group. It shows at once, keyed, and Bo
+    // gets it with its key.
+    let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let poll = create::poll("Which trail? أي طريق؟", &names(&["Lake", "Ridge"]), false).unwrap();
+    a.request(Request::SendRich {
+        chat: G.into(),
+        rich: Rich::Poll(poll.clone()),
+        quote: None,
+    });
+    let (mine, poll_id) = a.wait("our poll", |u| match u {
+        Update::Message(m) if m.from_me && m.extra.rich == Some(Rich::Poll(poll.clone())) => {
+            Some((m.id, m.remote_id.clone()))
+        }
+        _ => None,
+    });
+    let theirs = b.wait("the poll at Bo's", |u| match u {
+        Update::Message(m) if m.remote_id == poll_id => Some(m.id),
+        _ => None,
+    });
+    until("the poll on the server", || s.created().len() == 1);
+    assert_eq!(s.created()[0].secret, 32, "a poll goes with its secret");
+
+    // Ada votes in her own poll; Bo votes after his key arrived.
+    a.request(Request::Vote {
+        id: mine,
+        option: "Lake".into(),
+    });
+    wait_votes(&s, 1);
+    assert_eq!(s.votes()[0].author, sup_core::ME);
+    b.drain(Duration::from_millis(200));
+    b.request(Request::Vote {
+        id: theirs,
+        option: "Ridge".into(),
+    });
+    a.wait("Bo's vote", |u| match u {
+        Update::Changed(m)
+            if m.remote_id == poll_id
+                && m.votes
+                    .iter()
+                    .any(|v| v.voter == B && v.options == ["Ridge"]) =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+
+    // An event: Bo answers "Going", Ada sees the count.
+    let now = sup_protocol::now_ms();
+    let event = create::event("Iftar", "Bring dates", now + 3_600_000, 0, "بيتنا", now).unwrap();
+    a.request(Request::SendRich {
+        chat: G.into(),
+        rich: Rich::Card(event.clone()),
+        quote: None,
+    });
+    let (event_id, event_mine) = a.wait("our event", |u| match u {
+        Update::Message(m) if m.extra.rich == Some(Rich::Card(event.clone())) => {
+            Some((m.remote_id.clone(), m.id))
+        }
+        _ => None,
+    });
+    let event_theirs = b.wait("the event at Bo's", |u| match u {
+        Update::Message(m) if m.remote_id == event_id => Some(m.id),
+        _ => None,
+    });
+    b.drain(Duration::from_millis(200));
+    b.request(Request::Respond {
+        id: event_theirs,
+        response: Rsvp::Going,
+    });
+    a.wait("Bo's answer", |u| match u {
+        Update::Changed(m) if m.remote_id == event_id && rsvp_tally(&m.votes).0 == [1, 0, 0] => {
+            Some(())
+        }
+        _ => None,
+    });
+    assert_eq!(s.responses()[0].author, A);
+
+    // Ada's answer applies at once; a refused one goes back with a note.
+    a.request(Request::Respond {
+        id: event_mine,
+        response: Rsvp::Maybe,
+    });
+    a.wait("our answer", |u| match u {
+        Update::Changed(m)
+            if m.remote_id == event_id && rsvp_tally(&m.votes).1 == Some(Rsvp::Maybe) =>
+        {
+            Some(())
+        }
+        _ => None,
+    });
+    until("our answer on the server", || s.responses().len() == 2);
+    s.inject(sup_protocol::mock::Fault::FailNextSend);
+    a.request(Request::Respond {
+        id: event_mine,
+        response: Rsvp::NotGoing,
+    });
+    let mut seen = vec![];
+    a.wait("the revert", |u| {
+        match u {
+            Update::Changed(m) if m.remote_id == event_id => seen.push(rsvp_tally(&m.votes).1),
+            Update::Error(e) if e.contains("answer didn't send") => return Some(()),
+            _ => {}
+        }
+        None
+    });
+    assert_eq!(seen, [Some(Rsvp::NotGoing), Some(Rsvp::Maybe)]);
+
+    // Events stay in groups.
+    a.request(Request::SendRich {
+        chat: B.into(),
+        rich: Rich::Card(event.clone()),
+        quote: None,
+    });
+    a.wait("the refusal", |u| {
+        matches!(u, Update::Error(e) if e.contains("groups only")).then_some(())
+    });
+
+    // A contact and a place go to Bo directly, without a secret.
+    let card = create::contact("Mona منى", "201001234567@s.whatsapp.net").unwrap();
+    let contacts = Rich::Contacts(vec![card]);
+    a.request(Request::SendRich {
+        chat: B.into(),
+        rich: contacts.clone(),
+        quote: None,
+    });
+    b.wait("the contact", |u| match u {
+        Update::Message(m) if m.extra.rich == Some(contacts.clone()) => Some(()),
+        _ => None,
+    });
+    let place = Rich::Location(create::location(30.0459, 31.2243, "Cairo Tower", "").unwrap());
+    a.request(Request::SendRich {
+        chat: B.into(),
+        rich: place.clone(),
+        quote: None,
+    });
+    b.wait("the place", |u| match u {
+        Update::Message(m) if m.extra.rich == Some(place.clone()) => Some(()),
+        _ => None,
+    });
+    let secrets: Vec<usize> = s.created().iter().map(|c| c.secret).collect();
+    assert_eq!(secrets, [32, 32, 0, 0]);
+
+    // After a restart Ada's own poll still takes her vote.
+    a.stop();
+    let a = start(da.path(), "a", &s);
+    a.online();
+    until("the primed poll", || s.primed_polls().contains(&poll_id));
+    a.request(Request::Vote {
+        id: mine,
+        option: "Ridge".into(),
+    });
+    until("the vote after a restart", || {
+        s.votes()
+            .iter()
+            .any(|v| v.voter == A && v.options == ["Ridge"])
+    });
+}
+
+#[test]
+fn address_book_and_missed_calls_reach_the_ui() {
+    use sup_core::rich::{Call, CallOutcome};
+    let s = server();
+    let db = tempfile::tempdir().unwrap();
+    let b = start(db.path(), "b", &s);
+    b.pair(&s, B);
+    s.push(
+        B,
+        Event::Contacts(vec![sup_protocol::Contact {
+            jid: "201000000001@s.whatsapp.net".into(),
+            name: "Mona منى".into(),
+        }]),
+    );
+    b.drain(Duration::from_millis(200));
+    b.request(Request::AddressBook);
+    let book = b.wait("the address book", |u| match u {
+        Update::AddressBook(list) => Some(list.clone()),
+        _ => None,
+    });
+    assert!(book.contains(&("201000000001@s.whatsapp.net".into(), "Mona منى".into())));
+
+    let id = s.missed_call(B, A, true);
+    let m = b.wait("the missed call", |u| match u {
+        Update::Message(m) if m.remote_id == id => Some(m.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        m.extra.rich,
+        Some(Rich::Call(Call {
+            video: true,
+            outcome: CallOutcome::Missed,
+            ..Default::default()
+        }))
+    );
+    assert!(!m.from_me);
+}

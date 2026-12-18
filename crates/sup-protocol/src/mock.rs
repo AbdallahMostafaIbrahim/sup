@@ -158,6 +158,30 @@ struct State {
     primed_polls: Vec<String>,
     /// Favorite sticker changes as (account, hash, favorite), in order.
     sticker_favorites: Vec<(Jid, String, bool)>,
+    /// Polls, events, contacts and locations sent, in order.
+    created: Vec<Created>,
+    /// Event answers sent, in order.
+    responses: Vec<CastResponse>,
+}
+
+/// Structured content a client created and the server accepted. The mock
+/// keeps only the secret's length.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Created {
+    pub sender: Jid,
+    pub to: Jid,
+    pub rich: crate::Rich,
+    pub secret: usize,
+}
+
+/// An event answer the server accepted.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CastResponse {
+    pub responder: Jid,
+    pub chat: Jid,
+    pub event: String,
+    pub author: Jid,
+    pub response: crate::Rsvp,
 }
 
 /// A vote the server accepted: who cast it, in which chat and poll, and
@@ -402,6 +426,50 @@ impl MockServer {
     /// IDs of the poll keys connections sent when they connected.
     pub fn primed_polls(&self) -> Vec<String> {
         self.state().primed_polls.clone()
+    }
+
+    /// Polls, events, contacts and locations the server accepted, in order.
+    pub fn created(&self) -> Vec<Created> {
+        self.state().created.clone()
+    }
+
+    /// Event answers the server accepted, in order.
+    pub fn responses(&self) -> Vec<CastResponse> {
+        self.state().responses.clone()
+    }
+
+    /// `from` called `to` and nobody answered: `to` gets a missed call
+    /// record, as the adapter makes from a live call that rang out.
+    /// Synthetic: Sup never answers calls.
+    pub fn missed_call(&self, to: &str, from: &str, video: bool) -> String {
+        let id = crate::new_message_id();
+        let mut s = self.state();
+        let name = s
+            .accounts
+            .get(from)
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        s.deliver(
+            to,
+            Event::Message(Incoming {
+                id: id.clone(),
+                chat: from.to_string(),
+                chat_name: name.clone(),
+                sender: from.to_string(),
+                sender_name: name,
+                ts: now_ms(),
+                extra: crate::Extra {
+                    rich: Some(crate::Rich::Call(crate::rich::Call {
+                        video,
+                        outcome: crate::rich::CallOutcome::Missed,
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                },
+                ..Default::default()
+            }),
+        );
+        id
     }
 
     /// Presence subscriptions as (subscriber, person), in order.
@@ -966,7 +1034,7 @@ impl State {
             quote,
             media,
             extra: crate::Extra {
-                rich: extras.preview.map(crate::Rich::Link),
+                rich: extras.rich.clone(),
                 forward: match extras.forward {
                     0 => crate::rich::Forward::None,
                     1..5 => crate::rich::Forward::Once,
@@ -986,8 +1054,22 @@ impl State {
         );
         self.authors
             .insert(id.clone(), (me.to_string(), to.to_string()));
+        let key = (!extras.secret.is_empty()).then(|| crate::PollKey {
+            chat: incoming.chat.clone(),
+            id: id.clone(),
+            creator: me.to_string(),
+            secret: extras.secret.clone(),
+            options: match &extras.rich {
+                Some(crate::Rich::Poll(p)) => p.options.clone(),
+                _ => vec![],
+            },
+        });
         for r in recipients {
             self.deliver(&r, Event::Message(incoming.clone()));
+            // As the adapter does, a poll's or an event's key follows it.
+            if let Some(key) = &key {
+                self.deliver(&r, Event::PollKeys(vec![key.clone()]));
+            }
         }
     }
 
@@ -1001,6 +1083,8 @@ impl State {
             match cmd {
                 Command::Send { id, .. }
                 | Command::SendMedia { id, .. }
+                | Command::SendRich { id, .. }
+                | Command::Respond { id, .. }
                 | Command::Vote { id, .. } => self.reply(
                     client,
                     Event::SendFailed {
@@ -1064,7 +1148,11 @@ impl State {
                 text,
                 quote,
                 None,
-                Extras { forward, preview },
+                Extras {
+                    forward,
+                    rich: preview.map(crate::Rich::Link),
+                    secret: vec![],
+                },
             ),
             Command::SendMedia {
                 id,
@@ -1113,9 +1201,52 @@ impl State {
                     Some((media, bytes)),
                     Extras {
                         forward,
-                        preview: None,
+                        rich: None,
+                        secret: vec![],
                     },
                 )
+            }
+            Command::SendRich {
+                id,
+                to,
+                rich,
+                quote,
+                secret,
+            } => {
+                // A poll or an event needs its whole secret, or nobody
+                // could vote or answer.
+                let keyed = matches!(&rich, crate::Rich::Poll(_))
+                    || matches!(&rich, crate::Rich::Card(c) if c.is_event());
+                if keyed && secret.len() != 32 {
+                    self.reply(
+                        client,
+                        Event::SendFailed {
+                            id,
+                            reason: "The server refused the message".into(),
+                        },
+                    );
+                    return true;
+                }
+                self.created.push(Created {
+                    sender: me.clone(),
+                    to: to.clone(),
+                    rich: rich.clone(),
+                    secret: secret.len(),
+                });
+                self.route(
+                    Some(client),
+                    &me,
+                    &id,
+                    &to,
+                    String::new(),
+                    quote,
+                    None,
+                    Extras {
+                        forward: 0,
+                        rich: Some(rich),
+                        secret,
+                    },
+                );
             }
             Command::PauseUpload { id } => {
                 self.uploading
@@ -1295,6 +1426,45 @@ impl State {
                 }
             }
             Command::PollKeys(_) => {}
+            Command::Respond {
+                id,
+                chat,
+                event,
+                author,
+                response,
+                key,
+            } => {
+                if key.secret.len() != 32 || self.take(Fault::FailNextSend) {
+                    self.reply(
+                        client,
+                        Event::SendFailed {
+                            id,
+                            reason: "The server refused the answer".into(),
+                        },
+                    );
+                    return true;
+                }
+                self.reply(client, Event::Ack { id });
+                self.responses.push(CastResponse {
+                    responder: me.clone(),
+                    chat: chat.clone(),
+                    event: event.clone(),
+                    author,
+                    response,
+                });
+                for (recipient, seen_as) in self.audience(&me, &chat) {
+                    self.deliver(
+                        &recipient,
+                        Event::EventResponse {
+                            chat: seen_as,
+                            id: event.clone(),
+                            responder: me.clone(),
+                            response,
+                            ts: now_ms(),
+                        },
+                    );
+                }
+            }
             Command::Edit { chat, id, text } => {
                 if self
                     .authors
@@ -1486,7 +1656,43 @@ pub fn spawn_bot(
     };
     tokio::spawn(async move {
         while let Some(event) = link.events.recv().await {
+            // A poll or an event in a direct chat gets a vote on its first
+            // option or a "Going" after a moment.
+            if let Event::PollKeys(keys) = &event {
+                for key in keys.iter().filter(|k| !is_group(&k.chat)) {
+                    tokio::time::sleep(delay).await;
+                    let id = crate::new_message_id();
+                    let command = match key.options.first() {
+                        Some(first) => Command::Vote {
+                            id,
+                            chat: key.chat.clone(),
+                            poll: key.id.clone(),
+                            author: key.creator.clone(),
+                            options: vec![first.clone()],
+                            key: key.clone(),
+                        },
+                        None => Command::Respond {
+                            id,
+                            chat: key.chat.clone(),
+                            event: key.id.clone(),
+                            author: key.creator.clone(),
+                            response: crate::Rsvp::Going,
+                            key: key.clone(),
+                        },
+                    };
+                    let _ = link.commands.send(command).await;
+                }
+                continue;
+            }
             let Event::Message(m) = event else { continue };
+            let m = match (&m.extra.rich, m.text.is_empty()) {
+                // Created content gets a reply that names it.
+                (Some(rich), true) => {
+                    let label = rich.label(false, &|j: &str| j.to_string());
+                    Incoming { text: label, ..m }
+                }
+                _ => m,
+            };
             if is_group(&m.chat) && !m.text.to_lowercase().contains(&first_name) {
                 continue;
             }
@@ -1548,7 +1754,10 @@ pub fn spawn_bot(
 #[derive(Default)]
 struct Extras {
     forward: u32,
-    preview: Option<crate::LinkPreview>,
+    /// A link preview or created content.
+    rich: Option<crate::Rich>,
+    /// A poll's or an event's secret. Recipients get its key.
+    secret: Vec<u8>,
 }
 
 #[cfg(test)]

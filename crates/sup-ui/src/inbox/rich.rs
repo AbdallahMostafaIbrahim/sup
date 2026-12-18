@@ -113,6 +113,12 @@ impl Inbox {
             }
             return true;
         }
+        if let Some(raw) = action.strip_prefix("rsvp:") {
+            if let (Some(id), Ok(index)) = (id, raw.parse::<usize>()) {
+                self.respond(app, id, index);
+            }
+            return true;
+        }
         if let Some(raw) = action.strip_prefix("contact:") {
             if let (Some(id), Ok(index)) = (id, raw.parse::<usize>()) {
                 self.message_contact(app, id, index);

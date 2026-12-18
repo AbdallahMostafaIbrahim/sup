@@ -649,6 +649,7 @@ export component Bubble inherits Rectangle {
                 lines: msg.card-lines; mine: root.msg.mine;
                 init => { root.card-h = self.want; }
                 changed want => { root.card-h = self.want; }
+                answer(i) => { root.card-action("rsvp:" + i); }
             }
 
             // A document's first page: the sender's thumbnail, or a page

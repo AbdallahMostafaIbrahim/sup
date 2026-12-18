@@ -628,14 +628,14 @@ fn swiping_your_message_right_asks_for_message_info() {
 }
 
 #[test]
-fn message_info_is_a_quiet_stub_for_now() {
+fn the_message_info_action_opens_the_panel_and_keeps_the_draft() {
     let (app, _) = window(false);
     let (_, mine) = find(&app, |r| r.mine && !r.system);
     app.set_draft("keep".into());
     app.invoke_action("message-info".into(), mine.id);
-    assert_eq!(app.get_context().kind, "");
-    assert_eq!(app.get_counts().total, 0);
-    assert_eq!(app.get_modal(), "");
+    assert!(app.get_info_open(), "a swipe right on ours opens message info");
+    assert_eq!(app.get_context().kind, "", "no reply starts");
+    assert_eq!(app.get_counts().total, 0, "nothing is selected");
     assert_eq!(app.get_draft(), "keep");
 }
 

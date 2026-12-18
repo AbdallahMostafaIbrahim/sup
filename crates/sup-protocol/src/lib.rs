@@ -8,7 +8,8 @@ use tokio::sync::mpsc;
 
 pub use sup_core::rich::LinkPreview;
 pub use sup_core::{
-    BusinessProfile, Extra, GroupInfo, ME, MediaInfo, MediaKind, PollKey, ProfileInfo, Rich, rich,
+    BusinessProfile, Extra, GroupInfo, ME, MediaInfo, MediaKind, PollKey, ProfileInfo, Rich, Rsvp,
+    create, rich,
 };
 
 /// A WhatsApp address, such as `name@s.whatsapp.net` or `id@g.us`.
@@ -247,9 +248,35 @@ pub enum Command {
         options: Vec<String>,
         key: PollKey,
     },
-    /// Polls Sup knows from earlier sessions, sent first on each
-    /// connection, so votes on them can be read.
+    /// Polls and events Sup knows from earlier sessions, sent first on
+    /// each connection, so votes and answers on them can be read.
     PollKeys(Vec<PollKey>),
+    /// Send structured content the user created: a poll, an event, shared
+    /// contacts or a static location. A poll or an event carries `secret`,
+    /// the 32-byte secret that encrypts its votes or answers; the engine
+    /// makes it and keeps it, so a retry with the same `id` sends the same
+    /// secret. Other content sends an empty one. Acks and failures arrive
+    /// as for text. For a poll or an event the adapter then sends
+    /// [`Event::PollKeys`] naming the address it sent from.
+    SendRich {
+        id: String,
+        to: Jid,
+        rich: Rich,
+        quote: Option<String>,
+        secret: Vec<u8>,
+    },
+    /// Answer event `event` written by `author` (`me` for our own). The
+    /// answer replaces our earlier one. It travels encrypted with a key
+    /// derived from the event's secret, as votes do. `id` names this
+    /// answer: [`Event::Ack`] or [`Event::SendFailed`] answer with it.
+    Respond {
+        id: String,
+        chat: Jid,
+        event: String,
+        author: Jid,
+        response: Rsvp,
+        key: PollKey,
+    },
     /// Replace the text of one of our messages.
     Edit {
         chat: Jid,
@@ -573,9 +600,19 @@ pub enum Event {
         options: Vec<String>,
         ts: i64,
     },
-    /// Secrets of polls that arrived, so Sup can vote in them and read
-    /// their votes after a restart. They follow the messages they name.
+    /// Secrets of polls and events that arrived, so Sup can vote in them,
+    /// answer them and read votes and answers after a restart. They follow
+    /// the messages they name.
     PollKeys(Vec<PollKey>),
+    /// `responder` answered event `id`. The newest answer per person
+    /// counts. `responder` is `me` for our own.
+    EventResponse {
+        chat: Jid,
+        id: String,
+        responder: Jid,
+        response: Rsvp,
+        ts: i64,
+    },
     /// Someone pinned or unpinned message `id` for everyone in the chat.
     Pinned {
         chat: Jid,
@@ -637,6 +674,14 @@ pub fn new_message_id() -> String {
     let mut bytes = [0u8; 8];
     getrandom::fill(&mut bytes).expect("system random source");
     format!("3EB0{}", hex::encode_upper(bytes))
+}
+
+/// A fresh 32-byte message secret for a poll or an event. Votes and
+/// answers derive their keys from it.
+pub fn new_message_secret() -> Vec<u8> {
+    let mut bytes = vec![0u8; 32];
+    getrandom::fill(&mut bytes).expect("system random source");
+    bytes
 }
 
 pub fn now_ms() -> i64 {

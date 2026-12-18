@@ -7,6 +7,7 @@ mod receipts;
 pub use receipts::{ReceiptChange, ReceiptStatus, StoredReceipt};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::{
+    collections::HashMap,
     path::Path,
     sync::{
         Arc, Mutex,
@@ -956,6 +957,16 @@ fn split_options(text: &str) -> Vec<String> {
     }
 }
 
+/// Content that keeps one choice per person in `poll_votes` and a secret
+/// in `poll_keys`: polls, and events, whose answers are one-option votes.
+fn takes_votes(rich: &Rich) -> bool {
+    match rich {
+        Rich::Poll(_) => true,
+        Rich::Card(c) => c.is_event(),
+        _ => false,
+    }
+}
+
 fn like(w: &str) -> String {
     w.replace('!', "!!").replace('%', "!%").replace('_', "!_")
 }
@@ -1407,7 +1418,7 @@ impl Archive {
         }
         if !rows
             .iter()
-            .any(|m| matches!(m.extra.rich, Some(Rich::Poll(_))))
+            .any(|m| m.extra.rich.as_ref().is_some_and(takes_votes))
         {
             return Ok(());
         }
@@ -1448,7 +1459,7 @@ impl Archive {
     ) -> Result<Option<StoredMessage>> {
         let Some(m) = self
             .find(chat, remote_id)?
-            .filter(|m| matches!(m.extra.rich, Some(Rich::Poll(_))))
+            .filter(|m| m.extra.rich.as_ref().is_some_and(takes_votes))
         else {
             return Ok(None);
         };
@@ -1479,8 +1490,8 @@ impl Archive {
         self.get(m.id)
     }
 
-    /// Keep the secrets of polls already stored. Keys for unknown,
-    /// deleted or non-poll messages drop. Returns how many were kept.
+    /// Keep the secrets of polls and events already stored. Keys for unknown,
+    /// deleted or other messages drop. Returns how many were kept.
     pub fn set_poll_keys(&self, keys: &[PollKey]) -> Result<usize> {
         let mut conn = self.write();
         let tx = conn.transaction()?;
@@ -1500,7 +1511,7 @@ impl Archive {
                 let Some((id, Some(rich))) = row else {
                     continue;
                 };
-                if matches!(Rich::decode(&rich), Some(Rich::Poll(_))) {
+                if Rich::decode(&rich).as_ref().is_some_and(takes_votes) {
                     put.execute(params![id, key.creator, key.secret])?;
                     kept += 1;
                 }
@@ -2246,6 +2257,32 @@ impl Archive {
         )?;
         self.forget_names();
         Ok(())
+    }
+
+    /// The address book: each person with an address book name and a
+    /// phone number, as (phone-number address, name), sorted by name. An
+    /// LID entry counts under its phone number when an alias names it;
+    /// otherwise it drops, since it has no number to share.
+    pub fn address_book(&self) -> Result<Vec<(String, String)>> {
+        let names = self.names()?;
+        let rows: Vec<(String, String)> = self.read(|c| {
+            c.prepare_cached("SELECT jid, name FROM contacts WHERE name != ''")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })?;
+        let mut book: HashMap<String, String> = HashMap::new();
+        for (jid, name) in rows {
+            if let Some(pn) = names.pn(&jid) {
+                book.entry(pn.to_owned()).or_insert(name);
+            }
+        }
+        let mut out: Vec<(String, String)> = book.into_iter().collect();
+        out.sort_by(|a, b| {
+            sup_core::search_key(&a.1)
+                .cmp(&sup_core::search_key(&b.1))
+                .then_with(|| a.0.cmp(&b.0))
+        });
+        Ok(out)
     }
 
     /// Store names people chose for themselves, in one transaction. They

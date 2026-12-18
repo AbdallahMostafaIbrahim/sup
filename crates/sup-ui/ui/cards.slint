@@ -295,7 +295,8 @@ export component LinkCard inherits Rectangle {
 }
 
 // Events, orders, products, buttons, lists and messages Sup cannot show.
-// Buttons appear as labels: they work only on the phone.
+// Buttons appear as labels: they work only on the phone. An event shows
+// Going, Maybe and Can't go, which answer it.
 export component InfoCard inherits Rectangle {
     in property <string> kind;
     in property <image> icon;
@@ -306,6 +307,10 @@ export component InfoCard inherits Rectangle {
     in property <bool> alert;
     in property <[CardLine]> lines;
     in property <bool> mine;
+    callback answer(int);
+    // Lines with the action "rsvp" are an event's answers, not buttons
+    // that work only on the phone.
+    private property <bool> answers: root.lines.length > 0 && root.lines[0].action == "rsvp";
     out property <length> want: lay.preferred-height + 20px;
     height: want;
     border-radius: 10px;
@@ -330,14 +335,40 @@ export component InfoCard inherits Rectangle {
             }
         }
         if root.lines.length > 0: Rectangle { height: 4px; }
-        for line in root.lines: Rectangle {
-            height: 36px;
-            border-radius: 8px;
-            border-width: 1px;
-            border-color: Theme.wash-strong;
-            accessible-role: text;
-            accessible-label: line.label + ". Open on your phone to use this button";
-            Label { text: line.label; font-size: 13px; font-weight: 600; color: Theme.mint; opacity: 0.8; horizontal-alignment: center; width: parent.width - 16px; }
+        // An event's answers: Going, Maybe and Can't go, with counts. A
+        // click, Enter or Space answers.
+        if root.answers: HorizontalLayout {
+            spacing: 6px; height: 36px;
+            for line[i] in root.lines: answer := Rectangle {
+                border-radius: 18px;
+                background: line.mine ? Theme.mint : area.pressed ? Theme.wash-strong : area.has-hover || keys.has-focus ? Theme.wash-strong : Theme.wash;
+                animate background { duration: Motion.hover; }
+                forward-focus: keys;
+                accessible-role: button;
+                accessible-checkable: true;
+                accessible-checked: line.mine;
+                accessible-label: line.label + ", " + line.detail;
+                accessible-action-default => { root.answer(i); }
+                HorizontalLayout {
+                    alignment: center; spacing: 6px; padding-left: 8px; padding-right: 8px;
+                    Label { text: line.label; font-size: 13px; font-weight: 600; color: line.mine ? Theme.on-accent : Theme.text; accessible-role: none; }
+                    if line.count > 0: Label { text: line.count; font-size: 13px; color: line.mine ? Theme.on-accent : (root.mine ? Theme.meta-out : Theme.muted); accessible-role: none; }
+                }
+                area := TouchArea { mouse-cursor: pointer; clicked => { root.answer(i); } }
+                keys := KeyButton { radius: 18px; ink: line.mine ? Theme.on-accent : Theme.mint; activate => { root.answer(i); } }
+            }
+        }
+        if !root.answers: VerticalLayout {
+            spacing: 4px;
+            for line in root.lines: Rectangle {
+                height: 36px;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: Theme.wash-strong;
+                accessible-role: text;
+                accessible-label: line.label + ". Open on your phone to use this button";
+                Label { text: line.label; font-size: 13px; font-weight: 600; color: Theme.mint; opacity: 0.8; horizontal-alignment: center; width: parent.width - 16px; }
+            }
         }
     }
 }

@@ -46,6 +46,8 @@ mod voice;
 use inbox::Inbox;
 
 #[cfg(test)]
+mod create_tests;
+#[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
 mod look_tests;
@@ -440,6 +442,22 @@ fn voice_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
             }
         }));
     });
+    // The poll, contact, location and event dialogs.
+    hook!(Create, on_option_edited, |s, app, i, text| s
+        .option_edited(&app, i, &text));
+    hook!(Create, on_option_add, |s, app| s.option_add(&app));
+    hook!(Create, on_option_remove, |s, app, i| s
+        .option_remove(&app, i));
+    hook!(Create, on_option_move, |s, app, i, d| s
+        .option_move(&app, i, d));
+    hook!(Create, on_option_focus, |s, app, i| s.option_focus(&app, i));
+    hook!(Create, on_people_changed, |s, app| s.people_search(&app));
+    hook!(Create, on_people_toggle, |s, app, i| s
+        .people_toggle(&app, i));
+    hook!(Create, on_place_edited, |s, app| s.place_edited(&app));
+    hook!(Create, on_locate, |s, app| s.locate(&app));
+    hook!(Create, on_event_edited, |s, app| s.event_edited(&app));
+    hook!(Create, on_send, |s, app| s.create_send(&app));
 }
 
 /// "Offline demo build" or "Live test build", for the About screen.

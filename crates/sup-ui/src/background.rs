@@ -445,7 +445,15 @@ impl Background {
                 } else {
                     m.sender_name.clone()
                 };
-                let text = crate::history::plain(&notify::preview_text(&m.text, m.media.as_ref()));
+                let text = crate::history::plain(&notify_text(&m));
+                // A call answered or declined on another device is history,
+                // not news.
+                if let Some(sup_core::Rich::Call(c)) = &m.extra.rich
+                    && !c.missed(m.from_me)
+                {
+                    self.refresh_badge();
+                    return;
+                }
                 let mentions_me = self
                     .inbox
                     .try_borrow()
@@ -1127,6 +1135,23 @@ impl Background {
 const ICON_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sup-256.png"));
 #[cfg(not(windows))]
 const ICON_PNG: &[u8] = &[];
+
+/// What a notification says about a message: its text, a media label, or
+/// for structured content its label, such as "Missed voice call" or
+/// "Poll: Lunch?". Notices keep the generic text, since their label names
+/// people by address.
+pub fn notify_text(m: &sup_store::StoredMessage) -> String {
+    match &m.extra.rich {
+        Some(rich)
+            if m.text.trim().is_empty()
+                && m.media.is_none()
+                && !matches!(rich, sup_core::Rich::Notice(_)) =>
+        {
+            rich.label(m.from_me, &|jid: &str| jid.to_owned())
+        }
+        _ => notify::preview_text(&m.text, m.media.as_ref()),
+    }
+}
 
 struct WindowsToasts(sup_platform::toast::Notifier);
 

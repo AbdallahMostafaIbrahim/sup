@@ -2436,3 +2436,106 @@ fn voice_notes_stored_before_receipts_count_as_played() {
         "nobody said ours was played"
     );
 }
+
+#[test]
+fn events_keep_a_key_and_one_answer_per_person() {
+    use sup_core::rich::{Card, Rsvp, rsvp_tally};
+    use sup_core::{Extra, PollKey, Rich};
+    let root = tempfile::tempdir().unwrap();
+    let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    s.archive
+        .upsert_chat("g1@g.us", "Synthetic group", true)
+        .unwrap();
+    let event = Extra {
+        rich: Some(Rich::Card(Card {
+            kind: Card::EVENT.into(),
+            title: "Iftar".into(),
+            time: 1_800_000_000_000,
+            end: 1_800_003_600_000,
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    let order = Extra {
+        rich: Some(Rich::Card(Card {
+            kind: "Order".into(),
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    s.archive
+        .insert(&NewMessage {
+            extra: Some(&event),
+            ..note("g1@g.us", "event-1", "")
+        })
+        .unwrap();
+    s.archive
+        .insert(&NewMessage {
+            extra: Some(&order),
+            ..note("g1@g.us", "order-1", "")
+        })
+        .unwrap();
+    let key = |id: &str| PollKey {
+        chat: "g1@g.us".into(),
+        id: id.into(),
+        creator: sup_core::ME.into(),
+        secret: vec![7; 32],
+        options: vec![],
+    };
+    assert_eq!(
+        s.archive
+            .set_poll_keys(&[key("event-1"), key("order-1")])
+            .unwrap(),
+        1,
+        "an event keeps a key, an order does not"
+    );
+    assert_eq!(
+        s.archive
+            .poll_key("g1@g.us", "event-1")
+            .unwrap()
+            .unwrap()
+            .creator,
+        sup_core::ME
+    );
+    let answer = |who: &str, r: Rsvp, ts: i64| {
+        s.archive
+            .set_vote("g1@g.us", "event-1", who, &[r.code().to_string()], ts)
+            .unwrap()
+    };
+    answer("a@s.whatsapp.net", Rsvp::Going, 10).unwrap();
+    answer(sup_core::ME, Rsvp::Maybe, 11).unwrap();
+    answer("a@s.whatsapp.net", Rsvp::NotGoing, 12).unwrap();
+    assert!(
+        answer("a@s.whatsapp.net", Rsvp::Going, 5).is_none(),
+        "an older answer is ignored"
+    );
+    let m = s.archive.find("g1@g.us", "event-1").unwrap().unwrap();
+    assert_eq!(rsvp_tally(&m.votes), ([0, 1, 1], Some(Rsvp::Maybe)));
+    assert!(
+        s.archive
+            .set_vote("g1@g.us", "order-1", "a", &["going".into()], 1)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn the_address_book_lists_numbers_by_name() {
+    let root = tempfile::tempdir().unwrap();
+    let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    s.archive
+        .upsert_contact("201000000002@s.whatsapp.net", "Zeina")
+        .unwrap();
+    s.archive
+        .upsert_contact("201000000001@s.whatsapp.net", "أحمد")
+        .unwrap();
+    s.archive.upsert_contact("555@lid", "Bassem").unwrap();
+    s.archive.upsert_contact("777@lid", "No number").unwrap();
+    s.archive
+        .add_aliases(&[("555@lid".into(), "201000000003@s.whatsapp.net".into())])
+        .unwrap();
+    let book = s.archive.address_book().unwrap();
+    let names: Vec<&str> = book.iter().map(|(_, n)| n.as_str()).collect();
+    assert_eq!(names, ["Bassem", "Zeina", "أحمد"]);
+    assert_eq!(book[0].0, "201000000003@s.whatsapp.net");
+}

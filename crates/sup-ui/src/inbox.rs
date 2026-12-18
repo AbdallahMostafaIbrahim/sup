@@ -191,6 +191,8 @@ pub struct Inbox {
     power: composer::Power,
     /// The forward picker, while it is open. See inbox/forward.rs.
     forward: Option<forward::Forward>,
+    /// The poll, contact, location or event dialog that is open.
+    creating: create::Creating,
     /// Theme, wallpapers, density, text size and pane widths. See
     /// src/appearance.rs and src/inbox/look.rs.
     pub look: crate::appearance::Appearance,
@@ -245,6 +247,7 @@ enum Ask {
 
 mod batch;
 mod composer;
+pub(crate) mod create;
 mod details;
 mod editor;
 mod folders;
@@ -464,6 +467,7 @@ impl Inbox {
             stickers: stickers::Stickers::new(sticker_models),
             power: Default::default(),
             forward: None,
+            creating: Default::default(),
             look: Default::default(),
             system_light: false,
             look_timer: Timer::default(),
@@ -1167,6 +1171,7 @@ impl Inbox {
             } => self.search_results(app, filter, before, messages),
             Update::Renamed(renames) => self.renamed(renames),
             Update::Starred(list) => self.set_starred(list),
+            Update::AddressBook(book) => self.address_book(app, book),
             Update::Stickers {
                 recent,
                 packs,
@@ -2505,6 +2510,7 @@ impl Inbox {
             || self.profile_action(app, action, raw)
             || self.info_action(app, action)
             || self.composer_action(app, action)
+            || self.create_action(app, action)
         {
             return;
         }
@@ -2950,9 +2956,6 @@ impl Inbox {
                 app.invoke_type_here();
                 return;
             }
-            // Opens message info; see the receipts work. A swipe right on
-            // one of your messages sends it.
-            "message-info" => return,
             "reply" => {
                 let Some(id) = id else { return };
                 {

@@ -8,6 +8,7 @@ use std::{
 
 pub mod drag;
 pub mod hello;
+pub mod location;
 pub mod spell;
 pub mod startup;
 pub mod taskbar;

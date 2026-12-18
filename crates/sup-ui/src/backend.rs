@@ -182,6 +182,60 @@ pub fn mock_receipts() {
     );
 }
 
+/// Synthetic votes and answers from group members on our newest poll and
+/// event in the mock group, for screenshots.
+pub fn mock_answers(poll: Option<String>, event: Option<String>) {
+    use sup_protocol::{Event, Rsvp};
+    let Some(server) = MOCK.with(|m| m.borrow().clone()) else {
+        return;
+    };
+    let now = sup_protocol::now_ms();
+    if let Some(id) = poll {
+        for (voter, option) in [
+            (LAYLA, "The bridge · الكوبري"),
+            (OMAR, "The bridge · الكوبري"),
+            (KARIM, "Café Riche"),
+        ] {
+            server.push(
+                ME,
+                Event::PollVote {
+                    chat: GROUP.into(),
+                    id: id.clone(),
+                    voter: voter.into(),
+                    options: vec![option.into()],
+                    ts: now,
+                },
+            );
+        }
+    }
+    if let Some(id) = event {
+        for (who, response) in [
+            (LAYLA, Rsvp::Going),
+            (OMAR, Rsvp::Going),
+            (KARIM, Rsvp::Maybe),
+        ] {
+            server.push(
+                ME,
+                Event::EventResponse {
+                    chat: GROUP.into(),
+                    id: id.clone(),
+                    responder: who.into(),
+                    response,
+                    ts: now,
+                },
+            );
+        }
+    }
+}
+
+/// A voice or video call from Mira rings out while Sup runs, for
+/// screenshots and checks of missed calls. Synthetic.
+pub fn mock_missed_call(video: bool) {
+    if let Some(server) = MOCK.with(|m| m.borrow().clone()) {
+        server.missed_call(ME, MIRA, video);
+    }
+}
+
 /// Apply an engine update on the UI thread.
 fn deliver(update: Update) {
     let _ = slint::invoke_from_event_loop(move || {

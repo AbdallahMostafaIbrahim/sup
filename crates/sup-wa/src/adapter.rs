@@ -235,6 +235,9 @@ const KINDS: &[EventKind] = &[
     EventKind::Presence,
     EventKind::ChatPresence,
     EventKind::FavoriteStickerUpdate,
+    EventKind::IncomingCall,
+    EventKind::MissedCall,
+    EventKind::CallEndedElsewhere,
 ];
 
 impl EventHandler for Forwarder {
@@ -325,6 +328,7 @@ async fn run(
         logged_out: false,
         internal: mpsc::unbounded_channel(),
         gate,
+        ringing: HashMap::new(),
     };
     adapter.drive(handle, commands, wa_rx).await;
 }
@@ -344,7 +348,23 @@ struct Adapter {
         mpsc::UnboundedReceiver<Internal>,
     ),
     gate: Arc<Gate>,
+    /// Calls ringing on this device, by call ID, until they end. Sup never
+    /// answers; an ended call becomes a call record.
+    ringing: HashMap<String, Ringing>,
 }
+
+/// A call offer that rang here: who called, whether with video, and the
+/// group it came from.
+struct Ringing {
+    caller: String,
+    caller_pn: Option<String>,
+    group: Option<String>,
+    video: bool,
+    ts: i64,
+}
+
+/// Calls remembered at most, so offers that never end cannot pile up.
+const RINGING_MAX: usize = 64;
 
 impl Adapter {
     async fn drive(
@@ -631,9 +651,112 @@ impl Adapter {
             // open one-to-one chat. Chat states come from chats we share.
             WaEvent::Presence(update) => self.emit(map::presence(update)).await,
             WaEvent::ChatPresence(update) => self.emit_some(map::typing(update)).await,
+            WaEvent::IncomingCall(call) => self.call_signal(call).await,
+            WaEvent::MissedCall(call) => {
+                let ringing = self.ringing.remove(&call.call_id);
+                let ts = call.timestamp.as_millis();
+                let record = match ringing {
+                    Some(r) => map::call_record(
+                        &call.call_id,
+                        &r.caller,
+                        r.caller_pn.as_deref(),
+                        r.group.as_deref(),
+                        r.video,
+                        sup_protocol::rich::CallOutcome::Missed,
+                        r.ts,
+                    ),
+                    None => map::call_record(
+                        &call.call_id,
+                        &call.from.to_non_ad_string(),
+                        None,
+                        None,
+                        false,
+                        sup_protocol::rich::CallOutcome::Missed,
+                        ts,
+                    ),
+                };
+                if let Some(m) = record {
+                    self.emit(Event::Message(m)).await;
+                }
+            }
+            WaEvent::CallEndedElsewhere(call) => {
+                use wacore::types::call::ElsewhereOutcome;
+                let outcome = match call.outcome {
+                    ElsewhereOutcome::Accepted => sup_protocol::rich::CallOutcome::Answered,
+                    _ => sup_protocol::rich::CallOutcome::Declined,
+                };
+                if let Some(r) = self.ringing.remove(&call.call_id)
+                    && let Some(m) = map::call_record(
+                        &call.call_id,
+                        &r.caller,
+                        r.caller_pn.as_deref(),
+                        r.group.as_deref(),
+                        r.video,
+                        outcome,
+                        r.ts,
+                    )
+                {
+                    self.emit(Event::Message(m)).await;
+                }
+            }
             _ => {}
         }
         None
+    }
+
+    /// Call signaling while Sup runs. Calling is off, so Sup never answers
+    /// or declines: an offer is remembered, and its end becomes a call
+    /// record. A `<terminate>` names how it ended; the library may also
+    /// report the end as a missed call, and the record's ID keeps it once.
+    async fn call_signal(&mut self, call: &wacore::types::call::IncomingCall) {
+        use wacore::types::call::CallAction;
+        match &call.action {
+            CallAction::Offer {
+                call_id,
+                call_creator,
+                caller_pn,
+                is_video,
+                group_jid,
+                ..
+            } => {
+                if self.ringing.len() >= RINGING_MAX {
+                    self.ringing.clear();
+                }
+                let ts = call
+                    .timestamp
+                    .map(|t| t.as_millis())
+                    .unwrap_or_else(sup_protocol::now_ms);
+                self.ringing.insert(
+                    call_id.clone(),
+                    Ringing {
+                        caller: call_creator.to_non_ad_string(),
+                        caller_pn: caller_pn.as_ref().map(|j| j.to_non_ad_string()),
+                        group: group_jid.as_ref().map(|j| j.to_non_ad_string()),
+                        video: *is_video,
+                        ts,
+                    },
+                );
+            }
+            CallAction::Terminate {
+                call_id, reason, ..
+            } => {
+                let Some(r) = self.ringing.remove(call_id) else {
+                    return;
+                };
+                if let Some(m) = map::call_record(
+                    call_id,
+                    &r.caller,
+                    r.caller_pn.as_deref(),
+                    r.group.as_deref(),
+                    r.video,
+                    map::call_outcome(reason.as_deref()),
+                    r.ts,
+                ) {
+                    self.emit(Event::Message(m)).await;
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Maps a live message and remembers it for quoting. A poll also
@@ -668,6 +791,19 @@ impl Adapter {
                 source.is_from_me,
                 info.timestamp.as_millis(),
                 vote,
+            );
+            return (event, None);
+        }
+        if let Some(answer) = map::encrypted_answer(&inbound.message) {
+            let alt = source.sender_alt.as_ref().map(|j| j.to_non_ad_string());
+            let event = self.answer(
+                &chat,
+                &raw_sender,
+                alt.as_deref(),
+                &sender,
+                source.is_from_me,
+                info.timestamp.as_millis(),
+                answer,
             );
             return (event, None);
         }
@@ -759,9 +895,7 @@ impl Adapter {
                     .map(|(lid, _)| lid.clone())
             })
         };
-        let creators: Vec<String> = std::iter::once(poll.creator.clone())
-            .chain(counterpart(&poll.creator))
-            .collect();
+        let creators = self.creators(&poll.creator, &counterpart);
         let mut voters: Vec<String> = vec![map::bare(raw_sender)];
         voters.extend(alt_sender.map(map::bare));
         if let Some(other) = counterpart(&voters[0]) {
@@ -795,6 +929,57 @@ impl Adapter {
             }
         }
         None
+    }
+
+    /// Opens a live event answer with the event's secret, trying the
+    /// author's and the responder's phone-number and LID forms, as for
+    /// votes.
+    #[allow(clippy::too_many_arguments)]
+    fn answer(
+        &self,
+        chat: &str,
+        raw_sender: &str,
+        alt_sender: Option<&str>,
+        sender: &str,
+        from_me: bool,
+        ts: i64,
+        answer: map::EncryptedAnswer,
+    ) -> Option<Event> {
+        let event = self
+            .shared
+            .polls
+            .lock()
+            .ok()?
+            .map
+            .get(&answer.event_id)?
+            .clone();
+        let counterpart = |jid: &str| -> Option<String> {
+            let aliases = self.shared.aliases.lock().ok()?;
+            aliases.get(jid).cloned().or_else(|| {
+                aliases
+                    .iter()
+                    .find(|(_, pn)| pn.as_str() == jid)
+                    .map(|(lid, _)| lid.clone())
+            })
+        };
+        let creators = self.creators(&event.creator, &counterpart);
+        let mut responders: Vec<String> = vec![map::bare(raw_sender)];
+        responders.extend(alt_sender.map(map::bare));
+        if let Some(other) = counterpart(&responders[0]) {
+            responders.push(other);
+        }
+        let (response, at) = map::open_answer(&answer, &event.secret, &creators, &responders)?;
+        Some(Event::EventResponse {
+            chat: chat.to_owned(),
+            id: answer.event_id,
+            responder: if from_me {
+                sup_protocol::ME.to_owned()
+            } else {
+                sender.to_owned()
+            },
+            response,
+            ts: at.unwrap_or(ts),
+        })
     }
 
     async fn history(&mut self, sync: Box<wacore::types::events::LazyHistorySync>) {
@@ -1138,6 +1323,32 @@ impl Adapter {
             } => {
                 self.pending_acks.insert(id.clone());
                 if let Err(reason) = self.cast_vote(&id, &chat, &key, &options).await {
+                    self.pending_acks.remove(&id);
+                    self.emit(Event::SendFailed { id, reason }).await;
+                }
+            }
+            Command::SendRich {
+                id,
+                to,
+                rich,
+                quote,
+                secret,
+            } => {
+                self.pending_acks.insert(id.clone());
+                if let Err(reason) = self.send_rich(&id, &to, &rich, quote, &secret).await {
+                    self.pending_acks.remove(&id);
+                    self.emit(Event::SendFailed { id, reason }).await;
+                }
+            }
+            Command::Respond {
+                id,
+                chat,
+                response,
+                key,
+                ..
+            } => {
+                self.pending_acks.insert(id.clone());
+                if let Err(reason) = self.respond(&id, &chat, &key, response).await {
                     self.pending_acks.remove(&id);
                     self.emit(Event::SendFailed { id, reason }).await;
                 }
@@ -1586,7 +1797,126 @@ impl Adapter {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or_default();
-        let message = map::vote_message(key, chat, &self.own(), options, ts)?;
+        let key = self.resolved(key, chat).await;
+        let message = map::vote_message(&key, chat, &self.own(), options, ts)?;
+        let request = SendRequest::new(&jid, message)
+            .with_options(SendOptions::default().with_message_id(message_id));
+        self.client
+            .send(request)
+            .await
+            .map(drop)
+            .map_err(|e| format!("{e}"))
+    }
+
+    /// The address we send from in `chat`, which WhatsApp mixes into the
+    /// keys of our polls' votes and our events' answers: our LID in a
+    /// LID-addressed group, our phone number otherwise, as whatsapp-rust's
+    /// creation send reports it. The group's routing comes from the
+    /// library's cache, which the send just filled.
+    async fn own_creator(&self, chat: &str) -> Result<String, String> {
+        let own = self.own();
+        if own.pn.is_empty() {
+            return Err("Not logged in".into());
+        }
+        if !sup_protocol::is_group(chat) || own.lid.is_empty() {
+            return Ok(own.pn);
+        }
+        let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+        let lid = self
+            .client
+            .groups()
+            .routing_info(&jid)
+            .await
+            .is_ok_and(|r| r.addressing_mode == wacore::types::message::AddressingMode::Lid);
+        Ok(if lid { own.lid } else { own.pn })
+    }
+
+    /// A key whose author is `me` names the address we sent it from.
+    async fn resolved(&self, key: &sup_protocol::PollKey, chat: &str) -> sup_protocol::PollKey {
+        if key.creator != sup_protocol::ME {
+            return key.clone();
+        }
+        let creator = self.own_creator(chat).await.unwrap_or_default();
+        sup_protocol::PollKey {
+            creator,
+            ..key.clone()
+        }
+    }
+
+    /// The author forms to try when opening a vote or an answer: the one
+    /// stored, its alias, and for our own polls and events our other
+    /// address too.
+    fn creators(&self, creator: &str, counterpart: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+        let mut out = vec![creator.to_owned()];
+        out.extend(counterpart(creator));
+        let own = self.own();
+        if own.person(creator) == sup_protocol::ME {
+            for mine in [own.pn, own.lid] {
+                if !mine.is_empty() && !out.contains(&mine) {
+                    out.push(mine);
+                }
+            }
+        }
+        out
+    }
+
+    /// Sends a poll, an event, contacts or a place with Sup's message ID.
+    /// A poll or an event then names the address we sent from, so votes
+    /// and answers on it open here and after a restart.
+    async fn send_rich(
+        &self,
+        id: &str,
+        to: &str,
+        rich: &sup_protocol::Rich,
+        quote: Option<String>,
+        secret: &[u8],
+    ) -> Result<(), String> {
+        let jid: Jid = to.parse().map_err(|e| format!("{e}"))?;
+        let message_id = MessageId::new(id).map_err(|e| format!("{e}"))?;
+        let quote = quote.map(|q| self.quote_context(&jid, q));
+        let context = map::send_context(quote, &[], 0);
+        let message = map::outgoing_rich(rich, secret, context)?;
+        let request = SendRequest::new(&jid, message)
+            .with_options(SendOptions::default().with_message_id(message_id));
+        self.client
+            .send(request)
+            .await
+            .map_err(|e| format!("{e}"))?;
+        if secret.is_empty() {
+            return Ok(());
+        }
+        let creator = self.own_creator(to).await?;
+        let key = sup_protocol::PollKey {
+            chat: map::bare(to),
+            id: id.to_owned(),
+            creator,
+            secret: secret.to_vec(),
+            options: match rich {
+                sup_protocol::Rich::Poll(p) => p.options.clone(),
+                _ => vec![],
+            },
+        };
+        if let Ok(mut polls) = self.shared.polls.lock() {
+            polls.insert(key.id.clone(), key.clone().into());
+        }
+        self.emit(Event::PollKeys(vec![key])).await;
+        Ok(())
+    }
+
+    /// Sends our answer to an event with Sup's message ID. See
+    /// [`map::response_message`].
+    async fn respond(
+        &self,
+        id: &str,
+        chat: &str,
+        key: &sup_protocol::PollKey,
+        response: sup_protocol::Rsvp,
+    ) -> Result<(), String> {
+        let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+        let message_id = MessageId::new(id).map_err(|e| format!("{e}"))?;
+        let key = self.resolved(key, chat).await;
+        let message =
+            map::response_message(&key, chat, &self.own(), response, sup_protocol::now_ms())?;
         let request = SendRequest::new(&jid, message)
             .with_options(SendOptions::default().with_message_id(message_id));
         self.client
