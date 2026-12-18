@@ -141,6 +141,12 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
         }
     );
     on!(
+        on_open_text_menu,
+        |s, app, target, x, y| if let Some(target) = id(target) {
+            s.open_text_menu(&app, target, x, y)
+        }
+    );
+    on!(
         on_react,
         |s, app, target, emoji| if let Some(target) = id(target) {
             s.react(&app, target, &emoji)

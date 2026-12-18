@@ -1,6 +1,7 @@
 //! Pointer gestures over the message history: press and hold to select a
-//! message, a double-click to select text or reply, middle-button autoscroll, and
-//! right-clicks that replace an open menu.
+//! message, a double-click beside it to reply, a triple-click to select all
+//! its text, middle-button autoscroll, and right-clicks that open a
+//! message's menu, text included, or replace an open menu.
 //!
 //! Message text takes ordinary presses for text selection, so Slint items
 //! never see a press that lands on it. These gestures watch the window's raw
@@ -82,8 +83,9 @@ struct State {
     scroll: Option<Scroll>,
     /// A press this module consumed. Its release is consumed too.
     swallow: Option<Button>,
-    /// The last left press over the history, for double-clicks.
-    last_click: Option<(Instant, f32, f32)>,
+    /// The last left press, where it was and its count, for double- and
+    /// triple-clicks.
+    last_click: Option<(Instant, f32, f32, u8)>,
 }
 
 pub struct Gestures {
@@ -126,26 +128,36 @@ impl Gestures {
         match button {
             Button::Left => {
                 self.cancel_hold();
-                // The row selects its text or replies from the margin.
-                // Consume the second press to skip native word selection.
+                // Clicks count up while each lands soon after the last, at
+                // the same spot: 1, 2, 3, then 1 again.
                 let now = Instant::now();
-                let double =
-                    self.state
-                        .borrow_mut()
-                        .last_click
-                        .take()
-                        .is_some_and(|(at, px, py)| {
-                            now.duration_since(at) <= double_click()
+                let clicks = {
+                    let mut s = self.state.borrow_mut();
+                    let clicks = match s.last_click {
+                        Some((at, px, py, n))
+                            if now.duration_since(at) <= double_click()
                                 && (x - px).abs() <= SLOP
-                                && (y - py).abs() <= SLOP
-                        });
-                if double && app.invoke_hold_target(x, y) && app.get_counts().total == 0 {
-                    app.invoke_reply_at(x, y);
-                    self.state.borrow_mut().swallow = Some(Button::Left);
-                    return true;
-                }
-                if !double {
-                    self.state.borrow_mut().last_click = Some((now, x, y));
+                                && (y - py).abs() <= SLOP =>
+                        {
+                            n % 3 + 1
+                        }
+                        _ => 1,
+                    };
+                    s.last_click = Some((now, x, y, clicks));
+                    clicks
+                };
+                if clicks > 1 && app.invoke_hold_target(x, y) && app.get_counts().total == 0 {
+                    if clicks == 2 {
+                        // Beside the bubble this replies. On the text the
+                        // press goes on, and the text selects a word.
+                        app.invoke_reply_at(x, y);
+                    } else {
+                        // The whole message, not the paragraph the text
+                        // would pick, so this press stops here.
+                        app.invoke_select_text_at(x, y);
+                        self.state.borrow_mut().swallow = Some(Button::Left);
+                        return true;
+                    }
                 }
                 if app.invoke_hold_target(x, y) {
                     self.state.borrow_mut().hold = Some((x, y));
@@ -169,12 +181,20 @@ impl Gestures {
             }
             Button::Right => {
                 self.cancel_hold();
-                // A right-click closes the open menu or picker and still
-                // reaches Slint, so the item under it opens its own menu
-                // at once. The menu's full-window backdrop never sees it.
+                // A right-click closes the open menu or picker, so the item
+                // under it opens its own menu at once. The menu's
+                // full-window backdrop never sees it.
                 let modal = app.get_modal();
                 if modal == "menu" || modal == "emoji" {
                     app.invoke_dismiss();
+                }
+                // Over the history, the message under the pointer opens its
+                // menu. The press stops here: message text would take it,
+                // and a selection in the text stays for Copy.
+                if app.invoke_hold_target(x, y) {
+                    app.invoke_menu_at(x, y);
+                    self.state.borrow_mut().swallow = Some(Button::Right);
+                    return true;
                 }
                 false
             }

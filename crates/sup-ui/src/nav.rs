@@ -38,6 +38,20 @@ impl Inbox {
     /// a jump to a message rather than a chat switch.
     pub(super) fn remember(&mut self, app: &App, jump: bool) {
         let place = self.here(app, jump);
+        self.push_back(place);
+    }
+
+    /// Record a step back to `anchor` in this chat, a place other than the
+    /// one on screen: the reading position before a filter, say.
+    pub(super) fn remember_at(&mut self, app: &App, anchor: Option<Anchor>, jump: bool) {
+        let place = Place {
+            anchor,
+            ..self.here(app, jump)
+        };
+        self.push_back(place);
+    }
+
+    fn push_back(&mut self, place: Place) {
         self.nav.back.push(place);
         if self.nav.back.len() > DEPTH {
             self.nav.back.remove(0);
@@ -68,8 +82,10 @@ impl Inbox {
         if place.chat != self.current && place.chat < self.chats.len() {
             self.switch(app, place.chat);
         }
+        // Within one chat the history glides back. Another chat's list was
+        // just rebuilt, so it opens at the place at once.
         if let Some(anchor) = place.anchor {
-            self.restore(app, anchor);
+            self.restore(app, anchor, !moved && !self.history.is_filtered());
         }
         let was_open = app.get_search_open();
         if place.panel && (moved || !was_open) {

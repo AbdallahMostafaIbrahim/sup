@@ -239,7 +239,7 @@ impl Inbox {
             self.refresh(app);
         }
         if let Some(anchor) = place.anchor {
-            self.restore(app, anchor);
+            self.restore(app, anchor, false);
         }
         match place.search {
             Some(q) => {

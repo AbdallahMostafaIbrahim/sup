@@ -212,11 +212,24 @@ impl History {
     }
 
     /// A message was inserted at `position` in the chat.
+    ///
+    /// Slint's list keeps the rows on screen still when a row arrives
+    /// wholly above the first row it shows. A row added at that first row
+    /// takes its place instead, and the reader's rows slide down. So the
+    /// list hears of a row added one place higher, then of the two rows
+    /// whose data that swaps. The result is the same model, and a message
+    /// that lands at the top row stays out of view above it.
     pub fn inserted(&self, position: usize) {
         if self.is_filtered() {
             return self.notify.reset();
         }
-        self.notify.row_added(position, 1);
+        if position == 0 {
+            self.notify.row_added(0, 1);
+        } else {
+            self.notify.row_added(position - 1, 1);
+            self.notify.row_changed(position - 1);
+            self.notify.row_changed(position);
+        }
         if position + 1 < self.row_count() {
             self.notify.row_changed(position + 1);
         }
@@ -233,11 +246,25 @@ impl History {
         }
     }
 
+    /// `count` older messages went above the first one.
+    ///
+    /// One notice for the whole page would overlap the rows Slint shows
+    /// whenever the page is longer than the distance to the top, and the
+    /// list would then show the new rows where the reader was. Single rows
+    /// at the start each fall above what is on screen, so the reader's rows
+    /// stay put. Only a reader at the very first row still moves; the inbox
+    /// puts that row back. See `Inbox::hold_place`.
     pub fn prepended(&self, count: usize) {
         if self.is_filtered() {
             self.notify.reset();
         } else {
-            self.notify.row_added(0, count);
+            for _ in 0..count {
+                self.notify.row_added(0, 1);
+            }
+            if count > 0 && count < self.row_count() {
+                // The old first row may now show a day pill or a sender name.
+                self.notify.row_changed(count);
+            }
         }
     }
 
