@@ -44,9 +44,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .set("LegalCopyright", "Copyright 2026 the Sup authors")
         .set("OriginalFilename", "sup.exe")
         .set("InternalName", "sup")
+        .set_manifest(MANIFEST)
         .compile()?;
     Ok(())
 }
+
+/// The segment heap returns freed memory to Windows sooner than the
+/// default heap, so Sup commits less after bursts of work. Windows 10
+/// 2004 and later read it; older versions ignore it.
+#[cfg(windows)]
+const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <heapType xmlns="http://schemas.microsoft.com/SMI/2020/WindowsSettings">SegmentHeap</heapType>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
 
 #[cfg(not(windows))]
 fn main() {}
