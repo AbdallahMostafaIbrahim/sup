@@ -674,6 +674,27 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
                 }
             }
         }
+        // A message held mid-swipe: an incoming one short of the reach, or
+        // one of yours past it, to reply or for message info.
+        "swipe" | "swipe-mine" | "swipe-info" => {
+            // The newest message from that side, whatever its kind.
+            let newest = |mine: bool| {
+                (0..rows.row_count())
+                    .rev()
+                    .filter_map(|i| rows.row_data(i))
+                    .find(|r| r.mine == mine && !r.system && !r.hidden)
+                    .map(|r| r.id)
+                    .unwrap_or_default()
+            };
+            let (target, dx) = match name {
+                "swipe" => (newest(false), 40.0),
+                "swipe-mine" => (newest(true), crate::gesture::slide(-120.0, true)),
+                _ => (newest(true), crate::gesture::slide(120.0, true)),
+            };
+            app.set_swipe_id(target);
+            app.set_swipe_live(true);
+            app.set_swipe_dx(dx);
+        }
         "reply" => {
             s.act(app, "reply", find("photo"));
             app.set_draft("Looks great — نشوفك بكرة".into());

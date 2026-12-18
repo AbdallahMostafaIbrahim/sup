@@ -316,6 +316,17 @@ export component App inherits Window {
     out property <length> hold-x;
     out property <length> hold-y;
     in-out property <bool> held;
+    // A left press at (probe-x, probe-y), in window coordinates. The row
+    // under it reports what the press landed on through `probed`.
+    out property <int> probe-request;
+    out property <length> probe-x;
+    out property <length> probe-y;
+    // Swipe to reply or for message info: the message `swipe-id` slides by
+    // `swipe-dx`. While `swipe-live`, it follows the pointer; after, it
+    // springs back.
+    in-out property <int> swipe-id: -1;
+    in-out property <length> swipe-dx;
+    in-out property <bool> swipe-live;
     // Middle-button autoscroll: the anchor point, in window coordinates, and
     // the direction of travel (-1 up, 0 still, 1 down).
     in property <bool> autoscroll;
@@ -377,7 +388,13 @@ export component App inherits Window {
     private property <int> place-ticks;
     private property <bool> place-changed;
     private property <int> menu-request;
-    private property <bool> drag-blocked;
+    // Drag selection, driven by src/gesture.rs: the press that started it
+    // and the pointer, in window coordinates.
+    private property <int> drag-origin-request;
+    private property <length> drag-origin-y;
+    private property <length> drag-y;
+    // The pointer during a drag, over the history.
+    private property <length> drag-at: drag-y - drag-zone.absolute-position.y;
     // A click on the history background while selecting. See Bubble.tap-y.
     private property <int> tap-request;
     private property <length> tap-y;
@@ -406,7 +423,14 @@ export component App inherits Window {
     callback open-text-menu(int, length, length);
     callback react(int, string);
     callback pick-emoji(string);
+    // A drag starts. True when the press already selected its row by
+    // holding still, so the drag extends from it.
+    callback drag-begin(bool);
     callback drag-over(int, bool);
+    // The row under a probe: the request it answers, the message, whether
+    // it is yours, the spot (row, bubble, text or control), whether it can
+    // swipe to reply, and its bubble's top and bottom in window coordinates.
+    callback probed(int, int, bool, string, bool, length, length);
     callback drag-end();
     callback drag-cancel();
     callback open-photo(int, length, length, length, length);
@@ -549,6 +573,25 @@ export component App inherits Window {
     public function hold-at(x: length, y: length) {
         hold-x = x; hold-y = y; hold-request += 1;
     }
+    // Ask the row under (x, y) what lies there. Returns the request's
+    // number, which the answer carries.
+    public function probe(x: length, y: length) -> int {
+        probe-x = x; probe-y = y; probe-request += 1;
+        return probe-request;
+    }
+    // Start drag selection at the press at window height `y`. `keep`: the
+    // press already selected its row by holding still.
+    public function drag-from(y: length, keep: bool) {
+        root.drag-begin(keep);
+        drag-origin-y = y; drag-y = y; drag-origin-request += 1;
+        dragging = true;
+    }
+    // The pointer moved during a drag.
+    public function drag-to(y: length) { drag-y = y; }
+    // The press that drove the drag ended.
+    public function drag-stop() {
+        if dragging { dragging = false; root.drag-end(); }
+    }
     // Scroll the history down by `dy`, or up when negative.
     public function scroll-by(dy: length) {
         place-id = -1;
@@ -627,7 +670,7 @@ export component App inherits Window {
     }
     public function show-search() { root.is-search = true; local.focus(); }
     public function dismiss() {
-        if root.dragging { root.dragging = false; root.drag-blocked = true; root.drag-cancel(); return; }
+        if root.dragging { root.dragging = false; root.drag-cancel(); return; }
         // Onboarding needs an explicit choice.
         if root.onboarding-up { return; }
         // The photo editor asks before it drops edits.
@@ -966,36 +1009,27 @@ export component App inherits Window {
             submit => { root.history-key("context"); }
         }
 
-        // Presses on the history background start drag selection. It sits
-        // under the list, so bubbles keep their own clicks and text selection.
+        // Clicks on the history background. It sits under the list, so
+        // bubbles keep their own clicks and text selection. Drags over the
+        // rows, from here or from a bubble, belong to src/gesture.rs.
         drag-zone := TouchArea {
             x: history.x; y: history.y; width: history.width; height: history.height;
             pointer-event(e) => {
-                if e.kind == PointerEventKind.down { root.drag-blocked = false; }
                 // A click, not a drag, toggles the row under it while selecting.
                 if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && !root.dragging && !root.held
                     && self.has-hover && (root.counts.total > 0 || e.modifiers.control || e.modifiers.shift) {
                     root.tap-y = self.mouse-y; root.tap-shift = e.modifiers.shift; root.tap-request += 1;
-                }
-                if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
-                    if root.dragging { root.dragging = false; root.drag-end(); }
-                    root.drag-blocked = false;
-                }
-            }
-            moved => {
-                if self.pressed && !root.dragging && !root.drag-blocked && abs(self.mouse-y - self.pressed-y) > 6px {
-                    root.dragging = true;
                 }
             }
         }
         // Scroll while dragging near an edge.
         Timer {
             interval: 16ms;
-            running: root.dragging && (drag-zone.mouse-y < 28px || drag-zone.mouse-y > drag-zone.height - 28px);
+            running: root.dragging && (root.drag-at < 28px || root.drag-at > drag-zone.height - 28px);
             triggered => {
                 root.place-id = -1;
                 history.content-y = clamp(
-                    history.content-y + (drag-zone.mouse-y < 28px ? 14px : -14px),
+                    history.content-y + (root.drag-at < 28px ? 14px : -14px),
                     min(0px, history.visible-height - history.content-height), 0px);
             }
         }
@@ -1019,11 +1053,15 @@ export component App inherits Window {
                 selecting: root.counts.total > 0;
                 filtered: root.history-filtered;
                 viewport-y: history.content-y;
-                pointer-y: root.dragging ? clamp(drag-zone.mouse-y, 1px, drag-zone.height - 1px) : drag-zone.has-hover ? drag-zone.mouse-y : -1px;
+                pointer-y: root.dragging ? clamp(root.drag-at, 1px, drag-zone.height - 1px) : drag-zone.has-hover ? drag-zone.mouse-y : -1px;
                 dragging: root.dragging;
                 flash-id: root.flash-id;
                 place-id: root.place-id; place-request: root.place-request;
                 hold-request: root.hold-request; hold-x: root.hold-x; hold-y: root.hold-y; held: root.held;
+                probe-request: root.probe-request; probe-x: root.probe-x; probe-y: root.probe-y;
+                probed(request, spot, swipe, top, bottom) => { root.probed(request, row.id, row.mine, spot, swipe, top, bottom); }
+                swipe: row.id == root.swipe-id ? root.swipe-dx : 0px;
+                swipe-live: root.swipe-live;
                 tap-request: root.tap-request; tap-y: root.tap-y; tap-shift: root.tap-shift;
                 reply-request: root.reply-request; reply-x: root.reply-x; reply-y: root.reply-y;
                 select-request: root.select-request; select-x: root.select-x; select-y: root.select-y;
@@ -1039,7 +1077,11 @@ export component App inherits Window {
                 drag-over => { root.drag-over(row.id, false); }
                 top(y) => { root.top-id = row.id; root.top-y = y; }
                 key(e) => { return root.keys(e); }
-                changed dragging => { if self.dragging && self.pointer-y >= self.y + history.content-y && self.pointer-y < self.y + history.content-y + self.height { root.drag-over(row.id, true); } }
+                // The row under the press starts the drag.
+                property <int> drag-origin: root.drag-origin-request;
+                changed drag-origin => {
+                    if root.drag-origin-y >= self.absolute-position.y && root.drag-origin-y < self.absolute-position.y + self.height { root.drag-over(row.id, true); }
+                }
                 changed menu-request => { if row.focused { root.open-menu(row.id, self.absolute-position.x + root.gap + 40px, self.absolute-position.y + 20px, false); } }
                 property <int> menu-request: root.menu-request;
             }

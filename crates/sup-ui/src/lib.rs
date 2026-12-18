@@ -186,6 +186,7 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
             s.drag_over(&app, target, start)
         }
     });
+    on!(on_drag_begin, |s, _app, keep| s.drag_begin(keep));
     on!(on_drag_end, |s, app| s.drag_end(&app));
     on!(on_drag_cancel, |s, app| s.drag_cancel(&app));
     on!(

@@ -363,6 +363,346 @@ fn hold_adds_to_the_selection_and_never_removes() {
     assert_eq!(app.get_counts().total, 1, "a click still toggles");
 }
 
+fn wait(ms: u64) {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+}
+
+/// Press each point and let its row answer the probe, until a target
+/// passes `want`. Returns the point and the target. Each press is released
+/// at once, and the click count is reset after.
+fn find_spot(
+    g: &Rc<gesture::Gestures>,
+    xs: &[f32],
+    want: impl Fn(&gesture::Target) -> bool,
+) -> (f32, f32, gesture::Target) {
+    use gesture::Button::Left;
+    for y in (360..700).rev().step_by(8) {
+        for &x in xs {
+            let y = y as f32;
+            g.press(Left, x, y);
+            wait(1);
+            let target = g.press_state().and_then(|p| p.target);
+            g.release(Left);
+            wait(1);
+            // Points 2 px apart would count as a double-click and reply.
+            g.cancel();
+            if let Some(t) = target
+                && want(&t)
+            {
+                return (x, y, t);
+            }
+        }
+    }
+    panic!("no row answered as wanted");
+}
+
+fn selected_ids(app: &App) -> Vec<i32> {
+    let rows = app.get_messages();
+    (0..rows.row_count())
+        .map(|i| rows.row_data(i).unwrap())
+        .filter(|r| r.selected)
+        .map(|r| r.id)
+        .collect()
+}
+
+/// Slide the pointer from (x, y) by (dx, dy) in small steps. Returns
+/// whether Slint saw the last move.
+fn glide(g: &Rc<gesture::Gestures>, (x, y): (f32, f32), (dx, dy): (f32, f32)) -> bool {
+    let mut swallowed = false;
+    for i in 1..=10 {
+        let t = i as f32 / 10.0;
+        swallowed = g.moved(x + dx * t, y + dy * t);
+        wait(1);
+    }
+    swallowed
+}
+
+const PADDING: [f32; 4] = [1080.0, 1078.0, 378.0, 380.0];
+
+#[test]
+fn dragging_from_a_bubble_selects_messages() {
+    use gesture::{Button::Left, Spot};
+    let (app, _, g) = sized_window();
+    let (x, y, t) = find_spot(&g, &PADDING, |t| t.spot == Spot::Bubble);
+    g.press(Left, x, y);
+    wait(1);
+    assert!(!g.moved(x, y - 4.0), "a small move is still a click");
+    assert!(!app.get_dragging());
+    assert!(
+        glide(&g, (x, y), (0.0, -160.0)),
+        "the bubble must not see the drag"
+    );
+    assert!(app.get_dragging());
+    assert!(app.get_held(), "the release must not click the bubble");
+    assert!(app.get_counts().total >= 2, "the drag covers several rows");
+    assert!(
+        selected_ids(&app).contains(&t.id),
+        "it starts at the pressed row"
+    );
+    g.release(Left);
+    wait(1);
+    assert!(!app.get_dragging() && !app.get_held());
+    assert!(app.get_counts().total >= 2, "the selection stays");
+}
+
+#[test]
+fn a_long_hold_then_a_drag_keeps_the_first_message() {
+    use gesture::{Button::Left, Spot};
+    let (app, _, g) = sized_window();
+    // Beside the bubble, where the owner saw it, and on the bubble.
+    for want in [Spot::Row, Spot::Bubble] {
+        app.invoke_action("clear".into(), 0);
+        let xs = if want == Spot::Row {
+            [1096.0, 1092.0, 1088.0, 1100.0]
+        } else {
+            PADDING
+        };
+        // A system message cannot be selected, so skip those.
+        let (x, y, t) = find_spot(&g, &xs, |t| t.spot == want && t.swipe);
+        g.press(Left, x, y);
+        wait(460);
+        assert_eq!(selected_ids(&app), [t.id], "the hold selects the row");
+        wait(1600);
+        assert_eq!(selected_ids(&app), [t.id], "holding longer changes nothing");
+        assert!(glide(&g, (x, y), (2.0, -160.0)));
+        let ids = selected_ids(&app);
+        assert!(
+            ids.contains(&t.id),
+            "{want:?}: the drag must keep the held row"
+        );
+        assert!(ids.len() >= 2, "{want:?}: the drag extends from it");
+        g.release(Left);
+        wait(1);
+        assert!(
+            selected_ids(&app).contains(&t.id),
+            "the release keeps it too"
+        );
+    }
+}
+
+#[test]
+fn a_drag_on_text_selects_text_until_it_leaves_the_bubble() {
+    use gesture::{Button::Left, Mode, Spot};
+    let (app, _, g) = sized_window();
+    let xs = [1000.0, 960.0, 900.0, 420.0, 460.0, 500.0];
+    let (x, y, t) = find_spot(&g, &xs, |t| t.spot == Spot::Text);
+    g.press(Left, x, y);
+    wait(1);
+    // Sideways and a little down stays in the bubble: the text selects.
+    let inside = (t.bottom - 1.0 - y).min(12.0);
+    assert!(
+        !glide(&g, (x, y), (-30.0, inside)),
+        "the text sees the drag"
+    );
+    assert!(!app.get_dragging());
+    assert_eq!(g.press_state().unwrap().mode, Mode::Owned);
+    // Below the bubble the drag turns into message selection.
+    assert!(g.moved(x, t.bottom + 60.0));
+    assert!(app.get_dragging());
+    wait(1);
+    assert!(app.get_counts().total >= 1);
+    g.release(Left);
+    wait(1);
+    assert!(!app.get_dragging());
+}
+
+#[test]
+fn double_click_on_a_bubble_outside_the_text_replies() {
+    use gesture::{Button::Left, Spot};
+    let (app, _, g) = sized_window();
+    // Photos and cards open on a click, so try bubble edges until one
+    // replies.
+    let mut replied = 0;
+    for y in (360..700).rev().step_by(8) {
+        for x in PADDING {
+            let y = y as f32;
+            g.press(Left, x, y);
+            wait(1);
+            let target = g.press_state().and_then(|p| p.target);
+            g.release(Left);
+            g.cancel();
+            if target.is_none_or(|t| t.spot != Spot::Bubble) {
+                continue;
+            }
+            g.press(Left, x, y);
+            g.release(Left);
+            g.press(Left, x, y);
+            g.release(Left);
+            wait(1);
+            g.cancel();
+            if app.get_context().kind == "reply" {
+                replied += 1;
+                app.invoke_action("cancel".into(), 0);
+            }
+        }
+    }
+    assert!(replied >= 2, "bubble edges reply: {replied}");
+
+    let xs = [1000.0, 960.0, 900.0, 420.0, 460.0, 500.0];
+    let (x, y, _) = find_spot(&g, &xs, |t| t.spot == Spot::Text);
+    g.press(Left, x, y);
+    g.release(Left);
+    g.press(Left, x, y);
+    g.release(Left);
+    wait(1);
+    assert_eq!(
+        app.get_context().kind,
+        "",
+        "on text it selects a word instead"
+    );
+}
+
+#[test]
+fn swiping_a_message_replies_to_it() {
+    use gesture::{Button::Left, REACH, Spot};
+    let (app, _, g) = sized_window();
+    for mine in [false, true] {
+        let (x, y, t) = find_spot(&g, &PADDING, |t| {
+            t.spot == Spot::Bubble && t.mine == mine && t.swipe
+        });
+        let toward = if mine { -1.0 } else { 1.0 };
+        // An incoming message does nothing when slid left.
+        if !mine {
+            g.press(Left, x, y);
+            wait(1);
+            assert!(!glide(&g, (x, y), (-40.0, 0.0)));
+            assert_eq!(app.get_swipe_id(), -1);
+            g.release(Left);
+            g.cancel();
+        }
+
+        // A short swipe springs back without replying.
+        g.press(Left, x, y);
+        wait(1);
+        assert!(
+            glide(&g, (x, y), (toward * 30.0, 2.0)),
+            "the bubble must not see the swipe"
+        );
+        assert_eq!(app.get_swipe_id(), t.id);
+        assert!(app.get_swipe_live());
+        assert_eq!(app.get_swipe_dx(), toward * 30.0);
+        assert!(g.moved(x + toward * 30.0, y + 80.0));
+        assert!(!app.get_dragging(), "the axis stays locked");
+        assert_eq!(app.get_swipe_id(), t.id);
+        g.release(Left);
+        wait(1);
+        assert_eq!(app.get_swipe_id(), -1);
+        assert!(!app.get_swipe_live());
+        assert_eq!(app.get_context().kind, "");
+        g.cancel();
+
+        // Past the reach it replies, and the slide holds back.
+        g.press(Left, x, y);
+        wait(1);
+        glide(&g, (x, y), (toward * 120.0, 0.0));
+        let dx = app.get_swipe_dx().abs();
+        assert!(dx > REACH && dx < 120.0, "past the reach it slows: {dx}");
+        g.release(Left);
+        wait(1);
+        assert_eq!(app.get_context().kind, "reply", "mine: {mine}");
+        assert!(!app.get_held());
+        app.invoke_action("cancel".into(), 0);
+        g.cancel();
+    }
+}
+
+#[test]
+fn swiping_your_message_right_asks_for_message_info() {
+    use gesture::{Button::Left, REACH, Spot};
+    let (app, _, g) = sized_window();
+    let (x, y, t) = find_spot(&g, &PADDING, |t| {
+        t.spot == Spot::Bubble && t.mine && t.swipe
+    });
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let log = sent.clone();
+    app.on_action(move |action, id| log.borrow_mut().push((action.to_string(), id)));
+    g.press(Left, x, y);
+    wait(1);
+    assert!(glide(&g, (x, y), (120.0, 0.0)));
+    assert_eq!(app.get_swipe_id(), t.id);
+    assert!(app.get_swipe_dx() > REACH, "yours slide right too");
+    g.release(Left);
+    wait(1);
+    assert_eq!(*sent.borrow(), [("message-info".to_string(), t.id)]);
+    assert_eq!(app.get_swipe_id(), -1, "it springs back");
+}
+
+#[test]
+fn message_info_is_a_quiet_stub_for_now() {
+    let (app, _) = window(false);
+    let (_, mine) = find(&app, |r| r.mine && !r.system);
+    app.set_draft("keep".into());
+    app.invoke_action("message-info".into(), mine.id);
+    assert_eq!(app.get_context().kind, "");
+    assert_eq!(app.get_counts().total, 0);
+    assert_eq!(app.get_modal(), "");
+    assert_eq!(app.get_draft(), "keep");
+}
+
+#[test]
+fn esc_cancels_a_swipe() {
+    use gesture::{Button::Left, Spot};
+    let (app, _, g) = sized_window();
+    let (x, y, t) = find_spot(&g, &PADDING, |t| t.spot == Spot::Bubble && t.swipe);
+    let toward = if t.mine { -1.0 } else { 1.0 };
+    g.press(Left, x, y);
+    wait(1);
+    glide(&g, (x, y), (toward * 100.0, 0.0));
+    assert!(g.escape());
+    assert_eq!(app.get_swipe_id(), -1);
+    g.release(Left);
+    wait(1);
+    assert_eq!(app.get_context().kind, "");
+}
+
+#[test]
+fn sideways_touchpad_scroll_swipes_a_message() {
+    use gesture::Spot;
+    let (app, _, g) = sized_window();
+    let (x, y, t) = find_spot(&g, &PADDING, |t| t.spot == Spot::Bubble && t.swipe);
+    let toward = if t.mine { -1.0 } else { 1.0 };
+    g.moved(x, y);
+    assert!(
+        !g.wheel(0.0, -40.0, false),
+        "a vertical scroll still scrolls"
+    );
+    assert!(g.wheel(toward * 30.0, 2.0, false));
+    wait(1);
+    assert_eq!(app.get_swipe_id(), t.id);
+    assert_eq!(app.get_swipe_dx(), toward * 30.0);
+    assert!(g.wheel(toward * 50.0, 6.0, false));
+    assert!(g.wheel(0.0, 20.0, false), "the axis stays locked");
+    wait(200);
+    assert_eq!(app.get_swipe_id(), -1, "it ends when the scroll stops");
+    assert_eq!(app.get_context().kind, "reply");
+}
+
+#[test]
+fn the_second_pane_drags_after_the_first_press() {
+    use gesture::Button::Left;
+    let (app, state, g) = sized_window();
+    state
+        .borrow_mut()
+        .split_with(&app, 1, crate::tabs::Side::Right);
+    let (x, y) = (1000.0, 640.0);
+    assert!(app.invoke_split_target(x, y));
+    assert!(g.press(Left, x, y), "the press switches panes");
+    // The app renders between frames, which lays out the new rows. Here
+    // reading the history's height does it.
+    wait(16);
+    assert!(app.get_history_height() > 0.0);
+    wait(64);
+    assert!(
+        g.press_state().unwrap().target.is_some(),
+        "the press asks its row again"
+    );
+    glide(&g, (x, y), (0.0, -160.0));
+    assert!(app.get_dragging());
+    assert!(app.get_counts().total >= 2);
+    assert!(g.release(Left));
+    wait(1);
+    assert!(!app.get_dragging());
+}
 #[test]
 fn middle_button_autoscroll_starts_steers_and_stops() {
     use gesture::Button::{Left, Middle};
@@ -441,6 +781,35 @@ fn keyboard_reaches_the_menu() {
     assert!(!app.get_history_focus(), "replying returns to the composer");
     key(&app, Key::Escape);
     assert_eq!(app.get_context().kind, "");
+}
+
+#[test]
+fn drag_rows_report_in_any_order_and_a_held_row_stays() {
+    let (app, _) = window(false);
+    let id = |i| row(&app, i).id;
+    // The row under the pointer can answer before the pressed row.
+    app.invoke_drag_begin(false);
+    app.invoke_drag_over(id(5), false);
+    app.invoke_drag_over(id(2), true);
+    assert_eq!(app.get_counts().total, 4);
+    app.invoke_drag_end();
+    // A drag from a selected row unselects the rows it covers...
+    app.invoke_drag_begin(false);
+    app.invoke_drag_over(id(2), true);
+    app.invoke_drag_over(id(3), false);
+    assert_eq!(app.get_counts().total, 2);
+    app.invoke_drag_end();
+    // ...unless the press selected that row by holding still.
+    app.invoke_action("clear".into(), 0);
+    app.invoke_action("hold".into(), id(2));
+    app.invoke_drag_begin(true);
+    app.invoke_drag_over(id(2), true);
+    app.invoke_drag_over(id(4), false);
+    assert_eq!(app.get_counts().total, 3);
+    app.invoke_drag_over(id(2), false);
+    assert!(row(&app, 2).selected, "back over the held row keeps it");
+    app.invoke_drag_end();
+    assert_eq!(app.get_counts().total, 1);
 }
 
 #[test]
