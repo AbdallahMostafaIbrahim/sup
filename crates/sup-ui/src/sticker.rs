@@ -122,7 +122,7 @@ fn encode(canvas: &RgbaImage, quality: Option<u8>) -> Result<Vec<u8>, String> {
 
 /// The frames of an animated GIF or WebP, with their delays in
 /// milliseconds. None for a still image.
-fn frames(bytes: &[u8]) -> Option<Vec<(RgbaImage, u32)>> {
+pub(crate) fn frames(bytes: &[u8]) -> Option<Vec<(RgbaImage, u32)>> {
     let decoded: Vec<image::Frame> = if bytes.starts_with(b"GIF8") {
         let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).ok()?;
         decoder

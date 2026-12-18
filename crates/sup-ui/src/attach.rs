@@ -43,11 +43,13 @@ pub struct Staged {
 impl Staged {
     /// The tray's second line: kind and size.
     pub fn meta(&self) -> String {
-        format!(
-            "{}  ·  {}",
-            self.media.kind.label(),
-            file_size(self.media.size)
-        )
+        let kind = match self.media.kind {
+            MediaKind::Video if self.media.gif => "GIF",
+            // This PC could not turn an animated GIF into a video.
+            MediaKind::Document if self.media.mime == "image/gif" => "GIF, sent as a file",
+            kind => kind.label(),
+        };
+        format!("{kind}  ·  {}", file_size(self.media.size))
     }
 
     /// Whether the file stays on disk until it is sent.
@@ -98,7 +100,8 @@ pub fn drop_index(widths: &[f32], gap: f32, from: usize, center: f32) -> usize {
 /// The kind a file is sent as.
 pub fn kind_for(name: &str) -> MediaKind {
     match mime_for(name) {
-        "image/jpeg" | "image/png" | "image/webp" => MediaKind::Photo,
+        // An animated GIF goes as a video; see `from_bytes`.
+        "image/jpeg" | "image/png" | "image/webp" | "image/gif" => MediaKind::Photo,
         "video/mp4" => MediaKind::Video,
         m if m.starts_with("audio/") => MediaKind::Audio,
         _ => MediaKind::Document,
@@ -168,6 +171,49 @@ pub fn from_bytes(name: &str, bytes: Vec<u8>) -> Result<Staged, String> {
     };
     let mut preview = None;
     let mut work = None;
+    // An animated GIF goes as WhatsApp sends it: a looping MP4. When this
+    // PC cannot make one, it goes as a file.
+    if media.mime == "image/gif"
+        && let Some(frames) = crate::sticker::frames(&bytes)
+    {
+        return Ok(match crate::video::gif_to_mp4(&frames) {
+            Ok(video) => {
+                let first = image::DynamicImage::ImageRgba8(video.first);
+                let small = first.thumbnail(PREVIEW_EDGE, PREVIEW_EDGE).to_rgba8();
+                Staged {
+                    media: MediaInfo {
+                        kind: MediaKind::Video,
+                        mime: "video/mp4".into(),
+                        size: video.bytes.len() as u64,
+                        duration: video.seconds,
+                        width: video.width,
+                        height: video.height,
+                        thumbnail: jpeg_thumbnail(&first),
+                        gif: true,
+                        ..Default::default()
+                    },
+                    bytes: video.bytes,
+                    preview: Some(pixels(&small)),
+                    work: None,
+                    session: edit::Session::default(),
+                    caption: String::new(),
+                    source: None,
+                }
+            }
+            Err(_) => Staged {
+                media: MediaInfo {
+                    kind: MediaKind::Document,
+                    ..media
+                },
+                bytes,
+                preview: None,
+                work: None,
+                session: edit::Session::default(),
+                caption: String::new(),
+                source: None,
+            },
+        });
+    }
     if kind == MediaKind::Photo {
         // Upright, as the EXIF orientation says.
         match edit::decode(&bytes) {

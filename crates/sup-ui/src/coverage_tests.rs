@@ -355,3 +355,60 @@ fn contact_cards_and_static_places_forward_but_live_places_stay() {
     s.app.invoke_action("forward".into(), s.row_of(3).id);
     assert_ne!(s.app.get_modal(), "forward", "a live location stays");
 }
+
+#[test]
+fn animated_gifs_send_as_looping_videos() {
+    let frames = |n: u32| {
+        let mut out = vec![];
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut out);
+            enc.set_repeat(image::codecs::gif::Repeat::Infinite)
+                .unwrap();
+            for i in 0..n {
+                let img = image::RgbaImage::from_fn(63, 41, |x, _| {
+                    if x == i * 4 {
+                        image::Rgba([255, 0, 0, 255])
+                    } else {
+                        image::Rgba([0, 0, 255, 255])
+                    }
+                });
+                enc.encode_frame(image::Frame::from_parts(
+                    img,
+                    0,
+                    0,
+                    image::Delay::from_numer_denom_ms(100, 1),
+                ))
+                .unwrap();
+            }
+        }
+        out
+    };
+    // A still GIF goes as a photo.
+    let still = attach::from_bytes("still.gif", frames(1)).unwrap();
+    assert_eq!(still.media.kind, MediaKind::Photo);
+    let staged = attach::from_bytes("wave.gif", frames(12)).unwrap();
+    if !video::supported() {
+        // Without Media Foundation it goes as a file and says so.
+        assert_eq!(staged.media.kind, MediaKind::Document);
+        assert!(staged.meta().starts_with("GIF, sent as a file"));
+        return;
+    }
+    let m = &staged.media;
+    assert_eq!(m.kind, MediaKind::Video);
+    assert!(m.gif);
+    assert_eq!(m.mime, "video/mp4");
+    assert!(m.file_name.is_empty());
+    // Even sides, as H.264 needs.
+    assert_eq!((m.width % 2, m.height % 2), (0, 0));
+    assert_eq!(m.duration, 2, "1.2 s rounds up");
+    assert_eq!(&m.thumbnail[..2], &[0xFF, 0xD8], "a JPEG thumbnail");
+    assert_eq!(&staged.bytes[4..8], b"ftyp", "an MP4");
+    assert!(staged.meta().starts_with("GIF"));
+    assert!(
+        video::poster(&staged.bytes, "video/mp4", 64).is_some(),
+        "the video decodes"
+    );
+    // It goes to the engine as a GIF video.
+    let (media, _) = attach::prepare(staged, false).unwrap();
+    assert!(media.gif && media.kind == MediaKind::Video);
+}
