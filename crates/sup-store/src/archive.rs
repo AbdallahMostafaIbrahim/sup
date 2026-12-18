@@ -287,6 +287,10 @@ pub const STEPS: &[&str] = &[
     // chat expire with the timer.
     "ALTER TABLE chats ADD COLUMN timer INTEGER NOT NULL DEFAULT 0;
      ALTER TABLE chats ADD COLUMN timer_at INTEGER NOT NULL DEFAULT 0;",
+    // Unseen messages per chat. Marking a chat read visits only these,
+    // not every message it holds: with 40 chats of 4,000 messages each,
+    // a batch of reads took 600 ms without it and held up the engine.
+    "CREATE INDEX messages_unseen ON messages (chat) WHERE seen = 0;",
 ];
 
 /// The archive version that refolds rows and rebuilds the search index.

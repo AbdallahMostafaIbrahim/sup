@@ -39,4 +39,12 @@ fn main() {
         store.archive.members(&c.jid).unwrap();
     }
     println!("members {:?}", t.elapsed());
+    // Marking read writes every unseen row: the busiest chat last, as a
+    // user opening it after a long time away.
+    if std::env::args().any(|a| a == "--mark-read") {
+        let busiest = chats.iter().max_by_key(|c| c.unread).unwrap();
+        let t = Instant::now();
+        let n = store.archive.mark_read(&busiest.jid).unwrap().len();
+        println!("mark_read {:?} ({n} unseen)", t.elapsed());
+    }
 }
