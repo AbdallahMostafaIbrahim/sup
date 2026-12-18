@@ -52,7 +52,32 @@ struct Account {
 
 struct Client {
     account: Option<Jid>,
-    tx: mpsc::Sender<Event>,
+    tx: Outbox,
+}
+
+/// Events on their way to one connection. The server buffers them and a
+/// task hands them over in order as the client takes them, as a network
+/// buffer would. A burst of thousands of messages loses none.
+#[derive(Clone)]
+struct Outbox(mpsc::UnboundedSender<Event>);
+
+impl Outbox {
+    /// Must run inside a Tokio runtime.
+    fn new(link: mpsc::Sender<Event>) -> Self {
+        let (tx, mut rx) = mpsc::unbounded_channel::<Event>();
+        tokio::spawn(async move {
+            while let Some(event) = rx.recv().await {
+                if link.send(event).await.is_err() {
+                    break;
+                }
+            }
+        });
+        Self(tx)
+    }
+
+    fn try_send(&self, event: Event) -> Result<(), ()> {
+        self.0.send(event).map_err(|_| ())
+    }
 }
 
 struct Group {
@@ -461,21 +486,16 @@ impl MockServer {
                         id,
                         Client {
                             account: None,
-                            tx: ev_tx,
+                            tx: Outbox::new(ev_tx),
                         },
                     );
                     s.connect(id, jid, token.unwrap());
                 }
                 None => {
                     let code = format!("2@mock-{id}-{}", crate::new_message_id());
-                    let _ = ev_tx.try_send(Event::Pairing { code: code.clone() });
-                    s.clients.insert(
-                        id,
-                        Client {
-                            account: None,
-                            tx: ev_tx,
-                        },
-                    );
+                    let tx = Outbox::new(ev_tx);
+                    let _ = tx.try_send(Event::Pairing { code: code.clone() });
+                    s.clients.insert(id, Client { account: None, tx });
                     if let Some(jid) = s.auto_pair.clone() {
                         s.pair(id, &jid);
                     } else {
@@ -611,7 +631,7 @@ impl State {
         }
     }
 
-    fn online(&self, jid: &str) -> Vec<mpsc::Sender<Event>> {
+    fn online(&self, jid: &str) -> Vec<Outbox> {
         self.clients
             .values()
             .filter(|c| c.account.as_deref() == Some(jid))
@@ -1190,7 +1210,7 @@ pub fn spawn_bot(
             id,
             Client {
                 account: None,
-                tx: ev_tx,
+                tx: Outbox::new(ev_tx),
             },
         );
         let token = format!("bot-{jid}");
