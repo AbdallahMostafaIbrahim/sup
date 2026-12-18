@@ -319,7 +319,9 @@ fn add_people(archive: &Archive) {
         } else {
             String::new()
         };
-        archive.upsert_chat(&jid, &name, c.is_multiple_of(5)).unwrap();
+        archive
+            .upsert_chat(&jid, &name, c.is_multiple_of(5))
+            .unwrap();
     }
     // Half the people are in the address book. The rest have push names.
     let mut push = vec![];

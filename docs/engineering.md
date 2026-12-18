@@ -60,6 +60,8 @@ These are goals. No measurements exist yet.
 | Tray memory with the window closed | Under 30 MB |
 | Idle CPU use | Under 0.5% |
 
+Search has its own measurements in [the search benchmark](search-benchmark.md).
+
 Measure release builds. Record the hardware, display refresh rate, power mode, dataset and cache state. Separate cold launch from tray restore. Measure memory across the full process. Report typical and slow interactions along with missed frames.
 
 Test large histories, bursts of incoming messages, repeated chat switches, media-heavy groups and hours of idle time. Keep diagnostics local. Disable expensive profiling when the panel closes.

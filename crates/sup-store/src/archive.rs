@@ -1687,11 +1687,28 @@ impl Archive {
         // A date range checks its rows by time, not by ID, so words walk the
         // trigram index with the dates as a condition.
         let Some(drive) = by_rows.filter(|d| *d != Drive::Days) else {
+            // Every row older than the range's end has a row ID up to the
+            // largest the time index holds for it. Reading that from the
+            // index is far cheaper than reading every newer match.
+            let ceiling = match f.before {
+                Some(end) => Some(self.read(|c| {
+                    c.prepare_cached(
+                        "SELECT coalesce(max(rowid), 0) + 1 FROM messages
+                         INDEXED BY messages_by_ts WHERE ts < ?1",
+                    )?
+                    .query_row([end], |r| r.get::<_, i64>(0))
+                })?),
+                None => None,
+            };
+            let below = match (before, ceiling) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
             return self.run(
                 &plan,
                 Drive::Words,
                 Check::Index(&terms),
-                before.map(Bound::Below),
+                below.map(Bound::Below),
                 limit,
             );
         };
@@ -2522,8 +2539,17 @@ impl Archive {
             ))?
             .query_map([now], message)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Many rows at once, as after days offline, touch the search index
+        // all over. See `BULK_CACHE`.
+        let bulk = gone.len() >= BULK_ROWS;
+        if bulk {
+            tx.execute_batch(BULK_CACHE)?;
+        }
         tx.execute("DELETE FROM messages WHERE expires_at <= ?1", [now])?;
         tx.commit()?;
+        if bulk {
+            conn.execute_batch(NORMAL_CACHE)?;
+        }
         Ok(gone)
     }
 
