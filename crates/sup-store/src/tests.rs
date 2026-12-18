@@ -106,7 +106,7 @@ fn restart_restores_history_and_session() {
         s.session.set("token", b"t-1").unwrap();
     }
     let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
-    assert_eq!(s.archive.version().unwrap(), 11);
+    assert_eq!(s.archive.version().unwrap(), 12);
     assert_eq!(s.archive.message_count().unwrap(), 50);
     assert_eq!(s.archive.chats().unwrap()[0].unread, 50);
     let page = s.archive.messages("c1", None, 20).unwrap();
@@ -1066,7 +1066,7 @@ fn version_five_archive_migrates_through_names_and_media() {
     }
     let a = Archive::open(&path, &key, 1).unwrap();
     assert_eq!(a.version().unwrap(), archive::STEPS.len() as u32);
-    assert_eq!(a.version().unwrap(), 11);
+    assert_eq!(a.version().unwrap(), 12);
     assert!(a.picture("mock-2@s").unwrap().is_none());
 
     // Both steps added their tables and columns.
@@ -1208,7 +1208,7 @@ fn version_eight_archive_migrates_to_profiles() {
         .unwrap();
     }
     let a = Archive::open(&path, &key, 1).unwrap();
-    assert_eq!(a.version().unwrap(), 11);
+    assert_eq!(a.version().unwrap(), 12);
     assert_eq!(a.picture("p1@s.whatsapp.net").unwrap().unwrap().checked, 5);
     assert!(a.profile("p1@s.whatsapp.net").unwrap().is_none());
     assert!(a.group_info("g@g.us").unwrap().is_none());
@@ -1343,7 +1343,7 @@ fn version_nine_archive_migrates_to_rich_content() {
     }
     let a = Archive::open(&path, &key, 1).unwrap();
     assert_eq!(a.version().unwrap(), archive::STEPS.len() as u32);
-    assert_eq!(a.version().unwrap(), 11);
+    assert_eq!(a.version().unwrap(), 12);
 
     // Old rows read back with no rich content, flags or pins.
     let old = a.find(GROUP, "loc-1").unwrap().unwrap();

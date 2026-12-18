@@ -181,6 +181,8 @@ pub(crate) const STEPS: &[&str] = &[
         message INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         jpeg BLOB NOT NULL
      ) STRICT;",
+    // Home page statistics read recent days across every chat.
+    "CREATE INDEX messages_by_ts ON messages (ts);",
 ];
 
 /// The largest still the archive keeps. A 640 px JPEG is far smaller.
@@ -755,7 +757,7 @@ impl Archive {
         self.writer.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn read<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
+    pub(crate) fn read<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
         if self.readers.is_empty() {
             return Ok(f(&self.write())?);
         }

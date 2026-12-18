@@ -516,3 +516,38 @@ fn a_jump_loads_everything_between_the_target_and_the_loaded_page() {
     assert_eq!(ids.last(), Some(&"m44"), "up to the loaded page");
     assert_eq!(ids.len(), 45);
 }
+
+#[test]
+fn stats_count_the_archive_for_the_home_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = start(dir.path());
+    let now = sup_protocol::now_ms();
+    a.net.play(Event::History {
+        messages: vec![
+            incoming("s1", MIRA, MIRA, "Mira", now - 60_000),
+            incoming("s2", MIRA, MIRA, "Mira", now - 50_000),
+            incoming("s3", GROUP, SAM, "Sam", now - 40_000),
+            incoming("old", GROUP, SAM, "Sam", 1_000),
+        ],
+        last: true,
+    });
+    a.chats("chats", |c| c.len() == 2);
+    a.request(Request::Stats { offset_ms: 0 });
+    let report = a.wait("stats", |u| match u {
+        Update::Stats(r) => Some(r.clone()),
+        _ => None,
+    });
+    let s = &report.archive;
+    assert_eq!(s.total.received, 4);
+    assert_eq!(s.total.sent, 0);
+    assert_eq!(s.first, Some(1_000));
+    assert_eq!(s.week.received, 3);
+    assert_eq!(s.top[0].jid, MIRA);
+    assert_eq!(s.top[0].messages, 2);
+    assert_eq!(
+        s.hours.iter().sum::<u64>(),
+        3,
+        "the hour chart covers 90 days"
+    );
+    assert_eq!(report.files, 0);
+}

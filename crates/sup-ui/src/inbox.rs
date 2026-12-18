@@ -60,7 +60,8 @@ pub struct Inbox {
     pub current: usize,
     pub photos: Photos,
     pub history: Rc<History>,
-    toast: Timer,
+    /// Toasts above the composer. See src/toast.rs.
+    pub toasts: Rc<crate::toast::Stack>,
     flash: Timer,
     menu_target: Option<MessageId>,
     picker: Picker,
@@ -190,6 +191,10 @@ pub struct Inbox {
     folder_edit: Option<folders::Edit>,
     /// The chip a chip menu acts on.
     chip_target: String,
+    /// The home page's last statistics from the engine, and when they
+    /// were asked for. See inbox/home.rs.
+    stats: RefCell<Option<sup_engine::StatsReport>>,
+    stats_asked: std::cell::Cell<Option<std::time::Instant>>,
 }
 
 mod batch;
@@ -198,6 +203,7 @@ mod details;
 mod editor;
 mod folders;
 mod forward;
+mod home;
 mod hooks;
 mod look;
 mod pictures;
@@ -338,7 +344,9 @@ impl Inbox {
             current: 0,
             photos,
             history,
-            toast: Timer::default(),
+            toasts: crate::toast::Stack::new(),
+            stats: Default::default(),
+            stats_asked: Default::default(),
             flash: Timer::default(),
             menu_target: None,
             picker: Picker::Composer,
@@ -667,13 +675,14 @@ impl Inbox {
                 for (n, c) in list.iter().enumerate() {
                     let i = self.chat_index(&c.jid, &c.name, c.is_group);
                     let mut chat = self.chats[i].borrow_mut();
-                    if i != self.current {
+                    let open = self.open_chat() == Some(i);
+                    if !open {
                         chat.unread = c.unread as usize;
                     }
                     chat.archived = c.archived;
                     chat.pinned_at = c.pinned_at;
                     chat.muted_until = c.muted_until;
-                    chat.marked_unread = c.marked_unread && i != self.current;
+                    chat.marked_unread = c.marked_unread && !open;
                     drop(chat);
                     rank.insert(i, n);
                 }
@@ -789,7 +798,7 @@ impl Inbox {
                     let quote = Self::quote_for(&c, &m);
                     let (_, position) =
                         c.insert_by_time(m.ts, |id| Self::to_message(id, &m, quote));
-                    if i != self.current && !m.from_me {
+                    if self.open_chat() != Some(i) && !m.from_me {
                         c.unread += 1;
                     }
                     position
@@ -809,7 +818,7 @@ impl Inbox {
                     } else if !m.from_me {
                         app.set_new_count(app.get_new_count() + 1);
                     }
-                    if !m.from_me {
+                    if !m.from_me && !self.home() {
                         // Like WhatsApp Web, only mark read what the user
                         // can see: the window in front, unlocked, at the
                         // newest message.
@@ -1071,6 +1080,7 @@ impl Inbox {
             | Update::MediaRemoved(_)
             | Update::Cleaned { .. }
             | Update::CacheMove(_)) => self.storage_update(app, other),
+            Update::Stats(report) => self.stats_arrived(app, *report),
             Update::Syncing {
                 chats,
                 percent,
@@ -1140,22 +1150,10 @@ impl Inbox {
                 }
             }));
         }
-        let weak = app.as_weak();
-        let timer = Rc::new(Timer::default());
+        self.toasts.attach(app);
+        let toasts = self.toasts.clone();
         *self.media.notice.borrow_mut() = Some(Box::new(move |text: &str| {
-            let Some(app) = weak.upgrade() else { return };
-            app.set_notice_undo(false);
-            app.set_notice(text.into());
-            let weak = weak.clone();
-            timer.start(
-                TimerMode::SingleShot,
-                Duration::from_millis(3200),
-                move || {
-                    if let Some(app) = weak.upgrade() {
-                        app.set_notice("".into());
-                    }
-                },
-            );
+            toasts.push(text, None);
         }));
         self.render(app);
     }
@@ -1260,6 +1258,7 @@ impl Inbox {
         self.render_detail(app);
         self.render_pinned(app);
         self.render_now_playing(app);
+        self.render_home(app);
         let chat = self.chats[self.current].borrow();
         app.set_members(list(
             chat.members
@@ -1372,19 +1371,9 @@ impl Inbox {
         Context::default()
     }
 
-    pub fn notify(&self, app: &App, text: &str) {
-        app.set_notice_undo(false);
-        app.set_notice(text.into());
-        let weak = app.as_weak();
-        self.toast.start(
-            TimerMode::SingleShot,
-            Duration::from_millis(2600),
-            move || {
-                if let Some(app) = weak.upgrade() {
-                    app.set_notice("".into());
-                }
-            },
-        );
+    /// Show a toast.
+    pub fn notify(&self, _app: &App, text: &str) {
+        self.toasts.push(text, None);
     }
 
     /// Current reading position, as reported by the list.
@@ -1581,7 +1570,7 @@ impl Inbox {
 
     /// Open a chat from the list or the command menu. Back returns here.
     pub fn open(&mut self, app: &App, id: usize) {
-        if id >= self.chats.len() {
+        if id >= self.chats.len() || self.leave_home(app, id) {
             return;
         }
         if id == self.current {

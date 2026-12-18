@@ -646,7 +646,7 @@ impl Inbox {
             return;
         };
         self.chat_focus = Some(k);
-        if row.chat != self.current {
+        if self.open_chat() != Some(row.chat) {
             self.open(app, row.chat);
         }
         let found = {

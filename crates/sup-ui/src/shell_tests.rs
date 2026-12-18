@@ -131,7 +131,7 @@ fn each_tab_keeps_its_draft_filter_and_selection() {
     // A plain click navigates inside the active tab.
     app.invoke_chat_click(3, false, false);
     assert_eq!(titles(&app)[0], app.get_person().name.to_string());
-    assert_eq!(state.borrow().tabs().active().chat, 3);
+    assert_eq!(state.borrow().tabs().active().unwrap().chat, 3);
 }
 
 #[test]
@@ -184,10 +184,16 @@ fn tab_shortcuts_open_switch_and_close() {
     for _ in 0..3 {
         ctrl(&app, "w");
     }
-    assert_eq!(titles(&app).len(), 1, "one tab stays");
+    assert!(titles(&app).is_empty(), "the last tab closes too");
+    assert!(app.get_home());
+    assert_eq!(app.get_tab_active(), -1);
+    // Nothing is left to close, and nothing breaks.
+    ctrl(&app, "w");
     app.invoke_action("tab-close".into(), 0);
-    assert_eq!(titles(&app).len(), 1);
-    assert_eq!(app.get_notice(), "Sup keeps one tab open");
+    ctrl(&app, "Tab");
+    ctrl(&app, "9");
+    assert!(app.get_home());
+    assert_eq!(app.get_notice(), "");
 }
 
 #[test]
@@ -463,4 +469,166 @@ fn a_window_opened_during_lock_stays_hidden_and_keeps_unsent_text() {
             .iter()
             .any(|r| matches!(r, Request::Send { text, .. } if text == "keep this"))
     );
+}
+
+fn toast_rows(app: &App) -> Vec<ToastItem> {
+    let rows = app.get_toasts();
+    (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .collect()
+}
+
+#[test]
+fn closing_the_last_tab_shows_home_and_a_chat_brings_a_tab_back() {
+    let (app, state) = demo();
+    app.set_draft("Half a thought — نصف فكرة".into());
+    let first = app.get_person().name.to_string();
+    app.invoke_action("tab-close".into(), 0);
+    assert!(app.get_home());
+    assert!(titles(&app).is_empty());
+    // The demo counts the chats in memory.
+    let stats = app.get_home_stats();
+    assert_eq!(stats.tallies.row_count(), 3);
+    assert_eq!(stats.hours.row_count(), 24);
+    assert_eq!(stats.days.row_count(), 14);
+    assert!(stats.top.row_count() > 0);
+    assert!(!stats.headline.is_empty());
+    // No chat is open: the list shows none as current, and chat actions
+    // have nothing to act on.
+    {
+        let s = state.borrow();
+        assert_eq!(s.open_chat(), None);
+        assert_eq!(s.shown_jid(), "");
+    }
+    ctrl(&app, "i");
+    assert!(!app.get_info(), "details need a chat");
+    ctrl(&app, "f");
+    assert!(!app.get_is_search());
+    press(&app, Key::Escape);
+    assert!(app.get_home());
+    // A busy chat on the home page opens in a new tab.
+    let top = stats.top.row_data(0).unwrap();
+    app.invoke_open_chat(top.chat);
+    assert!(!app.get_home());
+    assert_eq!(titles(&app), [top.name.to_string()]);
+    assert_eq!(app.get_person().name, top.name);
+    // The first chat kept its draft.
+    let at = state
+        .borrow()
+        .chats
+        .iter()
+        .position(|c| c.borrow().name == first);
+    app.invoke_chat_open_tab(at.unwrap() as i32);
+    assert_eq!(app.get_person().name.to_string(), first);
+    assert_eq!(app.get_draft(), "Half a thought — نصف فكرة");
+}
+
+#[test]
+fn the_home_page_asks_the_engine_and_keeps_unread_counts() {
+    use backend::{GROUP, MIRA};
+    let (app, state, log) = synced();
+    app.invoke_open_chat(0);
+    app.invoke_action("tab-close".into(), 0);
+    assert!(app.get_home());
+    let saved = log.borrow().iter().rev().find_map(|r| match r {
+        Request::SaveState { key, value } if key == "tabs.list" => value.clone(),
+        _ => None,
+    });
+    assert_eq!(saved.as_deref(), Some("0"), "no tabs is saved too");
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|r| matches!(r, Request::Stats { .. }))
+    );
+    let mut report = sup_engine::StatsReport::default();
+    report.archive.today = sup_store::Tally {
+        sent: 3,
+        received: 1200,
+    };
+    report.archive.top = vec![sup_store::TopChat {
+        jid: GROUP.into(),
+        name: "Mock group".into(),
+        messages: 9,
+        sent: 0,
+    }];
+    report.files = 4;
+    report.file_bytes = 3 << 20;
+    state
+        .borrow_mut()
+        .apply(&app, Update::Stats(Box::new(report)));
+    let stats = app.get_home_stats();
+    assert_eq!(
+        stats.headline,
+        "Today you sent 3 messages and received 1,200."
+    );
+    let top = stats.top.row_data(0).unwrap();
+    assert_eq!((top.name.as_str(), top.chat), ("Mock group", 1));
+    assert_eq!(stats.store.row_data(0).unwrap().note, "3.0 MB");
+    // A message for the chat that was open counts as unread, and nothing
+    // marks it read.
+    log.borrow_mut().clear();
+    state.borrow_mut().apply(
+        &app,
+        Update::Message(message(5, MIRA, "Are you there? هل أنت هنا؟")),
+    );
+    assert_eq!(state.borrow().chats[0].borrow().unread, 1);
+    assert!(
+        !log.borrow()
+            .iter()
+            .any(|r| matches!(r, Request::MarkRead(_)))
+    );
+    // A new window starts on the home page.
+    let (app, state, _) = synced();
+    state
+        .borrow_mut()
+        .apply(&app, Update::State(vec![("tabs.list".into(), "0".into())]));
+    assert!(app.get_home());
+    assert!(titles(&app).is_empty());
+    // Opening a chat from the list gives it a tab.
+    app.invoke_open_chat(1);
+    assert!(!app.get_home());
+    assert_eq!(titles(&app), ["Mock group"]);
+}
+
+#[test]
+fn toasts_stack_dismiss_and_run_their_action() {
+    let (app, state) = demo();
+    for text in ["One", "Two", "Three", "Four — أربعة"] {
+        state.borrow().notify(&app, text);
+    }
+    let showing: Vec<String> = toast_rows(&app)
+        .iter()
+        .filter(|t| !t.leaving)
+        .map(|t| format!("{}:{}", t.text, t.depth))
+        .collect();
+    assert_eq!(showing, ["Two:2", "Three:1", "Four — أربعة:0"]);
+    assert_eq!(app.get_notice(), "Four — أربعة");
+    // Hovering pauses the stack; leaving resumes it.
+    app.invoke_toast_hover(true);
+    assert!(state.borrow().toasts.toasts().paused());
+    app.invoke_toast_hover(false);
+    assert!(!state.borrow().toasts.toasts().paused());
+    // Esc outside the composer dismisses the newest.
+    app.invoke_focus_history_quiet();
+    press(&app, Key::Escape);
+    assert_eq!(app.get_notice(), "Three");
+    let three = toast_rows(&app)
+        .into_iter()
+        .find(|t| t.text == "Three")
+        .unwrap();
+    app.invoke_toast_dismiss(three.id);
+    assert_eq!(app.get_notice(), "Two");
+    // Undo runs from its toast and the toast leaves.
+    state.borrow_mut().toasts.clear();
+    {
+        let mut s = state.borrow_mut();
+        s.chat_click(&app, 1, true, false);
+        s.bulk_act(&app, "chat-archive", 0.0, 0.0);
+        assert!(s.chats[1].borrow().archived);
+    }
+    let undo = toast_rows(&app).pop().unwrap();
+    assert_eq!(undo.action, "Undo");
+    app.invoke_toast_act(undo.id);
+    assert!(!state.borrow().chats[1].borrow().archived);
+    assert_eq!(app.get_notice(), "Undone");
 }

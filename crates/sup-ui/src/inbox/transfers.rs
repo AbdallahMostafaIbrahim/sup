@@ -266,7 +266,7 @@ impl Inbox {
             self.notify(app, "This chat is no longer here");
             return;
         };
-        if chat != self.current {
+        if self.open_chat() != Some(chat) {
             self.open(app, chat);
         }
         let found = self.chats[chat].borrow().by_store_id(store_id);

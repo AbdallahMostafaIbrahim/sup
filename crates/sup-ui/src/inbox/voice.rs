@@ -549,7 +549,7 @@ impl Inbox {
                     self.notify(app, "This message is no longer here");
                     return;
                 };
-                if chat != self.current {
+                if self.open_chat() != Some(chat) {
                     self.open(app, chat);
                 }
                 self.jump(app, id);

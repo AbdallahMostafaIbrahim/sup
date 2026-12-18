@@ -781,7 +781,7 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             s.open_folder(app, None, vec![1, 5]);
             app.set_folder_name("عائلة".into());
             s.folder_save(app);
-            app.set_notice("".into());
+            s.toasts.clear();
             app.set_modal("".into());
             match name {
                 "folders" => s.chip_pick(app, "f1"),
@@ -916,6 +916,56 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
                 .to_logical(app.window().scale_factor())
                 .width;
             hover(app, width - 20.0, 19.0);
+        }
+        // Every tab closed: the home page and its statistics.
+        // `home-tall` makes the window tall enough for the whole page.
+        "home" | "home-narrow" | "home-tall" => {
+            match name {
+                "home-narrow" => app.window().set_size(slint::LogicalSize::new(740.0, 640.0)),
+                "home-tall" => app
+                    .window()
+                    .set_size(slint::LogicalSize::new(1120.0, 1180.0)),
+                _ => {}
+            }
+            while !s.tabs().is_empty() {
+                s.close_tab(app, 0);
+            }
+        }
+        // Three toasts, the newest with Undo. `toasts-open` hovers them,
+        // so the stack fans out.
+        "toasts" | "toasts-open" | "toasts-home" => {
+            if name == "toasts-home" {
+                while !s.tabs().is_empty() {
+                    s.close_tab(app, 0);
+                }
+            }
+            s.notify(app, "Sup keeps a copy of every message on this PC");
+            s.notify(app, "Forwarded to Mock group — أُرسلت");
+            s.chat_click(app, 1, true, false);
+            s.chat_click(app, 2, true, false);
+            s.bulk_act(app, "chat-archive", 0.0, 0.0);
+            if name == "toasts-open" {
+                drop(s);
+                let size = app.window().size().to_logical(app.window().scale_factor());
+                let x = size.width * 0.64;
+                Timer::single_shot(Duration::from_millis(500), {
+                    let weak = app.as_weak();
+                    move || {
+                        if let Some(app) = weak.upgrade() {
+                            hover(&app, x, size.height - 100.0);
+                        }
+                    }
+                });
+            }
+        }
+        // The composer with focus, and without.
+        "composer-focus" => {
+            drop(s);
+            app.invoke_type_here();
+        }
+        "composer-blur" => {
+            drop(s);
+            app.invoke_focus_history_quiet();
         }
         "max-hover" => app.set_max_hover(true),
         "tab-new" => s.act(app, "tab-new", -1),

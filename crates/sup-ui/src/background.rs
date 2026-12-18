@@ -150,7 +150,7 @@ pub fn opened(jid: &str) {
 /// The window gained focus.
 pub fn focused() {
     with(|bg| {
-        if let Ok(jid) = bg.inbox.try_borrow().map(|i| i.current_jid()) {
+        if let Ok(jid) = bg.inbox.try_borrow().map(|i| i.shown_jid()) {
             bg.opened(&jid);
         }
         // The backlog summary has done its job once Sup is in front.
@@ -354,7 +354,7 @@ impl Background {
         let (current, can_send) = self
             .inbox
             .try_borrow()
-            .map(|i| (i.current_jid(), i.can_send()))
+            .map(|i| (i.shown_jid(), i.can_send()))
             .unwrap_or_default();
         let focused = self.visible.get() && self.app().is_some_and(|a| a.get_window_active());
         Moment {
@@ -855,7 +855,7 @@ impl Background {
                 let jid = self
                     .inbox
                     .try_borrow()
-                    .map(|i| i.current_jid())
+                    .map(|i| i.shown_jid())
                     .unwrap_or_default();
                 if jid.is_empty() {
                     return self.notify_user("This chat has no notifications");
@@ -1002,7 +1002,7 @@ impl Background {
         p.set_hello_available(self.hello_available.get());
         if let Ok(inbox) = self.inbox.try_borrow() {
             p.set_persists(inbox.persists());
-            p.set_muted(s.muted.contains(&inbox.current_jid()));
+            p.set_muted(s.muted.contains(&inbox.shown_jid()));
         }
         drop(s);
         self.sync_chat();

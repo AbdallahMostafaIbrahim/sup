@@ -1,0 +1,26 @@
+<!-- The Sup logo for 16 to 24 px: the same bubble, with the hand as one
+     plain white shape with one outline. Curled fingers blur at that size. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <defs>
+    <linearGradient id="mint" gradientUnits="userSpaceOnUse" x1="40" y1="4" x2="80" y2="124">
+      <stop offset="0" stop-color="#6fe6c2"/>
+      <stop offset="1" stop-color="#22ae87"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#mint)" stroke="url(#mint)" stroke-linejoin="round">
+    <rect x="4" y="4" width="120" height="108" rx="30" stroke="none"/>
+    <path d="M88 104 L118 122 L110 90 Z" stroke-width="8"/>
+  </g>
+  <g transform="translate(4 4) rotate(-8 64 64)" stroke-linecap="round" stroke-linejoin="round">
+    <g fill="#0d2b24" stroke="#0d2b24">
+      <path d="M58 68 L33 45" stroke-width="31"/>
+      <path d="M77 60 L85 24" stroke-width="31"/>
+      <path d="M46 50 H82 L80 78 L72 88 H55 L47 78 Z" stroke-width="27"/>
+    </g>
+    <g fill="#ffffff" stroke="#ffffff">
+      <path d="M58 68 L33 45" stroke-width="16"/>
+      <path d="M77 60 L85 24" stroke-width="16"/>
+      <path d="M46 50 H82 L80 78 L72 88 H55 L47 78 Z" stroke-width="12"/>
+    </g>
+  </g>
+</svg>

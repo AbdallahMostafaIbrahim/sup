@@ -39,6 +39,16 @@ fn demo() -> (App, Rc<RefCell<Inbox>>) {
     (app, state)
 }
 
+/// The newest showing toast offers Undo.
+fn undo_offered(app: &App) -> bool {
+    let rows = app.get_toasts();
+    (0..rows.row_count())
+        .rev()
+        .filter_map(|i| rows.row_data(i))
+        .find(|r| !r.leaving)
+        .is_some_and(|r| r.action == "Undo")
+}
+
 fn synced() -> (App, Rc<RefCell<Inbox>>, Log) {
     init();
     let app = App::new().unwrap();
@@ -124,7 +134,7 @@ fn folders_filter_the_list_and_stay_on_this_pc() {
     s.act(&app, "chip-delete", -2);
     assert_eq!(chip_keys(&app), ["all", "unread", "favorites", "groups"]);
     assert_eq!(app.get_chip(), "all");
-    assert!(app.get_notice_undo());
+    assert!(undo_offered(&app));
     s.act(&app, "undo-chats", -1);
     assert_eq!(
         chip_keys(&app)[1],
@@ -170,7 +180,7 @@ fn bulk_changes_apply_to_the_selection_and_undo() {
     s.bulk_act(&app, "chat-archive", 0.0, 0.0);
     assert!(s.chats[1].borrow().archived && s.chats[2].borrow().archived);
     assert_eq!(app.get_bulk().count, 0, "the selection clears");
-    assert!(app.get_notice_undo());
+    assert!(undo_offered(&app));
     assert_eq!(app.get_notice(), "Archived 2 chats on this PC");
     s.act(&app, "undo-chats", -1);
     assert!(!s.chats[1].borrow().archived && !s.chats[2].borrow().archived);

@@ -1,0 +1,178 @@
+// Toasts: short notices that stack above the composer. See src/toast.rs.
+//
+// The newest toast sits at the bottom. Older ones tuck behind it, a step
+// higher and a little smaller each. Hovering the stack fans it out and
+// pauses every timer. A toast can be dragged sideways to dismiss it; a
+// quick flick is enough.
+import {Theme, Motion, Ease, KeyButton} from "controls.slint";
+
+export struct ToastItem {
+    id: int,
+    text: string,
+    // The action button's label, or empty for none.
+    action: string,
+    // 0 for the newest showing toast.
+    depth: int,
+    // Fading out before Rust drops the row.
+    leaving: bool,
+}
+
+component Toast inherits Rectangle {
+    in property <ToastItem> item;
+    // The stack is fanned out, with room between toasts.
+    in property <bool> open;
+    in property <length> area-height;
+    callback dismiss();
+    callback act();
+    callback over(bool);
+
+    private property <length> h: 44px;
+    private property <length> gap: 8px;
+    private property <bool> shown;
+    private property <int> depth: root.item.depth;
+    // Collapsed toasts peek out above the newest by this much each.
+    private property <length> lift: root.open ? root.depth * (root.h + root.gap) : root.depth * 9px;
+    private property <float> squeeze: root.open ? 1 : 1 - root.depth * 0.05;
+
+    // Sideways drag. `vel` is in pixels per millisecond.
+    private property <length> drag-x;
+    private property <bool> dragging;
+    private property <bool> flung;
+    private property <float> vel;
+    private property <duration> last-t;
+
+    // One width for every toast, so the tucked ones line up behind the
+    // newest.
+    width: min(root.area-width, 420px);
+    in property <length> area-width;
+    height: root.h;
+    x: (root.area-width - self.width) / 2 + root.drag-x;
+    y: root.area-height - root.h - root.lift + (root.shown && !root.item.leaving ? 0px : Motion.rise * 1.6);
+    opacity: !root.shown || root.item.leaving || root.depth > 2 ? 0
+        : 1 - min(1, abs(root.drag-x) / (root.width * 0.9));
+    // Tucked toasts show only their edge; their text appears as the stack
+    // fans out.
+    private property <float> content: root.open || root.depth == 0 ? 1 : 0;
+    animate content { duration: Motion.quick; }
+    transform-scale: (root.shown && !root.item.leaving ? root.squeeze : root.squeeze * 0.96);
+    transform-origin: { x: self.width / 2, y: 0px };
+    animate y, transform-scale { duration: Motion.reduce ? 0ms : 380ms; easing: Ease.spring; }
+    animate opacity { duration: Motion.reduce ? 0ms : (root.item.leaving ? 200ms : 160ms); easing: ease-out; }
+    animate x {
+        duration: root.dragging || Motion.reduce ? 0ms : root.flung ? 200ms : 320ms;
+        easing: root.flung ? ease-out : Ease.spring;
+    }
+    init => { root.shown = true; }
+
+    accessible-role: text;
+    accessible-label: root.item.text;
+
+    // The hover area reaches into the gaps, so the fanned stack stays open
+    // while the pointer moves between toasts.
+    area := TouchArea {
+        y: -root.gap / 2; height: parent.height + root.gap;
+        enabled: !root.item.leaving;
+        changed has-hover => { root.over(self.has-hover); }
+        moved => {
+            if !self.pressed { return; }
+            if !root.dragging && abs(self.mouse-x - self.pressed-x) > 4px {
+                root.dragging = true;
+                root.last-t = animation-tick();
+                root.vel = 0;
+            }
+            if root.dragging {
+                // The toast moves with the pointer, so this is the step
+                // since the last event.
+                let step = self.mouse-x - self.pressed-x;
+                let now = animation-tick();
+                let ms = max(1, (now - root.last-t) / 1ms);
+                root.vel = root.vel * 0.4 + (step / 1px / ms) * 0.6;
+                root.last-t = now;
+                root.drag-x += step;
+            }
+        }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.up && root.dragging {
+                root.dragging = false;
+                // Old samples say nothing about a pointer that stopped.
+                let still = (animation-tick() - root.last-t) > 90ms;
+                let v = still ? 0 : root.vel;
+                if abs(root.drag-x) > root.width * 0.35 || abs(v) > 0.55 {
+                    root.flung = true;
+                    let dir = abs(v) > 0.55 ? (v > 0 ? 1 : -1) : (root.drag-x > 0 ? 1 : -1);
+                    root.drag-x = dir * (root.width + 60px);
+                    root.dismiss();
+                } else {
+                    root.drag-x = 0;
+                }
+            }
+        }
+    }
+
+    Rectangle {
+        border-radius: 14px;
+        border-width: 1px; border-color: Theme.edge-soft;
+        drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow;
+        background: root.depth == 0 || root.open ? Theme.raised : Theme.raised.mix(Theme.base, 0.75);
+        animate background { duration: Motion.quick; }
+        Image {
+            opacity: root.content;
+            x: 16px; width: 17px; height: 17px;
+            source: @image-url("../../../assets/icons/info.svg"); colorize: Theme.mint;
+            accessible-role: none;
+        }
+        message := Text {
+            x: 42px; width: parent.width - self.x - 16px - (root.item.action != "" ? action.width + 10px : 0px);
+            opacity: root.content;
+            text: root.item.text; font-size: 14px; color: Theme.text;
+            vertical-alignment: center; overflow: elide;
+            accessible-role: none;
+        }
+        action := Rectangle {
+            visible: root.item.action != "";
+            opacity: root.content;
+            x: parent.width - self.width - 6px; y: 6px; height: parent.height - 12px;
+            width: action-text.preferred-width + 24px;
+            border-radius: 10px;
+            background: action-area.pressed ? Theme.mint-deep.darker(10%) : action-area.has-hover ? Theme.mint-deep : transparent;
+            animate background { duration: Motion.quick; }
+            accessible-role: button; accessible-label: root.item.action;
+            accessible-action-default => { root.act(); }
+            action-text := Text {
+                text: root.item.action; color: Theme.mint; font-size: 13px; font-weight: 700;
+                vertical-alignment: center; horizontal-alignment: center;
+            }
+            KeyButton { radius: 10px; activate => { root.act(); } }
+            action-area := TouchArea { mouse-cursor: pointer; clicked => { root.act(); } }
+        }
+    }
+}
+
+// The stack fills the area it is given and draws from the bottom edge up.
+// Only the toasts take input.
+export component ToastStack inherits Rectangle {
+    in property <[ToastItem]> items;
+    callback dismiss(int);
+    callback act(int);
+    // The pointer entered or left the stack.
+    callback hover(bool);
+
+    private property <int> hovered: -1;
+    private property <bool> open: root.hovered >= 0;
+    changed open => { root.hover(root.open); }
+
+    for t in root.items: Toast {
+        item: t;
+        open: root.open;
+        area-width: root.width;
+        area-height: root.height;
+        over(on) => {
+            if on { root.hovered = t.id; } else if root.hovered == t.id { root.hovered = -1; }
+        }
+        dismiss => {
+            if root.hovered == t.id { root.hovered = -1; }
+            root.dismiss(t.id);
+        }
+        act => { root.act(t.id); }
+    }
+}

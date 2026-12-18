@@ -417,7 +417,7 @@ impl Inbox {
         });
         // A result in the open chat at the same message adds no step.
         self.remember(app, true);
-        if hit.chat != self.current {
+        if self.open_chat() != Some(hit.chat) {
             self.switch(app, hit.chat);
         }
         let overlays = app.get_search_overlays();

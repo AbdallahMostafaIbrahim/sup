@@ -47,7 +47,7 @@ impl Inbox {
         }
     }
 
-    fn chip_label(&self, key: &str) -> String {
+    pub(super) fn chip_label(&self, key: &str) -> String {
         match key {
             "all" => "All".into(),
             "unread" => "Unread".into(),
@@ -62,7 +62,7 @@ impl Inbox {
     }
 
     /// Chip keys in order, "all" first.
-    fn chip_keys(&self) -> Vec<String> {
+    pub(super) fn chip_keys(&self) -> Vec<String> {
         std::iter::once("all".to_string())
             .chain(self.folders.order.iter().cloned())
             .collect()
@@ -579,21 +579,10 @@ impl Inbox {
         });
     }
 
-    /// A notice with Undo. It stays longer than a plain notice.
-    pub(super) fn notify_undo(&self, app: &App, text: &str) {
-        self.notify(app, text);
-        app.set_notice_undo(self.undo.is_some());
-        let weak = slint::ComponentHandle::as_weak(app);
-        self.toast.start(
-            slint::TimerMode::SingleShot,
-            std::time::Duration::from_millis(6000),
-            move || {
-                if let Some(app) = weak.upgrade() {
-                    app.set_notice("".into());
-                    app.set_notice_undo(false);
-                }
-            },
-        );
+    /// A toast with Undo. It stays longer than a plain toast.
+    pub(super) fn notify_undo(&self, _app: &App, text: &str) {
+        let undo = self.undo.is_some().then_some(crate::toast::UNDO_CHATS);
+        self.toasts.push(text, undo);
     }
 
     /// Put the last chat change back, here and in the engine.

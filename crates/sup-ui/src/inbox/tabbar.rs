@@ -57,7 +57,12 @@ impl Inbox {
 
     /// The chat in the second pane of split view.
     pub fn split_chat(&self) -> Option<usize> {
-        self.tabs.active().other.map(|(c, _)| c)
+        self.tabs.active()?.other.map(|(c, _)| c)
+    }
+
+    /// No tab is open, so the home page shows instead of a chat.
+    pub fn home(&self) -> bool {
+        self.tabs.is_empty()
     }
 
     /// Run `f` on every other view of `chat`: the second pane and chat
@@ -129,7 +134,7 @@ impl Inbox {
 
     /// The second pane's header and composer text.
     pub(super) fn render_split(&self, app: &App) {
-        let Some((chat, side)) = self.tabs.active().other else {
+        let Some((chat, side)) = self.tabs.active().and_then(|t| t.other) else {
             return;
         };
         let (_, text, count) = self.pin_bar(chat);
@@ -166,7 +171,11 @@ impl Inbox {
             })
             .collect();
         app.set_tabs(list(items));
-        app.set_tab_active(self.tabs.active_index() as i32);
+        app.set_tab_active(if self.home() {
+            -1
+        } else {
+            self.tabs.active_index() as i32
+        });
     }
 
     /// Keep the open tabs for the next start. Local demo chats are not
@@ -196,7 +205,12 @@ impl Inbox {
         });
         let Some(tabs) = found else { return };
         self.tabs = tabs;
-        let chat = self.tabs.active().chat;
+        let Some(chat) = self.tabs.active().map(|t| t.chat) else {
+            // Saved with no tabs open: start on the home page.
+            app.set_split_open(false);
+            self.home_shown(app);
+            return;
+        };
         if chat != self.current {
             self.switch(app, chat);
         }
@@ -206,6 +220,9 @@ impl Inbox {
 
     /// Remember where the reader is in the active tab.
     fn save_place(&mut self, app: &App) {
+        if self.home() {
+            return;
+        }
         let selection = self.chat().selected.clone();
         let place = Place {
             anchor: self.anchor(app),
@@ -218,13 +235,18 @@ impl Inbox {
             side: app.get_side_view().to_string(),
             nav: std::mem::take(&mut self.nav),
         };
-        self.tabs.active_mut().saved = place;
+        if let Some(tab) = self.tabs.active_mut() {
+            tab.saved = place;
+        }
     }
 
     /// Show the active tab: its chat, then the place it remembers.
     fn load_place(&mut self, app: &App) {
-        let place = std::mem::take(&mut self.tabs.active_mut().saved);
-        let chat = self.tabs.active().chat;
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
+        let place = std::mem::take(&mut tab.saved);
+        let chat = tab.chat;
         self.nav = place.nav;
         if chat != self.current {
             self.switch(app, chat);
@@ -270,7 +292,7 @@ impl Inbox {
 
     /// Open a chat in its own tab, or go to the tab it already has.
     pub fn open_in_tab(&mut self, app: &App, chat: usize) {
-        if chat >= self.chats.len() {
+        if chat >= self.chats.len() || self.leave_home(app, chat) {
             return;
         }
         let (index, new) = self.tabs.open(chat);
@@ -287,9 +309,11 @@ impl Inbox {
     }
 
     pub fn close_tab(&mut self, app: &App, index: usize) {
-        if self.tabs.len() <= 1 {
-            self.notify(app, "Sup keeps one tab open");
+        if index >= self.tabs.len() {
             return;
+        }
+        if self.tabs.len() == 1 {
+            return self.close_last_tab(app);
         }
         let was_active = index == self.tabs.active_index();
         if self.tabs.close(index).is_none() {
@@ -305,7 +329,7 @@ impl Inbox {
 
     /// Show `chat` beside the open chat.
     pub fn split_with(&mut self, app: &App, chat: usize, side: Side) {
-        if chat == self.current || chat >= self.chats.len() {
+        if chat >= self.chats.len() || self.leave_home(app, chat) || chat == self.current {
             return;
         }
         self.tabs.split(chat, side);
@@ -411,7 +435,7 @@ impl Inbox {
                 {
                     let count = self.tabs.len();
                     self.chat_open_tab(app, chat);
-                    if self.tabs.active().chat == chat {
+                    if self.tabs.active().is_some_and(|t| t.chat == chat) {
                         let from = self.tabs.active_index();
                         let to = slot
                             .saturating_sub(usize::from(count == self.tabs.len() && from < slot));
@@ -473,7 +497,15 @@ impl Inbox {
 
     /// The working chat changed inside the active tab.
     pub(super) fn tab_shows(&mut self, chat: usize) {
-        let tab = self.tabs.active_mut();
+        // A chat opened from the home page gets a tab again.
+        if self.tabs.is_empty() {
+            self.tabs.open(chat);
+            self.persist_tabs();
+            return;
+        }
+        let Some(tab) = self.tabs.active_mut() else {
+            return;
+        };
         if tab.chat == chat {
             return;
         }
@@ -489,8 +521,9 @@ impl Inbox {
         let had_split = self.split_chat() == Some(chat);
         let before = self.tabs_value();
         self.tabs.remove_chat(chat, self.current);
-        if self.tabs.active().chat != self.current {
-            let c = self.tabs.active().chat;
+        if let Some(c) = self.tabs.active().map(|t| t.chat)
+            && c != self.current
+        {
             self.switch(app, c);
         }
         if had_split {
