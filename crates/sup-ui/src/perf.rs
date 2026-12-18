@@ -256,6 +256,8 @@ struct Panel {
     hz: Option<f64>,
     frames_ok: bool,
     since: u64,
+    /// Seconds sampled since the page opened.
+    ticks: u32,
 }
 
 fn panel_visible(app: &App) -> bool {
@@ -278,6 +280,7 @@ pub fn panel_open(app: &App, state: Weak<RefCell<Inbox>>) {
         p.cpu = Some(Cpu::start());
         p.last = None;
         p.since = last_seq();
+        p.ticks = 0;
         true
     });
     if !start {
@@ -306,6 +309,7 @@ pub(crate) fn panel_tick(app: &App, state: &Weak<RefCell<Inbox>>) {
     PANEL.with(|p| {
         let mut p = p.borrow_mut();
         p.last = p.cpu.as_mut().map(Cpu::take);
+        p.ticks += 1;
     });
     if let Some(state) = state.upgrade()
         && let Ok(s) = state.try_borrow()
@@ -349,18 +353,20 @@ pub fn lines() -> Vec<(&'static str, String)> {
             "CPU",
             match p.last {
                 Some((all, one)) => format!(
-                    "{all:.1}% of all {} cores · {one:.1}% of one core",
+                    "{all:.1}% of all {} threads · {one:.1}% of one thread",
                     crate::measure::process::cores()
                 ),
                 None => "Measuring…".into(),
             },
         ));
-        if !p.frames_ok {
-            out.push(("Frames", "This renderer does not report frames".into()));
-            return;
-        }
         let period = 1000.0 / p.hz.unwrap_or(60.0);
         let s = summarize(&frames_after(p.since), period);
+        // Each sample redraws this page, so a renderer that reports frames
+        // has drawn some by the second sample. The software one never does.
+        if !p.frames_ok || (p.ticks >= 2 && s.frames == 0) {
+            out.push(("Frames", "Not reported while Sup draws in software".into()));
+            return;
+        }
         let hz = p.hz.map(|h| format!(" at {h:.0} Hz")).unwrap_or_default();
         if s.frames < 2 {
             out.push(("Frames", format!("None drawn since this page opened{hz}")));
