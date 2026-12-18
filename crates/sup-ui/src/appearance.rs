@@ -724,7 +724,7 @@ impl Palette {
         let white = rgb(0xffffff);
         Self {
             light: true,
-            doodle_alpha: 0.06,
+            doodle_alpha: 0.05,
             base: rgb(0xeceff0),
             panel: white,
             line: rgb(0xe1e6e5),
