@@ -285,7 +285,8 @@ pub struct Power {
     undo: RefCell<HashMap<usize, Undo>>,
     /// Mentions picked in each chat's draft, so a send names them.
     picked: RefCell<HashMap<usize, Vec<Picked>>>,
-    emoji: Vec<&'static str>,
+    /// Suggested emoji, in the default or chosen skin tone.
+    emoji: Vec<String>,
     /// The word under the composer menu, with its suggestions.
     fixing: RefCell<Option<Fix>>,
     preview_timer: Timer,
@@ -372,10 +373,11 @@ impl Inbox {
     fn emoji_hints(&mut self, app: &App) {
         let text = app.get_draft();
         let cursor = app.get_composer_cursor().max(0) as usize;
-        let hits: Vec<&'static str> = match draft::emoji_query(&text, cursor) {
+        let hits: Vec<String> = match draft::emoji_query(&text, cursor) {
             Some((_, query)) => crate::emoji::search(query)
                 .into_iter()
                 .take(EMOJI_HINTS)
+                .map(|e| self.emoji.display(e))
                 .collect(),
             None => vec![],
         };
@@ -385,10 +387,10 @@ impl Inbox {
         let rows = hits
             .iter()
             .map(|e| EmojiHint {
-                emoji: (*e).into(),
-                code: emojis::get(e)
+                emoji: e.as_str().into(),
+                code: emojis::get(&crate::emoji::base(e))
                     .and_then(|x| x.shortcode())
-                    .map_or_else(|| (*e).to_string(), |c| format!(":{c}:"))
+                    .map_or_else(|| e.to_string(), |c| format!(":{c}:"))
                     .into(),
             })
             .collect();
@@ -420,7 +422,7 @@ impl Inbox {
     }
 
     pub fn pick_emoji_hint(&mut self, app: &App, index: i32) {
-        let Some(emoji) = self.power.emoji.get(index.max(0) as usize).copied() else {
+        let Some(emoji) = self.power.emoji.get(index.max(0) as usize).cloned() else {
             return;
         };
         let text = app.get_draft().to_string();
@@ -430,11 +432,11 @@ impl Inbox {
             return;
         };
         self.record_undo(app, true);
-        let (out, c) = draft::insert_emoji(&text, colon, cursor, emoji);
+        let (out, c) = draft::insert_emoji(&text, colon, cursor, &emoji);
         app.set_draft(out.into());
         app.invoke_type_here();
         app.invoke_composer_select(c as i32, c as i32);
-        self.emoji.used(emoji);
+        self.emoji.used(&emoji);
         self.record_undo(app, true);
         self.composer_edited(app);
     }

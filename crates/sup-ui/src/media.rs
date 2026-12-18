@@ -102,6 +102,8 @@ pub enum After {
     Batch,
     /// Send this sticker to a chat, with an optional quote.
     Sticker(String, Option<String>),
+    /// Add this sticker to the favorites, with its file.
+    Favorite,
     /// Save into the save folder under a free name, unless it was saved
     /// there before, then show it in Explorer. Only the user's Download
     /// does this; prefetches never open Explorer.
@@ -229,6 +231,18 @@ pub struct Frames {
     pub step_ms: i32,
 }
 
+impl Animation {
+    /// Images for a row, on the UI thread.
+    pub fn into_frames(self) -> Frames {
+        let images: Vec<Image> = self.frames.into_iter().map(Image::from_rgba8).collect();
+        let list: Vec<Image> = self.order.iter().map(|&i| images[i].clone()).collect();
+        Frames {
+            images: Rc::new(slint::VecModel::from(list)).into(),
+            step_ms: self.step_ms,
+        }
+    }
+}
+
 type AskHook = Box<dyn Fn(Request) -> bool>;
 type RowHook = Box<dyn Fn(i64)>;
 type NoticeHook = Box<dyn Fn(&str)>;
@@ -287,6 +301,9 @@ pub struct MediaStore {
     /// Messages whose files stay out of saves and exports: view-once and
     /// disappearing messages. See [`MediaStore::restrict`].
     restricted: RefCell<std::collections::HashSet<i64>>,
+    /// File hashes of stickers whose files arrived, by message. Favorites
+    /// are known by file hash.
+    sticker_hashes: RefCell<std::collections::HashMap<i64, String>>,
 }
 
 impl MediaStore {
@@ -324,6 +341,7 @@ impl MediaStore {
             saves: RefCell::new(crate::storage::default_saves()),
             opened: Default::default(),
             restricted: Default::default(),
+            sticker_hashes: Default::default(),
         });
         STORE.with(|s| *s.borrow_mut() = Rc::downgrade(&store));
         store
@@ -423,6 +441,11 @@ impl MediaStore {
         {
             crate::video::fail(&app, id, "This video was deleted");
         }
+    }
+
+    /// A sticker's file hash, once its file arrived.
+    pub fn sticker_hash(&self, id: i64) -> Option<String> {
+        self.sticker_hashes.borrow().get(&id).cloned()
     }
 
     pub fn info(&self, id: i64) -> Option<MediaInfo> {
@@ -626,6 +649,10 @@ impl MediaStore {
             }
             e.info.kind
         };
+        if kind == MediaKind::Sticker && !self.sticker_hashes.borrow().contains_key(&id) {
+            let hash = sup_store::file_hash(&bytes);
+            self.sticker_hashes.borrow_mut().insert(id, hash);
+        }
         let afters = self.pending.borrow_mut().remove(&id).unwrap_or_default();
         let still = self
             .entries
@@ -707,6 +734,22 @@ impl MediaStore {
                     }
                 }
                 After::Batch => self.batch_done(id, Ok(&bytes)),
+                After::Favorite => {
+                    let info = self.info(id).unwrap_or_default();
+                    let sent = self.ask(Request::FavoriteStickerFile {
+                        file: sup_engine::StickerFile {
+                            bytes: bytes.clone(),
+                            handle: String::new(),
+                            width: info.width,
+                            height: info.height,
+                            animated: info.animated,
+                        },
+                        message: Some(id),
+                    });
+                    if !sent {
+                        self.say("Sup is busy. Try again in a moment");
+                    }
+                }
                 After::Sticker(chat, quote) => {
                     let info = self.info(id).unwrap_or_default();
                     let sent = self.ask(Request::SendMedia {

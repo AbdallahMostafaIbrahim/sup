@@ -192,6 +192,8 @@ Keep searchable emoji, GIFs and stickers together. Include recent items, skin to
 
 The emoji picker serves reactions and the composer. Typing searches English names, GitHub shortcodes and common Arabic words. Tabs show Recent, then smileys, people, nature, food, activities, travel, objects, symbols and flags. Arrows move, Enter picks, Tab and Shift+Tab change the tab, and Esc clears the search before it closes the picker. Recent lists your last picks, then common reactions. It shows emoji up to Unicode 16.0, country flags included, which the bundled Noto Color Emoji font draws.
 
+Skin tones work as in WhatsApp. The hand button beside the search, or Alt+T, sets a default tone. Emoji that take a tone show in it everywhere: the grid, search results, `:` suggestions in the composer and the hands in the reaction strip. Right-click an emoji, or press Shift+Enter, for a strip of its six tones. Left and Right move, Enter picks and Esc closes the strip. A tone picked there sticks to that emoji until the default changes. Recent keeps the exact variant you picked. Noto Color Emoji draws every toned variant, so no other artwork is needed.
+
 Record voice notes by holding or clicking. Support pause, preview, microphone choice and cancellation. Show a seekable waveform and playback speeds between 0.5x and 2x. Keep playback controls available across chats.
 
 Hold the microphone to record and release to send. Slide left while holding to cancel. A click, Ctrl+Shift+R or a screen reader's action records with controls: delete, a red dot with the time, a live meter and pause. Pause stops the microphone and shows a preview to play, seek or delete; the microphone button records more into the same take. Enter sends, Esc deletes and Space pauses or plays. Notes under a second are dropped. Recording stops at 15 minutes. Switching chats pauses a take and keeps it in its chat. Settings, General, Microphone picks the device; a saved device that is unplugged stays listed.
@@ -200,7 +202,9 @@ Sup sends Ogg Opus, mono, 16 kHz at 24 kb/s with the 64-value waveform WhatsApp 
 
 While a voice note plays, a slim bar under the chat header shows the sender, the time, play or pause, speed and stop, in any chat. Clicking its text opens the message. When a voice note ends, the next one plays if it follows right after it and has not played to the end this session.
 
-The emoji picker opened from the composer has a Stickers tab after Flags: favorites, then up to 32 stickers received lately, one per sticker. Click or Enter sends one as a WebP sticker message, with the reply if one is open. The star on a sticker, or Add to favorites in a sticker's menu, keeps it; its file stays in the cache. Animated stickers play while their row or tile is on screen. Reduced motion shows the first frame.
+The emoji picker opened from the composer has a Stickers tab after Flags. Its sections: Favorites, Recent with up to 32 stickers received lately, My stickers, then received stickers grouped by the pack their files name. Click or Enter sends one as a WebP sticker message, with the reply if one is open. Arrows move by column. The star on a sticker, Shift+Enter, or Add to favorites in a sticker's menu adds it to the favorites or takes it out. Favorites keep their file and sync with the phone; see [stickers](protocol.md#stickers). Animated stickers play while their row or tile is on screen. Reduced motion shows the first frame.
+
+Two buttons sit beside the search on the Stickers tab. Add stickers from files (Ctrl+O) turns PNG, JPEG, WebP and GIF files into 512 by 512 stickers in My stickers. Animated GIF and WebP files stay animated. Make a sticker from a picture (Ctrl+N) opens the photo editor with a square crop: crop, draw, add text or emoji, then Save puts the sticker in My stickers. The cross on one of My stickers, or Delete, removes it. My stickers stay on this PC.
 
 ## Search and media
 

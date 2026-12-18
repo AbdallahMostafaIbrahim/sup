@@ -207,6 +207,29 @@ pub fn sample_webp(edge: u32) -> Vec<u8> {
     out
 }
 
+/// A synthetic sticker that names a pack in its EXIF chunk, as sticker
+/// apps write it: a rounded square in `color` with a darker dot.
+pub fn sample_pack_sticker(edge: u32, color: [u8; 3], pack: &sup_store::PackInfo) -> Vec<u8> {
+    let c = edge as f32 / 2.0;
+    let image = image::RgbaImage::from_fn(edge, edge, |x, y| {
+        let (dx, dy) = ((x as f32 - c).abs(), (y as f32 - c).abs());
+        let corner = ((dx - c * 0.55).max(0.0).powi(2) + (dy - c * 0.55).max(0.0).powi(2)).sqrt();
+        let dot = ((x as f32 - c * 1.25).powi(2) + (y as f32 - c * 0.8).powi(2)).sqrt();
+        if dot < c * 0.16 {
+            image::Rgba([color[0] / 3, color[1] / 3, color[2] / 3, 255])
+        } else if corner < c * 0.3 && dx < c * 0.85 && dy < c * 0.85 {
+            image::Rgba([color[0], color[1], color[2], 255])
+        } else {
+            image::Rgba([0, 0, 0, 0])
+        }
+    });
+    let mut out = vec![];
+    let mut encoder = image_webp::WebPEncoder::new(&mut out);
+    encoder.set_exif_metadata(sup_store::pack_exif(pack, &["🙂"]));
+    let _ = encoder.encode(image.as_raw(), edge, edge, image_webp::ColorType::Rgba8);
+    out
+}
+
 /// A synthetic animated WebP sticker: a mint disc with a dot circling it,
 /// `frames` frames of 80 ms. Each frame is a lossless VP8L image inside an
 /// ANMF chunk.

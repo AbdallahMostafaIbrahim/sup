@@ -101,6 +101,11 @@ pub struct Editor {
     base_for: Option<(usize, u8, bool, Vec<Paint>)>,
     overlays: Option<Rc<VecModel<EditOverlay>>>,
     focus: i32,
+    /// Making a sticker: one picture, a square crop, saved to My stickers.
+    pub sticker: bool,
+    /// The chat's own tray while the editor makes a sticker. It comes
+    /// back when the sticker is saved or dropped.
+    stash: Option<Vec<Staged>>,
 }
 
 impl Editor {
@@ -261,6 +266,8 @@ impl Inbox {
         self.keep_caption(app);
         self.editor.open = false;
         self.editor.gesture = None;
+        // A sticker in progress does not wait in the tray.
+        self.end_sticker();
         if app.get_modal() == "editor" {
             app.set_modal("".into());
         }
@@ -270,11 +277,55 @@ impl Inbox {
     fn discard_editor(&mut self, app: &App) {
         self.editor.open = false;
         self.editor.confirm = false;
-        self.staged.remove(&self.current);
-        self.save_attachments(self.current);
+        if self.editor.sticker {
+            self.end_sticker();
+        } else {
+            self.staged.remove(&self.current);
+            self.save_attachments(self.current);
+        }
         app.set_modal("".into());
         self.render(app);
         app.invoke_type_here();
+    }
+
+    /// Open the editor on a picture to make a sticker. The chat's tray
+    /// steps aside until the sticker is saved or dropped.
+    pub fn open_sticker_editor(&mut self, app: &App, file: Staged) {
+        if self.editor.open {
+            return;
+        }
+        if file.work.is_none() {
+            self.notify(app, "Pick a photo to make a sticker");
+            return;
+        }
+        let stash = self.staged.remove(&self.current);
+        self.staged.insert(self.current, vec![file]);
+        self.open_editor(app, 0);
+        // The composer's text is not a caption for a sticker.
+        if let Some(first) = self.file_mut() {
+            first.caption.clear();
+        }
+        self.editor.draft.clear();
+        app.global::<EditorView>().set_caption("".into());
+        self.editor.sticker = true;
+        self.editor.stash = stash;
+        self.editor.aspect = Aspect::Square;
+        let (w, h) = self.work_size();
+        self.live(|e| e.set_aspect(Aspect::Square, w, h));
+        self.editor.tool = Tool::Crop;
+        self.editor_render(app);
+    }
+
+    /// Leave sticker making: the chat's tray comes back as it was.
+    fn end_sticker(&mut self) {
+        if !self.editor.sticker {
+            return;
+        }
+        self.editor.sticker = false;
+        self.staged.remove(&self.current);
+        if let Some(tray) = self.editor.stash.take() {
+            self.staged.insert(self.current, tray);
+        }
     }
 
     fn keep_caption(&mut self, app: &App) {
@@ -332,6 +383,7 @@ impl Inbox {
         view.set_items(ModelRc::new(VecModel::from(items)));
         view.set_current(self.editor.index as i32);
         view.set_dirty(dirty);
+        view.set_making_sticker(self.editor.sticker);
         view.set_photo(file.work.is_some());
         view.set_file_name(file.media.file_name.as_str().into());
         view.set_file_meta(file.meta().into());
@@ -463,6 +515,12 @@ impl Inbox {
         let (w, h) = self.work_size();
         let (verb, arg) = action.split_once(':').unwrap_or((action, ""));
         let n = arg.parse::<usize>().ok();
+        // A sticker has one square picture: no quality, other files,
+        // caption or other shapes.
+        let tray_only = matches!(verb, "hd" | "select" | "remove" | "add" | "picker");
+        if self.editor.sticker && (tray_only || (verb == "aspect" && arg != "square")) {
+            return;
+        }
         match verb {
             "escape" => {
                 if !self.editor.picker.is_empty() {
@@ -486,10 +544,14 @@ impl Inbox {
             "cancel" => {
                 self.finish_text(app);
                 self.keep_caption(app);
-                let dirty =
+                // A sticker starts with its square crop; only changes count.
+                let dirty = if self.editor.sticker {
+                    self.files().iter().any(|s| s.session.can_undo())
+                } else {
                     self.files().iter().enumerate().any(|(i, s)| {
                         !s.session.edits.is_empty() || self.caption_typed(i, &s.caption)
-                    });
+                    })
+                };
                 if dirty {
                     self.editor.confirm = true;
                 } else {
@@ -568,6 +630,9 @@ impl Inbox {
                 };
                 self.editor.aspect = aspect;
                 self.change(|e| e.set_aspect(aspect, w, h));
+            }
+            "crop-reset" if self.editor.sticker => {
+                self.change(|e| e.set_aspect(Aspect::Square, w, h));
             }
             "crop-reset" => {
                 self.editor.aspect = Aspect::Free;
@@ -1112,6 +1177,21 @@ impl Inbox {
     fn editor_send(&mut self, app: &App) {
         self.finish_text(app);
         self.keep_caption(app);
+        if self.editor.sticker {
+            let file = self
+                .staged
+                .get_mut(&self.current)
+                .and_then(|v| (!v.is_empty()).then(|| v.remove(0)));
+            self.editor.open = false;
+            self.end_sticker();
+            app.set_modal("".into());
+            if let Some(file) = file {
+                self.save_edited_sticker(app, file);
+            }
+            self.render(app);
+            app.invoke_type_here();
+            return;
+        }
         if self.live_blocked(app) {
             return;
         }

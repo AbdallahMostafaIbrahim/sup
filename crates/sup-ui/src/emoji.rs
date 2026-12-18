@@ -2,13 +2,18 @@
 //! with a Recent tab first, and search by English names, GitHub shortcodes
 //! and common Arabic words.
 //!
+//! Skin tones: a default tone for every emoji that takes one, and a tone
+//! per emoji chosen from the tone strip, as WhatsApp does. Recent keeps
+//! the exact variant picked. The bundled Noto Color Emoji draws every
+//! toned variant, so the artwork stays under the font's license.
+//!
 //! Rust filters and pages. Slint shows the page in a ListView of rows, so
 //! only the rows on screen exist, and hovering or moving with the keyboard
 //! changes one index instead of rebuilding the model.
 
 use crate::{App, EmojiCell, EmojiPane, EmojiRow};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
-use std::sync::OnceLock;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::{collections::HashMap, sync::OnceLock};
 
 /// Emoji per row. Matches `EmojiPicker.columns`.
 pub const COLUMNS: usize = 8;
@@ -20,6 +25,19 @@ const SEED: [&str; 24] = [
 ];
 /// How many picks Recent remembers. Four rows with the seed.
 const KEEP: usize = 32;
+/// The tones a strip offers: none, then light to dark.
+pub const TONES: usize = 6;
+/// The emoji that shows the default tone on the picker's tone button.
+pub const TONE_HAND: &str = "✋";
+/// Names of the tones, for screen readers and tooltips.
+const TONE_NAMES: [&str; TONES] = [
+    "No skin tone",
+    "Light skin tone",
+    "Medium-light skin tone",
+    "Medium skin tone",
+    "Medium-dark skin tone",
+    "Dark skin tone",
+];
 
 /// Sup's bundled Noto Color Emoji draws Unicode 16.0 and later, flags
 /// included; see src/fonts.rs. WhatsApp's apps draw 16.0 too.
@@ -212,6 +230,29 @@ pub fn search(query: &str) -> Vec<&'static str> {
     first.into_iter().map(|e| e.emoji).collect()
 }
 
+/// Whether an emoji comes in skin tones.
+pub fn has_tones(emoji: &str) -> bool {
+    emojis::get(emoji).is_some_and(|e| e.skin_tones().is_some())
+}
+
+/// The emoji without a skin tone: 👍🏽 becomes 👍.
+pub fn base(emoji: &str) -> String {
+    emojis::get(emoji)
+        .and_then(|e| e.skin_tones())
+        .and_then(|mut v| v.next())
+        .map_or_else(|| emoji.to_owned(), |e| e.as_str().to_owned())
+}
+
+/// The variant with tone `tone`: 0 for none, 1 light to 5 dark. Emoji of
+/// several people take the same tone for everyone. Emoji without tones
+/// come back as they are.
+pub fn toned(emoji: &str, tone: u8) -> String {
+    emojis::get(emoji)
+        .and_then(|e| e.skin_tones())
+        .and_then(|mut v| v.nth(usize::from(tone).min(TONES - 1)))
+        .map_or_else(|| emoji.to_owned(), |e| e.as_str().to_owned())
+}
+
 /// A readable name for screen readers: "Thumbs up".
 fn label(emoji: &str) -> String {
     let name = emojis::get(emoji).map_or(emoji, |e| e.name());
@@ -219,6 +260,15 @@ fn label(emoji: &str) -> String {
     chars.next().map_or_else(String::new, |c| {
         c.to_uppercase().chain(chars).collect::<String>()
     })
+}
+
+fn cell(emoji: &str, index: i32) -> EmojiCell {
+    EmojiCell {
+        emoji: emoji.into(),
+        name: label(emoji).into(),
+        index,
+        tones: has_tones(emoji),
+    }
 }
 
 fn rows(list: &[String]) -> ModelRc<EmojiRow> {
@@ -230,11 +280,7 @@ fn rows(list: &[String]) -> ModelRc<EmojiRow> {
                 chunk
                     .iter()
                     .enumerate()
-                    .map(|(c, e)| EmojiCell {
-                        emoji: e.as_str().into(),
-                        name: label(e).into(),
-                        index: (r * COLUMNS + c) as i32,
-                    })
+                    .map(|(c, e)| cell(e, (r * COLUMNS + c) as i32))
                     .collect::<Vec<_>>(),
             )),
         })
@@ -242,32 +288,71 @@ fn rows(list: &[String]) -> ModelRc<EmojiRow> {
     ModelRc::new(VecModel::from(rows))
 }
 
-/// The picker's state that outlives one opening: recent picks.
+/// The picker's state that outlives one opening: recent picks, the
+/// default tone and tones chosen per emoji.
 #[derive(Default)]
 pub struct Picker {
     recent: Vec<String>,
+    /// 0 for none, 1 light to 5 dark.
+    tone: u8,
+    /// The variant chosen for an emoji from its tone strip, by base emoji.
+    chosen: HashMap<String, String>,
 }
 
 impl Picker {
-    /// Recent picks, newest first, then the seed.
+    pub fn tone(&self) -> u8 {
+        self.tone
+    }
+
+    /// How an emoji shows in the grid, in suggestions and in the reaction
+    /// strip: its chosen variant, or the default tone.
+    pub fn display(&self, emoji: &str) -> String {
+        if !has_tones(emoji) {
+            return emoji.to_owned();
+        }
+        let base = base(emoji);
+        self.chosen
+            .get(&base)
+            .cloned()
+            .unwrap_or_else(|| toned(&base, self.tone))
+    }
+
+    /// Recent picks, newest first, then the seed in the default tone.
     pub fn recent(&self) -> Vec<String> {
         let mut list = self.recent.clone();
         for e in SEED {
             if list.len() >= KEEP {
                 break;
             }
-            if !list.iter().any(|r| r == e) {
-                list.push(e.into());
+            let b = base(e);
+            if !list.iter().any(|r| base(r) == b) {
+                list.push(self.display(e));
             }
         }
         list
     }
 
-    /// Remember a pick for the Recent tab.
+    /// Remember a pick for the Recent tab. A variant other than the
+    /// default tone becomes that emoji's choice.
     pub fn used(&mut self, emoji: &str) {
-        self.recent.retain(|e| e != emoji);
+        let b = base(emoji);
+        self.recent.retain(|e| base(e) != b);
         self.recent.insert(0, emoji.into());
         self.recent.truncate(KEEP);
+        if has_tones(emoji) {
+            if emoji == toned(&b, self.tone) {
+                self.chosen.remove(&b);
+            } else {
+                self.chosen.insert(b, emoji.to_owned());
+            }
+        }
+    }
+
+    /// Change the default tone. Choices made per emoji give way to it, as
+    /// in WhatsApp. Recent keeps what was picked.
+    pub fn set_tone(&mut self, tone: u8) {
+        self.tone = tone.min(TONES as u8 - 1);
+        self.chosen.clear();
     }
 
     /// Recent picks as saved: emoji separated by spaces.
@@ -275,11 +360,35 @@ impl Picker {
         self.recent.join(" ")
     }
 
+    /// Choices per emoji as saved: `base=variant`, separated by spaces.
+    pub fn saved_tones(&self) -> String {
+        let mut list: Vec<String> = self
+            .chosen
+            .iter()
+            .map(|(b, v)| format!("{b}={v}"))
+            .collect();
+        list.sort();
+        list.join(" ")
+    }
+
     pub fn load(&mut self, saved: &str) {
         self.recent = saved
             .split_whitespace()
             .take(KEEP)
             .map(String::from)
+            .collect();
+    }
+
+    pub fn load_tone(&mut self, saved: &str) {
+        self.tone = saved.trim().parse::<u8>().unwrap_or(0).min(TONES as u8 - 1);
+    }
+
+    pub fn load_tones(&mut self, saved: &str) {
+        self.chosen = saved
+            .split_whitespace()
+            .filter_map(|pair| pair.split_once('='))
+            .filter(|(b, v)| has_tones(b) && base(v) == *b && base(b) == *b)
+            .map(|(b, v)| (b.to_owned(), v.to_owned()))
             .collect();
     }
 
@@ -296,10 +405,16 @@ impl Picker {
         let pane = app.global::<EmojiPane>();
         let query = pane.get_query();
         let list: Vec<String> = if !query.trim().is_empty() {
-            search(&query).into_iter().map(String::from).collect()
+            search(&query)
+                .into_iter()
+                .map(|e| self.display(e))
+                .collect()
         } else {
             match pane.get_tab() {
-                t @ 1..=9 => tab(t as usize).into_iter().map(String::from).collect(),
+                t @ 1..=9 => tab(t as usize)
+                    .into_iter()
+                    .map(|e| self.display(e))
+                    .collect(),
                 // The sticker tab draws its own grid.
                 10 => vec![],
                 _ => self.recent(),
@@ -307,13 +422,107 @@ impl Picker {
         };
         pane.set_count(list.len() as i32);
         pane.set_index(0);
+        pane.set_tone_for(-2);
         pane.set_rows(rows(&list));
+        self.show_tone(app);
+    }
+
+    /// The default tone on the tone button.
+    pub fn show_tone(&self, app: &App) {
+        let pane = app.global::<EmojiPane>();
+        pane.set_tone(i32::from(self.tone));
+        pane.set_tone_hand(toned(TONE_HAND, self.tone).into());
+        pane.set_tone_name(TONE_NAMES[usize::from(self.tone)].into());
+    }
+
+    /// Open the tone strip for the cell at `index`, or for the default
+    /// tone when `index` is -1. Returns false when that emoji has no tones.
+    pub fn open_tones(&self, app: &App, index: i32) -> bool {
+        let pane = app.global::<EmojiPane>();
+        let emoji = if index < 0 {
+            TONE_HAND.to_owned()
+        } else {
+            let rows = pane.get_rows();
+            let Some(cell) = rows
+                .row_data(index as usize / COLUMNS)
+                .and_then(|r| r.cells.row_data(index as usize % COLUMNS))
+            else {
+                return false;
+            };
+            cell.emoji.to_string()
+        };
+        if !has_tones(&emoji) {
+            return false;
+        }
+        let b = base(&emoji);
+        let current = if index < 0 {
+            usize::from(self.tone)
+        } else {
+            (0..TONES)
+                .position(|t| toned(&b, t as u8) == emoji)
+                .unwrap_or(0)
+        };
+        let cells: Vec<EmojiCell> = (0..TONES)
+            .map(|t| {
+                let mut c = cell(&toned(&b, t as u8), t as i32);
+                if index < 0 {
+                    c.name = TONE_NAMES[t].into();
+                }
+                c
+            })
+            .collect();
+        pane.set_tone_cells(ModelRc::new(VecModel::from(cells)));
+        pane.set_tone_index(current as i32);
+        pane.set_tone_for(index);
+        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tones_apply_by_default_and_per_emoji() {
+        assert!(has_tones("👍") && has_tones("👍🏽"));
+        assert!(!has_tones("😀") && !has_tones("❤️"));
+        assert_eq!(base("👍🏽"), "👍");
+        assert_eq!(toned("👍", 3), "👍🏽");
+        assert_eq!(toned("👍🏿", 0), "👍");
+        assert_eq!(toned("😀", 4), "😀");
+        // Several people share one tone.
+        assert_eq!(toned("🤝", 5), "🤝🏿");
+        let mut p = Picker::default();
+        p.set_tone(2);
+        assert_eq!(p.display("👍"), "👍🏼");
+        assert_eq!(p.display("😀"), "😀");
+        // A pick from the strip becomes that emoji's tone; others keep the
+        // default. Recent holds the exact variant, once per emoji.
+        p.used("👋🏿");
+        assert_eq!(p.display("👋"), "👋🏿");
+        assert_eq!(p.display("👏"), "👏🏼");
+        p.used("👋");
+        assert_eq!(p.display("👋"), "👋");
+        assert_eq!(p.recent()[0], "👋");
+        assert_eq!(p.recent().iter().filter(|e| base(e) == "👋").count(), 1);
+        // The seed shows in the default tone.
+        assert!(p.recent().contains(&"👍🏼".to_string()));
+        // Saved and loaded.
+        let mut q = Picker::default();
+        q.load(&p.saved());
+        q.load_tone("2");
+        q.load_tones(&p.saved_tones());
+        assert_eq!(q.display("👋"), "👋");
+        assert_eq!(q.recent(), p.recent());
+        q.load_tones("👋=👋🏻 junk 😀=😀🏽 👍=👋🏻");
+        assert_eq!(q.display("👋"), "👋🏻");
+        assert_eq!(q.display("👍"), "👍🏼", "a mismatched pair is dropped");
+        // A new default clears choices made per emoji.
+        q.set_tone(5);
+        assert_eq!(q.display("👋"), "👋🏿");
+        q.load_tone("9");
+        assert_eq!(q.tone(), 5);
+    }
 
     #[test]
     fn tabs_cover_the_catalog_without_newer_emoji() {

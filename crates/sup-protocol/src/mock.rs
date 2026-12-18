@@ -34,6 +34,8 @@ pub enum Fault {
     SlowNextPicture,
     /// Answer the next profile lookup with a rate limit.
     SlowNextProfile,
+    /// Refuse the next app state change, such as a favorite sticker.
+    FailNextAppState,
 }
 
 #[derive(Default)]
@@ -118,6 +120,8 @@ struct State {
     available: HashSet<Jid>,
     /// When each account was last online, in Unix milliseconds.
     last_seen: HashMap<Jid, i64>,
+    /// Favorite sticker changes as (account, hash, favorite), in order.
+    sticker_favorites: Vec<(Jid, String, bool)>,
 }
 
 #[derive(Clone, Default)]
@@ -351,6 +355,31 @@ impl MockServer {
 
     /// `sender` types, records or stops in `chat`, as if on their phone.
     /// Only online members hear it; chat states never queue.
+    /// Favorite sticker changes the server took, as (account, hash,
+    /// favorite), in order.
+    pub fn sticker_favorites(&self) -> Vec<(Jid, String, bool)> {
+        self.state().sticker_favorites.clone()
+    }
+
+    /// The account's phone adds a sticker to the favorites or removes it.
+    /// Its linked devices hear of it as WhatsApp's app state sync would
+    /// tell them.
+    pub fn favorite_sticker_as(&self, jid: &str, hash: &str, media: MediaInfo, favorite: bool) {
+        let mut state = self.state();
+        state
+            .sticker_favorites
+            .push((jid.to_owned(), hash.to_owned(), favorite));
+        state.deliver(
+            jid,
+            Event::StickerFavorite {
+                hash: hash.to_owned(),
+                media,
+                favorite,
+                ts: now_ms(),
+            },
+        );
+    }
+
     pub fn chat_state_as(&self, sender: &str, chat: &str, activity: Activity) {
         self.state().chat_state(sender, chat, activity);
     }
@@ -1152,6 +1181,36 @@ impl State {
                     self.last_seen.insert(me.clone(), now_ms());
                 }
                 self.announce(&me);
+            }
+            Command::FavoriteSticker {
+                hash,
+                media,
+                favorite,
+            } => {
+                let ok = !self.take(Fault::FailNextAppState);
+                if ok {
+                    self.sticker_favorites
+                        .push((me.clone(), hash.clone(), favorite));
+                    // The account's other devices hear of it.
+                    let others: Vec<u64> = self
+                        .clients
+                        .iter()
+                        .filter(|(id, c)| **id != client && c.account.as_deref() == Some(&me))
+                        .map(|(id, _)| *id)
+                        .collect();
+                    for other in others {
+                        self.reply(
+                            other,
+                            Event::StickerFavorite {
+                                hash: hash.clone(),
+                                media: media.clone(),
+                                favorite,
+                                ts: now_ms(),
+                            },
+                        );
+                    }
+                }
+                self.reply(client, Event::StickerFavoriteSent { hash, ok });
             }
             Command::Logout => {
                 self.tokens.retain(|_, a| *a != me);

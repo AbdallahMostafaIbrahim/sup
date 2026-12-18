@@ -1852,6 +1852,139 @@ fn chat_state(jid: &str, change: ChatChange, ts: i64) -> Option<Event> {
     })
 }
 
+/// Standard base64 with padding, as WhatsApp writes sticker file hashes.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(ABC[(n >> (18 - 6 * i)) as usize & 63] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// Base64 back to bytes. Accepts the URL-safe alphabet too.
+fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let symbols: Vec<u8> = text.trim_end_matches('=').bytes().collect();
+    if symbols.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(symbols.len() * 3 / 4);
+    for chunk in symbols.chunks(4) {
+        let mut n = 0u32;
+        for (i, c) in chunk.iter().enumerate() {
+            n |= value(*c)? << (18 - 6 * i);
+        }
+        for i in 0..chunk.len() - 1 {
+            out.push((n >> (16 - 8 * i)) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// A favorite sticker change synced from another device. WhatsApp names
+/// the sticker by the base64 SHA-256 of its file; Sup uses lowercase hex.
+/// The action carries what the download needs.
+pub(crate) fn favorite_sticker(
+    filehash: &str,
+    action: &wa::sync_action_value::StickerAction,
+    ts: i64,
+) -> Option<Event> {
+    let sha = unbase64(filehash).filter(|s| s.len() == 32)?;
+    let favorite = action.is_favorite?;
+    let handle = match action.media_key.as_deref() {
+        Some(key) if key.len() == 32 => format!(
+            "{HANDLE_V1}|sticker|{}|{}|{}|{}|{}",
+            action
+                .direct_path
+                .as_deref()
+                .filter(|p| !p.contains('|'))
+                .unwrap_or_default(),
+            hex(key),
+            hex(&sha),
+            hex(action.file_enc_sha256.as_deref().unwrap_or_default()),
+            action.file_length.unwrap_or_default()
+        ),
+        _ => String::new(),
+    };
+    Some(Event::StickerFavorite {
+        hash: hex(&sha),
+        media: MediaInfo {
+            kind: MediaKind::Sticker,
+            mime: action
+                .mimetype
+                .clone()
+                .unwrap_or_else(|| "image/webp".into()),
+            size: action.file_length.unwrap_or_default(),
+            width: action.width.unwrap_or_default(),
+            height: action.height.unwrap_or_default(),
+            handle,
+            ..Default::default()
+        },
+        favorite,
+        ts,
+    })
+}
+
+/// The `favoriteSticker` action for a change made on this PC, with its
+/// index argument: the base64 file hash. WhatsApp Web sends a `Set` either
+/// way; `isFavorite` says which. The media fields let other devices fetch
+/// a new favorite.
+pub(crate) fn sticker_action(
+    hash: &str,
+    media: &MediaInfo,
+    favorite: bool,
+    now_ms: i64,
+) -> Result<(String, wa::SyncActionValue), String> {
+    let sha = unhex(hash)
+        .filter(|s| s.len() == 32)
+        .ok_or_else(|| DAMAGED.to_string())?;
+    let mut action = wa::sync_action_value::StickerAction::default();
+    if let Ok(file) = file_ref(&media.handle) {
+        if file.sha != sha {
+            return Err(DAMAGED.to_string());
+        }
+        action.direct_path = (!file.path.is_empty()).then(|| file.path.clone());
+        action.media_key = Some(file.key.clone());
+        action.file_enc_sha256 = (!file.enc.is_empty()).then(|| file.enc.clone());
+        action.file_length = Some(if file.len > 0 { file.len } else { media.size });
+    } else if favorite {
+        // Other devices could not fetch the file.
+        return Err(DAMAGED.to_string());
+    }
+    action.mimetype = Some(if media.mime.is_empty() {
+        "image/webp".into()
+    } else {
+        media.mime.clone()
+    });
+    action.width = (media.width > 0).then_some(media.width);
+    action.height = (media.height > 0).then_some(media.height);
+    action.is_favorite = Some(favorite);
+    let mut value = wa::SyncActionValue::default();
+    value.sticker_action = whatsapp_rust::waproto::protobuf::MessageField::some(action);
+    value.timestamp = Some(now_ms);
+    Ok((base64(&sha), value))
+}
+
 pub(crate) fn archived(
     jid: &str,
     action: &wa::sync_action_value::ArchiveChatAction,
@@ -2081,6 +2214,66 @@ pub(crate) fn chat_activity(activity: sup_protocol::Activity) -> whatsapp_rust::
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn favorite_stickers_map_both_ways() {
+        use super::*;
+        let sha: Vec<u8> = (0..32).collect();
+        let b64 = base64(&sha);
+        assert_eq!(b64, "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=");
+        assert_eq!(unbase64(&b64), Some(sha.clone()));
+        assert_eq!(base64(b"ab"), "YWI=");
+        assert_eq!(unbase64("YWI="), Some(b"ab".to_vec()));
+        assert_eq!(unbase64("Y"), None);
+        // In from the phone.
+        let mut action = wa::sync_action_value::StickerAction::default();
+        action.direct_path = Some("/v/t62.15575-24/sticker.enc".into());
+        action.media_key = Some(vec![7; 32]);
+        action.file_enc_sha256 = Some(vec![9; 32]);
+        action.file_length = Some(4321);
+        action.width = Some(512);
+        action.height = Some(512);
+        action.is_favorite = Some(true);
+        let Some(Event::StickerFavorite {
+            hash,
+            media,
+            favorite,
+            ts,
+        }) = favorite_sticker(&b64, &action, 77)
+        else {
+            panic!("a favorite");
+        };
+        assert_eq!(hash, hex(&sha));
+        assert!(favorite);
+        assert_eq!(ts, 77);
+        assert_eq!((media.width, media.height, media.size), (512, 512, 4321));
+        assert_eq!(media.mime, "image/webp");
+        let file = file_ref(&media.handle).unwrap();
+        assert_eq!(file.sha, sha);
+        assert!(file.direct());
+        // Without isFavorite the direction is unknown, as WhatsApp Web says.
+        action.is_favorite = None;
+        assert!(favorite_sticker(&b64, &action, 77).is_none());
+        assert!(favorite_sticker("short", &action, 77).is_none());
+        // Out again: the same fields and the base64 index.
+        let (index, value) = sticker_action(&hash, &media, true, 1_000).unwrap();
+        assert_eq!(index, b64);
+        assert_eq!(value.timestamp, Some(1_000));
+        let out = value.sticker_action.as_option().unwrap();
+        assert_eq!(out.is_favorite, Some(true));
+        assert_eq!(out.media_key.as_deref(), Some(&[7u8; 32][..]));
+        assert_eq!(
+            out.direct_path.as_deref(),
+            Some("/v/t62.15575-24/sticker.enc")
+        );
+        assert_eq!(out.file_length, Some(4321));
+        // An unfavorite needs no handle; a favorite does.
+        let bare = MediaInfo::default();
+        assert!(sticker_action(&hash, &bare, false, 1).is_ok());
+        assert!(sticker_action(&hash, &bare, true, 1).is_err());
+        // A handle for another file is refused.
+        assert!(sticker_action(&"0".repeat(64), &media, true, 1).is_err());
+    }
 
     #[test]
     fn presence_and_chat_states_map_both_ways() {

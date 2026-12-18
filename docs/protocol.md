@@ -73,7 +73,7 @@ The archive folds Arabic diacritics, tatweel, alef forms, ta marbuta (to ha), al
 18. Download files on request, at most two at a time. Thumbnails come with the message, so they show at once.
 19. Prefetch only what the UI reports near the viewport: photos, stickers and voice notes up to 4 MB. A new list goes first; up to 24 earlier rows wait behind it, because the UI reports each row once. Prefetches made offline wait for the next connect. Videos and documents wait for a tap.
 20. Report a failed download once. Prefetch never retries it; only the user's tap does. A file the server deleted is marked as gone.
-21. Store a media send with its file in the cache first, then send it like text: paced, held while sending is locked, retried after a restart from the cache. Voice notes go as ptt audio with their length and 64-value waveform. Voice notes have no thumbnail, so the archive keeps the waveform in `media_thumb`. Stickers go as WebP sticker messages with their size and animated flag. `Request::Stickers` lists recent stickers, one row per size and dimensions, and the favorites the UI names by chat and message ID. Listing keeps the favorites' files in the cache.
+21. Store a media send with its file in the cache first, then send it like text: paced, held while sending is locked, retried after a restart from the cache. Voice notes go as ptt audio with their length and 64-value waveform. Voice notes have no thumbnail, so the archive keeps the waveform in `media_thumb`. Stickers go as WebP sticker messages with their size and animated flag. `Request::Stickers` lists recent stickers, one row per size and dimensions, the packs their cached files name and the library. See [stickers](#stickers).
 22. Look up a profile's about text, username and business details, a full-size picture or a group's invite link only when the user opens it. Serve the cache when it is under a day old. Run one lookup at a time, a second apart, and each at most once a session. A rate limit pauses these and picture lookups for at least five minutes. Blocking needs the user's confirmation and waits while sending is locked.
 
 22. Apply a poll vote only when it is newer than the voter's stored one. An empty vote withdraws it.
@@ -134,6 +134,47 @@ WhatsApp often addresses group members by an anonymous LID, such as `1234@lid`, 
 whatsapp-rust exposes `chat_actions()` for archive, pin, mute and mark read, with end-to-end tests against its mock server. Sup does not call it yet. Two things need a live check first: whether a chat's app state index uses its LID or phone number for this account, and the message range WhatsApp Web attaches to archive and mark read. A wrong patch would reach every linked device.
 
 State that syncs before a chat has messages is kept out of sight. The chat appears with its state when a message arrives. A star for a message older than the stored history is dropped.
+
+## Stickers
+
+Sup sends a sticker as a WebP sticker message through the media send path: stored with its file first, then paced and retried like any media send. Favorites and My stickers live in the archive's `stickers` table, the last archive step, keyed by the file's SHA-256. The table keeps each file, so cache cleanup never takes a favorite.
+
+### Favorites sync
+
+Checked in the pinned whatsapp-rust revision `8d17998`:
+
+- Favorites travel as the `favoriteSticker` app state action, as WhatsApp Web's `WAWebStickersFavoriteSyncAction` does. Collection `regular_low`, action version 7, index `["favoriteSticker", filehash]`. The file hash is the base64 SHA-256 of the decrypted file. Sup keeps it as hex and the adapter converts.
+- Incoming changes arrive as `Event::FavoriteStickerUpdate`, with a `StickerAction` that carries the direct path, media key, encrypted hash, MIME type, size and `isFavorite`. The adapter turns these into a download handle.
+- Only `Set` counts. Unfavoriting is a `Set` with `isFavorite` false. An action without `isFavorite` is malformed, as in WhatsApp Web, and Sup ignores it.
+- `Client::send_app_state_action(&schemas::FAVORITE_STICKER, &[filehash], &value)` sends a change. The index names no chat, so the LID or phone number question that holds back archive and pin does not apply.
+- `removeRecentSticker` arrives as `Event::RemoveRecentStickerUpdate`. Sup ignores it: its Recent list comes from stored messages.
+- The abprop `favorite_sticker_sync_after_pairing_enabled_web` defaults to false. A new link may not receive the favorites the phone already has, only changes made after it. Not checked live.
+
+| Change | From the phone | Made in Sup |
+| --- | --- | --- |
+| Favorite a received sticker | Stored; its file downloads once | Sent to the phone |
+| Favorite a sticker Sup made or sent | Not applicable | Kept on this PC. It has no download handle, so the phone could not fetch it |
+| Unfavorite | Applied when newer than the stored change | Sent to the phone |
+| Remove from recent stickers | Ignored | Not offered |
+| My stickers | Not applicable | Kept on this PC |
+
+Traffic rules: a change goes out only when the user makes it. One change is in flight at a time, at most one every 2 seconds. A refused change shows one notice and tries again after 4 seconds, doubling up to 10 minutes. Nothing goes out while sending is locked. A favorite from the phone wins over a stored change only when it is newer. Its file downloads one at a time and must match the hash.
+
+Mock checks: [the sticker tests](../crates/sup-engine/tests/stickers.rs) send stickers, group packs, sync both ways, pace changes and retry a refusal. Not checked live: that the phone accepts Sup's change and shows it, and what a full sync after linking delivers.
+
+### Packs
+
+The sticker message proto carries no pack ID. Sticker apps write the pack into the WebP's EXIF chunk as JSON: `sticker-pack-id`, `sticker-pack-name` and `sticker-pack-publisher`. Sup reads that from cached files and groups received stickers by pack. A sticker pack message still shows the "Open on your phone" card.
+
+### Limits
+
+| Limit | Source | Sup |
+| --- | --- | --- |
+| 512 by 512 WebP | whatsapp-rust `sticker_pack.rs` | Every sticker Sup makes |
+| Square | abprops `sticker_non_square_sending_enabled` false, `sticker_non_square_max_aspect_ratio` 1.0 | Pictures fit inside the square with a transparent margin |
+| 60 stickers per pack | whatsapp-rust `sticker_pack.rs`, `MAX_STICKERS` | My stickers holds 60 |
+| Static under 100 KB, animated under 500 KB | WhatsApp's public sticker guidelines, not the protocol sources | Lossless first, then lower quality until it fits. Animations keep 48 frames |
+| Favorites count | Not in the sources. `favorites_limit` (100) is the favorite chats list | Sup's own cap: 300 added on this PC. Favorites from the phone always apply |
 
 ## Mock server
 

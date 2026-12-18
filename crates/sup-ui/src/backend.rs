@@ -358,6 +358,31 @@ pub fn seed_media(server: &MockServer) {
         },
     ));
     server.seed_media("mock-seed-animated", animated);
+    // Two stickers from one pack, named in their files, so the sticker tab
+    // groups them.
+    let pack = sup_store::PackInfo {
+        id: "mock.shapes".into(),
+        name: "Mock shapes".into(),
+        publisher: "Sup test".into(),
+    };
+    for (n, edge, color) in [(12, 256, [255, 138, 101]), (13, 240, [129, 199, 255])] {
+        let file = crate::attach::sample_pack_sticker(edge, color, &pack);
+        let handle = format!("mock-seed-pack-{n}");
+        messages.push(item(
+            n,
+            "",
+            MediaInfo {
+                kind: MediaKind::Sticker,
+                mime: "image/webp".into(),
+                size: file.len() as u64,
+                width: edge,
+                height: edge,
+                handle: handle.clone(),
+                ..Default::default()
+            },
+        ));
+        server.seed_media(&handle, file);
+    }
     server.seed_media("mock-seed-photo", photo);
     server.seed_media("mock-seed-doc", notes);
     server.seed_media("mock-seed-voice", voice);

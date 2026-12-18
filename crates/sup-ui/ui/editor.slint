@@ -56,6 +56,9 @@ export global EditorView {
     in property <int> focus-request;
     // Any edit or caption on any file, for the close button's label.
     in property <bool> dirty;
+    // Making a sticker: a square crop, no caption or quality, and Save
+    // instead of Send.
+    in property <bool> making-sticker;
     // Kind ("down", "move" or "up"), position, and the grab distance on
     // each axis, all in shares of the turned photo.
     callback pointer(string, float, float, float, float);
@@ -166,7 +169,7 @@ export component Editor inherits FocusScope {
     opacity: shown ? 1 : 0;
     animate opacity { duration: Motion.photo; easing: ease-out; }
     accessible-role: groupbox;
-    accessible-label: "Edit photos before sending";
+    accessible-label: EditorView.making-sticker ? "Make a sticker" : "Edit photos before sending";
     init => { root.focus(); }
     changed open => { if open { root.focus(); } }
 
@@ -392,7 +395,9 @@ export component Editor inherits FocusScope {
             ToolBtn { icon: @image-url("../../../assets/icons/redo.svg"); label: "Redo (Ctrl+Shift+Z)"; enabled: EditorView.can-redo; fired => { EditorView.act("redo"); } }
         }
         // HD keeps up to 4096 px; standard sends 1600 px, like WhatsApp.
+        // Stickers are always 512 px.
         Rectangle {
+            visible: !EditorView.making-sticker;
             x: parent.width - self.width - 18px; y: (bar-h - 30px) / 2; width: hd-row.preferred-width + 20px; height: 30px; border-radius: 9px;
             background: EditorView.hd ? Theme.bright.transparentize(80%) : hd-hot.has-hover ? #ffffff14 : transparent;
             border-width: 1px; border-color: EditorView.hd ? Theme.bright : #ffffff38;
@@ -446,12 +451,13 @@ export component Editor inherits FocusScope {
         if EditorView.tool == "crop": HorizontalLayout {
             x: (parent.width - self.preferred-width) / 2; width: self.preferred-width; y: 11px; height: 30px;
             spacing: 6px;
-            for a[i] in [{key: "free", label: "Free"}, {key: "original", label: "Original"}, {key: "square", label: "Square"}, {key: "4:3", label: "4:3"}, {key: "16:9", label: "16:9"}]: Chip {
-                label: a.label; current: EditorView.aspect == a.key; hint: "" + (i + 1);
+            // A sticker is square, so its crop offers no other shape.
+            for a[i] in EditorView.making-sticker ? [{key: "square", label: "Square"}] : [{key: "free", label: "Free"}, {key: "original", label: "Original"}, {key: "square", label: "Square"}, {key: "4:3", label: "4:3"}, {key: "16:9", label: "16:9"}]: Chip {
+                label: a.label; current: EditorView.aspect == a.key; hint: EditorView.making-sticker ? "" : "" + (i + 1);
                 fired => { EditorView.act("aspect:" + a.key); }
             }
             Rectangle { width: 9px; }
-            Chip { label: "Reset"; fired => { EditorView.act("crop-reset"); } }
+            if !EditorView.making-sticker: Chip { label: "Reset"; fired => { EditorView.act("crop-reset"); } }
             Chip { label: "Done"; current: true; hint: "Enter"; fired => { EditorView.act("tool:crop"); } }
         }
         if EditorView.tool == "pixelate": Ink {
@@ -464,6 +470,7 @@ export component Editor inherits FocusScope {
     Rectangle {
         y: root.height - bottom-h; height: bottom-h; width: root.width;
         caption-box := Rectangle {
+            visible: !EditorView.making-sticker;
             x: (parent.width - self.width) / 2; y: 4px;
             width: min(parent.width - 48px, 640px); height: 48px; border-radius: 14px;
             background: #242b31;
@@ -489,7 +496,14 @@ export component Editor inherits FocusScope {
             }
         }
         // The strip: one tile per file, then "+".
+        // A new sticker names where it goes instead of a caption and strip.
+        if EditorView.making-sticker: VerticalLayout {
+            x: 28px; y: strip-y; width: parent.width - 56px - 84px; height: 56px; alignment: center; spacing: 2px;
+            Ink { text: "New sticker"; font-size: 15px; font-weight: 700; }
+            Ink { text: "512 × 512, saved to My stickers in the sticker tab"; font-size: 13px; color: #a0acb4; }
+        }
         strip := HorizontalLayout {
+            visible: !EditorView.making-sticker;
             x: (parent.width - self.preferred-width) / 2; width: self.preferred-width;
             y: strip-y; height: 56px; spacing: 8px; alignment: center;
             for item[i] in EditorView.items: Rectangle {
@@ -542,14 +556,16 @@ export component Editor inherits FocusScope {
             background: send.has-hover ? Theme.bright.brighter(15%) : Theme.bright;
             animate background { duration: Motion.hover; }
             accessible-role: button;
-            accessible-label: EditorView.items.length == 1 ? "Send (Enter)" : "Send " + EditorView.items.length + " files (Enter)";
+            accessible-label: EditorView.making-sticker ? "Save sticker (Enter)"
+                : EditorView.items.length == 1 ? "Send (Enter)" : "Send " + EditorView.items.length + " files (Enter)";
             accessible-action-default => { EditorView.act("send"); }
             Image {
-                width: 24px; height: 24px; source: @image-url("../../../assets/icons/send-horizontal.svg"); colorize: #0f1a16;
+                width: 24px; height: 24px; colorize: #0f1a16;
+                source: EditorView.making-sticker ? @image-url("../../../assets/icons/check.svg") : @image-url("../../../assets/icons/send-horizontal.svg");
                 transform-scale: send.pressed ? 0.86 : 1;
                 animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
             }
-            if EditorView.items.length > 1: Rectangle {
+            if EditorView.items.length > 1 && !EditorView.making-sticker: Rectangle {
                 x: parent.width - 18px; y: -4px; width: max(22px, count.preferred-width + 10px); height: 22px; border-radius: 11px;
                 background: #f2f5f5; border-width: 2px; border-color: #0a0d0f;
                 count := Ink { text: EditorView.items.length; font-size: 11px; font-weight: 800; color: #0a0d0f; horizontal-alignment: center; }
@@ -586,7 +602,8 @@ export component Editor inherits FocusScope {
             Ink { x: 22px; y: 20px; height: 26px; font-size: 17px; font-weight: 700; text: "Discard edits?"; }
             Text {
                 x: 22px; y: 52px; width: parent.width - 44px; wrap: word-wrap; color: #a0acb4; font-size: 13px;
-                text: "Your edits and captions will be lost. Enter discards, Esc keeps editing.";
+                text: EditorView.making-sticker ? "The sticker will not be saved. Enter discards, Esc keeps editing."
+                    : "Your edits and captions will be lost. Enter discards, Esc keeps editing.";
             }
             Rectangle {
                 x: parent.width - 268px; y: parent.height - 56px; width: 128px; height: 38px; border-radius: 10px;
