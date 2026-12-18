@@ -1,6 +1,6 @@
 # Sup 0.1.0 alpha
 
-A private build for the owner and people who accept the account risk. Draft of December 18, 2026. The version is 0.1.0 and the archive schema is 18.
+The first release, for the owner and people who accept the account risk. Released December 18, 2026. Version 0.1.0, archive schema 18. Windows 10 and 11, 64-bit. Free software under [AGPL-3.0-or-later](../LICENSE).
 
 ## Before you install
 
@@ -126,21 +126,19 @@ See [the protocol notes](protocol.md) for detail.
 
 ### Performance
 
-> **Placeholder. Another agent is measuring the release build against [the performance targets](engineering.md#performance-targets) now. Its numbers replace this section. Until then, treat every target as unmeasured for the packaged build.**
->
-> | Target | Goal | Measured | Met |
-> | --- | --- | --- | --- |
-> | Cold launch to usable cached inbox | Under 500 ms | Pending | Pending |
-> | Switch to a cached chat | Under 50 ms | Pending | Pending |
-> | Input to visible change | Under 16 ms | Pending | Pending |
-> | Scrolling on a 120 Hz display | 120 frames per second | Pending | Pending |
-> | Idle memory with the window open | Under 100 MB | Pending | Pending |
-> | Tray memory with the window closed | Under 30 MB | Pending | Pending |
-> | Idle CPU use | Under 0.5% | Pending | Pending |
->
-> Record the hardware, refresh rate, power mode, dataset, typical and slow timings and missed frames.
+Measured on the offline mock build with 400 synthetic chats and 200,000 messages, on a Ryzen 7 3700X with 32 GB, an RTX 2060 and a 165 Hz display, with other builds running. Typical is the median of five runs; slow is the worst run's 95th percentile. Details are in [performance measurements](performance.md).
 
-Earlier results from the prototype, not the packaged build, are in [the prototype notes](prototype.md#day-1-measurements). A full software frame then took 14 to 18 ms, which misses 120 frames per second.
+| Target | Goal | Typical | Slow | Met |
+| --- | --- | --- | --- | --- |
+| Cold launch to usable cached inbox | Under 500 ms | 3,153 ms | 5,405 ms | No |
+| Switch to a cached chat | Under 50 ms | 27.7 ms | 39.8 ms | Yes |
+| Input to visible change | Under 16 ms | 15.2 ms | 20.4 ms | Unverified: software rendering, no display |
+| Scrolling on a 120 Hz display | 120 frames per second | 14.3 ms per step | 17.8 ms | Unverified: no frames reported |
+| Idle memory with the window open | Under 100 MB | 108 MB | 109 MB | No |
+| Tray memory with the window closed | Under 30 MB | 117 MB committed | 119 MB | No |
+| Idle CPU use | Under 0.5% | 0.020% | 0.029% | Yes |
+
+Startup loads recent messages of every chat before the inbox shows, and memory grows by about 1 KB per loaded message. Work on both is under way for the next version.
 
 ### Other gaps
 
@@ -190,18 +188,20 @@ Choose **Unlink this PC** in the command menu, or remove Sup under Linked device
 
 ## Test evidence
 
-Counted on December 18, 2026, with `cargo nextest list --release --workspace --locked` on this commit.
+Counted on December 18, 2026, with `cargo nextest list --release --workspace --locked` on the release commit.
 
-| Crate | Tests | What they cover |
-| --- | --- | --- |
-| sup-ui | 318 | The interface in Slint's testing backend: chats, composer, selection, media, search, notifications, lock, places, deletion and the log scan |
-| sup-engine | 81 | The engine against the mock server and a scripted connection: 7 unit tests and 74 in `alpha`, `chats`, `forward`, `media`, `pictures`, `presence`, `profiles`, `release`, `rich` and `storage` |
-| sup-store | 69 | SQLCipher archive, keys, migrations, recovery, search and the media cache |
-| sup-core | 28 | Message types and the query syntax |
-| sup-platform | 6 | DPAPI key protection, free space, the startup command, the taskbar badge and notification XML |
-| sup-protocol | 5 | The mock server |
-| **Workspace** | **507** | `cargo nextest run --release --workspace --locked -j 4`: 507 passed in 34.8 s |
-| sup-wa, with `--features whatsapp` | 46 | The adapter's mapping of hand-built WhatsApp messages: 46 passed. The workspace run and the push workflow leave these out; `scripts/package.ps1 -Flavor live` now runs them |
+| Crate | Tests |
+| --- | --- |
+| sup-ui | 401 |
+| sup-engine | 111 |
+| sup-store | 90 |
+| sup-core | 37 |
+| sup-protocol | 10 |
+| sup-platform | 6 |
+| **Workspace** | **655**, all passed |
+| sup-wa, with `--features whatsapp` | 65, all passed |
+
+Which test covers each message type and operation is in [the coverage table](protocol.md#coverage).
 
 Also passed on this commit: `cargo fmt --all`, Clippy for the workspace and for the live build with `-D warnings`, and `cargo deny --locked check licenses`.
 
