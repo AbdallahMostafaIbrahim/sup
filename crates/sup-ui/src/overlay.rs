@@ -107,6 +107,7 @@ impl Inbox {
             let editable = if synced { editable_synced(m) } else { m.mine };
             ctx.message = true;
             ctx.mine = m.mine;
+            ctx.info = m.mine && !m.deleted && !m.is_system();
             ctx.has_text = m.has_text();
             ctx.file = m.media.as_ref().is_some_and(Media::is_file);
             ctx.photo = m.photo().is_some();

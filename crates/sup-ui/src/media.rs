@@ -286,6 +286,9 @@ pub struct MediaStore {
     /// Playback started, paused, moved or stopped: the now-playing bar
     /// follows.
     pub playback_moved: RefCell<Option<PlaybackHook>>,
+    /// A voice note or audio file started playing, by store ID. The inbox
+    /// marks incoming voice notes played.
+    pub started: RefCell<Option<RowHook>>,
     /// Voice notes played to the end this session. Auto-play skips them.
     played: RefCell<std::collections::HashSet<i64>>,
     /// Frames of animated stickers, newest last.
@@ -372,6 +375,7 @@ impl MediaStore {
             notice: Default::default(),
             next: Default::default(),
             playback_moved: Default::default(),
+            started: Default::default(),
             played: Default::default(),
             frames: Default::default(),
             decoding: Cell::new(None),
@@ -1347,6 +1351,9 @@ impl MediaStore {
             });
         self.repaint(id);
         self.moved();
+        if let Some(f) = &*self.started.borrow() {
+            f(id);
+        }
     }
 
     fn tick(&self) {

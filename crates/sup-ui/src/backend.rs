@@ -75,6 +75,113 @@ pub fn mock_burst(count: usize) {
         });
 }
 
+/// Our own messages with receipts, for screenshots of message info and
+/// voice notes. A group message from our phone that Mira and Layla read,
+/// Sam and Karim got and Omar has not. In Mira's chat, our voice note she
+/// played, one she only got, and a new one from her. Mock mode only.
+pub fn mock_receipts() {
+    use sup_protocol::{Event, Incoming, Receipt};
+    let Some(server) = MOCK.with(|m| m.borrow().clone()) else {
+        return;
+    };
+    let now = sup_protocol::now_ms();
+    let ours = |id: &str, chat: &str, text: &str, ago: i64| Incoming {
+        id: id.into(),
+        chat: chat.into(),
+        sender: ME.into(),
+        sender_name: "You".into(),
+        from_me: true,
+        text: text.into(),
+        ts: now - ago,
+        ..Default::default()
+    };
+    let receipt = |chat: &str, id: &str, from: &str, status: Receipt, ago: i64| Event::Receipt {
+        chat: chat.into(),
+        id: id.into(),
+        from: from.into(),
+        status,
+        ts: now - ago,
+    };
+    let ride = "mock-mine-ride";
+    server.push(
+        ME,
+        Event::Message(ours(
+            ride,
+            GROUP,
+            "Ride at 7 tomorrow? I'll bring the map 🗺️ الخريطة معايا",
+            12 * 60_000,
+        )),
+    );
+    for (from, read, ago) in [
+        (MIRA, true, 9 * 60_000),
+        (LAYLA, true, 4 * 60_000),
+        (SAM, false, 11 * 60_000),
+        (KARIM, false, 10 * 60_000),
+    ] {
+        server.push(
+            ME,
+            receipt(GROUP, ride, from, Receipt::Delivered, ago + 30_000),
+        );
+        if read {
+            server.push(ME, receipt(GROUP, ride, from, Receipt::Read, ago));
+        }
+    }
+    let note = |seconds: f32, seed: u32| {
+        crate::voice::finish(&crate::voice::synthetic_speech(
+            seconds,
+            crate::voice::RATE,
+            seed,
+        ))
+        .ok()
+    };
+    let voice = |n: &crate::voice::Note| sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Voice,
+        mime: "audio/ogg; codecs=opus".into(),
+        size: n.bytes.len() as u64,
+        duration: n.seconds,
+        waveform: n.waveform.clone(),
+        handle: "mock-seed-ptt-9".into(),
+        ..Default::default()
+    };
+    let (Some(a), Some(b), Some(c)) = (note(5.0, 7), note(3.0, 9), note(7.0, 11)) else {
+        return;
+    };
+    let heard = "mock-mine-heard";
+    server.push(
+        ME,
+        Event::Message(Incoming {
+            media: Some(voice(&a)),
+            ..ours(heard, MIRA, "", 6 * 60_000)
+        }),
+    );
+    server.push(ME, receipt(MIRA, heard, MIRA, Receipt::Played, 5 * 60_000));
+    let waiting = "mock-mine-waiting";
+    server.push(
+        ME,
+        Event::Message(Incoming {
+            media: Some(voice(&b)),
+            ..ours(waiting, MIRA, "", 3 * 60_000)
+        }),
+    );
+    server.push(
+        ME,
+        receipt(MIRA, waiting, MIRA, Receipt::Delivered, 2 * 60_000),
+    );
+    server.push(
+        ME,
+        Event::Message(Incoming {
+            id: "mock-new-voice".into(),
+            chat: MIRA.into(),
+            chat_name: "Mira (mock)".into(),
+            sender: MIRA.into(),
+            sender_name: "Mira (mock)".into(),
+            ts: now - 60_000,
+            media: Some(voice(&c)),
+            ..Default::default()
+        }),
+    );
+}
+
 /// Apply an engine update on the UI thread.
 fn deliver(update: Update) {
     let _ = slint::invoke_from_event_loop(move || {

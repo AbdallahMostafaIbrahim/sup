@@ -186,10 +186,14 @@ impl PartialEq for Source {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a recipient did with one of our messages. Each step implies the
+/// ones before it: a played voice note was also read and delivered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Receipt {
     Delivered,
     Read,
+    /// A voice note was played.
+    Played,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -213,6 +217,12 @@ pub enum Command {
     },
     /// Report messages as read. Each entry is a message ID and its sender.
     Read {
+        chat: Jid,
+        ids: Vec<(String, Jid)>,
+    },
+    /// Report voice notes as played, as WhatsApp does when the user plays
+    /// one. Each entry is a message ID and its sender.
+    Played {
         chat: Jid,
         ids: Vec<(String, Jid)>,
     },
@@ -406,9 +416,20 @@ pub enum Event {
     Ack {
         id: String,
     },
+    /// A recipient got, read or played our message `id` in `chat`. `from`
+    /// is the recipient: the other person in a direct chat, the member in a
+    /// group. Empty when unknown. `ts` is when, in Unix milliseconds.
     Receipt {
+        chat: Jid,
         id: String,
+        from: Jid,
         status: Receipt,
+        ts: i64,
+    },
+    /// Another device of this account played these voice notes in `chat`.
+    Played {
+        chat: Jid,
+        ids: Vec<String>,
     },
     SendFailed {
         id: String,

@@ -1022,7 +1022,14 @@ fn upgrading_an_older_archive_reports_the_reindex_in_order() {
         percents.len() >= 8,
         "chunks report along the way: {percents:?}"
     );
-    assert!(heard.iter().all(|u| u.version == 14 && u.last == last));
+    // Later steps announce themselves; only the reindex counts percents.
+    assert!(heard.iter().all(|u| u.last == last && u.version >= 14));
+    assert!(
+        heard
+            .iter()
+            .filter(|u| u.percent.is_some())
+            .all(|u| u.version == 14)
+    );
     // The index filled in chunks holds every row, as a rebuild would.
     let hits = a
         .search_filtered(&Query::parse("مدرسه").filter(0), None, 50)
@@ -2168,4 +2175,264 @@ fn poll_keys_survive_a_reopen_and_leave_with_their_poll() {
         .read(|c| c.query_row("SELECT count(*) FROM poll_keys", [], |r| r.get(0)))
         .unwrap();
     assert_eq!(rows, 0);
+}
+
+fn ours<'a>(chat: &'a str, id: &'a str) -> NewMessage<'a> {
+    NewMessage {
+        chat,
+        remote_id: id,
+        sender_name: "You",
+        from_me: true,
+        text: "Ride at 7? نتقابل عند الكوبري",
+        ts: 2_000,
+        delivery: Delivery::Pending,
+        ..Default::default()
+    }
+}
+
+fn receipt_rows(a: &Archive) -> i64 {
+    a.read(|c| c.query_row("SELECT count(*) FROM receipts", [], |r| r.get(0)))
+        .unwrap()
+}
+
+const BEA: &str = "15550100201@s.whatsapp.net";
+const CY: &str = "15550100202@s.whatsapp.net";
+
+#[test]
+fn group_ticks_wait_for_every_member_and_receipts_persist() {
+    use archive::ReceiptStatus as S;
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &store.archive;
+    a.set_account("15550100200@s.whatsapp.net");
+    a.upsert_chat("g@g.us", "Group", true).unwrap();
+    // The group lists us and Bea by LID, Cy by number.
+    a.add_aliases(&[
+        ("900200@lid".into(), "15550100200@s.whatsapp.net".into()),
+        ("900201@lid".into(), BEA.into()),
+    ])
+    .unwrap();
+    a.set_members(
+        "g@g.us",
+        &[
+            ("900200@lid".into(), "admin".into()),
+            ("900201@lid".into(), "member".into()),
+            (CY.into(), "member".into()),
+        ],
+    )
+    .unwrap();
+    a.upsert_contact(BEA, "Bea").unwrap();
+    let Inserted::New(m) = a.insert(&ours("g@g.us", "g1")).unwrap() else {
+        panic!("stored once")
+    };
+    let mut listed: Vec<String> = a
+        .receipts(m.id)
+        .unwrap()
+        .into_iter()
+        .map(|r| r.jid)
+        .collect();
+    listed.sort();
+    assert_eq!(listed, [CY, "900201@lid"], "we never count as a recipient");
+    a.set_delivery("g1", Delivery::Sent).unwrap();
+    // Bea's phone answers by number. The row listed by her LID takes it.
+    let one = a
+        .record_receipt("g1", BEA, S::Delivered, 3_000)
+        .unwrap()
+        .unwrap();
+    assert!(
+        one.message.is_none(),
+        "one of two members keeps one grey tick"
+    );
+    let all = a
+        .record_receipt("g1", CY, S::Delivered, 3_100)
+        .unwrap()
+        .unwrap();
+    assert_eq!(all.message.unwrap().delivery, Delivery::Delivered);
+    // One reader is not everyone.
+    let read = a
+        .record_receipt("g1", "900201@lid", S::Read, 4_000)
+        .unwrap()
+        .unwrap();
+    assert!(read.message.is_none());
+    // A play implies a read. Now every member read it, but Bea never
+    // played it, so the played mark stays off.
+    let played = a
+        .record_receipt("g1", CY, S::Played, 5_000)
+        .unwrap()
+        .unwrap();
+    let after = played.message.unwrap();
+    assert_eq!(after.delivery, Delivery::Read);
+    assert!(!after.played);
+    // Late or repeated receipts never move anything back.
+    let late = a
+        .record_receipt("g1", CY, S::Delivered, 9_000)
+        .unwrap()
+        .unwrap();
+    assert!(late.message.is_none());
+    assert_eq!(a.get(m.id).unwrap().unwrap().delivery, Delivery::Read);
+    // Receipts for messages that are not ours, or not here, do nothing.
+    assert!(a.record_receipt("nope", CY, S::Read, 1).unwrap().is_none());
+    drop(store);
+
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let rows = store.archive.receipts(m.id).unwrap();
+    let cy = rows.iter().find(|r| r.jid == CY).unwrap();
+    assert_eq!((cy.delivered, cy.read, cy.played), (3_100, 5_000, 5_000));
+    let bea = rows.iter().find(|r| r.jid == "900201@lid").unwrap();
+    assert_eq!((bea.delivered, bea.read, bea.played), (3_000, 4_000, 0));
+    assert_eq!(bea.name, "Bea", "names come from the address book");
+    assert!(
+        !cy.name.contains('@'),
+        "an unsaved number shows as a number"
+    );
+}
+
+#[test]
+fn direct_and_older_messages_follow_their_receipts() {
+    use archive::ReceiptStatus as S;
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &store.archive;
+    a.upsert_chat(BEA, "Bea", false).unwrap();
+    let info = sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Voice,
+        duration: 4,
+        ..Default::default()
+    };
+    let voice = NewMessage {
+        media: Some(&info),
+        ..ours(BEA, "v1")
+    };
+    let Inserted::New(m) = a.insert(&voice).unwrap() else {
+        panic!()
+    };
+    assert_eq!(a.receipts(m.id).unwrap().len(), 1, "the other person");
+    let heard = a
+        .record_receipt("v1", BEA, S::Played, 7_000)
+        .unwrap()
+        .unwrap();
+    let heard = heard.message.unwrap();
+    assert_eq!(heard.delivery, Delivery::Read);
+    assert!(heard.played, "our voice note turns blue once played");
+    // A message from history lists nobody, so its first receipt decides.
+    a.insert_many(&[NewMessage {
+        delivery: Delivery::Sent,
+        ..ours(BEA, "old")
+    }])
+    .unwrap();
+    let old = a
+        .record_receipt("old", BEA, S::Delivered, 8_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(old.message.unwrap().delivery, Delivery::Delivered);
+}
+
+#[test]
+fn receipts_leave_with_their_message() {
+    use archive::ReceiptStatus as S;
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &store.archive;
+    a.upsert_chat(BEA, "Bea", false).unwrap();
+    let mut ids = vec![];
+    for (id, expires) in [
+        ("rv", None),
+        ("me", None),
+        ("ex", Some(5_000)),
+        ("cl", None),
+    ] {
+        let mut m = ours(BEA, id);
+        m.expires_at = expires;
+        let Inserted::New(m) = a.insert(&m).unwrap() else {
+            panic!()
+        };
+        a.record_receipt(id, BEA, S::Read, 3_000).unwrap();
+        ids.push(m.id);
+    }
+    assert_eq!(receipt_rows(a), 4);
+    // Deleted for everyone: the placeholder keeps no receipts.
+    a.revoke(BEA, "rv").unwrap().unwrap();
+    assert!(a.receipts(ids[0]).unwrap().is_empty());
+    assert!(
+        a.record_receipt("rv", BEA, S::Played, 4_000)
+            .unwrap()
+            .is_none(),
+        "a deleted message takes no new receipts"
+    );
+    a.delete_local(ids[1]).unwrap();
+    a.expire(5_000).unwrap();
+    assert_eq!(receipt_rows(a), 1);
+    a.clear_chat(BEA, None).unwrap();
+    assert_eq!(receipt_rows(a), 0);
+}
+
+#[test]
+fn a_voice_note_counts_as_played_once_and_history_never_asks() {
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &store.archive;
+    a.upsert_chat(BEA, "Bea", false).unwrap();
+    let info = sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Voice,
+        duration: 3,
+        ..Default::default()
+    };
+    let voice = |id: &'static str| NewMessage {
+        media: Some(&info),
+        sender: BEA,
+        ..note(BEA, id, "")
+    };
+    let Inserted::New(live) = a.insert(&voice("live")).unwrap() else {
+        panic!()
+    };
+    assert!(!live.played, "a new voice note waits for the user");
+    assert!(a.set_played(live.id).unwrap().unwrap().played);
+    assert!(
+        a.set_played(live.id).unwrap().is_none(),
+        "the first play counts"
+    );
+    a.insert_many(&[voice("history")]).unwrap();
+    let history = a.find(BEA, "history").unwrap().unwrap();
+    assert!(history.played, "history shows no unplayed mark");
+    assert!(
+        a.set_played(history.id).unwrap().is_none(),
+        "and sends nothing"
+    );
+    let Inserted::New(text) = a.insert(&note(BEA, "text", "hi")).unwrap() else {
+        panic!()
+    };
+    assert!(a.set_played(text.id).unwrap().is_none(), "only voice notes");
+    // A play on the phone marks it here too.
+    a.insert(&voice("phone")).unwrap();
+    let changed = a
+        .played_elsewhere(BEA, &["phone".into(), "missing".into()])
+        .unwrap();
+    assert_eq!(changed.len(), 1);
+    assert!(a.find(BEA, "phone").unwrap().unwrap().played);
+}
+
+#[test]
+fn voice_notes_stored_before_receipts_count_as_played() {
+    let root = tempfile::tempdir().unwrap();
+    let key = Key::random().unwrap();
+    let path = root.path().join("before.db");
+    let steps = archive::STEPS.len() - 1;
+    {
+        let mut conn = open_keyed(&path, &key).unwrap();
+        migrate(&mut conn, &archive::STEPS[..steps]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO chats (jid, name) VALUES ('c1', 'Chat');
+             INSERT INTO messages (chat, remote_id, sender, from_me, text, search, ts, delivery, media_kind)
+                 VALUES ('c1', 'in', 'b@s.whatsapp.net', 0, '', '', 1, 0, 'voice'),
+                        ('c1', 'out', '', 1, '', '', 2, 3, 'voice');",
+        )
+        .unwrap();
+    }
+    let a = Archive::open(&path, &key, 1).unwrap();
+    assert_eq!(a.version().unwrap(), archive::STEPS.len() as u32);
+    assert!(a.find("c1", "in").unwrap().unwrap().played);
+    assert!(
+        !a.find("c1", "out").unwrap().unwrap().played,
+        "nobody said ours was played"
+    );
 }

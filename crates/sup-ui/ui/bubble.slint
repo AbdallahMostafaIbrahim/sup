@@ -26,6 +26,9 @@ export struct Row {
     // or gone, with a short note. Voice notes add playback state.
     media-state:string, media-note:string,
     playing:bool, progress:float, play-time:string, speed:string,
+    // A voice note was played: by the user when it is incoming, by every
+    // recipient when it is ours.
+    played:bool,
     // Play was pressed: the file downloads or decodes, then plays.
     preparing:bool,
     // The user asked for this download: a ring with cancel shows while
@@ -769,8 +772,22 @@ export component Bubble inherits Rectangle {
                     clicked => { if !root.held && msg.media-state != "gone" { root.action("seek:" + clamp(self.mouse-x / self.width, 0, 1)); } }
                     moved => { if self.pressed && msg.media-state != "gone" { root.action("seek:" + clamp(self.mouse-x / self.width, 0, 1)); } }
                 }
+                // The microphone says who heard it, as in WhatsApp: ours
+                // turns blue once played, an incoming one keeps the accent
+                // until the user plays it.
+                Image {
+                    x: 57px; y: 39px; width: 14px; height: 14px;
+                    source: @image-url("../../../assets/icons/microphone.svg");
+                    colorize: root.msg.mine
+                        ? (msg.played ? Theme.read : Theme.meta-out)
+                        : (msg.played ? Theme.muted : Theme.mint);
+                    accessible-role: image;
+                    accessible-label: root.msg.mine
+                        ? (msg.played ? "Played" : "Not played yet")
+                        : (msg.played ? "Played" : "New voice message");
+                }
                 Label {
-                    x: 58px; y: 38px; height: 16px;
+                    x: 75px; y: 38px; height: 16px;
                     text: msg.media-state == "" || msg.media-state == "remote" ? (msg.play-time != "" ? msg.play-time : msg.file-meta) : msg.media-note;
                     font-size: 11px;
                     color: msg.media-state == "failed" ? Theme.danger-ink : root.msg.mine ? Theme.meta-out : Theme.muted;

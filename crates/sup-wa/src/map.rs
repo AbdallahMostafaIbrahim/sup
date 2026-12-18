@@ -2304,6 +2304,57 @@ fn failure_code(reason: ConnectFailureReason) -> String {
     }
 }
 
+/// Receipts for our messages, one event per message. A direct chat's
+/// receipt comes from the other person; a group's names the member as its
+/// participant. A phone number wins over a LID, as for senders.
+///
+/// `read-self` and `played-self` come from this account's other devices.
+/// A play there marks the voice note played here; a read is already
+/// covered by synced chat state. Deliveries to our own devices say nothing
+/// about the recipient, so they are dropped. `inactive` is a delivery to a
+/// phone in the background and counts as delivered.
+pub(crate) fn receipt(r: &wacore::types::events::Receipt, own: &Own) -> Vec<Event> {
+    use wacore::types::presence::ReceiptType as T;
+    let source = &r.source;
+    let raw_chat = source.chat.to_non_ad_string();
+    if skipped_chat(&raw_chat) {
+        return vec![];
+    }
+    let group = sup_protocol::is_group(&raw_chat);
+    let alt = source.sender_alt.as_ref().map(|j| j.to_non_ad_string());
+    let from = prefer_pn(&source.sender.to_non_ad_string(), alt.as_deref());
+    let chat = if group {
+        bare(&raw_chat)
+    } else {
+        prefer_pn(&raw_chat, alt.as_deref())
+    };
+    let ids = r.message_ids.iter().map(|id| id.as_str().to_owned());
+    let status = match r.r#type {
+        T::PlayedSelf => {
+            return vec![Event::Played {
+                chat,
+                ids: ids.collect(),
+            }];
+        }
+        T::Delivered | T::Inactive => sup_protocol::Receipt::Delivered,
+        T::Read => sup_protocol::Receipt::Read,
+        T::Played => sup_protocol::Receipt::Played,
+        _ => return vec![],
+    };
+    if source.is_from_me || own.person(&from) == sup_protocol::ME {
+        return vec![];
+    }
+    let ts = r.timestamp.as_millis();
+    ids.map(|id| Event::Receipt {
+        chat: chat.clone(),
+        id,
+        from: from.clone(),
+        status,
+        ts,
+    })
+    .collect()
+}
+
 /// A subscribed person's presence. Their LID or number stays as sent; the
 /// engine finds the chat it belongs to.
 pub(crate) fn presence(update: &wacore::types::events::PresenceUpdate) -> Event {
@@ -2352,6 +2403,151 @@ pub(crate) fn chat_activity(activity: sup_protocol::Activity) -> whatsapp_rust::
 
 #[cfg(test)]
 mod tests {
+
+    fn wa_receipt(
+        chat: &str,
+        sender: &str,
+        alt: Option<&str>,
+        kind: wacore::types::presence::ReceiptType,
+        ids: &[&str],
+    ) -> wacore::types::events::Receipt {
+        use wacore::types::message::MessageSource;
+        wacore::types::events::Receipt::builder()
+            .message_ids(ids.iter().map(|i| (*i).into()).collect())
+            .source(MessageSource {
+                chat: chat.parse().unwrap(),
+                sender: sender.parse().unwrap(),
+                sender_alt: alt.map(|a| a.parse().unwrap()),
+                ..Default::default()
+            })
+            .timestamp(wacore::time::from_secs(1_700_000_000).unwrap())
+            .r#type(kind)
+            .offline(false)
+            .build()
+    }
+
+    #[test]
+    fn receipts_name_each_recipient_and_drop_our_own_devices() {
+        use sup_protocol::Receipt as R;
+        use wacore::types::presence::ReceiptType as T;
+        let own = Own::new("15550001@s.whatsapp.net", "900001@lid");
+        let one = |e: &Event| match e {
+            Event::Receipt {
+                chat,
+                id,
+                from,
+                status,
+                ts,
+            } => (chat.clone(), id.clone(), from.clone(), *status, *ts),
+            other => panic!("expected a receipt, got {other:?}"),
+        };
+        // A direct chat: the other person, by phone number over LID.
+        let dm = receipt(
+            &wa_receipt(
+                "900002@lid",
+                "900002:3@lid",
+                Some("15550002@s.whatsapp.net"),
+                T::Read,
+                &["3EB0A", "3EB0B"],
+            ),
+            &own,
+        );
+        assert_eq!(dm.len(), 2, "one event per message in the list");
+        assert_eq!(
+            one(&dm[1]),
+            (
+                "15550002@s.whatsapp.net".into(),
+                "3EB0B".into(),
+                "15550002@s.whatsapp.net".into(),
+                R::Read,
+                1_700_000_000_000
+            )
+        );
+        // A group: the member who played it, the group as the chat.
+        let played = receipt(
+            &wa_receipt("120363@g.us", "900003@lid", None, T::Played, &["3EB0C"]),
+            &own,
+        );
+        assert_eq!(
+            one(&played[0]),
+            (
+                "120363@g.us".into(),
+                "3EB0C".into(),
+                "900003@lid".into(),
+                R::Played,
+                1_700_000_000_000
+            )
+        );
+        let delivered = receipt(
+            &wa_receipt(
+                "120363@g.us",
+                "15550004:2@s.whatsapp.net",
+                None,
+                T::Inactive,
+                &["3EB0D"],
+            ),
+            &own,
+        );
+        assert_eq!(one(&delivered[0]).3, R::Delivered);
+        assert_eq!(one(&delivered[0]).2, "15550004@s.whatsapp.net");
+        // Our own devices' deliveries, retries and server errors say
+        // nothing about the recipient.
+        for (sender, kind) in [
+            ("15550001:4@s.whatsapp.net", T::Delivered),
+            ("900001:4@lid", T::Read),
+            ("15550002@s.whatsapp.net", T::Retry),
+            ("15550002@s.whatsapp.net", T::Sender),
+            ("15550002@s.whatsapp.net", T::ReadSelf),
+        ] {
+            let events = receipt(
+                &wa_receipt(
+                    "15550002@s.whatsapp.net",
+                    sender,
+                    None,
+                    kind.clone(),
+                    &["x"],
+                ),
+                &own,
+            );
+            assert!(events.is_empty(), "{kind:?} from {sender} maps to nothing");
+        }
+        // Status updates are not chats.
+        assert!(
+            receipt(
+                &wa_receipt(
+                    "status@broadcast",
+                    "15550002@s.whatsapp.net",
+                    None,
+                    T::Read,
+                    &["s"]
+                ),
+                &own
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_play_on_another_device_marks_the_voice_note_played() {
+        use wacore::types::presence::ReceiptType as T;
+        let own = Own::new("15550001@s.whatsapp.net", "");
+        assert_eq!(
+            receipt(
+                &wa_receipt(
+                    "15550002@s.whatsapp.net",
+                    "15550001:2@s.whatsapp.net",
+                    None,
+                    T::PlayedSelf,
+                    &["3EB0E"]
+                ),
+                &own
+            ),
+            [Event::Played {
+                chat: "15550002@s.whatsapp.net".into(),
+                ids: vec!["3EB0E".into()]
+            }]
+        );
+    }
 
     #[test]
     fn favorite_stickers_map_both_ways() {

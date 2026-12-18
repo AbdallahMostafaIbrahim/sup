@@ -54,6 +54,8 @@ mod media_tests;
 #[cfg(test)]
 mod power_tests;
 #[cfg(test)]
+mod receipts_tests;
+#[cfg(test)]
 mod release_tests;
 #[cfg(test)]
 mod rich_tests;
