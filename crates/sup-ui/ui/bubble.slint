@@ -824,17 +824,18 @@ export component Bubble inherits Rectangle {
             width: 12px; height: 12px; source: @image-url("../../../assets/icons/pin.svg");
             colorize: stamp.color; accessible-role: image; accessible-label: "Pinned";
         }
-        // Delivery: clock while pending, one check when sent, two when
-        // delivered, blue when read and a red alert that retries on click.
+        // Delivery: clock while pending, one grey check when the server has
+        // it, two grey checks when delivered, two blue checks when read and
+        // a red alert that retries on click.
         if root.msg.mine: Image {
             x: parent.width - 25px; y: stamp.y; width: 15px; height: 15px;
             source: msg.delivery == "pending" ? @image-url("../../../assets/icons/clock.svg")
                 : msg.delivery == "failed" ? @image-url("../../../assets/icons/circle-alert.svg")
                 : msg.delivery == "delivered" || msg.delivery == "read" ? @image-url("../../../assets/icons/check-check.svg")
                 : @image-url("../../../assets/icons/check.svg");
-            colorize: msg.delivery == "read" ? Theme.read : msg.delivery == "failed" ? Theme.danger : msg.delivery == "pending" ? Theme.meta-out : Theme.mint;
+            colorize: msg.delivery == "read" ? Theme.read : msg.delivery == "failed" ? Theme.danger : Theme.meta-out;
             accessible-role: image;
-            accessible-label: msg.delivery == "failed" ? "Not sent. Retry" : msg.delivery;
+            accessible-label: msg.delivery == "failed" ? "Not sent. Retry" : msg.delivery == "sent" ? "Sent" : msg.delivery == "delivered" ? "Delivered" : msg.delivery == "read" ? "Read" : "Sending";
             if msg.delivery == "failed": TouchArea { mouse-cursor: pointer; clicked => { root.action("retry"); } }
         }
         // A filter result: a click clears the filter and shows the message

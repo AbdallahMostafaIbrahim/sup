@@ -4,7 +4,7 @@
 
 use super::{Inbox, list};
 use crate::{App, HomeBar, HomeRow, HomeStats, HomeTally, HomeTop};
-use chrono::{Datelike, Local, TimeZone, Timelike};
+use chrono::{Datelike, Local, TimeZone};
 use std::time::{Duration, Instant};
 use sup_engine::{Request, StatsReport};
 use sup_store::{Stats, Tally, TopChat};
@@ -52,13 +52,8 @@ fn days(n: u32) -> String {
     format!("{n} {}", if n == 1 { "day" } else { "days" })
 }
 
-fn greeting(hour: u32) -> &'static str {
-    match hour {
-        5..=11 => "Good morning",
-        12..=17 => "Good afternoon",
-        _ => "Good evening",
-    }
-}
+/// The home page's greeting, at any hour.
+const GREETING: &str = "Wassup";
 
 impl Inbox {
     /// Close the only tab. The chat keeps its draft and reading position
@@ -429,7 +424,7 @@ impl Inbox {
             },
         ];
         app.set_home_stats(HomeStats {
-            greeting: greeting(now.hour()).into(),
+            greeting: GREETING.into(),
             date: format!("{}, {} {}", now.format("%A"), now.day(), now.format("%B")).into(),
             headline: headline.into(),
             tallies: list(vec![
