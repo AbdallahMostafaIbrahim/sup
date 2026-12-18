@@ -214,6 +214,97 @@ fn structured_messages_draw_cards_pills_and_albums() {
 }
 
 #[test]
+fn incoming_only_content_draws_its_kind_and_labels() {
+    let s = setup();
+    let live = rich(
+        1,
+        Rich::Location(Location {
+            lat: 30.0,
+            lon: 31.0,
+            live: true,
+            ..Default::default()
+        }),
+    );
+    let buttons = rich(
+        2,
+        Rich::Card(sup_core::rich::Card {
+            kind: "Business message".into(),
+            title: "Order 12".into(),
+            body: "Pick one".into(),
+            options: vec!["Yes".into(), "لا".into()],
+            ..Default::default()
+        }),
+    );
+    let other = rich(3, Rich::Unsupported("Invoice".into()));
+    let mut status = stored(
+        4,
+        Extra {
+            header: Some(Header {
+                channel: false,
+                title: "Status".into(),
+                text: "Beach day".into(),
+            }),
+            ..Default::default()
+        },
+    );
+    status.text = "Nice view".into();
+    let once = sup_store::StoredMessage {
+        view_once: true,
+        text: sup_store::VIEW_ONCE_TEXT.into(),
+        ..stored(5, Extra::default())
+    };
+    history(&s, vec![live, buttons, other, status, once]);
+
+    let row = s.row_of(1);
+    assert_eq!(
+        (row.card.as_str(), row.card_kind.as_str()),
+        ("location", "Live location")
+    );
+    assert_eq!(
+        row.card_title, "Live location",
+        "a live location without a name"
+    );
+    assert_eq!(row.card_note, "live");
+
+    let row = s.row_of(2);
+    assert_eq!(
+        (row.card.as_str(), row.card_title.as_str()),
+        ("card", "Order 12")
+    );
+    let lines: Vec<_> = row.card_lines.iter().collect();
+    assert_eq!(
+        lines.iter().map(|l| l.label.as_str()).collect::<Vec<_>>(),
+        ["Yes", "لا"]
+    );
+    assert!(
+        lines.iter().all(|l| l.action.is_empty()),
+        "buttons are labels Sup cannot press"
+    );
+
+    let row = s.row_of(3);
+    assert_eq!(
+        (row.card.as_str(), row.card_kind.as_str()),
+        ("unsupported", "Invoice")
+    );
+    assert_eq!(row.card_body, "Open on your phone to see this message");
+
+    let row = s.row_of(4);
+    assert!(!row.header_channel, "a status reply, not a channel");
+    assert_eq!(
+        (row.header_title.as_str(), row.header_text.as_str()),
+        ("Status", "Beach day")
+    );
+    assert_eq!(row.body, "Nice view");
+
+    let row = s.row_of(5);
+    assert_eq!(row.body, sup_store::VIEW_ONCE_TEXT);
+    assert_eq!(
+        row.kind, "text",
+        "a view-once message keeps only its notice"
+    );
+}
+
+#[test]
 fn poll_options_vote_through_the_engine_and_show_the_result() {
     let s = setup();
     let poll = |selectable: u32| {
