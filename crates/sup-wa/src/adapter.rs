@@ -14,8 +14,6 @@ use wacore::proto_helpers::{MessageBuilderExt, MessageExt, build_quote_context_w
 use wacore::types::events::{
     Event as WaEvent, EventHandler, EventInterest, EventKind, InboundMessage,
 };
-use wacore::types::presence::ReceiptType;
-use whatsapp_rust::UploadOptions;
 use whatsapp_rust::bot::Bot;
 use whatsapp_rust::download::{ClientDownloadError, DownloadLimits};
 use whatsapp_rust::waproto::whatsapp as wa;

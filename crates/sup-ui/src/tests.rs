@@ -633,7 +633,10 @@ fn the_message_info_action_opens_the_panel_and_keeps_the_draft() {
     let (_, mine) = find(&app, |r| r.mine && !r.system);
     app.set_draft("keep".into());
     app.invoke_action("message-info".into(), mine.id);
-    assert!(app.get_info_open(), "a swipe right on ours opens message info");
+    assert!(
+        app.get_info_open(),
+        "a swipe right on ours opens message info"
+    );
     assert_eq!(app.get_context().kind, "", "no reply starts");
     assert_eq!(app.get_counts().total, 0, "nothing is selected");
     assert_eq!(app.get_draft(), "keep");
