@@ -913,30 +913,6 @@ pub static ACTIONS: &[Action] = &[
         "undo",
     ),
     menu(
-        act(
-            "delete",
-            "Delete",
-            Group::Messages,
-            "Delete",
-            Scope::History,
-            |c| c.message && !(c.synced && c.queued),
-        ),
-        Menu::Message,
-        "trash",
-    ),
-    menu(
-        act(
-            "delete-all",
-            "Delete for everyone",
-            Group::Messages,
-            "",
-            Scope::History,
-            |c| c.message && c.synced && c.revocable && !c.queued,
-        ),
-        Menu::Message,
-        "eraser",
-    ),
-    menu(
         alias(
             act("star", "Star", Group::Messages, "", Scope::History, |c| {
                 c.message && c.starrable && !c.starred
@@ -996,6 +972,31 @@ pub static ACTIONS: &[Action] = &[
         ),
         Menu::Message,
         "check-circle",
+    ),
+    // Destructive actions come last, as in WhatsApp and Windows menus.
+    menu(
+        act(
+            "delete",
+            "Delete",
+            Group::Messages,
+            "Delete",
+            Scope::History,
+            |c| c.message && !(c.synced && c.queued),
+        ),
+        Menu::Message,
+        "trash",
+    ),
+    menu(
+        act(
+            "delete-all",
+            "Delete for everyone",
+            Group::Messages,
+            "",
+            Scope::History,
+            |c| c.message && c.synced && c.revocable && !c.queued,
+        ),
+        Menu::Message,
+        "eraser",
     ),
     act(
         "open",

@@ -248,7 +248,7 @@ fn reactions_add_replace_remove_from_menu() {
         .collect();
     assert_eq!(
         labels,
-        ["Reply", "Copy", "Forward", "Delete", "Star", "Select"]
+        ["Reply", "Copy", "Forward", "Star", "Select", "Delete"]
     );
     app.global::<Motion>().set_reduce(false);
     let chips = |app: &App| -> Vec<(String, bool, bool)> {

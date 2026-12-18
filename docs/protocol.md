@@ -213,7 +213,7 @@ Known gaps:
 - A direct chat first seen by its LID stays a separate chat from the same contact's phone-number chat. Names resolve for both.
 - Sup sets `PresencePolicy::Manual`, so the library never announces "available" on its own. Only **Appear online while Sup is focused** does.
 - A wrong-key open of the library store takes about 30 s before it fails, likely while the pool retries.
-- Expired media is reported as gone. The library can ask the phone to upload it again (`media_reupload`); Sup does not use that yet.
+- Expired media fails as expired, not gone. A click asks the phone to upload it again (`media_reupload`), one file at a time. Prefetch never asks. The file is gone only when the phone no longer has it.
 - Downloads and uploads hold the whole file in memory. Sup refuses attachments over 100 MB.
 - The library's user query drops the time the about text was set, so profiles do not show it. Its query also asks for devices and the LID, and runs in its background context; WhatsApp Web's contact info asks for the about text in its interactive context.
 - Sup knows only the blocks it made. Blocks made on the phone do not show.
@@ -246,7 +246,6 @@ Gaps:
 - Live missed calls without a call log message (`MissedCall` events) are not mapped.
 - The pinned bar covers loaded messages. A pin on an older message shows once that page loads.
 - Albums group by sender and time, not by WhatsApp's album key. Selecting an album selects its first item.
-- Animated stickers show their first frame.
 - Download progress is a turning ring, not a percentage: the library returns a file in one piece.
 
 ### Mentions, forwards and link previews
