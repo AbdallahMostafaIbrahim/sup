@@ -1264,6 +1264,212 @@ fn scrolling_near_the_top_loads_older_history_once() {
     }));
 }
 
+/// Mira's chat from the mock server with `count` synced messages, in a
+/// window large enough to scroll, and a step that runs timers, change
+/// handlers and the list's layout.
+fn long_chat(count: i64) -> (App, Rc<RefCell<Inbox>>, impl Fn(usize)) {
+    use backend::MIRA;
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(Default::default())));
+    app.show().unwrap();
+    app.window()
+        .set_size(slint::LogicalSize::new(1120.0, 760.0));
+    state.borrow_mut().apply(
+        &app,
+        sup_engine::Update::History {
+            chat: MIRA.into(),
+            messages: mira_page(10_000, 10_000 + count),
+            older: false,
+        },
+    );
+    let weak = app.as_weak();
+    let frames = move |n: usize| {
+        for _ in 0..n {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+            // A pointer event walks the items, which lays the list out.
+            if let Some(app) = weak.upgrade() {
+                app.window().dispatch_event(WindowEvent::PointerMoved {
+                    position: slint::LogicalPosition::new(1100.0, 300.0),
+                });
+            }
+        }
+    };
+    frames(30);
+    (app, state, frames)
+}
+
+/// Synced messages `from..to` in Mira's chat, one a day so each row keeps
+/// its day pill, with text of varied length so rows differ in height.
+fn mira_page(from: i64, to: i64) -> Vec<sup_store::StoredMessage> {
+    (from..to)
+        .map(|i| {
+            let text = "words ".repeat(1 + (i % 7) as usize * 9);
+            let mut m = stored(
+                i,
+                backend::MIRA,
+                &format!("r{i}"),
+                i % 3 == 0,
+                &text,
+                sup_core::Delivery::None,
+                None,
+            );
+            m.ts = i * 86_400_000;
+            m
+        })
+        .collect()
+}
+
+/// The top message and where its bubble sits below the history's top edge.
+fn place_of(app: &App) -> (i32, f32) {
+    (app.get_top_id(), app.invoke_anchor_offset())
+}
+
+#[test]
+fn older_pages_keep_the_reading_place() {
+    use sup_engine::Update;
+    let (app, state, frames) = long_chat(240);
+    let older = |from: i64, to: i64| {
+        state.borrow_mut().apply(
+            &app,
+            Update::History {
+                chat: backend::MIRA.into(),
+                messages: mira_page(from, to),
+                older: true,
+            },
+        );
+    };
+    // Read a few rows below the top of what is loaded, as when the page
+    // was asked for.
+    app.invoke_reveal(12);
+    frames(4);
+    app.invoke_scroll_by(-23.0);
+    frames(4);
+    let row = |id: i32| {
+        let s = state.borrow();
+        MessageId::from_ui(id).and_then(|id| s.history.row_of(id))
+    };
+    let before = place_of(&app);
+    assert!(
+        matches!(row(before.0), Some(1..30)),
+        "near the top: {before:?}"
+    );
+
+    // A page of 200, longer than the distance to the top, lands above.
+    older(9_800, 10_000);
+    frames(4);
+    let after = place_of(&app);
+    assert_eq!(after.0, before.0, "the same message stays on top");
+    assert!(
+        (after.1 - before.1).abs() < 1.0,
+        "and does not move: {before:?} then {after:?}"
+    );
+
+    // At the very first message, the place holds too.
+    app.invoke_reveal(0);
+    frames(4);
+    let before = place_of(&app);
+    assert_eq!(
+        row(before.0),
+        Some(0),
+        "at the first message: {before:?}, y {}",
+        app.get_history_y()
+    );
+    older(9_600, 9_800);
+    frames(12);
+    let after = place_of(&app);
+    assert_eq!(after.0, before.0, "the reader's message stays on top");
+    assert!(
+        (after.1 - before.1).abs() < 1.0,
+        "and does not move: {before:?} then {after:?}"
+    );
+    assert_eq!(row(after.0), Some(200), "the page went above it");
+}
+
+#[test]
+fn settling_at_the_bottom_never_pulls_back_a_reader() {
+    let (app, _state, frames) = long_chat(120);
+    inbox::scroll_bottom(&app);
+    frames(1);
+    // The reader scrolls up before the later passes run.
+    app.invoke_scroll_by(-900.0);
+    frames(2);
+    let reading = app.get_history_y();
+    frames(40);
+    assert_eq!(app.get_history_y(), reading, "the reader keeps their place");
+    assert!(!app.get_following());
+}
+
+#[test]
+fn back_returns_to_the_exact_place_after_a_jump() {
+    let (app, state, frames) = long_chat(240);
+    app.invoke_reveal(150);
+    frames(4);
+    app.invoke_scroll_by(-37.0);
+    frames(4);
+    let before = place_of(&app);
+    let target = row(&app, 20).id;
+    state
+        .borrow_mut()
+        .jump(&app, MessageId::from_ui(target).unwrap());
+    frames(2);
+    assert_eq!(app.get_flash_id(), target, "the message is highlighted");
+    frames(60);
+    assert!(app.get_jumped(), "Back to where you were is offered");
+    let top = MessageId::from_ui(app.get_top_id()).and_then(|id| state.borrow().history.row_of(id));
+    assert!(
+        matches!(top, Some(15..=20)),
+        "the jump lands just above the message: {top:?}"
+    );
+    app.invoke_back();
+    frames(60);
+    assert!(!app.get_jumped());
+    let after = place_of(&app);
+    assert_eq!(after.0, before.0, "back at the same message");
+    assert!(
+        (after.1 - before.1).abs() < 1.0,
+        "at the same spot: {before:?} then {after:?}"
+    );
+}
+
+#[test]
+fn a_filter_result_opens_in_the_chat() {
+    let (app, _) = window(false);
+    let all = app.get_messages().row_count();
+    let (_, sample) = find(&app, |r| !r.system && r.body.split_whitespace().count() > 2);
+    let word: String = sample.body.split_whitespace().next().unwrap().into();
+    let filter = |app: &App| {
+        app.invoke_show_search();
+        app.set_query(word.as_str().into());
+        app.invoke_refresh();
+        assert!(app.get_history_filtered(), "the history shows results");
+        assert!(app.get_messages().row_count() < all);
+    };
+
+    // A click on a result.
+    filter(&app);
+    let hit = row(&app, 0).id;
+    app.invoke_action("context".into(), hit);
+    assert!(
+        !app.get_is_search() && app.get_query().is_empty(),
+        "the filter clears"
+    );
+    assert!(!app.get_history_filtered());
+    assert_eq!(app.get_messages().row_count(), all, "every message shows");
+    assert_eq!(app.get_flash_id(), hit, "the message is highlighted");
+    assert!(app.get_jumped(), "Back returns to where the reader was");
+
+    // Enter in the filter box shows the newest result.
+    filter(&app);
+    let newest = row(&app, app.get_messages().row_count() - 1).id;
+    app.invoke_history_key("context".into());
+    assert!(!app.get_history_filtered());
+    assert_eq!(app.get_flash_id(), newest);
+}
+
 #[test]
 fn day_pills_and_unread_divider() {
     use backend::MIRA;
@@ -2583,10 +2789,10 @@ fn double_click_on_a_row_band_replies() {
     assert!(!g.press(Left, x, y), "the first click reaches Slint");
     g.release(Left);
     assert!(
-        g.press(Left, x + 2.0, y + 1.0),
-        "the second press is consumed"
+        !g.press(Left, x + 2.0, y + 1.0),
+        "the second press reaches Slint too: on text it selects a word"
     );
-    assert!(g.release(Left), "and so is its release");
+    assert!(!g.release(Left));
     flush();
     assert_eq!(app.get_reply_request(), 1);
     assert_eq!(app.get_context().kind, "reply");
@@ -2619,7 +2825,10 @@ fn double_click_on_a_row_band_replies() {
     assert_eq!(app.get_context().kind, "");
     app.invoke_action("clear".into(), 0);
 
-    // The same row replies again; the reply names its message.
+    // The same row replies again; the reply names its message. A click
+    // elsewhere first, so these two do not count as a third.
+    g.press(Left, 100.0, 300.0);
+    g.release(Left);
     g.press(Left, x, y);
     g.release(Left);
     g.press(Left, x, y);
@@ -2753,28 +2962,123 @@ fn search_mode_switches_one_field_between_names_and_messages() {
     assert!(app.get_is_search());
 }
 
-#[test]
-fn double_click_selects_the_whole_message_for_copy() {
+fn clicks(g: &Rc<gesture::Gestures>, n: usize, x: f32, y: f32) {
     use gesture::Button::Left;
+    for _ in 0..n {
+        g.press(Left, x, y);
+        g.release(Left);
+    }
+}
+
+/// Paste the clipboard into the chat list filter and return it.
+fn pasted(app: &App) -> String {
+    app.set_filter_query("".into());
+    app.invoke_search_mode(false);
+    with(app, Key::Control, "v");
+    app.get_filter_query().to_string()
+}
+
+/// Triple-click down the last incoming message until its text is found.
+/// Returns the point on the text.
+fn select_last_incoming(app: &App, g: &Rc<gesture::Gestures>) -> (f32, f32) {
+    let flush = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+    for y in (570..680).rev().step_by(5) {
+        let (x, y) = (392., y as f32);
+        clicks(g, 3, x, y);
+        flush();
+        with(app, Key::Control, "c");
+        if !pasted(app).is_empty() {
+            return (x, y);
+        }
+    }
+    panic!("no message text found");
+}
+
+#[test]
+fn triple_click_selects_the_whole_message_for_copy() {
+    let (app, _, g) = sized_window();
+    app.invoke_open_chat(2);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+    select_last_incoming(&app, &g);
+    assert_eq!(app.get_context().kind, "", "no reply starts");
+    assert_eq!(app.get_filter_query(), sup_core::demo::MIXED);
+}
+
+#[test]
+fn double_click_on_text_leaves_words_to_the_text_and_never_replies() {
     let (app, _, g) = sized_window();
     app.invoke_open_chat(2);
     let flush = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
     flush();
-    // Find the text of the last incoming message in the bottom-anchored list.
-    for y in (570..680).rev().step_by(5) {
-        let (x, y) = (392., y as f32);
-        g.press(Left, x, y);
-        g.release(Left);
-        g.press(Left, x, y);
-        g.release(Left);
-        flush();
-        with(&app, Key::Control, "c");
-        app.invoke_search_mode(false);
-        with(&app, Key::Control, "v");
-        if !app.get_filter_query().is_empty() {
-            break;
-        }
-    }
-    assert_eq!(app.get_context().kind, "");
-    assert_eq!(app.get_filter_query(), sup_core::demo::MIXED);
+    let (x, y) = select_last_incoming(&app, &g);
+    // Start over, and wait out the last click so a new count starts.
+    app.invoke_type_here();
+    std::thread::sleep(Duration::from_millis(600));
+    // A marker on the clipboard shows whether the next copy took anything.
+    app.set_draft("marker".into());
+    app.invoke_composer_select(0, 6);
+    app.invoke_composer_clip("copy".into());
+    app.set_draft("".into());
+    clicks(&g, 2, x, y);
+    flush();
+    with(&app, Key::Control, "c");
+    assert_eq!(
+        pasted(&app),
+        "marker",
+        "two clicks do not select the message"
+    );
+    assert_eq!(
+        app.get_context().kind,
+        "",
+        "a double-click on text never replies"
+    );
+    // Beside the bubble, a double-click replies.
+    std::thread::sleep(Duration::from_millis(600));
+    clicks(&g, 2, 1000., y);
+    flush();
+    assert_eq!(app.get_context().kind, "reply");
+}
+
+#[test]
+fn right_click_on_text_opens_the_message_menu_and_keeps_the_selection() {
+    use gesture::Button::Right;
+    let (app, _, g) = sized_window();
+    app.invoke_open_chat(2);
+    let flush = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+    flush();
+    let (x, y) = select_last_incoming(&app, &g);
+    let actions = |app: &App| {
+        let m = app.get_menu_entries();
+        (0..m.row_count())
+            .map(|i| m.row_data(i).unwrap().action.to_string())
+            .collect::<Vec<_>>()
+    };
+
+    // No selection: the plain message menu.
+    app.invoke_type_here();
+    assert!(g.press(Right, x, y), "the text never sees the press");
+    g.release(Right);
+    flush();
+    assert_eq!(app.get_modal(), "menu");
+    assert!(actions(&app).contains(&"copy".to_string()));
+    assert!(!actions(&app).contains(&"copy-text".to_string()));
+    app.invoke_dismiss();
+
+    // With a selection, the menu offers it and leaves it in place.
+    std::thread::sleep(Duration::from_millis(600));
+    clicks(&g, 3, x, y);
+    flush();
+    g.press(Right, x, y);
+    g.release(Right);
+    flush();
+    assert_eq!(app.get_modal(), "menu");
+    let entries = actions(&app);
+    let selection = entries.iter().position(|a| a == "copy-text");
+    let whole = entries.iter().position(|a| a == "copy");
+    assert!(selection.is_some() && whole.is_some() && selection < whole);
+    assert!(app.get_menu_keeps_focus());
+    app.invoke_action("copy-text".into(), -2);
+    flush();
+    assert_eq!(app.get_modal(), "");
+    assert_eq!(pasted(&app), sup_core::demo::MIXED);
 }

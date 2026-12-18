@@ -218,6 +218,10 @@ pub use voice::Source as VoiceSource;
 const DELETED: &str = "This message was deleted";
 use pictures::PICTURE_ROWS;
 
+/// A jump puts the message's bubble this far below the history's top edge,
+/// in logical pixels, so the message before it shows too.
+const JUMP_OFFSET: f32 = 80.0;
+
 /// Where a jump to a message outside the loaded history came from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Jump {
@@ -707,6 +711,8 @@ impl Inbox {
                     }
                 }
                 self.register_media(&snapshot);
+                // Rows may arrive above the reader. They keep their place.
+                let held = (i == self.current).then(|| self.hold_place(app)).flatten();
                 let mut c = thread.borrow_mut();
                 if older {
                     // Older pages arrive before the messages they quote, so
@@ -756,6 +762,7 @@ impl Inbox {
                         }
                     }
                 }
+                self.keep_place(app, held);
                 if i == self.current {
                     self.want_sender_pictures(i);
                 }
@@ -1273,6 +1280,7 @@ impl Inbox {
             forward: c.forward as i32,
         });
         app.set_context(self.context(&chat));
+        app.set_history_filtered(self.history.is_filtered());
         self.nav_state(app);
         app.set_attachments(list(
             self.staged
@@ -1388,18 +1396,48 @@ impl Inbox {
         })
     }
 
-    /// Scroll so the anchored message sits where it was.
-    pub fn restore(&self, app: &App, anchor: Anchor) {
-        let Some(row) = self.history.row_of(anchor.id) else {
+    /// Scroll so the anchored message sits where it was. `smooth` glides
+    /// there within the same list. Without it the list was just rebuilt,
+    /// so the row is brought into view and set in place at once.
+    pub fn restore(&self, app: &App, anchor: Anchor, smooth: bool) {
+        self.put(app, anchor.id, anchor.offset, smooth);
+    }
+
+    /// Hold message `id`'s bubble `offset` below the history's top edge.
+    /// See [`Self::restore`] for `smooth`.
+    fn put(&self, app: &App, id: MessageId, offset: f32, smooth: bool) {
+        let Some(row) = self.history.row_of(id) else {
             return;
         };
-        app.invoke_reveal(row as i32);
-        let weak = app.as_weak();
-        Timer::single_shot(Duration::from_millis(16), move || {
-            if let Some(app) = weak.upgrade() {
-                app.invoke_align(anchor.id.ui(), anchor.offset);
-            }
-        });
+        if !smooth {
+            // A rebuilt list has no rows yet, so this lands at once.
+            app.invoke_reveal(row as i32);
+        }
+        app.invoke_place(id.ui(), row as i32, offset, smooth, !smooth);
+    }
+
+    /// The reader's place, when the next change to the open history could
+    /// move it. Slint keeps rows still when rows arrive above the first row
+    /// it shows (see `History::prepended`), so only a reader at the very
+    /// first row needs this. Pass the result to [`Self::keep_place`].
+    fn hold_place(&self, app: &App) -> Option<Anchor> {
+        if self.history.is_filtered() {
+            // A filtered list is rebuilt on any change anyway.
+            return None;
+        }
+        let anchor = self.anchor(app)?;
+        (self.history.row_of(anchor.id) == Some(0)).then_some(anchor)
+    }
+
+    /// Put the reader's bubble back where [`Self::hold_place`] found it,
+    /// if rows arrived above it. The list shows the new rows for a frame or
+    /// two first: it lays out the changed rows before the reader's row can
+    /// report where it went.
+    fn keep_place(&self, app: &App, held: Option<Anchor>) {
+        let Some(anchor) = held else { return };
+        if let Some(row) = self.history.row_of(anchor.id).filter(|&r| r > 0) {
+            app.invoke_place(anchor.id.ui(), row as i32, anchor.offset, false, true);
+        }
     }
 
     fn highlight(&self, app: &App, id: MessageId) {
@@ -1617,7 +1655,7 @@ impl Inbox {
         self.render(app);
         app.invoke_type_here();
         match self.positions.get(&id).copied() {
-            Some(anchor) => self.restore(app, anchor),
+            Some(anchor) => self.restore(app, anchor, false),
             None => scroll_bottom(app),
         }
     }
@@ -1651,7 +1689,7 @@ impl Inbox {
             (true, false) => {
                 self.history.set_filter(None);
                 if let Some(anchor) = self.before_search.take() {
-                    self.restore(app, anchor);
+                    self.restore(app, anchor, false);
                 }
             }
             _ => {}
@@ -1715,16 +1753,42 @@ impl Inbox {
     }
 
     pub fn open_menu(&mut self, app: &App, id: MessageId, x: f32, y: f32, strip_only: bool) {
+        self.open_menu_with(app, id, x, y, strip_only, false);
+    }
+
+    /// The menu for a right-click on text with a selection in it. Copy
+    /// takes the selected text, and the menu leaves the focus on the text
+    /// so the selection stays.
+    pub fn open_text_menu(&mut self, app: &App, id: MessageId, x: f32, y: f32) {
+        self.open_menu_with(app, id, x, y, false, true);
+    }
+
+    fn open_menu_with(
+        &mut self,
+        app: &App,
+        id: MessageId,
+        x: f32,
+        y: f32,
+        strip_only: bool,
+        text_selected: bool,
+    ) {
         let thread = self.chats[self.current].clone();
         let chat = thread.borrow();
         let Some(m) = chat.get(id) else { return };
         self.menu_target = Some(id);
         let multi = chat.selected.contains(&id) && !strip_only;
-        let entries = if strip_only {
+        let mut entries = if strip_only {
             vec![]
         } else {
             self.menu_entries(id, multi)
         };
+        let text_selected = text_selected && !multi;
+        if text_selected {
+            // Above Copy, which still copies the whole message.
+            let at = entries.iter().position(|e| e.action == "copy").unwrap_or(0);
+            entries.insert(at, entry("Copy selection", "Ctrl+C", "copy-text", "copy"));
+        }
+        app.set_menu_keeps_focus(text_selected);
         app.set_menu_reaction(m.reaction_of(YOU).unwrap_or_default().into());
         app.set_menu_strip(!multi);
         app.set_menu_entries(list(entries));
@@ -2086,20 +2150,44 @@ impl Inbox {
     /// Scroll to a message in the open chat and highlight it. A chat filter
     /// that hides it is cleared.
     fn reveal(&mut self, app: &App, id: MessageId, refocus: bool) {
-        if self.history.row_of(id).is_none() {
-            app.set_query("".into());
-            app.set_is_search(false);
-            self.before_search = None;
-            self.history.set_filter(None);
+        let rebuilt = self.history.row_of(id).is_none();
+        if rebuilt {
+            self.clear_filter(app);
         }
-        if let Some(row) = self.history.row_of(id) {
-            app.invoke_reveal(row as i32);
-            let weak = app.as_weak();
-            Timer::single_shot(Duration::from_millis(16), move || {
-                if let Some(app) = weak.upgrade() {
-                    app.invoke_align(id.ui(), 80.0);
-                }
-            });
+        // The list glides to the message, unless it was just rebuilt.
+        self.put(app, id, JUMP_OFFSET, !rebuilt);
+        self.land(app, id, refocus);
+    }
+
+    /// Show a filter result among its neighbors. The filter clears, the
+    /// chat opens at the message and highlights it. Back returns to where
+    /// the reader was before filtering.
+    pub(super) fn show_in_context(&mut self, app: &App, id: MessageId) {
+        if !self.history.is_filtered() || self.chat().get(id).is_none() {
+            return;
+        }
+        let before = self.before_search.or_else(|| self.anchor(app));
+        self.remember_at(app, before, true);
+        self.clear_filter(app);
+        self.put(app, id, JUMP_OFFSET, false);
+        self.land(app, id, true);
+    }
+
+    /// Clear the text and sender filters. The list shows every message.
+    fn clear_filter(&mut self, app: &App) {
+        app.set_query("".into());
+        app.set_is_search(false);
+        if self.sender.take().is_some() {
+            app.set_sender_filter("".into());
+        }
+        self.before_search = None;
+        self.history.set_filter(None);
+    }
+
+    /// After a jump: flash the message, and keep keyboard focus on it.
+    fn land(&mut self, app: &App, id: MessageId, refocus: bool) {
+        if app.get_history_focus() {
+            self.history.focus(Some(id));
         }
         self.highlight(app, id);
         self.render(app);
@@ -2149,6 +2237,12 @@ impl Inbox {
             "down" | "shift-down" => {
                 move_to((current + 1).min(rows - 1), key == "shift-down", self)
             }
+            // Enter on a filter result, or in the filter box: the focused
+            // result, or the newest, shows in the chat.
+            "context" => match focused {
+                Some(id) if self.history.is_filtered() => self.show_in_context(app, id),
+                _ => return false,
+            },
             // Letter keys go through the action registry. See shortcut().
             _ => return false,
         }
@@ -2185,6 +2279,22 @@ impl Inbox {
         }
         let synced_media = self.media_id(id);
         match action {
+            "context" => {
+                if let Some(id) = id {
+                    self.show_in_context(app, id);
+                }
+                return;
+            }
+            // Copy the text the reader selected in the message. The menu
+            // left the focus on the text, so the selection is still there,
+            // and it stays after the copy.
+            "copy-text" => {
+                if let Some(id) = id {
+                    app.invoke_copy_text(id.ui());
+                    self.notify(app, "Text copied");
+                }
+                return;
+            }
             // Registry actions that are not about one message.
             "palette" | "shortcuts" | "search-all" | "search-chat" | "details" | "next-chat"
             | "zoom-in" | "zoom-out" | "zoom-reset" | "previous-chat" => {
@@ -2867,12 +2977,18 @@ thread_local! {
 
 pub fn scroll_bottom(app: &App) {
     // Rows settle their height over the first frames, as cards and photos
-    // lay out, so the first scroll may stop short. Repeat it briefly.
+    // lay out, so the first scroll may stop short. Repeat it briefly, but
+    // only while the reader stays at the bottom: a scroll up in the
+    // meantime keeps its place.
     for ms in [0u64, 60, 180, 420] {
         let weak = app.as_weak();
         Timer::single_shot(Duration::from_millis(ms), move || {
             if let Some(app) = weak.upgrade() {
-                app.invoke_bottom();
+                if ms == 0 {
+                    app.invoke_bottom();
+                } else {
+                    app.invoke_settle_bottom();
+                }
             }
         });
     }

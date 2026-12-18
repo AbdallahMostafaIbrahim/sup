@@ -381,8 +381,9 @@ mod process {
 /// `profile-business`, `profile-unsaved`, `profile-block`, `group-unsaved`,
 /// `group-details`, `scroll-panel`, `video`, `video-loading`, `video-full`,
 /// `gif` and `audio`. Rich content: `rich-cards`, `rich-business`,
-/// `rich-system`, `rich-media`, `rich-loading` and `bottom`. Voice notes
-/// and stickers, with synthetic audio: `voice-recording`, `voice-hold`,
+/// `rich-system`, `rich-media`, `rich-loading`, `older-phone`, `filter` and
+/// `bottom`. Voice notes and stickers, with synthetic audio: `voice`,
+/// `voice-playing`, `voice-mine`, `voice-recording`, `voice-hold`,
 /// `voice-preview`, `voice-settings`, `now-playing`, `stickers` and
 /// `sticker-menu`. Downloads and storage: `downloads`, `viewer-strip`,
 /// `viewer-zoom`, `viewer-menu`, `settings-storage`, `storage-chats`,
@@ -549,6 +550,37 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             if let Some(other) = other {
                 s.open(app, other);
             }
+        }
+        // Voice notes at rest, and one playing with its speed button.
+        "voice" | "voice-playing" => {
+            let target = mira_media(app, &mut s, "voice");
+            if let Some(row) =
+                sup_core::MessageId::from_ui(target).and_then(|t| s.history.row_of(t))
+            {
+                app.invoke_reveal(row.saturating_sub(1) as i32);
+            }
+            if name == "voice-playing" {
+                s.act(app, "play", target);
+            }
+        }
+        // A voice note of your own, recorded from synthetic speech and sent.
+        "voice-mine" => {
+            mira_media(app, &mut s, "voice");
+            s.voice.source = crate::inbox::VoiceSource::Synthetic;
+            s.voice_action(app, "click");
+            s.voice_feed(5.2);
+            s.voice_action(app, "send");
+        }
+        // The in-chat filter: results that open in the chat on a click.
+        "filter" => {
+            app.invoke_show_search();
+            app.set_query("the".into());
+            s.refresh(app);
+        }
+        // Older messages asked of the phone: the pill over the history.
+        "older-phone" => {
+            app.set_older_label("Getting older messages from your phone".into());
+            app.set_loading_older(true);
         }
         // The sticker tab in the composer's emoji picker.
         "stickers" => {

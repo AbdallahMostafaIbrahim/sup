@@ -84,8 +84,32 @@ export component Bubble inherits Rectangle {
     in property <int> reply-request;
     in property <length> reply-x;
     in property <length> reply-y;
+    // A triple-click at (select-x, select-y), in window coordinates. Text
+    // under it is selected whole.
+    in property <int> select-request;
+    in property <length> select-x;
+    in property <length> select-y;
+    // A right-click at (point-menu-x, point-menu-y), in window coordinates.
+    // The window takes it before the text does, so a selection survives it.
+    // The bubble under it opens the message menu.
+    in property <int> point-menu-request;
+    in property <length> point-menu-x;
+    in property <length> point-menu-y;
+    // Copy the text selected in the message `copy-id`.
+    in property <int> copy-request;
+    in property <int> copy-id: -1;
+    // Hold the message `place-id` in place: it reports where its bubble
+    // sits each time that moves. See `placed`.
+    in property <int> place-id: -1;
+    in property <int> place-request;
+    // The history is filtered: a click shows the message in the chat.
+    in property <bool> filtered;
     callback action(string);
     callback menu(length, length);
+    // A right-click on text with a selection. The menu offers to copy it.
+    callback text-menu(length, length);
+    // The bubble's top, in list coordinates, for `place-id`.
+    callback placed(length);
     callback react-menu(length, length);
     callback react(string);
     callback open-photo(length, length, length, length);
@@ -127,11 +151,34 @@ export component Bubble inherits Rectangle {
     private property <bool> in-band: root.pointer-y >= 0 && root.pointer-y >= band-top && root.pointer-y < band-top + root.height;
     private property <bool> hot: zone.has-hover || react-area.has-hover || (in-band && !root.dragging);
     private property <bool> is-top: band-top <= 0 && band-top + root.height > 0;
+    // Reading positions measure to the bubble, not the row. A day pill or
+    // sender gap above it can come and go as history loads; the bubble
+    // stays where the reader saw it.
+    private property <length> lead-y: root.y + root.gap;
 
+    // A new row has no place until the list lays it out, and the first row
+    // may then sit at 0, where it started. So it reports once, a frame on.
+    private property <bool> laid-out;
+    Timer {
+        interval: 16ms;
+        running: !root.laid-out;
+        triggered => {
+            root.laid-out = true;
+            if root.is-top { root.top(root.lead-y); }
+            if root.msg.id == root.place-id { root.placed(root.lead-y); }
+        }
+    }
     changed in-band => { if self.in-band && root.dragging { root.drag-over(); } }
-    changed is-top => { if self.is-top { root.top(root.y); } }
-    changed y => { if self.is-top { root.top(root.y); } }
-    changed msg => { if self.is-top { root.top(root.y); } }
+    changed is-top => { if self.is-top { root.top(root.lead-y); } }
+    changed lead-y => {
+        if self.is-top { root.top(root.lead-y); }
+        if root.msg.id == root.place-id { root.placed(root.lead-y); }
+    }
+    changed msg => {
+        if self.is-top { root.top(root.lead-y); }
+        if root.msg.id == root.place-id { root.placed(root.lead-y); }
+    }
+    changed place-request => { if root.msg.id == root.place-id { root.placed(root.lead-y); } }
     changed hold-request => {
         if root.hold-x >= self.absolute-position.x && root.hold-x < self.absolute-position.x + self.width
             && root.hold-y >= self.absolute-position.y && root.hold-y < self.absolute-position.y + self.height {
@@ -143,18 +190,37 @@ export component Bubble inherits Rectangle {
             root.action(root.tap-shift ? "range" : "select");
         }
     }
+    // A double-click beside the bubble replies. On the text it selects a
+    // word, which the text does itself.
     changed reply-request => {
         let top = self.absolute-position.y + root.header;
-        if root.reply-y >= top && root.reply-y < self.absolute-position.y + self.height && !root.selecting && !root.on-control(root.reply-x, root.reply-y) {
-            if !root.msg.system && root.msg.body != "" && root.within(root.reply-x, root.reply-y,
-                    body.absolute-position.x, body.absolute-position.y, body.width, body.height) {
-                body.focus();
-                body-text.select-all();
-            } else if !root.msg.system && (root.reply-x < bubble.absolute-position.x
-                    || root.reply-x >= bubble.absolute-position.x + bubble.width) {
-                root.action("reply");
+        if root.reply-y >= top && root.reply-y < self.absolute-position.y + self.height && !root.selecting
+                && !root.filtered && !root.msg.system && !root.on-control(root.reply-x, root.reply-y)
+                && (root.reply-x < bubble.absolute-position.x || root.reply-x >= bubble.absolute-position.x + bubble.width) {
+            root.action("reply");
+        }
+    }
+    // A triple-click on the text selects all of it, ready to copy.
+    changed select-request => {
+        if !root.msg.system && root.msg.body != "" && !root.selecting && !root.filtered && root.within(root.select-x, root.select-y,
+                body.absolute-position.x, body.absolute-position.y, body.width, body.height) {
+            body.focus();
+            body-text.select-all();
+        }
+    }
+    changed point-menu-request => {
+        if !root.msg.hidden && (root.msg.system
+                ? root.within(root.point-menu-x, root.point-menu-y, pill.absolute-position.x, pill.absolute-position.y, pill.width, pill.height)
+                : root.within(root.point-menu-x, root.point-menu-y, bubble.absolute-position.x, bubble.absolute-position.y, bubble.width, bubble.height)) {
+            if !root.msg.system && root.msg.body != "" && body-text.has-selection {
+                root.text-menu(root.point-menu-x, root.point-menu-y);
+            } else {
+                root.menu(root.point-menu-x, root.point-menu-y);
             }
         }
+    }
+    changed copy-request => {
+        if root.msg.id == root.copy-id && body-text.has-selection { body-text.copy(); }
     }
     pure function within(x: length, y: length, ax: length, ay: length, w: length, h: length) -> bool {
         return x >= ax && x < ax + w && y >= ay && y < ay + h;
@@ -171,7 +237,7 @@ export component Bubble inherits Rectangle {
             || (root.hot && root.within(x, y, react-area.absolute-position.x, react-area.absolute-position.y, 30px, 30px));
     }
     changed align-request => {
-        if root.msg.id == root.align-id { root.align-to(root.align-offset - root.y); }
+        if root.msg.id == root.align-id { root.align-to(root.align-offset - root.lead-y); }
     }
     // A click on a card or tile while selecting toggles the message.
     function card-action(a: string) {
@@ -545,6 +611,12 @@ export component Bubble inherits Rectangle {
             }
 
             if msg.kind == "voice": Rectangle {
+                // The waveform spans the bubble, playing or not. The speed
+                // button sits on the time row, so nothing shifts when
+                // playback starts and no gap waits for it.
+                property <length> wave-x: 58px;
+                property <length> wave-w: self.width - self.wave-x - 14px;
+                property <length> step: msg.wave.length > 0 ? self.wave-w / msg.wave.length : 6px;
                 Rectangle {
                     x: 6px; width: 40px; height: 40px; border-radius: 20px;
                     background: msg.media-state == "gone" ? Theme.badge-muted : Theme.mint;
@@ -570,8 +642,9 @@ export component Bubble inherits Rectangle {
                     }
                 }
                 for level[i] in msg.wave: Rectangle {
-                    x: 58px + i * 6px; width: 3px; border-radius: 1.5px;
-                    height: max(4px, 30px * level); y: (parent.height - self.height) / 2 - 6px;
+                    width: clamp(parent.step * 0.5, 2px, 4px); border-radius: self.width / 2;
+                    x: parent.wave-x + i * parent.step + (parent.step - self.width) / 2;
+                    height: max(4px, 30px * level); y: (parent.height - self.height) / 2 - 7px;
                     background: i / msg.wave.length < msg.progress
                         ? (root.msg.mine ? Theme.ink-out : Theme.mint)
                         : (root.msg.mine ? Theme.ink-out-rest : Theme.ink-rest);
@@ -579,7 +652,7 @@ export component Bubble inherits Rectangle {
                 // Click or drag the waveform to jump. A note that is not
                 // playing starts from there.
                 TouchArea {
-                    x: 56px; y: 4px; width: msg.wave.length * 6px; height: 34px;
+                    x: parent.wave-x; y: 4px; width: parent.wave-w; height: 34px;
                     mouse-cursor: msg.media-state == "gone" ? default : pointer;
                     clicked => { if !root.held && msg.media-state != "gone" { root.action("seek:" + clamp(self.mouse-x / self.width, 0, 1)); } }
                     moved => { if self.pressed && msg.media-state != "gone" { root.action("seek:" + clamp(self.mouse-x / self.width, 0, 1)); } }
@@ -591,7 +664,7 @@ export component Bubble inherits Rectangle {
                     color: msg.media-state == "failed" ? Theme.danger-ink : root.msg.mine ? Theme.meta-out : Theme.muted;
                 }
                 if msg.playing || msg.progress > 0: Rectangle {
-                    x: parent.width - 44px; y: 12px; width: 38px; height: 22px; border-radius: 11px;
+                    x: parent.width - self.width - 14px; y: 37px; width: 34px; height: 18px; border-radius: 9px;
                     background: speed-area.has-hover ? Theme.wash-strong : Theme.wash;
                     accessible-role: button; accessible-label: "Playback speed " + msg.speed;
                     accessible-action-default => { root.action("speed"); }
@@ -683,6 +756,9 @@ export component Bubble inherits Rectangle {
             width: root.inline ? body-text.preferred-width : parent.width - 20px;
             height: root.msg.body == "" ? 0px : body-text.preferred-height;
             visible: root.msg.body != "";
+            // A triple-click selects for the text and focuses this scope,
+            // so the selection goes with this focus, as the text's own does.
+            changed has-focus => { if !self.has-focus { body-text.clear-selection(); } }
             key-pressed(e) => {
                 if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && e.text.to-lowercase() == "c" && body-text.has-selection { body-text.copy(); return accept; }
                 return root.key(e);
@@ -725,6 +801,28 @@ export component Bubble inherits Rectangle {
             accessible-role: image;
             accessible-label: msg.delivery == "failed" ? "Not sent. Retry" : msg.delivery;
             if msg.delivery == "failed": TouchArea { mouse-cursor: pointer; clicked => { root.action("retry"); } }
+        }
+        // A filter result: a click clears the filter and shows the message
+        // among its neighbors. It covers the text and media on purpose.
+        if root.filtered && !root.selecting: context-area := TouchArea {
+            mouse-cursor: pointer;
+            accessible-role: button;
+            accessible-label: "Show in chat";
+            accessible-action-default => { root.action("context"); }
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.has-hover && !root.held {
+                    if e.modifiers.shift { root.action("range"); }
+                    else if e.modifiers.control { root.action("select"); }
+                    else { root.action("context"); }
+                }
+                if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+            if context-area.has-hover && !context-area.pressed: Tip {
+                x: root.msg.mine ? context-area.width - self.width : 0px; y: -self.height - 6px;
+                text: "Show in chat";
+            }
         }
     }
 

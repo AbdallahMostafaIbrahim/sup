@@ -113,6 +113,9 @@ export component ContextMenu inherits Rectangle {
     private property <length> items-y: pad + strip-h + (split ? 13px : 0px);
     // False while opening, then true a frame later. See App.menu-open.
     in property <bool> open: true;
+    // Leave the focus where it is. Text loses its selection with the
+    // focus, so a menu over selected text keeps away from it.
+    in property <bool> keep-focus;
     private property <bool> ready: open;
     width: 236px;
     height: items-y + entries.length * 36px + pad;
@@ -125,7 +128,7 @@ export component ContextMenu inherits Rectangle {
     animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
     init => {
         if root.editing { root.index = root.step(-1, 1); }
-        keys.focus();
+        if !root.keep-focus { keys.focus(); }
     }
     forward-focus: keys;
     accessible-role: list;

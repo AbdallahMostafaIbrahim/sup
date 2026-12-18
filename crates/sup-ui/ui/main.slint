@@ -261,6 +261,21 @@ export component App inherits Window {
     out property <int> reply-request;
     out property <length> reply-x;
     out property <length> reply-y;
+    // A triple-click selects a message's text, and a right-click opens the
+    // menu of the message under it. See src/gesture.rs.
+    out property <int> select-request;
+    out property <length> select-x;
+    out property <length> select-y;
+    out property <int> point-menu-request;
+    out property <length> point-menu-x;
+    out property <length> point-menu-y;
+    out property <int> copy-request;
+    out property <int> copy-id: -1;
+    // The menu opened over a text selection. It leaves the focus on the
+    // text, so the selection stays and Ctrl+C still copies it.
+    in property <bool> menu-keeps-focus;
+    // The history shows filter results. A click on one shows it in the chat.
+    in property <bool> history-filtered;
     in-out property <string> filter-query;
     in-out property <string> query <=> local.query;
     in-out property <int> filter;
@@ -330,9 +345,19 @@ export component App inherits Window {
         if done { root.chat-dragging = false; root.chat-cancelled = false; }
     }
     private property <length> gap: clamp(main.width * 0.046, 28px, 55px);
-    private property <int> align-id: -1;
-    private property <int> align-request;
-    private property <length> align-offset;
+    // A place in the history to hold: the bubble of `place-id` at
+    // `place-offset` from the top edge. Rows that arrive or grow above it
+    // do not move it. A smooth place glides there first. The reader's own
+    // scroll ends it, and so does time. See place().
+    private property <int> place-id: -1;
+    private property <int> place-row;
+    private property <int> place-request;
+    private property <length> place-offset;
+    private property <bool> place-smooth;
+    private property <bool> place-seen;
+    private property <length> place-y;
+    private property <int> place-ticks;
+    private property <bool> place-changed;
     private property <int> menu-request;
     private property <bool> drag-blocked;
     // A click on the history background while selecting. See Bubble.tap-y.
@@ -359,6 +384,8 @@ export component App inherits Window {
     callback action(string, int);
     callback send();
     callback open-menu(int, length, length, bool);
+    // A right-click on a message's text with a selection in it.
+    callback open-text-menu(int, length, length);
     callback react(int, string);
     callback pick-emoji(string);
     callback drag-over(int, bool);
@@ -446,16 +473,38 @@ export component App inherits Window {
 
     public function bottom() {
         pinned = true;
+        place-id = -1;
         if messages.length > 0 { history.ensure-row-visible(messages.length - 1, ScrollBehavior.instant); }
     }
+    // Scroll to the newest message again while the reader stays there. Rows
+    // settle their height over the first frames; a reader who scrolled up
+    // meanwhile keeps their place.
+    public function settle-bottom() { if pinned { bottom(); } }
     public function reveal(row: int) {
+        place-id = -1;
         if row >= 0 && row < messages.length { history.ensure-row-visible(row, ScrollBehavior.instant); }
     }
-    // Put the message `id` at `offset` from the top of the history. The row
-    // must be on screen, so call reveal() first.
-    public function align(id: int, offset: length) {
-        align-id = id; align-offset = offset; align-request += 1;
+    // Hold the bubble of message `id`, at `row`, at `offset` from the top
+    // edge. `smooth` glides there, unless motion is reduced. `changed` is
+    // for a list whose rows just changed: they report only once the list
+    // has laid them out again.
+    public function place(id: int, row: int, offset: length, smooth: bool, changed: bool) {
+        place-id = id; place-row = row; place-offset = offset;
+        place-smooth = smooth && !Motion.reduce; place-changed = changed;
+        place-seen = false; place-ticks = 0; place-request += 1;
     }
+    function place-target() -> length {
+        return clamp(place-offset - place-y, min(0px, history.visible-height - history.content-height), 0px);
+    }
+    function placed(y: length) {
+        // Before the next layout a changed list reports old positions.
+        if place-changed && place-ticks < 2 { return; }
+        place-y = y; place-seen = true;
+        // Within half a pixel it is in place. Leaving content-y alone then
+        // lets the list settle instead of laying out again.
+        if !place-smooth && abs(place-target() - history.content-y) >= 0.5px { history.content-y = place-target(); }
+    }
+    // Where the top message's bubble sits below the history's top edge.
     public function anchor-offset() -> length { return top-y + history.content-y; }
     // True when the window point (x, y) is over the message history.
     public pure function in-history(x: length, y: length) -> bool {
@@ -472,6 +521,7 @@ export component App inherits Window {
     }
     // Scroll the history down by `dy`, or up when negative.
     public function scroll-by(dy: length) {
+        place-id = -1;
         history.content-y = clamp(history.content-y - dy, min(0px, history.visible-height - history.content-height), 0px);
         root.pinned = root.at-bottom;
     }
@@ -497,6 +547,12 @@ export component App inherits Window {
     public function composer-clip(kind: string) { field.clipboard(kind); }
     // Reply to the message whose row is under (x, y).
     public function reply-at(x: length, y: length) { reply-x = x; reply-y = y; reply-request += 1; }
+    // Select all text of the message under (x, y).
+    public function select-text-at(x: length, y: length) { select-x = x; select-y = y; select-request += 1; }
+    // Open the menu of the message under (x, y).
+    public function menu-at(x: length, y: length) { point-menu-x = x; point-menu-y = y; point-menu-request += 1; }
+    // Copy the text selected in message `id`.
+    public function copy-text(id: int) { copy-id = id; copy-request += 1; }
     public function focus-history() { history-focus = true; history-keys.focus(); root.history-key("focus"); }
     // Focus the history without asking Rust to focus a row, for Rust code
     // that already holds the inbox.
@@ -843,6 +899,8 @@ export component App inherits Window {
         local := SearchBox {
             y: 76px; x: root.gap; width: parent.width - root.gap * 2; visible: root.is-search;
             hint: "Filter messages in this chat"; changed-query => { root.refresh(); } close => { root.dismiss(); } shortcut(e) => { return root.keys(e); }
+            // Enter shows the focused result, or the newest, in the chat.
+            submit => { root.history-key("context"); }
         }
 
         // Presses on the history background start drag selection. It sits
@@ -872,6 +930,7 @@ export component App inherits Window {
             interval: 16ms;
             running: root.dragging && (drag-zone.mouse-y < 28px || drag-zone.mouse-y > drag-zone.height - 28px);
             triggered => {
+                root.place-id = -1;
                 history.content-y = clamp(
                     history.content-y + (drag-zone.mouse-y < 28px ? 14px : -14px),
                     min(0px, history.visible-height - history.content-height), 0px);
@@ -890,33 +949,67 @@ export component App inherits Window {
             // Never collapse to zero: an empty list would stop measuring rows.
             x: 0; height: max(64px, room - spare); y: top + room - self.height; width: parent.width;
             horizontal-scrollbar-policy: always-off;
-            scrolled => { root.pinned = root.at-bottom; }
+            scrolled => { root.pinned = root.at-bottom; root.place-id = -1; }
             changed visible-height => { if root.pinned { root.bottom(); } }
             for row in root.messages: Bubble {
                 msg: row; width: history.visible-width; margin: root.gap;
                 selecting: root.counts.total > 0;
+                filtered: root.history-filtered;
                 viewport-y: history.content-y;
                 pointer-y: root.dragging ? clamp(drag-zone.mouse-y, 1px, drag-zone.height - 1px) : drag-zone.has-hover ? drag-zone.mouse-y : -1px;
                 dragging: root.dragging;
                 flash-id: root.flash-id;
-                align-id: root.align-id; align-request: root.align-request; align-offset: root.align-offset;
+                place-id: root.place-id; place-request: root.place-request;
                 hold-request: root.hold-request; hold-x: root.hold-x; hold-y: root.hold-y; held: root.held;
                 tap-request: root.tap-request; tap-y: root.tap-y; tap-shift: root.tap-shift;
                 reply-request: root.reply-request; reply-x: root.reply-x; reply-y: root.reply-y;
+                select-request: root.select-request; select-x: root.select-x; select-y: root.select-y;
+                point-menu-request: root.point-menu-request; point-menu-x: root.point-menu-x; point-menu-y: root.point-menu-y;
+                copy-request: root.copy-request; copy-id: root.copy-id;
+                placed(y) => { root.placed(y); }
                 action(a) => { root.action(a, row.id); }
                 menu(mx, my) => { root.open-menu(row.id, mx, my, false); }
+                text-menu(mx, my) => { root.open-text-menu(row.id, mx, my); }
                 react-menu(mx, my) => { root.open-menu(row.id, mx, my, true); }
                 react(emoji) => { root.react(row.id, emoji); }
                 open-photo(x, y, w, h) => { root.open-photo(row.id, x, y, w, h); }
                 drag-over => { root.drag-over(row.id, false); }
                 top(y) => { root.top-id = row.id; root.top-y = y; }
-                align-to(v) => {
-                    history.content-y = clamp(v, min(0px, history.visible-height - history.content-height), 0px);
-                }
                 key(e) => { return root.keys(e); }
                 changed dragging => { if self.dragging && self.pointer-y >= self.y + history.content-y && self.pointer-y < self.y + history.content-y + self.height { root.drag-over(row.id, true); } }
                 changed menu-request => { if row.focused { root.open-menu(row.id, self.absolute-position.x + root.gap + 40px, self.absolute-position.y + 20px, false); } }
                 property <int> menu-request: root.menu-request;
+            }
+        }
+        // Drives a held place: a smooth place glides to its target, then
+        // every place holds a moment, so rows that settle late do not move
+        // the reader. A row not yet on screen is scrolled into view first.
+        Timer {
+            interval: 8ms;
+            running: root.place-id >= 0;
+            triggered => {
+                root.place-ticks += 1;
+                if root.place-ticks == 2 {
+                    // The list has laid out by now: ask the row again, or
+                    // bring it in when it is not there.
+                    if root.place-changed { root.place-request += 1; }
+                    else if !root.place-seen && root.place-row >= 0 && root.place-row < root.messages.length {
+                        history.ensure-row-visible(root.place-row, ScrollBehavior.instant);
+                    }
+                } else if root.place-ticks == 3 && root.place-changed && !root.place-seen
+                        && root.place-row >= 0 && root.place-row < root.messages.length {
+                    history.ensure-row-visible(root.place-row, ScrollBehavior.instant);
+                }
+                if root.place-seen && root.place-smooth {
+                    let target = root.place-target();
+                    if abs(target - history.content-y) < 1px {
+                        history.content-y = target;
+                        root.place-smooth = false;
+                    } else {
+                        history.content-y += (target - history.content-y) * 0.2;
+                    }
+                }
+                if root.place-ticks >= 90 { root.place-id = -1; }
             }
         }
         if root.messages.length == 0: EmptyState {
@@ -934,6 +1027,10 @@ export component App inherits Window {
                 if e.text == Key.Escape { root.dismiss(); return accept; }
                 if root.modal != "" { return accept; }
                 if (e.text == Key.F10 && e.modifiers.shift) || e.text == Key.Menu { root.menu-at-focus(); return accept; }
+                // Enter on a filter result shows it in the chat.
+                if root.history-filtered && e.text == Key.Return && !e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift {
+                    return root.history-key("context") ? accept : reject;
+                }
                 if !e.modifiers.control && !e.modifiers.alt {
                     if e.text == Key.UpArrow { return root.history-key(e.modifiers.shift ? "shift-up" : "up") ? accept : reject; }
                     if e.text == Key.DownArrow { return root.history-key(e.modifiers.shift ? "shift-down" : "down") ? accept : reject; }
@@ -1029,16 +1126,18 @@ export component App inherits Window {
             jump => { root.action("pinned-jump", root.pinned-id); }
         }
         // While an older page loads, a row at the top says so.
+        // It takes the floating day pill's place and shape. The round
+        // spinner reads inset, so its side gets 2 px less padding.
         if root.loading-older: Rectangle {
-            y: history.y + 8px; height: 30px; width: older-row.preferred-width + 28px;
+            y: history.y + 10px; height: 28px; width: older-text.x + older-text.width + 14px;
             x: (parent.width - self.width) / 2;
-            border-radius: 15px; background: Theme.pill; border-width: 1px; border-color: Theme.edge-soft;
-            drop-shadow-blur: 8px; drop-shadow-offset-y: 2px; drop-shadow-color: Theme.shadow-soft;
+            border-radius: 14px; background: Theme.pill; border-width: 1px; border-color: Theme.edge-soft;
+            drop-shadow-blur: 10px; drop-shadow-offset-y: 2px; drop-shadow-color: Theme.shadow-soft;
             accessible-role: text; accessible-label: root.older-label;
-            older-row := HorizontalLayout {
-                padding-left: 14px; spacing: 8px; alignment: center;
-                Spinner { y: 7px; }
-                Text { text: root.older-label; color: Theme.text-soft; font-size: 12px; vertical-alignment: center; }
+            Spinner { x: 12px; y: (parent.height - self.height) / 2; }
+            older-text := Text {
+                x: 36px; width: self.preferred-width; height: parent.height;
+                text: root.older-label; color: Theme.text-soft; font-size: 12px; font-weight: 600; vertical-alignment: center;
             }
         }
         // The day of the top visible message floats while scrolling.
@@ -1273,6 +1372,7 @@ export component App inherits Window {
             y: clamp(root.editing-menu ? root.menu-y - self.height - 8px : root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
             origin-x: root.menu-x - self.x; origin-y: root.menu-y - self.y;
             open: root.menu-open;
+            keep-focus: root.menu-keeps-focus;
             entries: root.menu-entries; strip: root.menu-strip; current-reaction: root.menu-reaction;
             run(a) => { root.action(a, -2); }
             react(e) => { root.pick-emoji(e); }
