@@ -459,6 +459,49 @@ fn diagnostics_list_sizes_and_states_without_content() {
 }
 
 #[test]
+fn diagnostics_sample_cpu_and_frames_only_while_open() {
+    let s = setup();
+    let labels = |s: &Setup| -> Vec<String> {
+        s.state
+            .borrow()
+            .diagnostics(&s.app)
+            .iter()
+            .map(|l| l.label.to_string())
+            .collect()
+    };
+    assert!(
+        !labels(&s).contains(&"CPU".to_string()),
+        "closed: no sampling"
+    );
+    assert!(
+        labels(&s).contains(&"Power".to_string()),
+        "power always shows"
+    );
+    s.app.set_modal("settings".into());
+    s.app.set_settings_section(5);
+    s.state.borrow_mut().storage_act(&s.app, "perf", "");
+    assert!(crate::perf::panel_sampling());
+    let open = labels(&s);
+    assert!(open.contains(&"CPU".to_string()), "{open:?}");
+    assert!(open.contains(&"Frames".to_string()), "{open:?}");
+    let me = Rc::downgrade(&s.state);
+    crate::perf::panel_tick(&s.app, &me);
+    let cpu = s
+        .state
+        .borrow()
+        .diagnostics(&s.app)
+        .into_iter()
+        .find(|l| l.label == "CPU")
+        .unwrap();
+    assert!(cpu.value.contains("of all"), "{}", cpu.value);
+    // Another section: the next tick stops sampling.
+    s.app.set_settings_section(3);
+    crate::perf::panel_tick(&s.app, &me);
+    assert!(!crate::perf::panel_sampling());
+    assert!(!labels(&s).contains(&"CPU".to_string()));
+}
+
+#[test]
 fn the_viewer_strip_follows_the_current_photo_and_jumps() {
     let s = setup();
     history(&s, (10..15).map(|id| stored(id, photo())).collect());

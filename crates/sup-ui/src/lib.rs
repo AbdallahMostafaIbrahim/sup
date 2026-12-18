@@ -29,6 +29,7 @@ pub mod measure;
 mod media;
 mod notify;
 mod pdf;
+mod perf;
 mod place;
 mod privacy;
 mod rich;
@@ -634,6 +635,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // `--tray` starts hidden, as Start with Windows does.
     let hidden = resident && std::env::args().any(|s| s == "--tray");
     let app = App::new()?;
+    perf::prepare(&app);
     // The platform exists now. Text lays out at the first render.
     fonts::install();
     let state = if live {
@@ -654,6 +656,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         bind(&app, Inbox::new(stress))
     };
+    perf::watch_power(&app);
     let gestures = gesture::Gestures::new(&app);
     {
         let weak = app.as_weak();
@@ -723,6 +726,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(file) = std::env::var_os("SUP_MEASURE") {
         measure::schedule(&app, state.clone(), start, stress, file.into());
     }
+    perf::schedule(&app, state.clone(), start);
     eprintln!("Window shown in {:?}", start.elapsed());
     // Closing the window can leave Sup in the tray, so the loop runs until
     // Quit, not until the last window hides.

@@ -56,6 +56,44 @@ pub fn metered() -> bool {
     win::metered()
 }
 
+/// Where the power comes from and whether Windows battery saver is on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Power {
+    pub on_battery: bool,
+    /// Windows battery saver, or energy saver on Windows 11.
+    pub saver: bool,
+    /// Battery charge, when Windows knows it.
+    pub percent: Option<u8>,
+}
+
+impl Power {
+    /// Read a forced state: `ac`, `battery` or `saver`.
+    pub fn parse(value: &str) -> Option<Power> {
+        let on_battery = match value {
+            "ac" => false,
+            "battery" | "saver" => true,
+            _ => return None,
+        };
+        Some(Power {
+            on_battery,
+            saver: value == "saver",
+            percent: None,
+        })
+    }
+}
+
+/// The current power state. `SUP_POWER=ac`, `battery` or `saver` forces
+/// it for testing. One call costs a few microseconds.
+pub fn power() -> Power {
+    if let Some(p) = std::env::var("SUP_POWER")
+        .ok()
+        .and_then(|v| Power::parse(&v))
+    {
+        return p;
+    }
+    win::power()
+}
+
 /// Encrypt `data` so only the current Windows user can decrypt it.
 pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
     win::protect(data)
@@ -104,6 +142,23 @@ mod win {
         matches!(kind, NetworkCostType::Fixed | NetworkCostType::Variable)
             || cost.Roaming().unwrap_or(false)
             || cost.OverDataLimit().unwrap_or(false)
+    }
+
+    pub fn power() -> super::Power {
+        use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+        // SAFETY: zero is a valid bit pattern for this plain struct.
+        let mut s: SYSTEM_POWER_STATUS = unsafe { std::mem::zeroed() };
+        // SAFETY: the function fills the struct it points to.
+        if unsafe { GetSystemPowerStatus(&mut s) } == 0 {
+            return super::Power::default();
+        }
+        super::Power {
+            // 0 is battery, 1 is mains and 255 is unknown.
+            on_battery: s.ACLineStatus == 0,
+            saver: s.SystemStatusFlag == 1,
+            percent: (s.BatteryLifePercent <= 100 && s.BatteryFlag & 128 == 0)
+                .then_some(s.BatteryLifePercent),
+        }
     }
 
     pub fn animations_disabled() -> bool {
@@ -185,6 +240,9 @@ mod win {
     }
     pub fn animations_disabled() -> bool {
         false
+    }
+    pub fn power() -> super::Power {
+        super::Power::default()
     }
     pub fn protect(_: &[u8]) -> io::Result<Vec<u8>> {
         Err(io::Error::new(

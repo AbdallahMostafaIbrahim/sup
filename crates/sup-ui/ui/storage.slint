@@ -42,8 +42,8 @@ export global Storage {
     // "refresh", "budget" with "+", "-" or a step index, "auto:<group>" with a rule,
     // "review" with a chat, "kind" with a kind, "min" with "+" or "-",
     // "delete", "exclude" or "include" with a chat, "clear", "dedupe",
-    // "move", "saves", "open-saves", "open-data", "downloads", "open-log" and
-    // "copy-diag".
+    // "move", "saves", "open-saves", "open-data", "downloads", "open-log",
+    // "copy-diag" and "perf".
     callback act(string, string);
 }
 
@@ -449,7 +449,8 @@ export component ReviewPane inherits VerticalLayout {
 }
 
 export component DiagnosticsPane inherits VerticalLayout {
-    init => { Storage.act("refresh", ""); }
+    // "perf" samples CPU and frames each second until the page closes.
+    init => { Storage.act("refresh", ""); Storage.act("perf", ""); }
     spacing: 4px;
     Heading { text: "This session"; }
     Group {
@@ -467,5 +468,5 @@ export component DiagnosticsPane inherits VerticalLayout {
         Btn { label: "Copy details"; fired => { Storage.act("copy-diag", ""); } }
         Btn { label: "Refresh"; fired => { Storage.act("refresh", ""); } }
     }
-    Note { text: "The live test writes a local log. It never holds message text, phone numbers or keys. Nothing leaves this PC."; }
+    Note { text: "CPU and frame times update each second while this page is open. Frames count only while something moves. The live test writes a local log. It never holds message text, phone numbers or keys. Nothing leaves this PC."; }
 }

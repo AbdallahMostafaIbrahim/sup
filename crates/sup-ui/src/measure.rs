@@ -309,7 +309,7 @@ fn script(
 }
 
 #[cfg(windows)]
-mod process {
+pub(crate) mod process {
     use std::time::Duration;
     use windows_sys::Win32::{
         Foundation::FILETIME,
@@ -357,7 +357,7 @@ mod process {
 }
 
 #[cfg(not(windows))]
-mod process {
+pub(crate) mod process {
     pub fn memory() -> (u64, u64) {
         (0, 0)
     }
