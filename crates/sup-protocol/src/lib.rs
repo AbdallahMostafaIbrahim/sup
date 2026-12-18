@@ -106,6 +106,9 @@ pub enum ChatChange {
     /// `false` marks the chat unread. `true` means another device read it,
     /// so Sup must not send receipts for it.
     Read(bool),
+    /// The phone's unread count, from history sync. It raises the count
+    /// Sup keeps and never lowers it.
+    Unread(u32),
     /// Remove messages, up to `until` in Unix milliseconds when given. The
     /// chat stays.
     Clear {
@@ -332,6 +335,11 @@ pub enum Event {
     /// An empty response to FetchOlder needs a chat ID because there
     /// is no message to identify the conversation.
     NoOlderMessages {
+        chat: Jid,
+    },
+    /// The phone sent all it holds for `chat`. Scrolling past the archive
+    /// then ends at the start of the chat without asking the phone.
+    HistoryComplete {
         chat: Jid,
     },
     /// A page of older messages. It may overlap what is stored and arrive

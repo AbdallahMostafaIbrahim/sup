@@ -551,3 +551,64 @@ fn stats_count_the_archive_for_the_home_page() {
     );
     assert_eq!(report.files, 0);
 }
+
+/// History sync carries the phone's unread counts and says when a chat
+/// has nothing older left on the phone.
+#[test]
+fn the_phone_sets_unread_counts_and_ends_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = start(dir.path());
+    a.net.play(Event::History {
+        messages: vec![incoming("h1", MIRA, MIRA, "", 1_000)],
+        last: true,
+    });
+    let oldest = a.wait("history page", |u| match u {
+        Update::History { chat, messages, .. } if chat == MIRA => messages.first().map(|m| m.id),
+        _ => None,
+    });
+    a.net.play(Event::ChatState {
+        chat: MIRA.into(),
+        change: ChatChange::Unread(4),
+        ts: 0,
+    });
+    a.chats("phone count", |c| {
+        c.iter().any(|c| c.jid == MIRA && c.unread == 4)
+    });
+    a.net.play(Event::HistoryComplete { chat: MIRA.into() });
+    // A lower count never lowers what Sup holds. Its update also shows the
+    // end of history was handled, since events arrive in order.
+    a.net.play(Event::ChatState {
+        chat: MIRA.into(),
+        change: ChatChange::Unread(2),
+        ts: 0,
+    });
+    let chats = a.chats("lower count", |_| true);
+    assert_eq!(chats.iter().find(|c| c.jid == MIRA).unwrap().unread, 4);
+    a.request(Request::LoadOlder {
+        chat: MIRA.into(),
+        before: oldest,
+    });
+    let mut asked = false;
+    let empty = a.wait("start of chat", |u| match u {
+        Update::AskedPhone { .. } => {
+            asked = true;
+            None
+        }
+        Update::History {
+            chat,
+            messages,
+            older: true,
+        } if chat == MIRA => Some(messages.is_empty()),
+        _ => None,
+    });
+    assert!(empty && !asked, "the chat starts here");
+    assert!(
+        !a.net
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| matches!(c, Command::FetchOlder { .. })),
+        "the phone is not asked again"
+    );
+}

@@ -62,7 +62,7 @@ The archive folds Arabic diacritics, tatweel, alef forms, ta marbuta (to ha), al
 7. Space sends at least 150 ms apart, so a long queue does not burst.
 8. Hold anything queued for more than 24 hours until the user sends or discards it. The clock is injectable for tests.
 9. A queued message that never reached the network can change or be withdrawn. After the first attempt it cannot.
-10. Store history pages in time order. Pages can overlap or arrive out of order; each message is stored once and the UI inserts it in place.
+10. Store history pages in time order. Pages can overlap or arrive out of order; each message is stored once and the UI inserts it in place. The first sync sets each chat's unread count from the phone; it raises Sup's count and never lowers it. When the phone marks a chat's history complete with nothing older left, Sup records it, and scrolling past the archive ends at the start of the chat without asking the phone.
 11. Name people when the archive is read: the address book name, then the name they chose (shown as "~ Name"), then the phone number. Never show a raw address. Keep group members with their roles.
 12. A revoke removes the text and its search entry and keeps a placeholder. Disappearing messages leave the archive when they expire. View-once content is never stored; a notice takes its place.
 13. Keep drafts and the selected chat in the encrypted archive.

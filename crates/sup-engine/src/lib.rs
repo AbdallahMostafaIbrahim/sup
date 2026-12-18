@@ -84,6 +84,13 @@ pub fn is_pdf(info: &MediaInfo) -> bool {
 const OLDER_COUNT: u32 = 50;
 /// The shortest gap between older-history requests for one chat.
 const OLDER_GAP: Duration = Duration::from_secs(15);
+
+/// The session key that records the phone finished sending a chat's
+/// history.
+fn history_end_key(chat: &str) -> String {
+    format!("history-end:{chat}")
+}
+
 /// Picture lookups that wait their turn. Older ones beyond this drop.
 const PICTURE_QUEUE: usize = 48;
 /// The shortest pause after the server asks for fewer picture lookups.
@@ -1776,10 +1783,17 @@ impl<P: Fn(Update)> Worker<P> {
             && !self.pictures.is_empty()
     }
 
-    /// Ask the phone for messages older than stored message `before`. At most
+    /// Ask the phone for messages older than stored message `before`.
+    /// Never for a chat whose history the phone finished sending. At most
     /// one request per chat every [`OLDER_GAP`]. Returns true when it went out.
     async fn ask_phone_for_older(&mut self, chat: &str, before: i64) -> bool {
-        if !self.online
+        // The phone already said it holds nothing older.
+        let complete = self
+            .report(self.store.session.get(&history_end_key(chat)))
+            .flatten()
+            .is_some();
+        if complete
+            || !self.online
             || self
                 .older_asks
                 .get(chat)
@@ -2366,6 +2380,20 @@ impl<P: Fn(Update)> Worker<P> {
                     });
                 }
             }
+            Event::HistoryComplete { chat } => {
+                let Some(chat) = self.report(self.store.archive.existing_chat(&chat)) else {
+                    return;
+                };
+                self.report(self.store.session.set(&history_end_key(&chat), b"1"));
+                // A request still waiting gets its answer now.
+                if self.older_asks.remove(&chat).is_some() {
+                    (self.publish)(Update::History {
+                        chat,
+                        messages: Vec::new(),
+                        older: true,
+                    });
+                }
+            }
             Event::NoOlderMessages { chat } => {
                 if self.older_asks.remove(&chat).is_some() {
                     (self.publish)(Update::History {
@@ -2675,6 +2703,9 @@ impl<P: Fn(Update)> Worker<P> {
             }
             ChatChange::Read(false) => {
                 self.report(archive.set_marked_unread(chat, true));
+            }
+            ChatChange::Unread(count) => {
+                self.report(archive.raise_unread(chat, count));
             }
             // Another device read the chat and sent the receipts itself.
             ChatChange::Read(true) if remote => {

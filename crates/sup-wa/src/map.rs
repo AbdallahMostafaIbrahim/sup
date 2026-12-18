@@ -1558,6 +1558,10 @@ pub(crate) struct History {
     pub polls: Vec<(String, PollSecret)>,
     /// Conversations in the chunk, for sync progress.
     pub chats: usize,
+    /// The phone's unread count for each chat that has unread messages.
+    pub unread: Vec<(String, u32)>,
+    /// Chats the phone finished sending, with nothing older left on it.
+    pub complete: Vec<String>,
 }
 
 /// Maps a history sync chunk to text messages, push names and aliases. `own` is our
@@ -1583,6 +1587,25 @@ pub(crate) fn history_with(sync: &wa::HistorySync, me: &Own) -> History {
             .or_else(|| conversation.display_name.clone())
             .unwrap_or_default();
         out.chats += 1;
+        if let Some(count) = conversation.unread_count.filter(|&n| n > 0) {
+            out.unread.push((chat.clone(), count));
+        }
+        if conversation.marked_as_unread == Some(true) {
+            out.events.push(Event::ChatState {
+                chat: chat.clone(),
+                change: ChatChange::Read(false),
+                ts: 0,
+            });
+        }
+        {
+            use wa::conversation::EndOfHistoryTransferType as End;
+            if conversation.end_of_history_transfer == Some(true)
+                && conversation.end_of_history_transfer_type
+                    == Some(End::COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY)
+            {
+                out.complete.push(chat.clone());
+            }
+        }
         for item in &conversation.messages {
             let Some(info) = item.message.as_option() else {
                 continue;
@@ -2572,6 +2595,41 @@ mod tests {
         let mut item = wa::HistorySyncMsg::default();
         item.message = MessageField::some(info);
         item
+    }
+
+    #[test]
+    fn history_carries_unread_counts_and_the_end_of_each_chat() {
+        use wa::conversation::EndOfHistoryTransferType as End;
+        let mut done = wa::Conversation::default();
+        done.id = ALICE.into();
+        done.unread_count = Some(3);
+        done.end_of_history_transfer = Some(true);
+        done.end_of_history_transfer_type =
+            Some(End::COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY);
+        let mut more = wa::Conversation::default();
+        more.id = GROUP.into();
+        more.unread_count = Some(0);
+        more.marked_as_unread = Some(true);
+        more.end_of_history_transfer = Some(true);
+        more.end_of_history_transfer_type = Some(End::COMPLETE_BUT_MORE_MESSAGES_REMAIN_ON_PRIMARY);
+        let mut sync = wa::HistorySync::default();
+        sync.conversations = vec![done, more];
+
+        let out = history(&sync, ME);
+        assert_eq!(
+            out.unread,
+            vec![(ALICE.to_owned(), 3)],
+            "zero counts stay out"
+        );
+        assert_eq!(
+            out.complete,
+            vec![ALICE.to_owned()],
+            "more on the phone is not the end"
+        );
+        assert!(out.events.iter().any(|e| matches!(
+            e,
+            Event::ChatState { chat, change: ChatChange::Read(false), .. } if chat == GROUP
+        )));
     }
 
     #[test]

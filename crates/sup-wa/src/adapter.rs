@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use sup_protocol::{
-    Answer, BusinessProfile, Command, Connector, Contact, Event, GroupInfo, Link, Picture,
-    ProfileInfo, Receipt,
+    Answer, BusinessProfile, ChatChange, Command, Connector, Contact, Event, GroupInfo, Link,
+    Picture, ProfileInfo, Receipt,
 };
 use tokio::sync::{Notify, mpsc};
 use wacore::iq::groups::GroupParticipatingIq;
@@ -826,6 +826,21 @@ impl Adapter {
         // Votes and pins name messages the pages just stored.
         for event in history.events {
             self.emit(event).await;
+        }
+        // The phone's unread counts describe the chat list it sent, so
+        // on-demand pages leave them alone.
+        if counts {
+            for (chat, count) in history.unread {
+                self.emit(Event::ChatState {
+                    chat,
+                    change: ChatChange::Unread(count),
+                    ts: 0,
+                })
+                .await;
+            }
+        }
+        for chat in history.complete {
+            self.emit(Event::HistoryComplete { chat }).await;
         }
     }
 

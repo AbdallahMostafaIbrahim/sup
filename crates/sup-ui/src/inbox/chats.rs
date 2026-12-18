@@ -434,6 +434,7 @@ impl Inbox {
                         c.marked_unread = false;
                     }
                     ChatChange::Read(false) => c.marked_unread = true,
+                    ChatChange::Unread(count) => c.unread = c.unread.max(count),
                     ChatChange::Clear { .. } | ChatChange::Delete { .. } => {}
                 }
             }
@@ -469,7 +470,9 @@ impl Inbox {
             ChatChange::Mute(_) => format!("Muted {chats} on this PC"),
             ChatChange::Read(true) => format!("Marked {chats} as read"),
             ChatChange::Read(false) => format!("Marked {chats} as unread on this PC"),
-            ChatChange::Clear { .. } | ChatChange::Delete { .. } => String::new(),
+            ChatChange::Unread(_) | ChatChange::Clear { .. } | ChatChange::Delete { .. } => {
+                String::new()
+            }
         };
         self.chat_selection.clear();
         self.chat_anchor = None;

@@ -2661,6 +2661,15 @@ impl Archive {
         )? > 0)
     }
 
+    /// Raise a chat's unread count to `count`, never lowering it.
+    pub fn raise_unread(&self, jid: &str, count: u32) -> Result<bool> {
+        let changed = self.write().execute(
+            "UPDATE chats SET unread = ?2 WHERE jid = ?1 AND unread < ?2",
+            params![jid, count],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn set_marked_unread(&self, jid: &str, unread: bool) -> Result<bool> {
         Ok(self.write().execute(
             "UPDATE chats SET marked_unread = ?2 WHERE jid = ?1",
