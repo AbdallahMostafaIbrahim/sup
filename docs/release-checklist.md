@@ -2,7 +2,7 @@
 
 Results of the Week 2 data rules and the Week 7 release checks. Each item says whether it was **measured** (run here, with the result stated) or is **unverified** (reviewed or reasoned, not run). Nothing here connected to WhatsApp. Every test used synthetic data, the mock server and temporary folders.
 
-Measured on December 18, 2026, on the development machine, version 0.1.0, schema version 13.
+Measured on December 18, 2026, on the development machine, version 0.1.0, schema version 18.
 
 ## Places and positions
 
@@ -40,10 +40,12 @@ A message deleted for everyone, an expired disappearing message and a view-once 
 | Starred list, details panel shared media | The item leaves; the panel asks again. | Reviewed, no test |
 | Downloads list | The entry, with its file name, leaves and the list is saved again. | `deleted_files_leave_the_downloads_list_and_opened_copies` |
 | Opened copies in `%TEMP%\Sup\open` | Deleted with the message. A copy another app holds goes at the next start. | same |
+| Our messages in a disappearing chat | Stored with `expires_at` from the chat's timer, which each message also carries to the other devices. Every place in this table then treats them as expiring messages. A newer timer setting wins over an older one. | `our_messages_in_a_disappearing_chat_carry_its_timer_and_expire`, `chat_timers_keep_the_newest_setting_and_time_our_messages` |
+| GIFs Sup sends, in `%TEMP%\Sup\synthetic` | An animated GIF the user sends passes through as an MP4 for a moment, because Media Foundation's writer needs a file, and is deleted once read. Received files never pass through. A crash while it writes would leave the file. | `animated_gifs_send_as_looping_videos`; the crash case is reviewed, not run |
 | Decoded photos, frames, playback | Dropped from memory. | `late_media_cannot_restart_playback_or_restore_deleted_images` |
 | Windows notifications | A notification that shows or waits with the message's text is withdrawn. View-once shows only the notice. | `a_deleted_or_expired_message_withdraws_its_notification` |
 | In-app toasts | Carry status and actions, never message text. | Reviewed |
-| Saves and exports | Deleted rows have no file. Files of disappearing and view-once messages cannot be saved, revealed or zipped. Viewing inside Sup still works. Clipboard copy and forwarding follow WhatsApp. | `files_of_disappearing_messages_cannot_be_saved`, forward `eligible` test |
+| Saves and exports | Deleted rows have no file. Files of disappearing and view-once messages cannot be saved, revealed or zipped, stickers included. Viewing inside Sup still works. Clipboard copy and forwarding follow WhatsApp. | `files_of_disappearing_messages_cannot_be_saved`, `stickers_save_like_other_files_unless_restricted`, forward `eligible` test |
 | Home page statistics | Counts only. Deleted rows do not count; expired rows are gone. | `expired_and_revoked_messages_leave_the_statistics`, existing stats test |
 | Diagnostics log | Never holds message text. | `the_diagnostics_log_keeps_no_secrets_from_a_mock_session` |
 | Write-ahead log | Encrypted, overwritten at checkpoints. | `history_and_journal_stay_encrypted` |
@@ -52,7 +54,7 @@ A message deleted for everyone, an expired disappearing message and a view-once 
 
 ### Upgrade and migration
 
-Measured. `every_older_schema_upgrades_without_loss` builds an archive at each schema version from 1 to 13 by running only the first steps, fills it with the rows that version allows, then opens it. Every one reaches version 13 with its messages, unread count, sender names, reactions, saved drafts and a working search index. FTS5 `integrity-check` passes. `interrupted_migration_rolls_back_and_retries` covers a crash mid-step.
+Measured. `every_older_schema_upgrades_without_loss` builds an archive at each schema version from 1 to 18 by running only the first steps, fills it with the rows that version allows, then opens it. Every one reaches version 18 with its messages, unread count, sender names, reactions, saved drafts and a working search index. FTS5 `integrity-check` passes. `interrupted_migration_rolls_back_and_retries` covers a crash mid-step.
 
 Unverified: an archive written by a released build on another machine.
 
