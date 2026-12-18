@@ -329,6 +329,71 @@ pub fn tiles(
         .collect()
 }
 
+/// The files of an album, for its download button.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AlbumFiles {
+    /// Files not on this PC that a click can get.
+    pub missing: usize,
+    /// Files on this PC.
+    pub here: usize,
+    /// All files, except ones no longer available anywhere.
+    pub count: usize,
+    /// Some files are downloading.
+    pub busy: bool,
+    /// Every missing file has to come from the phone.
+    pub phone: bool,
+}
+
+/// Count an album's files by state. Demo messages count as here.
+pub fn album_files(chat: &Chat, start: usize, end: usize, media: &MediaStore) -> AlbumFiles {
+    let mut files = AlbumFiles::default();
+    let mut expired = 0;
+    for m in chat.messages().get(start..end).unwrap_or_default() {
+        let state = m.store_id.map_or("", |id| media.tile_state(id).0);
+        match state {
+            "gone" => continue,
+            "" => files.here += 1,
+            "loading" => files.busy = true,
+            "expired" => {
+                files.missing += 1;
+                expired += 1;
+            }
+            _ => files.missing += 1,
+        }
+        files.count += 1;
+    }
+    files.phone = files.missing > 0 && expired == files.missing;
+    files
+}
+
+/// The store IDs of an album's files that a click can get, or that are
+/// downloading, in album order.
+pub fn album_ids(
+    chat: &Chat,
+    start: usize,
+    end: usize,
+    media: &MediaStore,
+    states: &[&str],
+) -> Vec<i64> {
+    chat.messages()
+        .get(start..end)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|m| m.store_id)
+        .filter(|id| states.contains(&media.tile_state(*id).0))
+        .collect()
+}
+
+/// The album lead of the message at `position`, when it is a later item.
+pub fn album_lead(chat: &Chat, position: usize) -> Option<usize> {
+    if album(chat, position) != Album::Member {
+        return None;
+    }
+    (position.saturating_sub(ALBUM_MAX)..position)
+        .rev()
+        .find(|&p| matches!(album(chat, p), Album::Lead(_, end) if end > position))
+}
+
 /// Decode a small image that travels with a card.
 pub fn decode(bytes: &[u8]) -> Image {
     crate::media::pixels(bytes, 512)

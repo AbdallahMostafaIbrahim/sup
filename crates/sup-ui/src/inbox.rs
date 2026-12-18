@@ -1046,6 +1046,7 @@ impl Inbox {
             Update::Cleared { chat } => self.cleared(app, &chat, false),
             Update::ChatRemoved { chat } => self.cleared(app, &chat, true),
             Update::Downloaded { id, bytes, .. } => self.media.downloaded(id, bytes),
+            Update::Still { id, jpeg } => self.media.still(id, jpeg),
             Update::Pictures(pictures) => self.pictures_arrived(pictures),
             Update::AskedPhone { chat } => self.asked_phone(app, &chat),
             Update::OlderFailed { chat } => {
@@ -2360,10 +2361,11 @@ impl Inbox {
                 self.open_modal(app, "emoji");
                 return;
             }
-            // Save goes straight to the save folder; Save as asks where.
+            // Download saves into the Sup folder and shows the file in
+            // Explorer; a file saved before shows again. Save as asks where.
             "save" if synced_media.is_some() => {
                 let sid = synced_media.expect("synced media");
-                self.media.fetch(sid, true, Some(After::SaveIn));
+                self.media.fetch(sid, true, Some(After::Reveal));
                 return;
             }
             "copy-image" => {

@@ -11,6 +11,9 @@
 //!   viewer, join the downloads list. See [`crate::downloads`].
 //! - Large photos decode within limits on the worker. A viewer decode that
 //!   is no longer on screen is skipped, so stepping fast never queues up.
+//! - A video's still and a PDF's first page are made once, from a file on
+//!   this PC, and kept in the archive as a small JPEG. Later starts show
+//!   them without the file. Nothing downloads just to make one.
 
 use crate::{App, assets::Photos, audio};
 use slint::{ComponentHandle, Image, Rgba8Pixel, SharedPixelBuffer, Timer, TimerMode};
@@ -52,11 +55,16 @@ pub const COPY_EDGE: u32 = 8192;
 pub const MAX_SIDE: u32 = 30_000;
 pub const MAX_DECODE: u64 = 1 << 30;
 
-/// Video stills kept in memory: a frame near one second, sharp in the
-/// bubble and the filmstrip once the video is here.
+/// Stills kept in memory: a video frame near one second, or a document's
+/// first page, sharp in the bubble and the filmstrip.
 pub const POSTERS: usize = 64;
 /// The long edge of a video still.
 pub const POSTER_EDGE: u32 = 960;
+/// The long edge of a still kept in the archive. The bubble is at most
+/// 344 px wide, so this stays sharp at 150% scaling.
+pub const STILL_EDGE: u32 = 640;
+/// The width of a document's first page, from its thumbnail or rendered.
+pub const PAGE_EDGE: u32 = 480;
 
 /// The archive ID the viewer shows, read by the decode thread. -1 for none.
 static VIEWING: AtomicI64 = AtomicI64::new(-1);
@@ -92,9 +100,9 @@ pub enum After {
     Batch,
     /// Send this sticker to a chat, with an optional quote.
     Sticker(String, Option<String>),
-    /// Save into the save folder under a free name.
-    SaveIn,
-    /// Save into the save folder if needed, then show it in Explorer.
+    /// Save into the save folder under a free name, unless it was saved
+    /// there before, then show it in Explorer. Only the user's Download
+    /// does this; prefetches never open Explorer.
     Reveal,
     /// Copy the photo to the clipboard.
     Copy,
@@ -104,10 +112,7 @@ impl After {
     /// Whether a fetch for this joins the downloads list even when the
     /// file is here: the user saved something.
     fn saves(&self) -> bool {
-        matches!(
-            self,
-            After::Save(_) | After::SaveIn | After::Reveal | After::Batch
-        )
+        matches!(self, After::Save(_) | After::Reveal | After::Batch)
     }
 }
 
@@ -172,13 +177,18 @@ pub struct View {
 }
 
 enum Job {
-    Thumb(i64, Vec<u8>),
+    /// A thumbnail, fitted within the edge.
+    Thumb(i64, Vec<u8>, u32),
     Full(i64, Vec<u8>, u32),
     Viewer(i64, Vec<u8>),
     Audio(i64, Vec<u8>),
     Frames(i64, Vec<u8>),
     Copy(Vec<u8>),
     Poster(i64, Vec<u8>, String),
+    /// Render a PDF's first page.
+    Page(i64, Vec<u8>),
+    /// Decode a still the archive kept.
+    Kept(i64, Vec<u8>),
 }
 
 enum Done {
@@ -192,7 +202,10 @@ enum Done {
     Viewer(i64, Option<SharedPixelBuffer<Rgba8Pixel>>),
     Audio(i64, Result<audio::Pcm, String>),
     Copy(Option<SharedPixelBuffer<Rgba8Pixel>>),
-    Poster(i64, Option<SharedPixelBuffer<Rgba8Pixel>>),
+    /// A video still or a document's first page, and the JPEG to keep in
+    /// the archive: empty when none could be made, None when it came from
+    /// there.
+    Still(i64, Option<SharedPixelBuffer<Rgba8Pixel>>, Option<Vec<u8>>),
     /// A viewer decode skipped because the viewer moved on.
     Skipped,
     Frames(i64, Option<Animation>),
@@ -400,7 +413,7 @@ impl MediaStore {
             };
             let thumb = (!e.thumb_done).then(|| {
                 e.thumb_done = true;
-                e.info.thumbnail.clone()
+                (e.info.thumbnail.clone(), thumb_edge(e.info.kind))
             });
             let wants = matches!(e.state, State::Remote) && !e.asked && !e.full;
             if wants {
@@ -408,15 +421,15 @@ impl MediaStore {
             }
             (thumb, wants)
         };
-        if let Some(bytes) = thumb {
+        if let Some((bytes, edge)) = thumb {
             if self.inline.get() {
                 // The row being drawn picks the thumbnail up right away, so
                 // there is nothing to repaint.
-                if let Some(p) = pixels(&bytes, BLUR_EDGE) {
+                if let Some(p) = pixels(&bytes, edge) {
                     self.set_thumb(id, p, false);
                 }
             } else {
-                self.run(Job::Thumb(id, bytes));
+                self.run(Job::Thumb(id, bytes, edge));
             }
         }
         if prefetch {
@@ -576,11 +589,18 @@ impl MediaStore {
             e.info.kind
         };
         let afters = self.pending.borrow_mut().remove(&id).unwrap_or_default();
-        let wants_poster =
-            kind == MediaKind::Video && !self.entries.borrow().get(&id).is_some_and(|e| e.poster);
-        if wants_poster {
-            let mime = self.info(id).map(|i| i.mime).unwrap_or_default();
-            self.run(Job::Poster(id, bytes.clone(), mime));
+        let still = self
+            .entries
+            .borrow()
+            .get(&id)
+            .filter(|e| !e.poster && sup_engine::wants_still(&e.info))
+            .map(|e| e.info.mime.clone());
+        match still {
+            Some(mime) if kind == MediaKind::Video => {
+                self.run(Job::Poster(id, bytes.clone(), mime));
+            }
+            Some(_) => self.run(Job::Page(id, bytes.clone())),
+            None => {}
         }
         let decode_bubble = matches!(kind, MediaKind::Photo | MediaKind::Sticker)
             && !self.entries.borrow().get(&id).is_some_and(|e| e.full);
@@ -612,29 +632,20 @@ impl MediaStore {
                         Err(e) => self.say(&format!("Could not save {name}: {e}")),
                     }
                 }
-                After::SaveIn => match self.save_in_folder(id, &bytes) {
-                    Ok(path) => {
-                        let folder = path
-                            .parent()
-                            .and_then(|p| p.file_name())
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        self.say(&format!("Saved {name} to {folder}"));
-                    }
-                    Err(e) => self.say(&format!("Could not save the file: {e}")),
-                },
                 After::Reveal => {
                     let path = match self.saved_path(id) {
                         Some(p) => Ok(p),
-                        None => self.save_in_folder(id, &bytes),
+                        None => self.save_in_folder(id, &bytes).inspect(|p| {
+                            self.say(&format!("Saved {} to {}", file_name(p), folder_name(p)));
+                        }),
                     };
-                    match path.and_then(|p| reveal(&p)) {
-                        Ok(()) => {}
-                        Err(e) => self.say(&format!("Could not show the file: {e}")),
+                    match path {
+                        Ok(p) => {
+                            if let Err(e) = reveal(&p) {
+                                self.say(&format!("Could not show the file: {e}"));
+                            }
+                        }
+                        Err(e) => self.say(&format!("Could not save the file: {e}")),
                     }
                 }
                 After::Copy => self.run(Job::Copy(bytes.clone())),
@@ -715,6 +726,20 @@ impl MediaStore {
             e.asked = true;
             e.thumb_done = true;
         }
+        self.repaint(id);
+    }
+
+    /// A synthetic file in any state for screenshots. A file on this PC
+    /// counts as cached. Nothing reaches the engine.
+    pub fn stage_as(&self, id: i64, info: &MediaInfo, state: State, explicit: bool) {
+        self.register(id, info);
+        if let Some(e) = self.entries.borrow_mut().get_mut(&id) {
+            e.cached = matches!(state, State::Ready);
+            e.state = if e.cached { State::Remote } else { state };
+            e.explicit = explicit;
+            e.asked = true;
+        }
+        self.shown(id);
         self.repaint(id);
     }
 
@@ -1316,8 +1341,17 @@ impl MediaStore {
                 self.repaint(id);
             }
             Done::Skipped => {}
-            Done::Poster(id, Some(pixels)) => self.set_poster(id, Image::from_rgba8(pixels)),
-            Done::Poster(..) => {}
+            Done::Still(id, pixels, keep) => {
+                if !self.entries.borrow().contains_key(&id) {
+                    return;
+                }
+                if let Some(pixels) = pixels {
+                    self.set_poster(id, Image::from_rgba8(pixels));
+                }
+                if let Some(jpeg) = keep {
+                    self.ask(Request::SaveStill { id, jpeg });
+                }
+            }
             Done::Copy(pixels) => match pixels.map(|p| copy_pixels(&p)) {
                 Some(Ok(())) => self.say("Image copied"),
                 Some(Err(e)) => self.say(&format!("Could not copy the image: {e}")),
@@ -1367,7 +1401,12 @@ impl MediaStore {
         };
         for old in old {
             if let Some(e) = self.entries.borrow_mut().get_mut(&old) {
+                // The next time its row shows, the kept still comes back.
                 e.poster = false;
+                e.asked = false;
+                if matches!(e.state, State::Ready) {
+                    e.state = State::Remote;
+                }
             }
             match self.thumbs.borrow().get(&old).cloned() {
                 Some(t) => self.photos.insert(key(old), t),
@@ -1386,9 +1425,27 @@ impl MediaStore {
         self.repaint(id);
     }
 
-    /// Whether video `id` shows a sharp still.
+    /// Whether video or document `id` shows a sharp still.
     pub fn has_poster(&self, id: i64) -> bool {
         self.entries.borrow().get(&id).is_some_and(|e| e.poster)
+    }
+
+    /// The engine sent a still kept in the archive. It shows in place of
+    /// the blurred thumbnail.
+    pub fn still(&self, id: i64, jpeg: Vec<u8>) {
+        let wanted = self
+            .entries
+            .borrow()
+            .get(&id)
+            .is_some_and(|e| !e.poster && !e.full);
+        if wanted {
+            self.run(Job::Kept(id, jpeg));
+        }
+    }
+
+    /// How many stills are in memory.
+    pub fn poster_count(&self) -> usize {
+        self.posters.borrow().len()
     }
 
     fn set_thumb(&self, id: i64, pixels: SharedPixelBuffer<Rgba8Pixel>, repaint: bool) {
@@ -1514,7 +1571,7 @@ pub fn with_store(f: impl FnOnce(&MediaStore)) {
 
 fn decode(job: Job) -> Done {
     match job {
-        Job::Thumb(id, bytes) => Done::Thumb(id, pixels(&bytes, BLUR_EDGE)),
+        Job::Thumb(id, bytes, edge) => Done::Thumb(id, pixels(&bytes, edge)),
         Job::Full(id, bytes, edge) => {
             let full = pixels(&bytes, edge);
             let tile = full.as_ref().and_then(|p| shrink(p, TILE_EDGE));
@@ -1526,9 +1583,71 @@ fn decode(job: Job) -> Done {
         Job::Frames(id, bytes) => Done::Frames(id, animation(&bytes, ANIMATED_EDGE)),
         Job::Copy(bytes) => Done::Copy(pixels(&bytes, COPY_EDGE)),
         Job::Poster(id, bytes, mime) => {
-            Done::Poster(id, crate::video::poster(&bytes, &mime, POSTER_EDGE))
+            let still = crate::video::poster(&bytes, &mime, POSTER_EDGE);
+            let keep = still.as_ref().and_then(|p| jpeg(p, STILL_EDGE));
+            Done::Still(id, still, Some(keep.unwrap_or_default()))
         }
+        Job::Page(id, bytes) => {
+            let page = crate::pdf::first_page(&bytes, PAGE_EDGE);
+            let keep = page.as_ref().and_then(|p| jpeg(p, PAGE_EDGE));
+            Done::Still(id, page, Some(keep.unwrap_or_default()))
+        }
+        Job::Kept(id, bytes) => Done::Still(id, pixels(&bytes, STILL_EDGE), None),
     }
+}
+
+/// How sharp a thumbnail decodes: a document's first page stays readable,
+/// others are only a soft preview until the file arrives.
+fn thumb_edge(kind: MediaKind) -> u32 {
+    match kind {
+        MediaKind::Document => PAGE_EDGE,
+        _ => BLUR_EDGE,
+    }
+}
+
+/// Encode a still as a JPEG for the archive, fitted within `edge`. None
+/// when it would pass [`sup_store::MAX_STILL`].
+pub fn jpeg(p: &SharedPixelBuffer<Rgba8Pixel>, edge: u32) -> Option<Vec<u8>> {
+    let small = shrink(p, edge)?;
+    let rgba =
+        image::RgbaImage::from_raw(small.width(), small.height(), small.as_bytes().to_vec())?;
+    let rgb = image::DynamicImage::ImageRgba8(rgba).to_rgb8();
+    let mut out = vec![];
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80)
+        .encode_image(&rgb)
+        .ok()?;
+    (out.len() <= sup_store::MAX_STILL).then_some(out)
+}
+
+/// A synthetic document page for tests and screenshots: a title bar and
+/// lines of grey text on white, as a JPEG.
+pub fn sample_page(width: u32, height: u32) -> Vec<u8> {
+    let mut page = image::RgbImage::from_pixel(width, height, image::Rgb([255, 255, 255]));
+    let margin = width / 10;
+    let line = (height / 28).max(2);
+    let mut y = margin;
+    let mut n = 0u32;
+    while y + line < height - margin {
+        let (ink, w) = match n {
+            0 => (image::Rgb([32, 120, 96]), width - 2 * margin),
+            _ if n % 6 == 5 => (image::Rgb([255, 255, 255]), 0),
+            _ => (
+                image::Rgb([150, 156, 160]),
+                (width - 2 * margin) * (60 + (n * 37) % 40) / 100,
+            ),
+        };
+        let tall = if n == 0 { line * 2 } else { line / 2 + 1 };
+        for py in y..(y + tall).min(height) {
+            for px in margin..margin + w {
+                page.put_pixel(px, py, ink);
+            }
+        }
+        y += tall + line;
+        n += 1;
+    }
+    let mut out = vec![];
+    let _ = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&page);
+    out
 }
 
 /// Decode an animated WebP into frames fit within `edge`. None when it
@@ -1630,6 +1749,16 @@ pub fn pixels(bytes: &[u8], edge: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> 
         rgba.width(),
         rgba.height(),
     ))
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn folder_name(path: &Path) -> String {
+    path.parent().map(file_name).unwrap_or_default()
 }
 
 /// The summary of a multi-file save.

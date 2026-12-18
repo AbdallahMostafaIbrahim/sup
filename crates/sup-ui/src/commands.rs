@@ -84,6 +84,8 @@ pub struct Ctx {
     /// A synced document, video or audio file that opens in another app.
     pub openable: bool,
     pub forwardable: bool,
+    /// An album with files that are not on this PC.
+    pub album: bool,
     pub editable: bool,
     /// Queued and never sent.
     pub queued: bool,
@@ -745,17 +747,27 @@ pub static ACTIONS: &[Action] = &[
         Menu::Message,
         "copy",
     ),
+    // Download saves into the Sup folder and shows the file in Explorer.
+    // Save as asks where.
     menu(
-        act("save", "Save", Group::Messages, "S", Scope::History, |c| {
-            c.message && c.file
-        }),
+        alias(
+            act(
+                "save",
+                "Download",
+                Group::Messages,
+                "S",
+                Scope::History,
+                |c| c.message && c.file,
+            ),
+            "save keep export",
+        ),
         Menu::Message,
         "download",
     ),
     menu(
         act(
             "save-as",
-            "Save as",
+            "Save as…",
             Group::Messages,
             "Shift+S",
             Scope::History,
@@ -764,17 +776,30 @@ pub static ACTIONS: &[Action] = &[
         Menu::Message,
         "floppy-disk",
     ),
+    // Get brings a file into Sup without saving a copy, as a click on a
+    // photo does.
+    alias(
+        act(
+            "download",
+            "Get file",
+            Group::Messages,
+            "",
+            Scope::History,
+            |c| c.message && c.downloadable,
+        ),
+        "fetch load media",
+    ),
     menu(
         alias(
             act(
-                "download",
-                "Download",
+                "album-get",
+                "Get album files",
                 Group::Messages,
                 "",
                 Scope::History,
-                |c| c.message && c.downloadable,
+                |c| c.message && c.album,
             ),
-            "fetch file media",
+            "download photos videos group",
         ),
         Menu::Message,
         "cloud-download",

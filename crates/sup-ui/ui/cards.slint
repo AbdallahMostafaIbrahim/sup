@@ -1,4 +1,4 @@
-import {Theme, Label, Motion} from "controls.slint";
+import {Theme, Label, Motion, Ease} from "controls.slint";
 
 // One line of a card: a poll option, a contact or a button.
 // Polls fill count, share (0 to 1 of the leading option) and mine.
@@ -45,12 +45,13 @@ export component ProgressRing inherits Rectangle {
 
 // A small spinner for rows that wait, such as older messages loading.
 export component Spinner inherits Rectangle {
+    in property <color> ink: Theme.mint;
     width: 16px; height: 16px;
     accessible-role: none;
     Image {
         width: parent.width; height: parent.height;
         source: @image-url("../../../assets/icons/loader-circle.svg");
-        colorize: Theme.mint;
+        colorize: root.ink;
         transform-rotation: Motion.reduce ? 0deg : mod(animation-tick() / 900ms, 1.0) * 360deg;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
     }
@@ -313,11 +314,22 @@ export component InfoCard inherits Rectangle {
     }
 }
 
-// Several photos and videos from one sender, shown as a grid.
+// Several photos and videos from one sender, shown as a grid. When some
+// files are not on this PC, a button in the middle gets them all, and
+// shows how many are here while they download. A click then cancels.
 export component AlbumGrid inherits Rectangle {
     in property <[Tile]> tiles;
     in property <string> label;
+    // Files a click can get, files here, all files, whether some are
+    // downloading, and whether every missing file comes from the phone.
+    in property <int> get;
+    in property <int> here;
+    in property <int> count;
+    in property <bool> busy;
+    in property <bool> phone;
     callback open(int);
+    callback get-all();
+    callback cancel-all();
     clip: true;
     border-radius: 10px;
     accessible-role: list;
@@ -340,9 +352,41 @@ export component AlbumGrid inherits Rectangle {
         }
         if tile.more > 0: Rectangle {
             background: #0b0e10a8;
-            Label { text: "+" + tile.more; font-size: 26px; font-weight: 600; }
+            Label { text: "+" + tile.more; font-size: 26px; font-weight: 600; color: #ffffff; }
         }
         tile-area := TouchArea { mouse-cursor: pointer; clicked => { root.open(tile.id); } }
         Rectangle { background: tile-area.has-hover ? #ffffff10 : transparent; animate background { duration: Motion.hover; } }
+    }
+    if root.busy || root.get > 0: Rectangle {
+        x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+        height: 40px; width: words.preferred-width + 54px;
+        border-radius: 20px;
+        background: get-area.pressed ? #0b0e10f2 : get-area.has-hover ? #0b0e10e6 : #0b0e10c8;
+        border-width: 1px; border-color: #ffffff24;
+        animate background { duration: Motion.hover; }
+        transform-scale: get-area.pressed && !Motion.reduce ? 0.95 : 1;
+        animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+        accessible-role: button;
+        accessible-label: root.busy ? "Getting album files, " + root.here + " of " + root.count + " here. Cancel"
+            : root.phone ? "Get " + root.get + " files from your phone" : "Get " + root.get + " files";
+        accessible-action-default => { if root.busy { root.cancel-all(); } else { root.get-all(); } }
+        if root.busy && !get-area.has-hover: Spinner { x: 15px; y: 11px; width: 18px; height: 18px; ink: #ffffff; }
+        if !root.busy || get-area.has-hover: Image {
+            x: 15px; y: 11px; width: 18px; height: 18px;
+            source: root.busy ? @image-url("../../../assets/icons/x.svg")
+                : root.phone ? @image-url("../../../assets/icons/smartphone.svg")
+                : @image-url("../../../assets/icons/download.svg");
+            colorize: #ffffff;
+        }
+        words := Text {
+            x: 41px; height: parent.height; vertical-alignment: center;
+            text: root.busy ? root.here + " of " + root.count
+                : root.phone ? "Get " + root.get + " from phone" : "Get " + root.get + (root.get == 1 ? " file" : " files");
+            color: #ffffff; font-size: 13px; font-weight: 600;
+        }
+        get-area := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { if root.busy { root.cancel-all(); } else { root.get-all(); } }
+        }
     }
 }

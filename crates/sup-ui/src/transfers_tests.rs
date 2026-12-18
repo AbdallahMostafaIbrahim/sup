@@ -215,9 +215,14 @@ fn downloads_join_the_list_and_move_through_their_states() {
 }
 
 #[test]
-fn save_goes_to_the_save_folder_and_show_in_folder_selects_it() {
+fn download_saves_to_the_sup_folder_and_shows_it_in_explorer() {
     let s = setup();
-    history(&s, vec![stored(3, doc())]);
+    history(&s, vec![stored(3, doc()), stored(4, photo())]);
+    let revealed = || media::REVEALED.with(|r| r.borrow().clone());
+    let before = revealed().len();
+    // Prefetch never opens Explorer.
+    s.downloaded(4, attach::sample_png(32, 32, 0));
+    assert_eq!(revealed().len(), before);
     s.app.invoke_action("save".into(), s.ui_id(3));
     assert!(
         s.requests()
@@ -228,6 +233,7 @@ fn save_goes_to_the_save_folder_and_show_in_folder_selects_it() {
     let folder = s.saves.path().join("Sup");
     let path = folder.join("خطة Plan.pdf");
     assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1");
+    assert_eq!(revealed().last(), Some(&path), "Explorer selects the file");
     assert!(
         s.notices.borrow().iter().any(|n| n.starts_with("Saved")),
         "{:?}",
@@ -235,14 +241,17 @@ fn save_goes_to_the_save_folder_and_show_in_folder_selects_it() {
     );
     assert!(s.transfers()[0].saved);
     s.state.borrow_mut().downloads_act(&s.app, "reveal", 3);
-    assert_eq!(
-        media::REVEALED.with(|r| r.borrow().last().cloned()),
-        Some(path)
-    );
-    // Saving again never overwrites.
+    assert_eq!(revealed().last(), Some(&path));
+    // Downloading again shows the same file instead of a copy.
     s.app.invoke_action("save".into(), s.ui_id(3));
     s.downloaded(3, b"%PDF-1".to_vec());
-    assert!(folder.join("خطة Plan (1).pdf").exists());
+    assert_eq!(revealed().last(), Some(&path));
+    assert!(!folder.join("خطة Plan (1).pdf").exists());
+    // A photo downloads the same way.
+    s.app.invoke_action("save".into(), s.ui_id(4));
+    s.downloaded(4, attach::sample_png(32, 32, 0));
+    let shown = revealed().last().cloned().unwrap();
+    assert_eq!(shown.parent(), Some(folder.as_path()));
     // Go to message closes the panel and stays in the chat.
     s.app.set_modal("downloads".into());
     s.state.borrow_mut().downloads_act(&s.app, "goto", 3);

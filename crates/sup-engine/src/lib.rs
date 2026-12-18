@@ -61,6 +61,25 @@ use tokio::sync::mpsc;
 
 /// Prefetches that wait for a download slot. Older ones beyond this drop.
 const PREFETCH_QUEUE: usize = 24;
+/// A cached video or PDF up to this size goes to the UI once so it can
+/// make a still. Larger files wait for the user to open them.
+pub const STILL_SOURCE_MAX: u64 = 100 << 20;
+
+/// Whether the UI makes a still from this file: videos, and PDFs that
+/// came without a first-page thumbnail.
+pub fn wants_still(info: &MediaInfo) -> bool {
+    match info.kind {
+        MediaKind::Video => true,
+        MediaKind::Document => info.thumbnail.is_empty() && is_pdf(info),
+        _ => false,
+    }
+}
+
+/// Whether a document is a PDF, by type or by name.
+pub fn is_pdf(info: &MediaInfo) -> bool {
+    info.mime.eq_ignore_ascii_case("application/pdf")
+        || info.file_name.to_ascii_lowercase().ends_with(".pdf")
+}
 /// Messages asked of the phone per older-history request, as WhatsApp Web asks.
 const OLDER_COUNT: u32 = 50;
 /// The shortest gap between older-history requests for one chat.
@@ -279,6 +298,13 @@ pub enum Request {
     /// stickers and voice notes download in the background. Cached files are
     /// sent from the cache. A new list goes ahead of the earlier ones.
     Prefetch(Vec<i64>),
+    /// Keep a still the UI made for message `id`: a video frame or a
+    /// document's first page, as a JPEG. It returns with
+    /// [`Update::Still`] when the message is prefetched again.
+    SaveStill {
+        id: i64,
+        jpeg: Vec<u8>,
+    },
     Retry(i64),
     /// Withdraw a queued message that never reached the network.
     Cancel(i64),
@@ -486,6 +512,11 @@ pub enum Update {
     /// A chat left the archive.
     ChatRemoved {
         chat: String,
+    },
+    /// A still kept for message `id`. See [`Request::SaveStill`].
+    Still {
+        id: i64,
+        jpeg: Vec<u8>,
     },
     /// The file of message `id`, from the cache or the network.
     Downloaded {
@@ -938,6 +969,9 @@ impl<P: Fn(Update)> Worker<P> {
             return true;
         }
         let visual = matches!(info.kind, MediaKind::Photo | MediaKind::Sticker);
+        // A kept still stands in for a video or document. The rules below
+        // decide whether the file itself downloads.
+        let still = !explicit && self.send_still(&m, info);
         if !explicit {
             // A cached photo or sticker is drawn from the cache whatever the
             // rules say. Other cached files wait for a tap.
@@ -956,6 +990,20 @@ impl<P: Fn(Update)> Worker<P> {
                 .report(self.store.media.contains(&m.chat, &m.remote_id))
                 .unwrap_or(false)
             {
+                // A cached video or PDF without a still goes to the UI once,
+                // so it can make one. Later starts use the kept still.
+                if !still
+                    && wants_still(info)
+                    && info.size <= STILL_SOURCE_MAX
+                    && let Some(Some(bytes)) =
+                        self.report(self.store.media.get(&m.chat, &m.remote_id, self.now()))
+                {
+                    (self.publish)(Update::Downloaded {
+                        chat: m.chat,
+                        id,
+                        bytes,
+                    });
+                }
                 return true;
             }
             if !self.auto_allowed(info.kind, &m.chat) {
@@ -1021,6 +1069,23 @@ impl<P: Fn(Update)> Worker<P> {
         }
         self.pump().await;
         true
+    }
+
+    /// Send the still kept for a video or document. Returns true when the
+    /// UI already tried to make one: an empty still means it could not.
+    fn send_still(&self, m: &StoredMessage, info: &MediaInfo) -> bool {
+        if !matches!(info.kind, MediaKind::Video | MediaKind::Document) {
+            return false;
+        }
+        match self.report(self.store.archive.still(m.id)) {
+            Some(Some(jpeg)) => {
+                if !jpeg.is_empty() {
+                    (self.publish)(Update::Still { id: m.id, jpeg });
+                }
+                true
+            }
+            _ => false,
+        }
     }
 
     /// Queue lookups for missing or old pictures.
@@ -2754,6 +2819,9 @@ impl<P: Fn(Update)> Worker<P> {
                     }
                 }
                 self.pump().await;
+            }
+            Request::SaveStill { id, jpeg } => {
+                self.report(self.store.archive.set_still(id, &jpeg));
             }
             Request::Retry(id) => {
                 if let Some(Some(m)) = self.report(self.store.archive.retry(id)) {

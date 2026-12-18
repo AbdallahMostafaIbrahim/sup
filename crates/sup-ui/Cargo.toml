@@ -64,7 +64,13 @@ i-slint-backend-testing = "=1.19.1"
 [target.'cfg(windows)'.dependencies]
 # The video player decodes through Media Foundation, part of Windows. Same
 # crate and version as sup-platform; Microsoft's bindings, MIT or Apache-2.0.
+# Windows.Data.Pdf draws a PDF's first page for the document bubble.
 windows = { version = "0.62", features = [
+    "Data_Pdf",
+    "Foundation",
+    "Graphics_Imaging",
+    "Storage_Streams",
+    "UI",
     "Win32_Foundation",
     "Win32_Media_MediaFoundation",
     "Win32_System_Com",

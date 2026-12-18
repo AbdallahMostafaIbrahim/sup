@@ -164,7 +164,22 @@ impl History {
             if row + 1 < self.row_count() {
                 self.notify.row_changed(row + 1);
             }
+            // A later album item draws in its lead's grid and button.
+            if let Some(lead) = self.album_lead(row) {
+                self.notify.row_changed(lead);
+            }
         }
+    }
+
+    /// The row of the album lead that draws row `row`, if it is a later
+    /// album item.
+    fn album_lead(&self, row: usize) -> Option<usize> {
+        if self.is_filtered() {
+            return None;
+        }
+        let chat = self.chat.borrow();
+        let chat = chat.try_borrow().ok()?;
+        rich::album_lead(&chat, row)
     }
 
     /// Mark the chip for `emoji` on `id` as new, so it grows in.
@@ -295,9 +310,12 @@ impl History {
         let indent = chat.is_group() && !m.mine && system.is_none();
         let show_sender = indent && !grouped && !matches!(m.media, Some(Media::Sticker { .. }));
         let card = rich::card(m, |bytes| self.rich_image(&chat.name, m, bytes)).unwrap_or_default();
-        let tiles = match album {
-            Album::Lead(start, end) => rich::tiles(chat, start, end, &self.photos, &self.media),
-            _ => vec![],
+        let (tiles, files) = match album {
+            Album::Lead(start, end) => (
+                rich::tiles(chat, start, end, &self.photos, &self.media),
+                rich::album_files(chat, start, end, &self.media),
+            ),
+            _ => (vec![], rich::AlbumFiles::default()),
         };
         let header = m.extra.header.as_ref();
         let avatar_key = m.avatar_key();
@@ -466,6 +484,11 @@ impl History {
             system_alert: system.as_ref().is_some_and(|(_, alert)| *alert),
             system_icon: system.map(|(icon, _)| icon).unwrap_or_default(),
             hidden: album == Album::Member,
+            album_get: files.missing as i32,
+            album_here: files.here as i32,
+            album_count: files.count as i32,
+            album_busy: files.busy,
+            album_phone: files.phone,
             tiles: if tiles.is_empty() {
                 ModelRc::default()
             } else {
