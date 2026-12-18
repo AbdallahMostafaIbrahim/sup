@@ -445,7 +445,7 @@ impl Background {
                 } else {
                     m.sender_name.clone()
                 };
-                let text = notify::preview_text(&m.text, m.media.as_ref());
+                let text = crate::history::plain(&notify::preview_text(&m.text, m.media.as_ref()));
                 let mentions_me = self
                     .inbox
                     .try_borrow()

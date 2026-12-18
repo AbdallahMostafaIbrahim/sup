@@ -3,12 +3,11 @@
 import {ListView} from "std-widgets.slint";
 import {KeyButton, Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, Copyable, CopyButton} from "controls.slint";
 import {Entry} from "chats.slint";
-import {UnsavedTag} from "profile.slint";
 import {Spinner} from "cards.slint";
 
 // `saved` is false for people outside the address book. `detail` is the
 // name they chose or their number.
-export struct Member { name:string, role:string, initials:string, tint:color, photo:image, you:bool, saved:bool, detail:string }
+export struct Member { name:string, role:string, initials:string, tint:color, photo:image, you:bool, saved:bool, detail:string, picked:bool }
 // A shared photo, video, file or link. `id` is its archive ID, -1 when
 // not synced; `msg` is the loaded message, -1 when not loaded. `state` is
 // "" when the file is on this PC, else "remote", "loading", "expired",
@@ -199,6 +198,8 @@ export component Details inherits Rectangle {
     // Picking shared items: select mode, and what the picked items allow.
     in property <bool> picking;
     in property <PickBar> pick;
+    // Members picked in the members tab.
+    in property <int> member-picks;
     callback close();
     callback photo();
     callback search-messages();
@@ -320,32 +321,72 @@ export component Details inherits Rectangle {
             KeyButton { activate => { root.act(root.invite != "" ? "copy-invite" : "invite", -1); } }
             invite-area := TouchArea { mouse-cursor: pointer; clicked => { root.act(root.invite != "" ? "copy-invite" : "invite", -1); } }
         }
+        // Picked members: the count and what to do with them, over the
+        // search box.
+        if root.member-picks > 0: Rectangle {
+            x: 16px; y: parent.invite-h; width: parent.width - 32px; height: 36px;
+            border-radius: 10px; background: Theme.mint-deep;
+            accessible-role: groupbox; accessible-label: root.member-picks + " selected";
+            IconBtn {
+                x: 3px; y: 3px; width: 30px; height: 30px; glyph: 15px;
+                icon: @image-url("../../../assets/icons/x.svg"); label: "Clear selection (Esc)";
+                fired => { root.act("members-clear", -1); }
+            }
+            Label {
+                x: 38px; width: parent.width - self.x - member-actions.preferred-width - 8px;
+                text: root.member-picks + " selected"; font-size: 13px; font-weight: 600; color: Theme.text;
+            }
+            member-actions := HorizontalLayout {
+                x: parent.width - self.preferred-width - 3px; y: 3px; height: 30px; spacing: 0px;
+                IconBtn {
+                    width: 30px; height: 30px; glyph: 15px; tip-end: true;
+                    icon: @image-url("../../../assets/icons/check-check.svg"); label: "Select all members";
+                    fired => { root.act("members-all", -1); }
+                }
+                IconBtn {
+                    width: 30px; height: 30px; glyph: 15px; tip-end: true;
+                    icon: @image-url("../../../assets/icons/copy.svg");
+                    label: root.member-picks == 1 ? "Copy name and number" : "Copy " + root.member-picks + " names and numbers";
+                    fired => { root.act("members-copy", -1); }
+                }
+                IconBtn {
+                    width: 30px; height: 30px; glyph: 15px; tip-end: true;
+                    icon: @image-url("../../../assets/icons/message-circle.svg");
+                    label: root.member-picks == 1 ? "Message" : "Message in " + root.member-picks + " tabs";
+                    fired => { root.act("members-message", -1); }
+                }
+            }
+        }
         SearchBox {
+            visible: root.member-picks == 0;
             x: 16px; y: parent.invite-h; width: parent.width - 32px; height: 34px;
             hint: "Search " + root.member-count + (root.member-count == 1 ? " member" : " members");
             query <=> root.query;
             changed-query => { root.search-members(); }
             close => { self.query = ""; root.search-members(); }
         }
-        // A member opens their profile.
+        // A member opens their profile. Ctrl+click picks a member and
+        // Shift+click adds the range; while any are picked, a click picks.
         member-list := ListView {
             x: 8px; y: parent.invite-h + 44px; width: parent.width - 9px; height: parent.height - self.y;
             horizontal-scrollbar-policy: always-off;
             for m[i] in root.members: Rectangle {
                 height: 52px; width: member-list.visible-width - 12px;
                 accessible-role: button;
-                accessible-label: m.name + (m.role != "" ? ", " + m.role : "") + (m.saved ? "" : ", not in your contacts") + (m.you ? "" : ". Open profile");
+                property <bool> shift;
+                property <bool> ctrl;
+                accessible-label: m.name + (m.role != "" ? ", " + m.role : "") + (m.saved ? "" : ", not in your contacts") + (m.picked ? ", selected" : "") + (m.you ? "" : root.member-picks > 0 ? ". Select" : ". Open profile");
+                accessible-checkable: root.member-picks > 0; accessible-checked: m.picked;
                 accessible-action-default => { if !m.you { root.act("member", i); } }
-                Rectangle { border-radius: 9px; background: row.has-hover && !m.you ? Theme.row-hover : transparent; }
+                Rectangle { border-radius: 9px; background: m.picked ? Theme.row-selected : row.has-hover && !m.you ? Theme.row-hover : transparent; animate background { duration: Motion.hover; } }
                 Avatar { x: 10px; width: 36px; height: 36px; photo: m.photo; initials: m.initials; tint: m.tint; }
                 Label {
-                    x: 58px; y: m.detail != "" || !m.saved ? 8px : 0px; height: m.detail != "" || !m.saved ? 20px : parent.height;
+                    x: 58px; y: m.detail != "" ? 8px : 0px; height: m.detail != "" ? 20px : parent.height;
                     width: parent.width - self.x - role.width - 16px; text: m.name; font-size: 14px;
                 }
-                if m.detail != "" || !m.saved: HorizontalLayout {
-                    x: 58px; y: 29px; height: 18px; width: parent.width - self.x - role.width - 16px; spacing: 6px;
-                    if !m.saved: UnsavedTag { text: "Not in contacts"; }
-                    Label { text: m.detail; font-size: 12px; color: Theme.muted; }
+                if m.detail != "": Label {
+                    x: 58px; y: 29px; height: 18px; width: parent.width - self.x - role.width - 16px;
+                    text: m.detail; font-size: 12px; color: Theme.muted;
                 }
                 role := Rectangle {
                     visible: m.role != "";
@@ -354,9 +395,19 @@ export component Details inherits Rectangle {
                     role-text := Text { text: m.role; font-size: 11px; font-weight: 600; color: Theme.mint; vertical-alignment: center; }
                 }
                 KeyButton { enabled: !m.you; activate => { root.act("member", i); } }
-                row := TouchArea { mouse-cursor: m.you ? default : pointer; clicked => { if !m.you { root.act("member", i); } } }
+                row := TouchArea {
+                    mouse-cursor: m.you ? default : pointer;
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                            parent.shift = e.modifiers.shift; parent.ctrl = e.modifiers.control;
+                        }
+                    }
+                    clicked => {
+                        if !m.you { root.act(parent.shift ? "member-range" : parent.ctrl ? "member-pick" : "member", i); }
+                    }
+                }
                 name-copy := CopyButton {
-                    visible: row.has-hover || self.hovered;
+                    visible: root.member-picks == 0 && (row.has-hover || self.hovered);
                     x: parent.width - role.width - self.width - (m.role != "" ? 16px : 10px); y: (parent.height - self.height) / 2;
                     what: "Name"; text: m.name;
                 }

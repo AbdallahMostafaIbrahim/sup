@@ -117,6 +117,8 @@ pub struct Inbox {
     details_links: Rc<VecModel<crate::Shared>>,
     /// Shared items picked in the details panel. See inbox/pick.rs.
     details_pick: RefCell<pick::Pick>,
+    /// Members picked in the details panel. See inbox/members.rs.
+    member_pick: RefCell<members::MemberPick>,
     /// The emoji picker's recent picks.
     emoji: crate::emoji::Picker,
     /// The oldest archive ID already requested for older history, so one
@@ -237,6 +239,7 @@ mod gone;
 mod home;
 mod hooks;
 mod look;
+mod members;
 mod pick;
 mod pictures;
 mod place;
@@ -412,6 +415,7 @@ impl Inbox {
             details_files,
             details_links: Default::default(),
             details_pick: Default::default(),
+            member_pick: Default::default(),
             emoji: Default::default(),
             loading_before: None,
             read_pending: false,
@@ -1271,9 +1275,13 @@ impl Inbox {
                         return crate::privacy::HIDDEN_PREVIEW.to_string();
                     }
                     if chat.is_group() && !m.mine {
-                        format!("{}: {}", chats::first_name(&m.sender), m.preview())
+                        format!(
+                            "{}: {}",
+                            chats::first_name(&m.sender),
+                            crate::history::plain(&m.preview())
+                        )
                     } else {
-                        m.preview()
+                        crate::history::plain(&m.preview())
                     }
                 })
                 .unwrap_or_default()
@@ -1416,14 +1424,14 @@ impl Inbox {
             return Context {
                 kind: "edit".into(),
                 title: "Editing message".into(),
-                text: m.preview().into(),
+                text: crate::history::plain(&m.preview()).into(),
                 thumb,
                 has_thumb,
             };
         }
         if let Some(m) = chat.reply.and_then(|id| chat.get(id)) {
             let (thumb, has_thumb) = thumb(m.media.as_ref().and_then(Media::image_key));
-            let mut text = m.preview();
+            let mut text = crate::history::plain(&m.preview());
             if let Some(key) = &chat.attachment {
                 let _ = key;
                 text = format!("{text}  ·  Photo attached");

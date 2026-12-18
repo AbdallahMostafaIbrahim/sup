@@ -249,6 +249,33 @@ fn block(line: &str) -> Block<'_> {
     Block::Plain
 }
 
+/// Plain text with `@123` mentions written as names, for previews that
+/// show no formatting: the chat list, notifications and reply bars.
+pub fn plain_with(text: &str, names: Resolver) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut before: Option<char> = None;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if c == '@'
+            && let Some(digits) = mention_at(rest, before)
+            && let Some(named) = names(digits)
+        {
+            out.push('@');
+            match named {
+                Named::Me => out.push_str(sup_core::YOU),
+                Named::Person { name, .. } => out.push_str(name.trim_start_matches('~').trim()),
+            }
+            rest = &rest[1 + digits.len()..];
+            before = digits.chars().last();
+            continue;
+        }
+        out.push(c);
+        before = Some(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
 /// The digits of an `@123` mention at the start of `s`, when the text
 /// before it allows one. See [`sup_protocol::mention_tokens`].
 fn mention_at(s: &str, before: Option<char>) -> Option<&str> {
@@ -521,6 +548,27 @@ mod tests {
         );
         let md = to_markdown_with("مرحبا @201000000001 و @201000000009", &names);
         assert!(slint::StyledText::from_markdown(&md).is_ok(), "{md}");
+    }
+
+    #[test]
+    fn previews_write_mentions_as_names() {
+        let names = |d: &str| match d {
+            "900000000000123" => Some(Named::Person {
+                name: "~ Nour".into(),
+                jid: "900000000000123@lid".into(),
+            }),
+            "201000000009" => Some(Named::Me),
+            _ => None,
+        };
+        assert_eq!(
+            plain_with("صباح الخير @900000000000123 و @201000000009", &names),
+            "صباح الخير @Nour و @You"
+        );
+        assert_eq!(
+            plain_with("a@900000000000123 @555 @201000000002", &names),
+            "a@900000000000123 @555 @201000000002",
+            "emails, short and unknown numbers stay"
+        );
     }
 
     #[test]

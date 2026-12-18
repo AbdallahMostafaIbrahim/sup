@@ -152,6 +152,14 @@ impl Inbox {
             .iter()
             .map(|m| (m.jid.clone(), m.name.clone()))
             .collect();
+        let picked = {
+            let mut picks = self.member_pick.borrow_mut();
+            picks.follow(&chat.jid);
+            let order: Vec<String> = chat.members.iter().map(|m| m.jid.clone()).collect();
+            picks.retain(&order);
+            app.set_details_member_picks(picks.jids.len() as i32);
+            picks.jids.clone()
+        };
         let rows: Vec<Member> = shown
             .into_iter()
             .map(|m| {
@@ -177,6 +185,7 @@ impl Inbox {
                     you: is_you,
                     saved: m.saved || is_you,
                     detail: detail.into(),
+                    picked: !is_you && picked.contains(&m.jid),
                 }
             })
             .collect();
@@ -439,11 +448,8 @@ impl Inbox {
             ),
             "pin" => self.change_chats(app, vec![current], ChatChange::Pin(!pinned)),
             "archive" => self.change_chats(app, vec![current], ChatChange::Archive(!archived)),
-            "member" => {
-                let row = self.member_rows.borrow().get(raw.max(0) as usize).cloned();
-                if let Some((jid, name)) = row {
-                    self.open_profile(app, jid, name);
-                }
+            member if member.starts_with("member") => {
+                return self.member_action(app, member, raw);
             }
             "invite" => {
                 let jid = self.current_jid();

@@ -89,6 +89,7 @@ export component App inherits Window {
     // Picking shared items in the details panel. See details.slint.
     in property <bool> details-picking;
     in property <PickBar> details-pick;
+    in property <int> details-member-picks;
     // A person's profile over the details panel. See profile.slint.
     in-out property <bool> profile-open;
     in property <ProfileView> profile;
@@ -649,6 +650,7 @@ export component App inherits Window {
         }
         // Picks in the details panel clear first, and focus stays put.
         if root.info && !root.profile-open && (root.details-picking || root.details-pick.count > 0) { root.action("details-pick-clear", 0); return; }
+        if root.info && !root.profile-open && root.details-member-picks > 0 { root.action("details-members-clear", 0); return; }
         if root.bulk.count > 0 { root.bulk-act("bulk-clear", 0, 0); }
         else if root.side-view != "" { root.action("side-main", 0); }
         else if root.counts.total > 0 { root.action("clear", 0); }
@@ -1384,6 +1386,7 @@ export component App inherits Window {
         description: root.details-description; created: root.details-created;
         admin: root.details-admin; invite: root.details-invite; invite-state: root.details-invite-state;
         picking: root.details-picking; pick: root.details-pick;
+        member-picks: root.details-member-picks;
         query <=> root.details-query;
         tab <=> root.details-tab;
         close => { root.info = false; root.restore-focus(); }

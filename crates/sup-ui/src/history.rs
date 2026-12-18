@@ -592,6 +592,14 @@ fn named(digits: &str) -> Option<crate::compose::Named> {
     })
 }
 
+/// A message preview with mentions written as names.
+pub fn plain(text: &str) -> String {
+    if !text.contains('@') {
+        return text.to_owned();
+    }
+    crate::compose::plain_with(text, &named)
+}
+
 /// A message body with WhatsApp formatting and named mentions, for
 /// `StyledText`.
 pub fn styled(text: &str) -> slint::StyledText {

@@ -434,7 +434,7 @@ impl Inbox {
                         c.marked_unread = false;
                     }
                     ChatChange::Read(false) => c.marked_unread = true,
-                    ChatChange::Unread(count) => c.unread = c.unread.max(count),
+                    ChatChange::Unread(count) => c.unread = c.unread.max(count as usize),
                     ChatChange::Clear { .. } | ChatChange::Delete { .. } => {}
                 }
             }
@@ -644,7 +644,7 @@ impl Inbox {
                     store_id: m.store_id,
                     id: Some(m.id),
                     sender: m.sender.clone(),
-                    text: m.preview(),
+                    text: crate::history::plain(&m.preview()),
                     ts: m.ts,
                 });
             }

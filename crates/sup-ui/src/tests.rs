@@ -639,6 +639,28 @@ fn profiles_open_from_senders_members_and_the_header() {
         "https://chat.whatsapp.com/synthetic"
     );
 
+    // Ctrl+click picks members; you can't be picked. While any are
+    // picked, a plain click picks too, and Esc clears them.
+    let m = rows.iter().position(|m| m.name == "Mira (mock)").unwrap();
+    app.invoke_action("details-member-pick".into(), 0);
+    assert_eq!(app.get_details_member_picks(), 0, "you are not picked");
+    app.invoke_action("details-member-pick".into(), k as i32);
+    app.invoke_action("details-member".into(), m as i32);
+    assert_eq!(app.get_details_member_picks(), 2);
+    assert!(!app.get_profile_open(), "picking opens no profile");
+    let picked = app.get_details_members();
+    assert!(picked.row_data(k).unwrap().picked && picked.row_data(m).unwrap().picked);
+    app.invoke_action("details-members-message".into(), -1);
+    assert_eq!(app.get_details_member_picks(), 0, "messaging ends the pick");
+    assert!(asked(
+        &|r| matches!(r, Request::OpenChat { jid, .. } if jid == KARIM)
+    ));
+    app.invoke_open_chat(group as i32);
+    app.invoke_action("details-members-all".into(), -1);
+    assert_eq!(app.get_details_member_picks(), 2);
+    key(&app, Key::Escape);
+    assert_eq!(app.get_details_member_picks(), 0);
+
     // A member row opens the profile and asks the engine for its card.
     app.invoke_action("details-member".into(), k as i32);
     assert!(app.get_profile_open());
