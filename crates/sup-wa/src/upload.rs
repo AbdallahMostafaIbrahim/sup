@@ -235,7 +235,7 @@ mod tests {
 
     fn source(bytes: Vec<u8>) -> sup_protocol::Source {
         let bytes: Arc<[u8]> = bytes.into();
-        sup_protocol::Source::new(bytes.len() as u64, move || {
+        sup_protocol::Source::new(bytes.len(), move || {
             Ok(Box::new(std::io::Cursor::new(bytes.clone())) as Box<dyn Read + Send>)
         })
     }
