@@ -1,4 +1,4 @@
-import {Theme, Label, Motion, Ease} from "controls.slint";
+import {Theme, Label, Motion, Ease, KeyButton} from "controls.slint";
 
 // One line of a card: a poll option, a contact or a button.
 // Polls fill count, share (0 to 1 of the leading option) and mine.
@@ -180,13 +180,15 @@ export component ContactsCard inherits Rectangle {
 }
 
 // A poll: the question, each option with its votes, and our own choice.
-// Votes are cast on the phone.
+// A click, Enter or Space on an option votes. `action` on each line is
+// "radio" for a single-choice poll and "check" for one that takes more.
 export component PollCard inherits Rectangle {
     in property <string> question;
     in property <string> hint;
     in property <string> total;
     in property <[CardLine]> lines;
     in property <bool> mine;
+    callback vote(int);
     out property <length> want: lay.preferred-height + 10px;
     height: want;
     lay := VerticalLayout {
@@ -198,26 +200,50 @@ export component PollCard inherits Rectangle {
             Image { y: 3px; width: 14px; height: 14px; source: @image-url("../../../assets/icons/chart-bar.svg"); colorize: root.mine ? Theme.meta-out : Theme.muted; }
             Label { text: root.hint; font-size: 12px; color: root.mine ? Theme.meta-out : Theme.muted; vertical-alignment: center; }
         }
-        for line in root.lines: Rectangle {
+        for line[i] in root.lines: option := Rectangle {
+            property <bool> radio: line.action == "radio";
+            property <bool> lit: area.has-hover || keys.has-focus;
             height: 44px;
-            accessible-role: list-item;
-            accessible-label: line.label + ", " + (line.count == 1 ? "1 vote" : line.count + " votes") + (line.mine ? ", your vote" : "");
-            Rectangle {
-                x: 0; y: 6px; width: 20px; height: 20px; border-radius: 10px;
-                border-width: line.mine ? 0px : 2px;
-                border-color: root.mine ? Theme.ink-out-rest : Theme.ink-rest;
-                background: line.mine ? Theme.mint : transparent;
-                if line.mine: Image { width: 13px; height: 13px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
+            border-radius: 8px;
+            background: area.pressed ? Theme.wash-strong : option.lit ? Theme.wash : transparent;
+            animate background { duration: Motion.hover; }
+            forward-focus: keys;
+            // Screen readers hear one radio or checkbox per option. The role
+            // must be constant, so each kind has its own node.
+            if option.radio: Rectangle {
+                accessible-role: radio-button;
+                accessible-checkable: true;
+                accessible-checked: line.mine;
+                accessible-label: line.label + ", " + (line.count == 1 ? "1 vote" : line.count + " votes");
+                accessible-action-default => { root.vote(i); }
             }
-            Label { x: 30px; y: 5px; height: 22px; width: parent.width - 30px - 34px; text: line.label; font-size: 14px; }
+            if !option.radio: Rectangle {
+                accessible-role: checkbox;
+                accessible-checkable: true;
+                accessible-checked: line.mine;
+                accessible-label: line.label + ", " + (line.count == 1 ? "1 vote" : line.count + " votes");
+                accessible-action-default => { root.vote(i); }
+            }
+            // A radio dot for one choice, a box with a check for several.
+            Rectangle {
+                x: 4px; y: 6px; width: 20px; height: 20px;
+                border-radius: option.radio ? 10px : 5px;
+                border-width: line.mine ? 0px : 2px;
+                border-color: area.has-hover ? Theme.mint : (root.mine ? Theme.ink-out-rest : Theme.ink-rest);
+                background: line.mine ? Theme.mint : transparent;
+                animate background, border-color { duration: Motion.hover; }
+                if line.mine && option.radio: Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.on-accent; }
+                if line.mine && !option.radio: Image { width: 13px; height: 13px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
+            }
+            Label { x: 34px; y: 5px; height: 22px; width: parent.width - 34px - 38px; text: line.label; font-size: 14px; accessible-role: none; }
             Label {
-                x: parent.width - 30px; y: 5px; width: 30px; height: 22px;
-                text: line.count; font-size: 13px; horizontal-alignment: right;
+                x: parent.width - 34px; y: 5px; width: 30px; height: 22px;
+                text: line.count; font-size: 13px; horizontal-alignment: right; accessible-role: none;
                 color: root.mine ? Theme.meta-out : Theme.muted;
             }
             Rectangle {
-                x: 30px; y: 32px; width: parent.width - 30px; height: 6px; border-radius: 3px;
-                background: root.mine ? Theme.wash-strong : Theme.wash;
+                x: 34px; y: 32px; width: parent.width - 38px; height: 6px; border-radius: 3px;
+                background: root.mine || option.lit ? Theme.wash-strong : Theme.wash;
                 Rectangle {
                     x: 0; height: parent.height; border-radius: 3px;
                     width: parent.width * line.share;
@@ -225,6 +251,8 @@ export component PollCard inherits Rectangle {
                     animate width { duration: Motion.pop; easing: ease-out; }
                 }
             }
+            area := TouchArea { mouse-cursor: pointer; clicked => { root.vote(i); } }
+            keys := KeyButton { radius: 8px; activate => { root.vote(i); } }
         }
         Rectangle { height: 1px; background: root.mine ? Theme.wash-strong : Theme.wash; }
         Label { text: root.total; font-size: 12px; color: root.mine ? Theme.meta-out : Theme.muted; horizontal-alignment: center; height: 22px; vertical-alignment: center; }

@@ -6,7 +6,7 @@ pub mod demo;
 pub mod query;
 pub mod rich;
 
-pub use rich::{Extra, Forward, Header, Rich, Vote};
+pub use rich::{Extra, Forward, Header, PollKey, Rich, Vote};
 
 /// The address that stands for this account in stored reactions, votes
 /// and notices.

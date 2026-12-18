@@ -107,6 +107,12 @@ impl Inbox {
             }
             return true;
         }
+        if let Some(raw) = action.strip_prefix("vote:") {
+            if let (Some(id), Ok(index)) = (id, raw.parse::<usize>()) {
+                self.vote(app, id, index);
+            }
+            return true;
+        }
         if let Some(raw) = action.strip_prefix("contact:") {
             if let (Some(id), Ok(index)) = (id, raw.parse::<usize>()) {
                 self.message_contact(app, id, index);
@@ -200,6 +206,54 @@ impl Inbox {
             self.notify(app, "This link could not be opened");
         }
         true
+    }
+
+    /// A tap on option `index` of a poll. In a synced chat the engine
+    /// applies our vote at once, sends it and publishes the poll back. The
+    /// offline demo changes the poll here.
+    fn vote(&mut self, app: &App, id: MessageId, index: usize) {
+        let target = self.chat().get(id).and_then(|m| match &m.extra.rich {
+            Some(Rich::Poll(p)) if !m.deleted => p
+                .options
+                .get(index)
+                .map(|o| (m.store_id, p.clone(), o.clone())),
+            _ => None,
+        });
+        let Some((store_id, poll, option)) = target else {
+            return;
+        };
+        if self.synced(self.current) {
+            if self.live_blocked(app) {
+                return;
+            }
+            if let Some(store_id) = store_id {
+                self.ask(
+                    app,
+                    Request::Vote {
+                        id: store_id,
+                        option,
+                    },
+                );
+            }
+            return;
+        }
+        if let Some(m) = self.chat().get_mut(id) {
+            let mine = m.votes.iter().position(|v| v.voter == sup_core::ME);
+            let before = mine.map(|i| m.votes[i].options.clone()).unwrap_or_default();
+            let options = sup_core::rich::toggle_vote(&poll, &before, &option);
+            match (mine, options.is_empty()) {
+                (Some(i), true) => {
+                    m.votes.remove(i);
+                }
+                (Some(i), false) => m.votes[i].options = options,
+                (None, false) => m.votes.push(sup_core::Vote {
+                    voter: sup_core::ME.into(),
+                    options,
+                }),
+                (None, true) => {}
+            }
+        }
+        self.history.changed(id);
     }
 
     /// Open the chat with a shared contact, starting one when needed.

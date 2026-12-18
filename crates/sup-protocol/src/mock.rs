@@ -118,6 +118,21 @@ struct State {
     available: HashSet<Jid>,
     /// When each account was last online, in Unix milliseconds.
     last_seen: HashMap<Jid, i64>,
+    /// Votes cast, in order.
+    votes: Vec<CastVote>,
+    /// IDs of the poll keys connections sent on connect, in order.
+    primed_polls: Vec<String>,
+}
+
+/// A vote the server accepted: who cast it, in which chat and poll, and
+/// the options. The mock never sees a key's secret, only its length.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CastVote {
+    pub voter: Jid,
+    pub chat: Jid,
+    pub poll: String,
+    pub author: Jid,
+    pub options: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -317,6 +332,16 @@ impl MockServer {
             Extras::default(),
         );
         id
+    }
+
+    /// Votes the server accepted, in order.
+    pub fn votes(&self) -> Vec<CastVote> {
+        self.state().votes.clone()
+    }
+
+    /// IDs of the poll keys connections sent when they connected.
+    pub fn primed_polls(&self) -> Vec<String> {
+        self.state().primed_polls.clone()
     }
 
     /// Presence subscriptions as (subscriber, person), in order.
@@ -853,9 +878,15 @@ impl State {
 
     /// Returns false when the connection should close.
     fn handle(&mut self, client: u64, cmd: Command) -> bool {
+        if let Command::PollKeys(keys) = &cmd {
+            self.primed_polls.extend(keys.iter().map(|k| k.id.clone()));
+            return true;
+        }
         let Some(me) = self.clients.get(&client).and_then(|c| c.account.clone()) else {
             match cmd {
-                Command::Send { id, .. } | Command::SendMedia { id, .. } => self.reply(
+                Command::Send { id, .. }
+                | Command::SendMedia { id, .. }
+                | Command::Vote { id, .. } => self.reply(
                     client,
                     Event::SendFailed {
                         id,
@@ -1054,6 +1085,48 @@ impl State {
                     );
                 }
             }
+            Command::Vote {
+                id,
+                chat,
+                poll,
+                author,
+                options,
+                key,
+            } => {
+                // WhatsApp's server never sees a vote's options; the mock
+                // refuses a vote without a whole secret as a client would.
+                if key.secret.len() != 32 || self.take(Fault::FailNextSend) {
+                    self.reply(
+                        client,
+                        Event::SendFailed {
+                            id,
+                            reason: "The server refused the vote".into(),
+                        },
+                    );
+                    return true;
+                }
+                self.reply(client, Event::Ack { id });
+                self.votes.push(CastVote {
+                    voter: me.clone(),
+                    chat: chat.clone(),
+                    poll: poll.clone(),
+                    author,
+                    options: options.clone(),
+                });
+                for (recipient, seen_as) in self.audience(&me, &chat) {
+                    self.deliver(
+                        &recipient,
+                        Event::PollVote {
+                            chat: seen_as,
+                            id: poll.clone(),
+                            voter: me.clone(),
+                            options: options.clone(),
+                            ts: now_ms(),
+                        },
+                    );
+                }
+            }
+            Command::PollKeys(_) => {}
             Command::Edit { chat, id, text } => {
                 if self
                     .authors

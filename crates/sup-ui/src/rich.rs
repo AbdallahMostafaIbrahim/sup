@@ -136,6 +136,7 @@ fn poll(p: &Poll, m: &Message) -> CardView {
                 count: count as i32,
                 share: count as f32 / top,
                 mine,
+                action: if p.selectable == 1 { "radio" } else { "check" }.into(),
                 ..Default::default()
             })
             .collect(),

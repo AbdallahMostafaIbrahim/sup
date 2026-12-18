@@ -214,6 +214,108 @@ fn structured_messages_draw_cards_pills_and_albums() {
 }
 
 #[test]
+fn poll_options_vote_through_the_engine_and_show_the_result() {
+    let s = setup();
+    let poll = |selectable: u32| {
+        Rich::Poll(Poll {
+            question: "Lunch?".into(),
+            options: vec!["Pizza".into(), "كشري".into()],
+            selectable,
+        })
+    };
+    let mut multi = rich(2, poll(0));
+    multi.votes = vec![Vote {
+        voter: "a@s".into(),
+        options: vec!["Pizza".into()],
+    }];
+    history(&s, vec![rich(1, poll(1)), multi.clone()]);
+    let row = s.row_of(1);
+    assert_eq!(row.card_note, "Select one");
+    let line = row.card_lines.row_data(1).unwrap();
+    assert_eq!(line.action, "radio", "a single-choice poll draws radios");
+    assert!(!line.mine);
+    assert_eq!(s.row_of(2).card_note, "Select one or more");
+    assert_eq!(s.row_of(2).card_lines.row_data(0).unwrap().action, "check");
+
+    s.requests();
+    s.act("vote:1", 1);
+    s.act("vote:0", 2);
+    s.act("vote:9", 2);
+    assert_eq!(
+        s.requests(),
+        [
+            Request::Vote {
+                id: 1,
+                option: "كشري".into()
+            },
+            Request::Vote {
+                id: 2,
+                option: "Pizza".into()
+            },
+        ],
+        "an option outside the poll sends nothing"
+    );
+
+    // The engine publishes the poll with our vote; counts and bars follow.
+    multi.votes.push(Vote {
+        voter: sup_core::ME.into(),
+        options: vec!["Pizza".into(), "كشري".into()],
+    });
+    s.apply(Update::Changed(multi));
+    let row = s.row_of(2);
+    let pizza = row.card_lines.row_data(0).unwrap();
+    let koshari = row.card_lines.row_data(1).unwrap();
+    assert!(pizza.mine && koshari.mine);
+    assert_eq!((pizza.count, koshari.count), (2, 1));
+    assert_eq!((pizza.share, koshari.share), (1.0, 0.5));
+    assert_eq!(row.card_footer, "2 votes");
+}
+
+#[test]
+fn the_offline_demo_votes_in_place() {
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    app.show().unwrap();
+    state.borrow_mut().apply(
+        &app,
+        Update::History {
+            chat: backend::MIRA.into(),
+            messages: vec![rich(
+                1,
+                Rich::Poll(Poll {
+                    question: "Lunch?".into(),
+                    options: vec!["Pizza".into(), "كشري".into()],
+                    selectable: 1,
+                }),
+            )],
+            older: false,
+        },
+    );
+    let id = {
+        let s = state.borrow();
+        let c = s.chats[s.current].borrow();
+        c.by_store_id(1).unwrap()
+    };
+    let mine = |state: &Rc<RefCell<Inbox>>| {
+        let s = state.borrow();
+        let c = s.chats[s.current].borrow();
+        c.get(id)
+            .unwrap()
+            .votes
+            .iter()
+            .find(|v| v.voter == sup_core::ME)
+            .map(|v| v.options.clone())
+    };
+    state.borrow_mut().act(&app, "vote:0", id.ui());
+    assert_eq!(mine(&state), Some(vec!["Pizza".to_string()]));
+    state.borrow_mut().act(&app, "vote:1", id.ui());
+    assert_eq!(mine(&state), Some(vec!["كشري".to_string()]));
+    state.borrow_mut().act(&app, "vote:1", id.ui());
+    assert_eq!(mine(&state), None, "a second tap withdraws");
+}
+
+#[test]
 fn card_actions_open_maps_links_and_contacts() {
     let s = setup();
     history(

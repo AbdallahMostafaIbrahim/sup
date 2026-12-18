@@ -26,6 +26,7 @@ Each account lives in `%LOCALAPPDATA%\Sup\accounts\<id>\` with `history.db`, `se
 - The archive deduplicates messages by chat and message ID. Receipts only move a message forward.
 - Media details live on the message row: kind, MIME type, size, file name, length, dimensions, the inline thumbnail and the adapter's download handle. File names are searchable. A revoke clears them with the text. View-once media is never stored.
 - Structured content lives on the row too (step 9): `rich` holds it in a length-prefixed text form, `rich_thumb` its small image, `header` a status or channel header, and `flags` the forward labels and GIF and animated sticker marks. `media_pages` counts document pages and `pinned_at` marks a pin. Poll votes keep one row per voter in `poll_votes`; a newer vote replaces an older one. Place names, contact names, poll questions and card text are searchable. A revoke clears all of it.
+- Each poll's 32-byte secret and its author's address live in `poll_keys` (step 15), keyed by the poll's row. A key leaves with its poll: revoke, delete, clear and expiry remove it. Keys never reach the UI or a log; `PollKey`'s `Debug` prints only the secret's length.
 
 ### Media cache
 
@@ -82,6 +83,8 @@ The archive folds Arabic diacritics, tatweel, alef forms, ta marbuta (to ha), al
 25. A send names the people its text mentions: each `@123` that matches a group member's number or anonymous ID, or the other person in a direct chat. Other numbers stay plain text.
 26. A forward copies each eligible message (text, files, link previews) into each chosen chat, at most 5, in order, with the forward label. Copies queue and pace like any send. A file still on WhatsApp's servers goes again by its handle, without an upload; a file Sup sent goes from the cache. The answer reports each chat.
 27. Link previews load only on the user's setting, one at a time. The composer's link goes ahead of received links; at most 32 wait. Each URL loads once per session. Only `https` pages on public hosts load. A send with a preview stores it on the row, so a retry after a restart still carries it.
+28. A tap on a poll option applies our vote at once and sends it with the poll's key from the archive. A single-choice poll swaps the choice; others add or drop the option; tapping our choice withdraws it. A refused vote, or one lost with the connection, puts the earlier choice back and shows "Your vote didn't send. Try again". Of several taps on one poll, only the newest reverts. Votes need a connection and stop while sending is locked. A poll without a stored key cannot take a vote from Sup.
+29. Each new connection first gets the keys of the newest 2,000 polls (`Command::PollKeys`), so votes on polls from earlier sessions open. The engine's runtime runs one task at a time, so the keys are queued before the adapter starts and it reads them before any library event.
 
 ## Presence and typing
 
@@ -164,6 +167,7 @@ State that syncs before a chat has messages is kept out of sight. The chat appea
 | Prefetch skips documents and large files | `prefetch_skips_documents_and_large_files` |
 | Media sends wait for unlock and survive a restart | `media_sends_wait_for_unlock_and_survive_a_restart` |
 | Rich content, poll votes, pins and sync progress arrive, store once and survive a restart | `rich_messages_votes_pins_and_sync_progress_reach_the_ui` |
+| Votes apply at once, send with the stored key, swap, withdraw, revert on a refusal and work after a restart, whose connection gets the key first | `votes_apply_at_once_send_with_the_stored_key_and_revert_on_failure` |
 | A cancelled download is dropped when it arrives and a new tap fetches it again | `a_cancelled_download_is_dropped_when_it_arrives` |
 | Deleted, revoked and expired files leave the cache | `deleted_revoked_and_expired_files_leave_the_cache` |
 
@@ -228,8 +232,9 @@ Status on December 17, 2026. Offline unit tests on hand-built messages, store, e
 | --- | --- | --- |
 | Location, live location | `locationMessage`, `liveLocationMessage` | A card with the sender's map image or a drawn stand-in, name, address, coordinates and "Open in maps". The link is built from the coordinates. Sup fetches no tiles |
 | Contacts | `contactMessage`, `contactsArrayMessage` (vCard) | Names and numbers. "Message" opens or starts the chat when the card gives a WhatsApp ID |
-| Poll | `pollCreationMessage` v1 to v6 | Question, options, counts and our vote. Read-only |
-| Poll votes | History `pollUpdates`; live `pollUpdateMessage` | History votes arrive decrypted. Live votes decrypt with the poll's secret from the adapter's memory, trying phone-number and LID pairs (`wacore::poll`). whatsapp-rust does not decrypt votes on its own |
+| Poll | `pollCreationMessage` v1 to v6 | Question, options, counts and our vote. A click, Enter or Space on an option votes: radios for "Select one", checkboxes for "Select one or more" |
+| Poll votes | History `pollUpdates`; live `pollUpdateMessage` | History votes arrive decrypted. Live votes decrypt with the poll's secret, trying phone-number and LID pairs (`wacore::poll`). The adapter keeps 2,000 secrets in memory, filled from live polls, history and the archive. whatsapp-rust does not decrypt votes on its own |
+| Our vote | `pollUpdateMessage` with Sup's message ID | The chosen option names' SHA-256 hashes, encrypted with `wacore::poll::encrypt_poll_vote_with_secret`. The key derives from the poll's secret, its ID, its author and our address. We vote as our LID in a LID poll and as our phone number otherwise, or when our LID is unknown, as whatsapp-rust's `Polls::vote` does. The message key names the poll's chat and ID, the author as participant in groups, and `fromMe` for our own polls. An empty list withdraws. `our_votes_encrypt_and_open_with_the_poll_key` encrypts synthetic votes and opens them with the decrypt path Sup uses for live votes |
 | Link preview | `extendedTextMessage` with a title or description | A card above the text. Opens in the default browser, `http` and `https` only |
 | Event, order, product, buttons, list, template, interactive, group invite, payments | Their messages | Read-only cards with title, body, footer and button labels |
 | Other visible types | Invoice, scheduled call, sticker pack and others | "Open on your phone to see this message", naming the type |
@@ -243,7 +248,9 @@ Loading states: a shimmer at the photo's own shape while it downloads, a ring wi
 
 Gaps:
 
-- Votes on a poll created before this session, and not in history, stay uncounted: the poll's secret is only in memory. Voting from Sup is off.
+- A poll Sup never received with its secret cannot take votes from Sup, and its live votes stay uncounted. This covers polls from before Sup linked that history sync left out.
+- Live votes on a poll older than the newest 2,000 stay uncounted after a restart. Votes from Sup on it still send: the engine passes the key with each vote.
+- Voting is unverified live. The mock checks the engine's path only; the encryption is checked offline against `wacore::poll`'s decrypt. Unknown until the live test: whether a direct chat first seen by its LID needs that LID as the vote's chat, and whether the phone shows our vote at once.
 - Live group notices and icon changes are built from library events that unit tests cannot construct. They need a live check.
 - Live missed calls without a call log message (`MissedCall` events) are not mapped.
 - The pinned bar covers loaded messages. A pin on an older message shows once that page loads.
@@ -267,6 +274,7 @@ New outbound requests and their triggers:
 | --- | --- | --- | --- |
 | Message send with mentions | WhatsApp | The user sends a draft with picked mentions | The send queue, 150 ms apart |
 | Message send with the forward label | WhatsApp | The user forwards from the picker | The send queue, 150 ms apart |
+| Poll vote (`pollUpdateMessage`) | WhatsApp | The user taps a poll option | One per tap, no retry |
 | Link preview page and image (`GET`) | The linked site, `https` only | "Generate link previews" is on and the draft holds a link for 700 ms | One at a time, once per URL per session |
 | Link preview page and image (`GET`) | The linked site, `https` only | "Load previews for links I receive" is on and a received message in the open chat links without a preview | One at a time, behind the composer, once per URL per session |
 

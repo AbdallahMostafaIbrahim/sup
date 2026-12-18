@@ -35,7 +35,9 @@ const CONTACT_BATCH: Duration = Duration::from_millis(300);
 const CONTACT_BATCH_MAX: usize = 500;
 /// Recent messages kept so a reply can quote them like WhatsApp Web does.
 const QUOTE_CACHE: usize = 4000;
-/// Polls whose secrets stay in memory, so their votes can be read.
+/// Polls whose secrets stay in memory, so their votes can be read. The
+/// engine keeps every poll's key in the archive and sends the newest
+/// ones on each connect.
 const POLL_CACHE: usize = 2000;
 /// How long a graceful shutdown may take before the task is aborted.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(10);
@@ -62,7 +64,8 @@ struct Shared {
     /// LID to phone-number pairs already sent to the engine.
     aliases: Mutex<HashMap<String, String>>,
     quotes: Mutex<Quotes>,
-    /// Poll secrets and options by poll ID. Only memory holds them.
+    /// Poll secrets and options by poll ID, from live messages, history
+    /// and the engine's archive.
     polls: Mutex<Polls>,
     /// Conversations received by history sync, for its progress row.
     synced_chats: AtomicUsize,
@@ -346,53 +349,64 @@ impl Adapter {
         mut library: mpsc::UnboundedReceiver<Arc<WaEvent>>,
     ) {
         let gate = self.gate.clone();
-        let stop = loop {
-            let due = self.contacts_due;
-            tokio::select! {
-                _ = &mut handle => {
-                    // The library stopped by itself, after a terminal event
-                    // it already dispatched. Deliver what is queued.
-                    while let Ok(event) = library.try_recv() {
-                        if let Some(stop) = self.library(&event).await {
-                            self.flush_contacts().await;
-                            self.finish(stop).await;
-                            return;
+        let stop = 'run: {
+            // The engine queues poll keys as it opens the link. Its runtime
+            // runs one task at a time, so they are queued before this task
+            // starts. Reading them before any library event lets votes in the
+            // offline backlog open.
+            while let Ok(command) = commands.try_recv() {
+                if let Some(stop) = self.command(command).await {
+                    break 'run stop;
+                }
+            }
+            loop {
+                let due = self.contacts_due;
+                tokio::select! {
+                    _ = &mut handle => {
+                        // The library stopped by itself, after a terminal event
+                        // it already dispatched. Deliver what is queued.
+                        while let Ok(event) = library.try_recv() {
+                            if let Some(stop) = self.library(&event).await {
+                                self.flush_contacts().await;
+                                self.finish(stop).await;
+                                return;
+                            }
                         }
+                        self.flush_contacts().await;
+                        return;
                     }
-                    self.flush_contacts().await;
-                    return;
-                }
-                _ = gate.stop.notified() => break Stop::Quiet,
-                Some(event) = library.recv() => {
-                    if let Some(stop) = self.library(&event).await {
-                        break stop;
-                    }
-                }
-                command = commands.recv() => match command {
-                    None => break Stop::Quiet,
-                    Some(command) => {
-                        if let Some(stop) = self.command(command).await {
+                    _ = gate.stop.notified() => break Stop::Quiet,
+                    Some(event) = library.recv() => {
+                        if let Some(stop) = self.library(&event).await {
                             break stop;
                         }
                     }
-                },
-                Some(work) = self.internal.1.recv() => match work {
-                    Internal::Emit(list) => {
-                        for event in list {
-                            match event {
-                                Event::Aliases(pairs) => self.emit_aliases(pairs).await,
-                                event => self.emit(event).await,
+                    command = commands.recv() => match command {
+                        None => break Stop::Quiet,
+                        Some(command) => {
+                            if let Some(stop) = self.command(command).await {
+                                break stop;
                             }
                         }
-                    }
-                    Internal::Refresh(jid) => self.refresh_group(jid),
-                    Internal::SendFailed { id, reason } => {
-                        if self.pending_acks.remove(&id) {
-                            self.emit(Event::SendFailed { id, reason }).await;
+                    },
+                    Some(work) = self.internal.1.recv() => match work {
+                        Internal::Emit(list) => {
+                            for event in list {
+                                match event {
+                                    Event::Aliases(pairs) => self.emit_aliases(pairs).await,
+                                    event => self.emit(event).await,
+                                }
+                            }
                         }
-                    }
-                },
-                _ = sleep_until(due), if due.is_some() => self.flush_contacts().await,
+                        Internal::Refresh(jid) => self.refresh_group(jid),
+                        Internal::SendFailed { id, reason } => {
+                            if self.pending_acks.remove(&id) {
+                                self.emit(Event::SendFailed { id, reason }).await;
+                            }
+                        }
+                    },
+                    _ = sleep_until(due), if due.is_some() => self.flush_contacts().await,
+                }
             }
         };
         self.flush_contacts().await;
@@ -478,13 +492,21 @@ impl Adapter {
             }
             WaEvent::Messages(batch) => {
                 let mut aliases = vec![];
+                let mut keys = vec![];
                 for inbound in batch.iter() {
                     aliases.extend(source_aliases(&inbound.info.source));
-                    if let Some(event) = self.inbound(inbound) {
+                    let (event, key) = self.inbound(inbound);
+                    if let Some(event) = event {
                         self.emit(event).await;
                     }
+                    keys.extend(key);
                 }
                 self.emit_aliases(aliases).await;
+                // Keys follow the polls they name, so the engine can store
+                // them next to the stored poll.
+                if !keys.is_empty() {
+                    self.emit(Event::PollKeys(keys)).await;
+                }
             }
             WaEvent::Receipt(r) => {
                 let status = match r.r#type {
@@ -611,13 +633,14 @@ impl Adapter {
         None
     }
 
-    /// Maps a live message and remembers it for quoting.
-    fn inbound(&self, inbound: &InboundMessage) -> Option<Event> {
+    /// Maps a live message and remembers it for quoting. A poll also
+    /// returns its key for the archive.
+    fn inbound(&self, inbound: &InboundMessage) -> (Option<Event>, Option<sup_protocol::PollKey>) {
         let info = &inbound.info;
         let source = &info.source;
         let raw_chat = source.chat.to_non_ad_string();
         if map::skipped_chat(&raw_chat) {
-            return None;
+            return (None, None);
         }
         let chat_alt = if source.is_group {
             None
@@ -634,7 +657,7 @@ impl Adapter {
         );
         if let Some(vote) = map::encrypted_vote(&inbound.message) {
             let alt = source.sender_alt.as_ref().map(|j| j.to_non_ad_string());
-            return self.vote(
+            let event = self.vote(
                 &chat,
                 &raw_sender,
                 alt.as_deref(),
@@ -643,12 +666,15 @@ impl Adapter {
                 info.timestamp.as_millis(),
                 vote,
             );
+            return (event, None);
         }
-        if let Some(poll) = map::PollSecret::of(&inbound.message, None, &raw_sender)
-            && let Ok(mut polls) = self.shared.polls.lock()
-        {
-            polls.insert(info.id.as_str().to_owned(), poll);
-        }
+        let key = map::PollSecret::of(&inbound.message, None, &raw_sender).map(|poll| {
+            let key = poll.key(&chat, info.id.as_str());
+            if let Ok(mut polls) = self.shared.polls.lock() {
+                polls.insert(key.id.clone(), poll);
+            }
+            key
+        });
         let origin = Origin {
             id: info.id.as_str().to_owned(),
             chat: chat.clone(),
@@ -665,7 +691,9 @@ impl Adapter {
             ts: info.timestamp.as_millis(),
             expiration: inbound.ephemeral_expiration,
         };
-        let event = map::classify(origin, &inbound.message)?;
+        let Some(event) = map::classify(origin, &inbound.message) else {
+            return (None, None);
+        };
         if let Event::Message(m) = &event
             && let Ok(mut quotes) = self.shared.quotes.lock()
         {
@@ -679,7 +707,7 @@ impl Adapter {
                 },
             );
         }
-        Some(event)
+        (Some(event), key)
     }
 
     /// Our phone-number and LID addresses.
@@ -798,8 +826,8 @@ impl Adapter {
             }
         }
         if let Ok(mut polls) = self.shared.polls.lock() {
-            for (id, poll) in history.polls {
-                polls.insert(id, poll);
+            for key in &history.polls {
+                polls.insert(key.id.clone(), key.clone().into());
             }
         }
         if counts {
@@ -823,9 +851,12 @@ impl Adapter {
         for page in map::pages(history.messages, final_chunk) {
             self.emit(page).await;
         }
-        // Votes and pins name messages the pages just stored.
+        // Votes, pins and poll keys name messages the pages just stored.
         for event in history.events {
             self.emit(event).await;
+        }
+        if !history.polls.is_empty() {
+            self.emit(Event::PollKeys(history.polls)).await;
         }
     }
 
@@ -1068,6 +1099,27 @@ impl Adapter {
                 emoji,
             } => {
                 let _ = self.react(&chat, &id, &author, &emoji).await;
+            }
+            Command::Vote {
+                id,
+                chat,
+                options,
+                key,
+                ..
+            } => {
+                self.pending_acks.insert(id.clone());
+                if let Err(reason) = self.cast_vote(&id, &chat, &key, &options).await {
+                    self.pending_acks.remove(&id);
+                    self.emit(Event::SendFailed { id, reason }).await;
+                }
+            }
+            Command::PollKeys(keys) => {
+                if let Ok(mut polls) = self.shared.polls.lock() {
+                    // Oldest first, so the newest stay when the cache is full.
+                    for key in keys.into_iter().rev() {
+                        polls.insert(key.id.clone(), key.into());
+                    }
+                }
             }
             Command::Edit { chat, id, text } => {
                 let _ = self.edit(&chat, &id, text).await;
@@ -1429,6 +1481,33 @@ impl Adapter {
             .map_err(|e| format!("{e}"))?;
         self.client
             .send_reaction(&target, emoji)
+            .await
+            .map(drop)
+            .map_err(|e| format!("{e}"))
+    }
+
+    /// Sends our vote with Sup's message ID, so the server's ack names it
+    /// as for text. The poll's key comes from the engine's archive; the
+    /// message mirrors whatsapp-rust's `Polls::vote`. See
+    /// [`map::vote_message`].
+    async fn cast_vote(
+        &self,
+        id: &str,
+        chat: &str,
+        key: &sup_protocol::PollKey,
+        options: &[String],
+    ) -> Result<(), String> {
+        let jid: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+        let message_id = MessageId::new(id).map_err(|e| format!("{e}"))?;
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or_default();
+        let message = map::vote_message(key, chat, &self.own(), options, ts)?;
+        let request = SendRequest::new(&jid, message)
+            .with_options(SendOptions::default().with_message_id(message_id));
+        self.client
+            .send(request)
             .await
             .map(drop)
             .map_err(|e| format!("{e}"))
