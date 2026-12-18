@@ -294,6 +294,9 @@ pub struct Quote {
     pub sender: String,
     pub excerpt: String,
     pub thumb: Option<String>,
+    /// The quoted message's protocol ID, so the quote can follow it when
+    /// that message is deleted or expires. None for demo chats.
+    pub source: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -496,6 +499,7 @@ impl Message {
                 .as_ref()
                 .and_then(Media::image_key)
                 .map(Into::into),
+            source: self.remote_id.clone(),
         }
     }
 }

@@ -381,6 +381,17 @@ pub static ACTIONS: &[Action] = &[
     ),
     alias(
         act(
+            "unlink",
+            "Unlink this PC",
+            Group::General,
+            "",
+            Scope::Global,
+            |c| c.synced,
+        ),
+        "log out logout sign out linked devices remove account delete history",
+    ),
+    alias(
+        act(
             "search-all",
             "Search all chats",
             Group::General,

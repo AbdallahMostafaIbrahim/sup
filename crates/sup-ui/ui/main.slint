@@ -236,6 +236,9 @@ export component App inherits Window {
     in property <string> confirm-title;
     in property <string> confirm-text;
     in property <string> confirm-label;
+    in property <string> confirm-cancel-label: "Cancel";
+    in property <bool> confirm-danger: true;
+    in property <bool> confirm-enter-cancels;
     private property <int> chat-menu-request;
     in property <Shown> shown;
     in property <length> from-x;
@@ -1510,8 +1513,9 @@ export component App inherits Window {
         }
         if root.modal == "confirm": ConfirmDialog {
             title: root.confirm-title; text: root.confirm-text; confirm-label: root.confirm-label;
+            cancel-label: root.confirm-cancel-label; danger: root.confirm-danger; enter-cancels: root.confirm-enter-cancels;
             confirm => { root.action("confirm", 0); }
-            cancel => { root.dismiss(); }
+            cancel => { root.dismiss(); root.action("confirm-cancel", 0); }
         }
     }
 

@@ -15,4 +15,4 @@ These [Unsplash photos](https://unsplash.com/license) ship with the offline demo
 | [sara.jpg](sara.jpg) | [Portrait](https://images.unsplash.com/photo-1524504388940-b1c1722653e1) |
 | [sticker.svg](sticker.svg) | Drawn for Sup |
 
-The interface uses [Lucide icons](https://lucide.dev/) under the [included license](../icons/LICENSE).
+The interface uses [Phosphor icons](https://phosphoricons.com) under the [included license](../icons/LICENSE). See [the icon list](../icons/README.md).

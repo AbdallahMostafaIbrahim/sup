@@ -31,6 +31,8 @@ use sup_engine::Request;
 /// Decoded photos kept in memory. Each is at most [`BUBBLE_EDGE`] pixels on
 /// its long edge, so this caps decoded images near 120 MB.
 pub const FULL_IMAGES: usize = 32;
+/// Why a disappearing or view-once file cannot be saved.
+pub const RESTRICTED: &str = "Disappearing messages stay in Sup. Their files cannot be saved";
 /// The long edge of a photo decoded for the conversation.
 pub const BUBBLE_EDGE: u32 = 960;
 /// The long edge of the photo the viewer shows.
@@ -279,6 +281,12 @@ pub struct MediaStore {
     pub transfers_changed: RefCell<Option<Box<dyn Fn()>>>,
     /// Where "Save" puts files: `Downloads\Sup` unless the user chose.
     pub saves: RefCell<PathBuf>,
+    /// Decrypted copies in [`open_dir`] by message, so they go when the
+    /// message is deleted or expires.
+    opened: RefCell<std::collections::HashMap<i64, Vec<PathBuf>>>,
+    /// Messages whose files stay out of saves and exports: view-once and
+    /// disappearing messages. See [`MediaStore::restrict`].
+    restricted: RefCell<std::collections::HashSet<i64>>,
 }
 
 impl MediaStore {
@@ -314,6 +322,8 @@ impl MediaStore {
             transfers: Default::default(),
             transfers_changed: Default::default(),
             saves: RefCell::new(crate::storage::default_saves()),
+            opened: Default::default(),
+            restricted: Default::default(),
         });
         STORE.with(|s| *s.borrow_mut() = Rc::downgrade(&store));
         store
@@ -374,12 +384,32 @@ impl MediaStore {
         // Our own sends have no handle: their file is already in the cache.
     }
 
-    /// The message was deleted, revoked or expired.
+    /// Keep message `id`'s file out of saves and exports, or let it out
+    /// again. Disappearing and view-once messages are restricted.
+    pub fn restrict(&self, id: i64, on: bool) {
+        if on {
+            self.restricted.borrow_mut().insert(id);
+        } else {
+            self.restricted.borrow_mut().remove(&id);
+        }
+    }
+
+    /// The message was deleted, revoked or expired. Its file leaves memory,
+    /// the downloads list and the decrypted copies opened in other apps.
+    /// A copy another app still holds goes when Sup next starts.
     pub fn forget(&self, id: i64) {
         self.entries.borrow_mut().remove(&id);
         self.thumbs.borrow_mut().remove(&id);
         self.decoded.borrow_mut().retain(|d| *d != id);
         self.cancelled(id);
+        // The list keeps names, which are content too.
+        if self.transfers.borrow_mut().remove(id) {
+            self.transfers_moved();
+        }
+        for path in self.opened.borrow_mut().remove(&id).unwrap_or_default() {
+            let _ = std::fs::remove_file(path);
+        }
+        self.restricted.borrow_mut().remove(&id);
         if self.decoding.get() == Some(id) {
             self.decoding.set(None);
         }
@@ -459,6 +489,14 @@ impl MediaStore {
 
     /// Ask for a file, then run `after` with it.
     pub fn fetch(&self, id: i64, keep: bool, after: Option<After>) {
+        // Restricted files never leave Sup as files of their own.
+        if after.as_ref().is_some_and(After::saves) && self.restricted.borrow().contains(&id) {
+            match after {
+                Some(After::Batch) => self.batch_done(id, Err(RESTRICTED)),
+                _ => self.say(RESTRICTED),
+            }
+            return;
+        }
         let track = match &after {
             Some(After::Play | After::View) => false,
             Some(a) if a.saves() => true,
@@ -651,8 +689,9 @@ impl MediaStore {
                 After::Copy => self.run(Job::Copy(bytes.clone())),
                 After::Open => {
                     let info = self.info(id).unwrap_or_default();
-                    if let Err(e) = open_external(&info.save_name(&format!("Sup-{id}")), &bytes) {
-                        self.say(&format!("Could not open the file: {e}"));
+                    match open_external(&info.save_name(&format!("Sup-{id}")), &bytes) {
+                        Ok(path) => self.opened.borrow_mut().entry(id).or_default().push(path),
+                        Err(e) => self.say(&format!("Could not open the file: {e}")),
                     }
                 }
                 After::Play => {
@@ -1875,11 +1914,12 @@ pub fn clean_open_dir() {
     let _ = std::fs::remove_dir_all(open_dir());
 }
 
-fn open_external(name: &str, bytes: &[u8]) -> std::io::Result<()> {
+fn open_external(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
     let dir = open_dir();
     std::fs::create_dir_all(&dir)?;
     let path = save_named(&dir, name, bytes)?;
-    open_path(&path)
+    open_path(&path)?;
+    Ok(path)
 }
 
 /// Open a web link in the default browser. Only `http` and `https` links
@@ -1962,7 +2002,15 @@ pub fn copy_pixels(p: &SharedPixelBuffer<Rgba8Pixel>) -> Result<(), String> {
     Ok(())
 }
 
+/// Open a file in its default app. Tests record the path instead.
+#[cfg(test)]
+pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
+    OPENED.with(|o| o.borrow_mut().push(path.display().to_string()));
+    Ok(())
+}
+
 /// Open a file in its default app.
+#[cfg(not(test))]
 pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(windows)]
     let opener = "explorer";

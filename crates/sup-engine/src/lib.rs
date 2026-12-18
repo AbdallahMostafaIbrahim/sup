@@ -429,7 +429,13 @@ pub enum Request {
     Connect,
     /// Ask the phone to send the full history again. Once per session.
     ResyncHistory,
+    /// Unlink this PC from WhatsApp. Needs a connection.
     Logout,
+    /// Delete this account's archive, media cache, session and keys, then
+    /// stop. Only after the user chose it, and only while no session is
+    /// linked. Answers with each chat's [`Update::ChatRemoved`], then
+    /// [`Update::Erased`].
+    EraseLocal,
     Shutdown,
 }
 
@@ -488,10 +494,12 @@ pub enum Update {
     },
     /// A stored message changed: delivery, text or deletion.
     Changed(StoredMessage),
-    /// A message left the archive.
+    /// A message left the archive. `remote_id` lets quotes of it follow
+    /// when the message itself is not loaded.
     Removed {
         chat: String,
         id: i64,
+        remote_id: String,
     },
     Members {
         chat: String,
@@ -624,6 +632,17 @@ pub enum Update {
     },
     Status(Status),
     Error(String),
+    /// The account's databases did not open. The engine stopped without
+    /// connecting or changing any file. `advice` says what the user can
+    /// do; `folder` is the account folder.
+    StoreFailed {
+        reason: String,
+        advice: String,
+        folder: PathBuf,
+    },
+    /// The account's local data was deleted, as the user asked after
+    /// unlinking. The engine stopped.
+    Erased,
 }
 
 /// A sender's new display name.
@@ -674,10 +693,13 @@ impl Engine {
                             }
                             Worker::new(config, store, connector, publish).run(rx).await
                         }
-                        Err(e) => {
-                            publish(Update::Error(e.to_string()));
-                            publish(Update::Status(Status::Offline));
-                        }
+                        // Nothing connects and nothing in the folder
+                        // changes. The user decides what to do.
+                        Err(e) => publish(Update::StoreFailed {
+                            reason: e.to_string(),
+                            advice: e.advice().into(),
+                            folder: config.root.join("accounts").join(&config.account),
+                        }),
                     }
                 });
             })
@@ -1591,6 +1613,13 @@ impl<P: Fn(Update)> Worker<P> {
             tokio::select! {
                 request = rx.recv() => match request {
                     None | Some(Request::Shutdown) => break,
+                    Some(Request::EraseLocal) if self.online => (self.publish)(Update::Error(
+                        "Unlink this PC before deleting its history".into(),
+                    )),
+                    Some(Request::EraseLocal) if self.mover.is_some() => (self.publish)(Update::Error(
+                        "Wait for the media cache to finish moving".into(),
+                    )),
+                    Some(Request::EraseLocal) => return self.erase(),
                     Some(r) => self.request(r).await,
                 },
                 event = next_event(&mut self.link) => match event {
@@ -1617,6 +1646,30 @@ impl<P: Fn(Update)> Worker<P> {
                     self.next_preview();
                 }
             }
+        }
+    }
+
+    /// Delete this account's local data and stop, as the user asked. Every
+    /// connection closes first: the link, the archive, the session and the
+    /// media cache.
+    fn erase(mut self) {
+        let chats = self.report(self.store.archive.chats()).unwrap_or_default();
+        self.link = None;
+        let dir = self.store.dir.clone();
+        let media = self.store.media.path().to_path_buf();
+        let Self { store, publish, .. } = self;
+        drop(store);
+        match sup_store::erase_account(&dir, &media) {
+            Ok(()) => {
+                for c in chats {
+                    publish(Update::ChatRemoved { chat: c.jid });
+                }
+                publish(Update::Erased);
+            }
+            Err(e) => publish(Update::Error(format!(
+                "Could not delete everything: {e}. Close Sup and delete {} yourself",
+                dir.display()
+            ))),
         }
     }
 
@@ -1793,6 +1846,7 @@ impl<P: Fn(Update)> Worker<P> {
             (self.publish)(Update::Removed {
                 chat: m.chat,
                 id: m.id,
+                remote_id: m.remote_id,
             });
         }
     }
@@ -2229,6 +2283,11 @@ impl<P: Fn(Update)> Worker<P> {
             }
             Event::LoggedOut => {
                 self.report(self.store.session.remove("token"));
+                // The protocol's own session is dead. The next start
+                // clears it and links from scratch. History stays.
+                if let Err(e) = sup_store::mark_unlinked(&self.store.dir) {
+                    (self.publish)(Update::Error(format!("Could not note the unlink: {e}")));
+                }
                 self.link = None;
                 self.online = false;
                 self.reconnect_at = None;
@@ -2300,7 +2359,11 @@ impl<P: Fn(Update)> Worker<P> {
                     && self.report(archive.delete_local(m.id)).flatten().is_some()
                 {
                     self.forget_media(&chat, &m.remote_id);
-                    (self.publish)(Update::Removed { chat, id: m.id });
+                    (self.publish)(Update::Removed {
+                        chat,
+                        id: m.id,
+                        remote_id: m.remote_id,
+                    });
                 }
             }
             Event::NoOlderMessages { chat } => {
@@ -2867,7 +2930,11 @@ impl<P: Fn(Update)> Worker<P> {
                 Some(Some(m)) => {
                     self.held.remove(&id);
                     self.forget_media(&m.chat, &m.remote_id);
-                    (self.publish)(Update::Removed { chat: m.chat, id });
+                    (self.publish)(Update::Removed {
+                        chat: m.chat,
+                        id,
+                        remote_id: m.remote_id,
+                    });
                 }
                 Some(None) => (self.publish)(Update::Error(
                     "This message already went to WhatsApp, so it cannot be withdrawn".into(),
@@ -2894,7 +2961,11 @@ impl<P: Fn(Update)> Worker<P> {
                         }
                     } else if let Some(Some(m)) = self.report(self.store.archive.cancel(id)) {
                         self.forget_media(&m.chat, &m.remote_id);
-                        (self.publish)(Update::Removed { chat: m.chat, id });
+                        (self.publish)(Update::Removed {
+                            chat: m.chat,
+                            id,
+                            remote_id: m.remote_id,
+                        });
                     }
                 }
             }
@@ -3007,7 +3078,11 @@ impl<P: Fn(Update)> Worker<P> {
                     {
                         self.held.remove(&id);
                         self.forget_media(&m.chat, &m.remote_id);
-                        (self.publish)(Update::Removed { chat: m.chat, id });
+                        (self.publish)(Update::Removed {
+                            chat: m.chat,
+                            id,
+                            remote_id: m.remote_id,
+                        });
                     }
                     return;
                 }
@@ -3194,11 +3269,18 @@ impl<P: Fn(Update)> Worker<P> {
                 (self.publish)(Update::Error(message.into()));
             }
             Request::Logout => {
-                if let Some(link) = &self.link {
-                    let _ = link.commands.send(Command::Logout).await;
+                let sent = match &self.link {
+                    Some(link) if self.online => link.commands.send(Command::Logout).await.is_ok(),
+                    _ => false,
+                };
+                if !sent {
+                    (self.publish)(Update::Error(
+                        "Unlinking needs a connection. Try again when online, or remove Sup under Linked devices on your phone".into(),
+                    ));
                 }
             }
-            Request::Shutdown => {}
+            // Handled in the run loop, which stops after it.
+            Request::EraseLocal | Request::Shutdown => {}
         }
     }
 }

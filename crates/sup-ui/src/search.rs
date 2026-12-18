@@ -5,7 +5,7 @@
 use super::Inbox;
 use crate::{App, FilterChip, SearchHit};
 use chrono::{Datelike, Local};
-use slint::{ModelRc, VecModel};
+use slint::{Model, ModelRc, VecModel};
 use std::rc::Rc;
 use sup_core::{
     Media, MessageId, index_text,
@@ -215,6 +215,23 @@ impl Inbox {
             })
             .collect();
         self.push_hits(hits);
+        self.render_search(app);
+    }
+
+    /// Drop a result whose message was deleted or expired.
+    pub(super) fn forget_hit(&mut self, app: &App, store_id: i64) {
+        let Some(at) = self
+            .search
+            .hits
+            .iter()
+            .position(|h| h.store_id == Some(store_id))
+        else {
+            return;
+        };
+        self.search.hits.remove(at);
+        if at < self.search.model.row_count() {
+            self.search.model.remove(at);
+        }
         self.render_search(app);
     }
 

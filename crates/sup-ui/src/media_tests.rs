@@ -801,6 +801,7 @@ fn expired_photos_leave_the_viewer_and_filmstrip() {
     s.apply(Update::Removed {
         chat: backend::MIRA.into(),
         id: 1,
+        remote_id: String::new(),
     });
     assert_eq!(s.app.get_shown().position, 1);
     assert_eq!(s.app.get_viewer_strip().row_count(), 2);

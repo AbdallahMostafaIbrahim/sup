@@ -195,6 +195,18 @@ impl Inbox {
         })
     }
 
+    /// Whether every chat a saved tab list names is here yet. Synced chats
+    /// arrive after the saved values at startup.
+    pub(super) fn tabs_known(&self, saved: &str) -> bool {
+        let missing = std::cell::Cell::new(false);
+        let _ = TabList::decode(saved, |jid| {
+            let found = self.chats.iter().position(|c| c.borrow().jid == jid);
+            missing.set(missing.get() || found.is_none());
+            found
+        });
+        !missing.get()
+    }
+
     /// Saved tabs from the archive. Chats that no longer exist are skipped.
     pub(super) fn restore_tabs(&mut self, app: &App, saved: &str) {
         let found = TabList::decode(saved, |jid| {

@@ -28,6 +28,9 @@ pub struct Staged {
     pub session: edit::Session,
     /// The caption typed in the editor.
     pub caption: String,
+    /// The file it came from. Sup keeps this path, not a copy, so the tray
+    /// comes back after a restart. None for a pasted image.
+    pub source: Option<std::path::PathBuf>,
 }
 
 impl Staged {
@@ -64,7 +67,9 @@ pub fn load(path: &Path) -> Result<Staged, String> {
         return Err(format!("{name} is larger than 100 MB"));
     }
     let bytes = std::fs::read(path).map_err(|_| format!("Could not read {name}"))?;
-    from_bytes(&name, bytes)
+    let mut staged = from_bytes(&name, bytes)?;
+    staged.source = Some(path.to_path_buf());
+    Ok(staged)
 }
 
 /// Prepare file contents with a name.
@@ -114,6 +119,7 @@ pub fn from_bytes(name: &str, bytes: Vec<u8>) -> Result<Staged, String> {
         work,
         session: edit::Session::default(),
         caption: String::new(),
+        source: None,
     })
 }
 

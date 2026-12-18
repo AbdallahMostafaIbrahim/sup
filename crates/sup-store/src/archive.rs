@@ -183,6 +183,11 @@ pub(crate) const STEPS: &[&str] = &[
      ) STRICT;",
     // Home page statistics read recent days across every chat.
     "CREATE INDEX messages_by_ts ON messages (ts);",
+    // Deleted, revoked and expired text leaves the search index for good.
+    // Without secure-delete, FTS5 only marks entries deleted and keeps
+    // their tokens until a merge. The rebuild drops tokens marked before.
+    "INSERT INTO messages_tri (messages_tri, rank) VALUES ('secure-delete', 1);
+     INSERT INTO messages_tri (messages_tri) VALUES ('rebuild');",
 ];
 
 /// The largest still the archive keeps. A 640 px JPEG is far smaller.

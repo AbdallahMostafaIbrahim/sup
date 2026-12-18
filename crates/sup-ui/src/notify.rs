@@ -55,6 +55,8 @@ pub struct Incoming {
     pub from_me: bool,
     /// It mentions this account or replies to one of its messages.
     pub mentions_me: bool,
+    /// The archive ID, so a deleted or expired message can be withdrawn.
+    pub message: i64,
 }
 
 /// The state of the app when a message arrives or a timer fires.
@@ -106,6 +108,8 @@ struct Slot {
     group: bool,
     sender: String,
     text: String,
+    /// The archive ID of the message `text` comes from.
+    message: i64,
     silent: bool,
     /// Messages since the chat was last read.
     count: usize,
@@ -231,6 +235,7 @@ impl Notifications {
         slot.group = m.group;
         slot.sender = m.sender.clone();
         slot.text = m.text.clone();
+        slot.message = m.message;
         slot.silent = settings.silent.contains(&m.chat);
         slot.count += 1;
         if schedule(slot, at.now) {
@@ -278,6 +283,16 @@ impl Notifications {
     pub fn read(&mut self, chat: &str) -> Option<String> {
         let slot = self.chats.remove(chat)?;
         slot.shown_at.map(|_| tag(chat))
+    }
+
+    /// Message `message` in `chat` was deleted or expired. When the chat's
+    /// notification shows or waits with its text, it goes. Returns the tag
+    /// to withdraw, if one was shown.
+    pub fn retract(&mut self, chat: &str, message: i64) -> Option<String> {
+        if self.chats.get(chat)?.message != message {
+            return None;
+        }
+        self.read(chat)
     }
 
     /// Forget everything, as when the app locks and withdraws its toasts.
@@ -398,6 +413,7 @@ mod tests {
             ts,
             from_me: false,
             mentions_me: false,
+            message: ts,
         }
     }
 
@@ -632,6 +648,27 @@ mod tests {
             ..moment(t + BURST)
         };
         assert!(n.tick(&reading).is_empty());
+    }
+
+    #[test]
+    fn a_deleted_or_expired_message_withdraws_its_notification() {
+        let mut n = Notifications::default();
+        let s = Settings::default();
+        // msg() uses the time as the archive ID.
+        let out = n
+            .incoming(&msg("a", "SECRET-1", NOW), &s, &moment(NOW))
+            .unwrap();
+        assert_eq!(out[0].lines, vec!["SECRET-1".to_string()]);
+        assert_eq!(n.retract("a", NOW + 99), None, "another message");
+        assert_eq!(n.retract("a", NOW), Some(tag("a")));
+        assert_eq!(n.retract("a", NOW), None);
+        // A burst that waits with the gone message's text shows nothing.
+        let t = NOW + 10;
+        n.incoming(&msg("b", "first", t), &s, &moment(t)).unwrap();
+        n.incoming(&msg("b", "SECRET-2", t + 1), &s, &moment(t + 1))
+            .unwrap();
+        assert_eq!(n.retract("b", t + 1), Some(tag("b")));
+        assert!(n.tick(&moment(t + BURST)).is_empty());
     }
 
     #[test]

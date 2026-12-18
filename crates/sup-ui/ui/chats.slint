@@ -365,9 +365,14 @@ export component ConfirmDialog inherits Rectangle {
     in property <string> title;
     in property <string> text;
     in property <string> confirm-label;
+    in property <string> cancel-label: "Cancel";
+    // A destructive confirm draws in red with a bin. Enter then picks the
+    // safe button when `enter-cancels` is set.
+    in property <bool> danger: true;
+    in property <bool> enter-cancels;
     callback confirm();
     callback cancel();
-    width: 420px; height: 190px; border-radius: 16px; background: Theme.dialog;
+    width: 420px; height: max(190px, body.preferred-height + 142px); border-radius: 16px; background: Theme.dialog;
     drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
     border-width: 1px; border-color: Theme.edge-soft;
     accessible-role: groupbox; accessible-label: root.title;
@@ -375,13 +380,13 @@ export component ConfirmDialog inherits Rectangle {
     keys := FocusScope {
         init => { self.focus(); }
         key-pressed(e) => {
-            if e.text == Key.Return { root.confirm(); return accept; }
+            if e.text == Key.Return { if root.enter-cancels { root.cancel(); } else { root.confirm(); } return accept; }
             if e.text == Key.Escape { root.cancel(); return accept; }
             return accept;
         }
     }
     Text { x: 26px; y: 24px; width: parent.width - 52px; text: root.title; font-size: 18px; font-weight: 700; color: Theme.text; overflow: elide; }
-    Text { x: 26px; y: 60px; width: parent.width - 52px; text: root.text; font-size: 14px; color: Theme.muted; wrap: word-wrap; }
-    MenuItem { x: parent.width - 286px; y: parent.height - 58px; width: 120px; label: "Cancel"; icon: @image-url("../../../assets/icons/x.svg"); fired => { root.cancel(); } }
-    MenuItem { x: parent.width - 156px; y: parent.height - 58px; width: 130px; label: root.confirm-label; danger: true; icon: @image-url("../../../assets/icons/trash-2.svg"); fired => { root.confirm(); } }
+    body := Text { x: 26px; y: 60px; width: parent.width - 52px; text: root.text; font-size: 14px; color: Theme.muted; wrap: word-wrap; }
+    MenuItem { x: parent.width - 286px; y: parent.height - 58px; width: 120px; label: root.cancel-label; icon: @image-url("../../../assets/icons/x.svg"); fired => { root.cancel(); } }
+    MenuItem { x: parent.width - 156px; y: parent.height - 58px; width: 130px; label: root.confirm-label; danger: root.danger; icon: root.danger ? @image-url("../../../assets/icons/trash-2.svg") : @image-url("../../../assets/icons/folder-open.svg"); fired => { root.confirm(); } }
 }
