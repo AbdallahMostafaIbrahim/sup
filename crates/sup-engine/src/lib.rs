@@ -2252,6 +2252,23 @@ impl<P: Fn(Update)> Worker<P> {
             .collect()
     }
 
+    /// The link preview an edit to `text` carries, as WhatsApp Web keeps
+    /// it: the old one while its link stays in the text, else one this PC
+    /// already loaded for the first link. A caption carries none.
+    fn edit_preview(&self, m: &StoredMessage, text: &str) -> Option<sup_core::rich::LinkPreview> {
+        if m.media.is_some() {
+            return None;
+        }
+        if let Some(sup_core::Rich::Link(p)) = &m.extra.rich
+            && !p.url.is_empty()
+            && text.contains(&p.url)
+        {
+            return Some(p.clone());
+        }
+        let url = preview::first_link(text)?;
+        self.preview_cache.get(&url).cloned().flatten()
+    }
+
     /// Queue copies of messages in each chat, in order, with the forward
     /// label. Sends go through the usual queue, so they are paced.
     async fn forward(&mut self, ids: Vec<i64>, to: Vec<String>) {
@@ -2307,12 +2324,8 @@ impl<P: Fn(Update)> Worker<P> {
                 .extra
                 .rich
                 .clone()
-                .filter(|r| matches!(r, sup_core::Rich::Link(_))),
-            forward: if m.extra.forward == sup_core::Forward::Many {
-                sup_core::Forward::Many
-            } else {
-                sup_core::Forward::Once
-            },
+                .filter(|r| matches!(r, sup_core::Rich::Link(_)) || forwards_as_content(r)),
+            forward: m.extra.forward.next(),
             header: None,
         };
         let stored = self.report(self.store.archive.insert(&NewMessage {
@@ -2368,6 +2381,10 @@ impl<P: Fn(Update)> Worker<P> {
             return;
         }
         let created = m.extra.rich.clone().filter(polls::created);
+        // The timer the message was stored with, so a retry sends the same.
+        let expiration = m.expires_at.map_or(0, |at| {
+            ((at - m.ts) / 1000).clamp(0, u32::MAX as i64) as u32
+        });
         let command = match (&m.media, created) {
             (Some(media), _) => {
                 // A forwarded file still on WhatsApp's servers goes again
@@ -2421,6 +2438,7 @@ impl<P: Fn(Update)> Worker<P> {
                     quote: m.quote.clone(),
                     mentions: self.mentions(&m.chat, &m.text),
                     forward: forward_score(m.extra.forward),
+                    expiration,
                 }
             }
             (None, Some(rich)) => {
@@ -2437,6 +2455,8 @@ impl<P: Fn(Update)> Worker<P> {
                     rich,
                     quote: m.quote.clone(),
                     secret,
+                    forward: forward_score(m.extra.forward),
+                    expiration,
                 }
             }
             (None, None) => Command::Send {
@@ -2450,6 +2470,7 @@ impl<P: Fn(Update)> Worker<P> {
                     Some(sup_core::Rich::Link(p)) => Some(p.clone()),
                     _ => None,
                 },
+                expiration,
             },
         };
         self.last_send = Some(Instant::now());
@@ -2557,6 +2578,15 @@ impl<P: Fn(Update)> Worker<P> {
             })
             .collect();
         let added = self.report(archive.insert_many(&rows)).unwrap_or(0);
+        // The newest timer each chat's page reports, set once per chat.
+        let mut newest: HashMap<&str, &Incoming> = HashMap::new();
+        for m in messages.iter().filter(|m| timer_of(m).is_some()) {
+            let slot = newest.entry(m.chat.as_str()).or_insert(m);
+            if m.ts >= slot.ts {
+                *slot = m;
+            }
+        }
+        let timers = newest.values().filter(|m| self.learn_timer(m)).count();
         for m in self
             .report(archive.backfill_media(&rows))
             .unwrap_or_default()
@@ -2578,6 +2608,9 @@ impl<P: Fn(Update)> Worker<P> {
             }
         }
         if added == 0 {
+            if timers > 0 {
+                self.publish_chats();
+            }
             return;
         }
         for jid in chats.keys() {
@@ -2642,9 +2675,26 @@ impl<P: Fn(Update)> Worker<P> {
             extra: Some(&m.extra),
         }));
         match stored {
-            Some(Inserted::New(stored)) => Some(stored),
+            Some(Inserted::New(stored)) => {
+                if self.learn_timer(m) {
+                    self.publish_chats();
+                }
+                Some(stored)
+            }
             _ => None,
         }
+    }
+
+    /// Keep the chat's disappearing-message timer that a stored message
+    /// reports: a timer notice sets it, and a timed message shows it is
+    /// on. A message without a timer says nothing, since older clients
+    /// leave it out. Returns whether the timer changed.
+    fn learn_timer(&self, m: &Incoming) -> bool {
+        let Some(seconds) = timer_of(m) else {
+            return false;
+        };
+        self.report(self.store.archive.set_timer(&m.chat, seconds, m.ts))
+            .unwrap_or(false)
     }
 
     async fn event(&mut self, event: Event) {
@@ -2920,6 +2970,17 @@ impl<P: Fn(Update)> Worker<P> {
                         .set_vote(&chat, &id, &responder, &answer, ts),
                 ) {
                     (self.publish)(Update::Changed(m));
+                }
+            }
+            Event::Timer { chat, seconds, ts } => {
+                let Some(chat) = self.report(self.store.archive.existing_chat(&chat)) else {
+                    return;
+                };
+                if self
+                    .report(self.store.archive.set_timer(&chat, seconds, ts))
+                    .unwrap_or(false)
+                {
+                    self.publish_chats();
                 }
             }
             Event::Pinned {
@@ -3766,15 +3827,33 @@ impl<P: Fn(Update)> Worker<P> {
                 if let Some(reason) = refusal {
                     return (self.publish)(Update::Error(reason.into()));
                 }
+                let preview = self.edit_preview(&m, &text);
+                let before = match &m.extra.rich {
+                    Some(sup_core::Rich::Link(p)) => Some(p),
+                    _ => None,
+                };
                 if let Some(Some(changed)) =
                     self.report(self.store.archive.edit(&m.chat, &m.remote_id, &text))
                 {
                     (self.publish)(Update::Changed(changed));
                 }
+                if before != preview.as_ref()
+                    && let Some(Some(changed)) = self.report(self.store.archive.set_link(
+                        &m.chat,
+                        &m.remote_id,
+                        preview.as_ref(),
+                    ))
+                {
+                    (self.publish)(Update::Changed(changed));
+                }
+                let mentions = self.mentions(&m.chat, &text);
                 self.command(Command::Edit {
                     chat: m.chat,
                     id: m.remote_id,
                     text,
+                    media: m.media,
+                    mentions,
+                    preview,
                 })
                 .await;
             }
@@ -3988,20 +4067,42 @@ impl<P: Fn(Update)> Worker<P> {
 
 /// WhatsApp's forwarding score for a stored label. Sup keeps only the
 /// label, so a forward of a forward counts as one hop.
-fn forward_score(forward: sup_core::Forward) -> u32 {
-    match forward {
-        sup_core::Forward::None => 0,
-        sup_core::Forward::Once => 1,
-        sup_core::Forward::Many => 5,
+/// The disappearing-message timer a message reports, in seconds: a timer
+/// notice's value, or the length of a timed message's timer.
+fn timer_of(m: &Incoming) -> Option<u32> {
+    match (&m.extra.rich, m.expires_at) {
+        (Some(sup_core::Rich::Notice(n)), _) if n.kind == sup_core::rich::NoticeKind::Ephemeral => {
+            Some(n.value.parse::<u32>().unwrap_or(0))
+        }
+        (_, Some(at)) if at > m.ts => Some(((at - m.ts) / 1000).clamp(0, u32::MAX as i64) as u32),
+        _ => None,
     }
 }
 
-/// Text, files and link previews forward. Deleted, view-once, polls,
-/// cards and notices do not.
+fn forward_score(forward: sup_core::Forward) -> u32 {
+    forward.0
+}
+
+/// Content a forward copies as it is: contact cards and static
+/// locations, as WhatsApp forwards them. Polls and events carry a secret
+/// for their votes and answers, which a copy cannot share, and live
+/// locations keep moving, so they stay behind.
+fn forwards_as_content(rich: &sup_core::Rich) -> bool {
+    match rich {
+        sup_core::Rich::Contacts(cards) => !cards.is_empty(),
+        sup_core::Rich::Location(l) => !l.live,
+        _ => false,
+    }
+}
+
+/// Text, files, link previews, contact cards and static locations
+/// forward. Deleted, view-once, polls, events, live locations, cards and
+/// notices do not.
 pub fn forwardable(m: &StoredMessage) -> bool {
     !m.deleted
         && !m.view_once
         && (m.media.is_some()
+            || m.extra.rich.as_ref().is_some_and(forwards_as_content)
             || matches!(m.extra.rich, None | Some(sup_core::Rich::Link(_))) && !m.text.is_empty())
 }
 

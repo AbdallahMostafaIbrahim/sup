@@ -137,6 +137,8 @@ pub struct MediaInfo {
     pub handle: String,
     /// A video that plays as a looping GIF.
     pub gif: bool,
+    /// A round video: WhatsApp's video note, drawn in a circle.
+    pub round: bool,
     /// An animated sticker.
     pub animated: bool,
     /// Pages of a document, when the sender counted them.
@@ -160,6 +162,7 @@ impl std::fmt::Debug for MediaInfo {
             .field("thumbnail", &self.thumbnail.len())
             .field("handle", &(!self.handle.is_empty()))
             .field("gif", &self.gif)
+            .field("round", &self.round)
             .field("animated", &self.animated)
             .field("pages", &self.pages)
             .field("waveform", &self.waveform.len())
@@ -282,6 +285,16 @@ impl Media {
     }
 }
 
+/// "Disappearing messages: 7 days" for a chat's timer, or empty when it
+/// is off.
+pub fn timer_label(seconds: u32) -> String {
+    if seconds == 0 {
+        String::new()
+    } else {
+        format!("Disappearing messages: {}", rich::timer(seconds.into()))
+    }
+}
+
 pub fn duration(seconds: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
@@ -368,6 +381,8 @@ pub struct Message {
     pub pinned: bool,
     /// A video that loops like a GIF.
     pub gif: bool,
+    /// A round video, drawn in a circle.
+    pub round: bool,
     /// Pages of a document. 0 when unknown.
     pub pages: u32,
     /// Width over height of a photo or video, from the sender's numbers.
@@ -402,6 +417,7 @@ impl Message {
             votes: vec![],
             pinned: false,
             gif: false,
+            round: false,
             pages: 0,
             aspect: 0.0,
             played: false,
@@ -615,6 +631,8 @@ pub struct Chat {
     /// milliseconds.
     pub muted_until: i64,
     pub marked_unread: bool,
+    /// The disappearing-message timer in seconds. 0 when off.
+    pub timer: u32,
 }
 
 impl Chat {
@@ -634,6 +652,11 @@ impl Chat {
 
     pub fn muted(&self, now: i64) -> bool {
         self.muted_until == -1 || self.muted_until > now
+    }
+
+    /// "Disappearing messages: 7 days", or empty when the timer is off.
+    pub fn timer_label(&self) -> String {
+        timer_label(self.timer)
     }
 
     /// Drop every message, as when the chat is cleared.

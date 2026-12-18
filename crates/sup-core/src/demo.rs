@@ -488,7 +488,7 @@ pub fn rich_chats() -> Vec<Chat> {
             false,
             "07:20",
         );
-        m.extra.forward = Forward::Many;
+        m.extra.forward = Forward::MANY;
         m
     });
     family.push(|id| {
@@ -508,7 +508,7 @@ pub fn rich_chats() -> Vec<Chat> {
             false,
             "07:25",
         );
-        m.extra.forward = Forward::Once;
+        m.extra.forward = Forward::ONCE;
         m.extra.header = Some(Header {
             channel: true,
             title: "Cairo traffic updates".into(),

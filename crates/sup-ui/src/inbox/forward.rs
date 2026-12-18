@@ -281,11 +281,7 @@ impl Inbox {
                 chat.push(|id| {
                     let mut copy = Message::new(id, sup_core::YOU, &m.text, true, &time);
                     copy.media = m.media.clone();
-                    copy.extra.forward = if m.extra.forward == sup_core::Forward::Many {
-                        sup_core::Forward::Many
-                    } else {
-                        sup_core::Forward::Once
-                    };
+                    copy.extra.forward = m.extra.forward.next();
                     if let Some(Rich::Link(p)) = &m.extra.rich {
                         copy.extra.rich = Some(Rich::Link(p.clone()));
                     }

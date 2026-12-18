@@ -611,22 +611,63 @@ impl Call {
     }
 }
 
-/// How often a message was forwarded.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Forward {
-    #[default]
-    None,
-    Once,
-    /// Forwarded through a chain of five or more chats.
-    Many,
-}
+/// How often a message was forwarded: 0 when it was not, otherwise
+/// WhatsApp's forwarding score plus one. WhatsApp sends a first forward
+/// with score 0 and adds one at each further hop; from score 5 the score
+/// jumps to 127 and recipients see "Forwarded many times".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Forward(pub u32);
 
 impl Forward {
+    pub const NONE: Forward = Forward(0);
+    /// Forwarded once: score 0.
+    pub const ONCE: Forward = Forward(1);
+    /// The lowest "Forwarded many times": score 5.
+    pub const MANY: Forward = Forward(6);
+    /// WhatsApp's score for a frequently forwarded message.
+    const FREQUENT: u32 = 127;
+
+    /// From the wire: whether the message says it was forwarded, and its
+    /// score. Some clients send a score without the flag.
+    pub fn from_wire(forwarded: bool, score: u32) -> Forward {
+        if forwarded || score > 0 {
+            Forward(score.saturating_add(1))
+        } else {
+            Forward::NONE
+        }
+    }
+
+    /// The score to send, or None when not forwarded.
+    pub fn score(self) -> Option<u32> {
+        self.0.checked_sub(1)
+    }
+
+    pub fn is_forwarded(self) -> bool {
+        self.0 > 0
+    }
+
+    pub fn is_many(self) -> bool {
+        self.score().is_some_and(|s| s >= 5)
+    }
+
+    /// What a forward of this message carries, as whatsapp-rust's
+    /// `prepare_for_forward` counts it: score 0 for an original, one more
+    /// for a forward, and 127 from 5.
+    pub fn next(self) -> Forward {
+        let score = match self.score() {
+            None => 0,
+            Some(s) => s.saturating_add(1),
+        };
+        Forward(if score >= 5 { Self::FREQUENT } else { score } + 1)
+    }
+
     pub fn label(self) -> &'static str {
-        match self {
-            Forward::None => "",
-            Forward::Once => "Forwarded",
-            Forward::Many => "Forwarded many times",
+        if self.is_many() {
+            "Forwarded many times"
+        } else if self.is_forwarded() {
+            "Forwarded"
+        } else {
+            ""
         }
     }
 }
@@ -652,7 +693,7 @@ pub struct Extra {
 
 impl Extra {
     pub fn is_empty(&self) -> bool {
-        self.rich.is_none() && self.forward == Forward::None && self.header.is_none()
+        self.rich.is_none() && !self.forward.is_forwarded() && self.header.is_none()
     }
 }
 
@@ -883,6 +924,12 @@ pub mod flags {
     pub const FORWARDED_MANY: i64 = 2;
     pub const GIF: i64 = 4;
     pub const ANIMATED: i64 = 8;
+    /// A round video, as WhatsApp's video notes play.
+    pub const ROUND: i64 = 16;
+    /// Bits 8 to 15 hold [`super::Forward`]'s value, capped at 255. Rows
+    /// stored before keep only the two labels above.
+    pub const FORWARD_SHIFT: i64 = 8;
+    pub const FORWARD_MASK: i64 = 0xFF << FORWARD_SHIFT;
 }
 
 const FORMAT: &str = "r1";
@@ -1225,5 +1272,40 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(link.host(), "example.com");
+    }
+
+    #[test]
+    fn forward_scores_count_hops_like_whatsapp() {
+        // An original goes with score 0, each hop adds one, and from 5 the
+        // score jumps to 127, as whatsapp-rust's `prepare_for_forward` does.
+        let mut f = Forward::NONE;
+        let mut scores = vec![];
+        for _ in 0..8 {
+            f = f.next();
+            scores.push(f.score().unwrap());
+        }
+        assert_eq!(scores, [0, 1, 2, 3, 4, 127, 127, 127]);
+        assert_eq!(Forward::NONE.label(), "");
+        assert_eq!(Forward::ONCE.label(), "Forwarded");
+        assert_eq!(Forward(5).label(), "Forwarded");
+        assert_eq!(Forward::MANY.label(), "Forwarded many times");
+        assert_eq!(Forward::from_wire(true, 0), Forward::ONCE);
+        assert_eq!(Forward::from_wire(false, 7), Forward(8));
+        assert_eq!(Forward::from_wire(false, 0), Forward::NONE);
+        assert!(Forward::from_wire(true, 127).is_many());
+    }
+
+    #[test]
+    fn timers_read_as_whatsapp_names_them() {
+        assert_eq!(crate::timer_label(0), "");
+        assert_eq!(
+            crate::timer_label(86_400),
+            "Disappearing messages: 24 hours"
+        );
+        assert_eq!(crate::timer_label(604_800), "Disappearing messages: 7 days");
+        assert_eq!(
+            crate::timer_label(7_776_000),
+            "Disappearing messages: 90 days"
+        );
     }
 }

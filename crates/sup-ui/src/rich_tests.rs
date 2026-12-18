@@ -151,7 +151,7 @@ fn structured_messages_draw_cards_pills_and_albums() {
     let mut forwarded = stored(
         5,
         Extra {
-            forward: Forward::Many,
+            forward: Forward::MANY,
             header: Some(Header {
                 channel: true,
                 title: "Daily news".into(),
