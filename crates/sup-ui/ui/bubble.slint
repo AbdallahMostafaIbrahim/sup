@@ -600,7 +600,7 @@ export component Bubble inherits Rectangle {
                     width: parent.width; height: parent.height;
                     source: msg.picture; image-fit: cover; vertical-alignment: ImageVerticalAlignment.top;
                 }
-                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.edge-soft; }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.edge; }
                 Rectangle { background: page-area.has-hover && !root.selecting ? #00000010 : transparent; animate background { duration: Motion.hover; } }
                 page-area := TouchArea {
                     mouse-cursor: pointer;
@@ -649,6 +649,10 @@ export component Bubble inherits Rectangle {
                     }
                 }
             }
+            // A thin frame keeps a white page apart from a white bubble.
+            if root.doc-preview: Rectangle {
+                border-radius: parent.border-radius; border-width: 1px; border-color: Theme.edge;
+            }
 
             if msg.kind == "voice": Rectangle {
                 // The waveform spans the bubble, playing or not. The speed
@@ -672,7 +676,7 @@ export component Bubble inherits Rectangle {
                     if msg.preparing: Image {
                         width: 26px; height: 26px;
                         source: @image-url("../../../assets/icons/loader-circle.svg");
-                        colorize: #0f3028;
+                        colorize: Theme.on-accent;
                         transform-rotation: Motion.reduce ? 0deg : mod(animation-tick() / 900ms, 1.0) * 360deg;
                         transform-origin: { x: self.width / 2, y: self.height / 2 };
                     }
@@ -736,7 +740,7 @@ export component Bubble inherits Rectangle {
                     if msg.preparing: Image {
                         width: 28px; height: 28px;
                         source: @image-url("../../../assets/icons/loader-circle.svg");
-                        colorize: #0f3028;
+                        colorize: Theme.on-accent;
                         transform-rotation: Motion.reduce ? 0deg : mod(animation-tick() / 900ms, 1.0) * 360deg;
                         transform-origin: { x: self.width / 2, y: self.height / 2 };
                     }

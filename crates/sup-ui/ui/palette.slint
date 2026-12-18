@@ -40,7 +40,7 @@ export component Palette inherits Rectangle {
     private property <int> shown: min(root.items.length, 8);
     width: 560px;
     height: 52px + max(1, shown) * 48px + 12px + 34px;
-    border-radius: 14px; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
+    border-radius: 16px; background: Theme.dialog; border-width: 1px; border-color: Theme.edge-soft;
     drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
     opacity: ready ? 1 : 0;
     transform-scale: ready || Motion.reduce ? 1 : 0.96;

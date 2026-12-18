@@ -125,7 +125,9 @@ export component SplitPane inherits Rectangle {
         bottom-room: 90px;
         wall: root.wall;
         // A click anywhere makes this the working pane. The wheel still
-        // scrolls the history underneath.
+        // scrolls the history underneath. Over the history, src/gesture.rs
+        // takes the press first, so right- and triple-clicks reach the
+        // message once it moves to the main history.
         TouchArea {
             z: 10;
             mouse-cursor: pointer;
@@ -200,7 +202,6 @@ export component ChatWindow inherits Window {
         height: input.height;
         y: parent.height - self.height - 16px;
         focused: input.focused;
-        tall: input.tall;
         input := ComposerField {
             width: parent.width;
             show-attach: false; show-emoji: false; voice: false; custom-history: false;

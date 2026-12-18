@@ -339,9 +339,20 @@ export component Details inherits Rectangle {
                     background: f.state == "" ? Theme.mint-deep : f.state == "gone" ? Theme.badge-muted : Theme.mint;
                     transform-scale: hit.pressed && !Motion.reduce ? 0.92 : 1;
                     animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
-                    if f.state == "": Image {
+                    if f.state == "" && f.picture.width == 0: Image {
                         width: 17px; height: 17px; colorize: Theme.mint;
                         source: f.kind == "link" ? @image-url("../../../assets/icons/external-link.svg") : @image-url("../../../assets/icons/file-text.svg");
+                    }
+                    // A document's first page, framed like the page in its bubble.
+                    if f.picture.width > 0: Rectangle {
+                        border-radius: parent.border-radius; clip: true; background: #ffffff;
+                        Image {
+                            width: parent.width; height: parent.height;
+                            source: f.picture; image-fit: cover; vertical-alignment: ImageVerticalAlignment.top;
+                        }
+                        Rectangle { border-radius: parent.border-radius; border-width: 1px; border-color: Theme.edge; }
+                        // A file not on this PC keeps its state over the page.
+                        if f.state != "": Rectangle { background: Theme.scrim; }
                     }
                     if f.state != "": FileState { state: f.state; edge: 17px; }
                 }

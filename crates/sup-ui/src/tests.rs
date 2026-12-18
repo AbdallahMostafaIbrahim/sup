@@ -1706,10 +1706,7 @@ fn search_filters_chips_and_arabic() {
         "our own demo messages, five of them in the structured demo chats"
     );
     assert!(search_for(&app, "is:starred").is_empty());
-    assert_eq!(
-        app.get_search_status(),
-        "Starred messages are not available yet."
-    );
+    assert_eq!(app.get_search_status(), "No starred messages found.");
     assert!(search_for(&app, "zebra").is_empty());
     assert_eq!(app.get_search_status(), "No messages found.");
 }
@@ -2915,6 +2912,56 @@ fn ctrl_alt_click_opens_a_chat_side_by_side() {
     assert_eq!(app.get_split_person().id, chat.id);
     assert_eq!(app.get_person().id, original, "the open chat stays put");
     assert_eq!(app.get_tabs().row_count(), 1, "no new tab");
+}
+
+#[test]
+fn the_second_pane_takes_right_and_triple_clicks() {
+    use gesture::Button::{Left, Right};
+    let wait = |ms| i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+    let (app, state, g) = sized_window();
+    let original = app.get_person().id;
+    let other = app.get_chats().row_data(1).unwrap().id;
+    state
+        .borrow_mut()
+        .split_with(&app, 1, crate::tabs::Side::Right);
+    let (x, y) = (1000.0, 500.0);
+    assert!(app.invoke_split_target(x, y));
+    assert!(!app.invoke_in_history(x, y));
+    assert!(
+        !app.invoke_split_target(x, 100.0),
+        "the pane's header is out"
+    );
+
+    // A right-click makes the pane the working one, then asks the message
+    // under the pointer for its menu.
+    assert!(g.press(Right, x, y), "Slint must not see the press");
+    assert!(g.release(Right));
+    assert_eq!(app.get_person().id, other);
+    assert_eq!(app.get_split_person().id, original);
+    assert!(
+        app.invoke_in_history(x, y),
+        "the main history moved under it"
+    );
+    let before = app.get_point_menu_request();
+    wait(80);
+    assert_eq!(app.get_point_menu_request(), before + 1);
+    assert_eq!((app.get_point_menu_x(), app.get_point_menu_y()), (x, y));
+    app.invoke_dismiss();
+
+    // A triple-click on the other pane: the first press switches, the
+    // second asks for a reply, the third selects the message's text.
+    let x = 300.0 + 120.0;
+    assert!(app.invoke_split_target(x, y));
+    let (replies, selects) = (app.get_reply_request(), app.get_select_request());
+    assert!(g.press(Left, x, y));
+    g.release(Left);
+    assert_eq!(app.get_person().id, original);
+    g.press(Left, x, y);
+    g.release(Left);
+    assert_eq!(app.get_reply_request(), replies + 1);
+    assert!(g.press(Left, x, y), "the third press selects the text");
+    g.release(Left);
+    assert_eq!(app.get_select_request(), selects + 1);
 }
 
 #[test]

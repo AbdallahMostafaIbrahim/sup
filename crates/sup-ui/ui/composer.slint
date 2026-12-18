@@ -18,8 +18,6 @@ export struct LinkCard { state:string, host:string, title:string, text:string, t
 // and the surface lifts a shade.
 export component ComposerCard inherits Rectangle {
     in property <bool> focused;
-    // Kept for callers; the shape no longer changes with height.
-    in property <bool> tall;
     background: root.focused ? Theme.field-focus : Theme.field;
     animate background { duration: Motion.base; easing: ease-out; }
     // One shape in every state: empty, several lines, reply, edit and
@@ -114,7 +112,6 @@ export component ComposerField inherits Rectangle {
     out property <bool> focused: input.has-focus;
     out property <int> cursor: input.cursor-position-byte-offset;
     out property <int> anchor: input.anchor-position-byte-offset;
-    out property <bool> tall: !root.voicing && input.preferred-height > 30px;
     // A voice note being recorded or previewed. See voice.slint.
     in property <Recording> recording;
     // "down" and "up" on the microphone, "slide:<px>" while held, and the

@@ -31,8 +31,8 @@ export component ForwardPicker inherits Rectangle {
     private property <length> preview-h: 30px + root.preview-rows * 24px + (root.items.length > 3 ? 20px : 0px);
     width: 460px;
     height: 94px + root.shown * 52px + 16px + root.preview-h + 64px;
-    border-radius: 16px; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
-    drop-shadow-blur: 28px; drop-shadow-offset-y: 10px; drop-shadow-color: Theme.shadow;
+    border-radius: 16px; background: Theme.dialog; border-width: 1px; border-color: Theme.edge-soft;
+    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
     clip: true;
     opacity: ready ? 1 : 0;
     transform-scale: ready || Motion.reduce ? 1 : 0.96;

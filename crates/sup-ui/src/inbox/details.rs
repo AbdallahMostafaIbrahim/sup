@@ -4,7 +4,7 @@
 use super::{Inbox, list, plural, profile};
 use crate::{App, Member, Shared, history::sender_color, media::After};
 use slint::Model;
-use sup_core::{Media, MediaKind, MessageId, YOU, search_key};
+use sup_core::{Media, MediaKind, MessageId, YOU, duration, file_size, search_key};
 use sup_engine::Request;
 use sup_protocol::ChatChange;
 use sup_store::StoredMessage;
@@ -46,14 +46,6 @@ pub fn first_link(text: &str) -> Option<&str> {
 
 use profile::initials;
 
-fn size(bytes: u64) -> String {
-    match bytes {
-        b if b >= 1 << 20 => format!("{:.1} MB", b as f64 / (1u64 << 20) as f64),
-        b if b >= 1 << 10 => format!("{} KB", b >> 10),
-        b => format!("{b} B"),
-    }
-}
-
 /// A file's download state changed: its tile or row in the details panel
 /// follows without a full redraw.
 pub(super) fn restate(
@@ -76,9 +68,7 @@ pub(super) fn restate(
         let (state, note) = media.tile_state(store_id);
         item.state = state.into();
         item.note = note.into();
-        if item.kind != "file" {
-            item.picture = media.tile(store_id);
-        }
+        item.picture = media.tile(store_id);
         model.set_row_data(row, item);
     }
 }
@@ -231,9 +221,7 @@ impl Inbox {
                 {
                     let video = matches!(m.media, Some(Media::Video { .. }));
                     let meta = match m.media {
-                        Some(Media::Video { seconds, .. }) => {
-                            format!("{}:{:02}", seconds / 60, seconds % 60)
-                        }
+                        Some(Media::Video { seconds, .. }) => duration(seconds),
                         _ => String::new(),
                     };
                     let title = format!(
@@ -256,7 +244,8 @@ impl Inbox {
                 {
                     let row = self.shared_row(store, id, "file".into(), name.clone());
                     files.push(Shared {
-                        meta: format!("{}  ·  {}  ·  {}", size(*bytes), m.sender, m.time).into(),
+                        meta: format!("{}  ·  {}  ·  {}", file_size(*bytes), m.sender, m.time)
+                            .into(),
                         ..row
                     })
                 }
@@ -293,7 +282,7 @@ impl Inbox {
         Shared {
             id: store_id.try_into().unwrap_or(-1),
             msg,
-            picture: if store_id >= 0 && kind != "file" {
+            picture: if store_id >= 0 {
                 self.media.tile(store_id)
             } else {
                 Default::default()
@@ -339,7 +328,7 @@ impl Inbox {
                         if info.gif {
                             "GIF".to_owned()
                         } else {
-                            format!("{}:{:02}", info.duration / 60, info.duration % 60)
+                            duration(info.duration)
                         },
                     ),
                     _ => (
@@ -349,7 +338,7 @@ impl Inbox {
                         } else {
                             info.file_name.clone()
                         },
-                        format!("{}  ·  {sender}", size(info.size)),
+                        format!("{}  ·  {sender}", file_size(info.size)),
                     ),
                 };
                 Some(SharedItem {

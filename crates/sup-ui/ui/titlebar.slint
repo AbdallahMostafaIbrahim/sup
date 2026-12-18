@@ -127,9 +127,8 @@ export component TitleBar inherits Rectangle {
     in property <bool> bare;
     in property <string> palette-keys: "Ctrl+K";
     in property <[Cap]> palette-caps;
-    // Where a dragged tab is in window coordinates, for split view.
+    // A dragged tab is over the chat area, where a drop opens split view.
     out property <bool> split-hint;
-    out property <bool> tab-dragging: drag-from >= 0 && dragged;
     callback back();
     callback forward();
     callback search();

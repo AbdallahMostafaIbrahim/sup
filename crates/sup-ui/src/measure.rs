@@ -382,7 +382,8 @@ mod process {
 /// `group-details`, `scroll-panel`, `video`, `video-loading`, `video-full`,
 /// `gif` and `audio`. Rich content: `rich-cards`, `rich-business`,
 /// `rich-system`, `rich-media`, `rich-loading`, `older-phone`, `filter`,
-/// `doc-preview`, `album-get`, `album-progress` and `bottom`. Voice notes
+/// `doc-preview`, `details-docs`, `album-get`, `album-progress` and
+/// `bottom`. Voice notes
 /// and stickers, with synthetic audio: `voice`, `voice-playing`,
 /// `voice-mine`, `voice-recording`, `voice-hold`,
 /// `voice-preview`, `voice-settings`, `now-playing`, `stickers` and
@@ -1058,6 +1059,13 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         "rich-cards" | "rich-business" | "rich-system" | "rich-media" | "rich-loading"
         | "doc-preview" | "album-get" | "album-progress" => {
             s.stage_rich(app, name);
+        }
+        // The staged documents in the details panel's Files tab.
+        "details-docs" => {
+            s.stage_rich(app, "doc-preview");
+            drop(s);
+            app.invoke_toggle_info();
+            app.set_details_tab("files".into());
         }
         // Scroll the history to the newest message, as after `rich-cards`.
         "bottom" => {
