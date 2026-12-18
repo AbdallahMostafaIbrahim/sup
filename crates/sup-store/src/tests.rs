@@ -106,7 +106,7 @@ fn restart_restores_history_and_session() {
         s.session.set("token", b"t-1").unwrap();
     }
     let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
-    assert_eq!(s.archive.version().unwrap(), 10);
+    assert_eq!(s.archive.version().unwrap(), 11);
     assert_eq!(s.archive.message_count().unwrap(), 50);
     assert_eq!(s.archive.chats().unwrap()[0].unread, 50);
     let page = s.archive.messages("c1", None, 20).unwrap();
@@ -1066,7 +1066,7 @@ fn version_five_archive_migrates_through_names_and_media() {
     }
     let a = Archive::open(&path, &key, 1).unwrap();
     assert_eq!(a.version().unwrap(), archive::STEPS.len() as u32);
-    assert_eq!(a.version().unwrap(), 10);
+    assert_eq!(a.version().unwrap(), 11);
     assert!(a.picture("mock-2@s").unwrap().is_none());
 
     // Both steps added their tables and columns.
@@ -1208,7 +1208,7 @@ fn version_eight_archive_migrates_to_profiles() {
         .unwrap();
     }
     let a = Archive::open(&path, &key, 1).unwrap();
-    assert_eq!(a.version().unwrap(), 10);
+    assert_eq!(a.version().unwrap(), 11);
     assert_eq!(a.picture("p1@s.whatsapp.net").unwrap().unwrap().checked, 5);
     assert!(a.profile("p1@s.whatsapp.net").unwrap().is_none());
     assert!(a.group_info("g@g.us").unwrap().is_none());
@@ -1343,7 +1343,7 @@ fn version_nine_archive_migrates_to_rich_content() {
     }
     let a = Archive::open(&path, &key, 1).unwrap();
     assert_eq!(a.version().unwrap(), archive::STEPS.len() as u32);
-    assert_eq!(a.version().unwrap(), 10);
+    assert_eq!(a.version().unwrap(), 11);
 
     // Old rows read back with no rich content, flags or pins.
     let old = a.find(GROUP, "loc-1").unwrap().unwrap();
@@ -1653,4 +1653,74 @@ fn twin_chats_merge_into_the_phone_number_chat() {
         .collect();
     assert_eq!(ids.len(), 3);
     assert_eq!(a.existing_chat(lid).unwrap(), pn);
+}
+
+#[test]
+fn stills_survive_restarts_and_leave_with_their_message() {
+    let root = tempfile::tempdir().unwrap();
+    let video = sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Video,
+        mime: "video/mp4".into(),
+        size: 4096,
+        ..Default::default()
+    };
+    let new = |s: &AccountStore, m: NewMessage| match s.archive.insert(&m).unwrap() {
+        Inserted::New(m) => m.id,
+        Inserted::Duplicate(id) => id,
+    };
+    let id = {
+        let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+        s.archive
+            .upsert_chat("c1", "Synthetic chat", false)
+            .unwrap();
+        let id = new(
+            &s,
+            NewMessage {
+                media: Some(&video),
+                ..note("c1", "v1", "")
+            },
+        );
+        let text = new(&s, note("c1", "t1", "hello"));
+        assert!(s.archive.set_still(id, b"\xff\xd8jpeg").unwrap());
+        assert!(
+            !s.archive.set_still(text, b"\xff\xd8jpeg").unwrap(),
+            "a text message has no still"
+        );
+        assert!(
+            !s.archive.set_still(id, &vec![0; MAX_STILL + 1]).unwrap(),
+            "an oversized still is refused"
+        );
+        assert!(!s.archive.set_still(9999, b"x").unwrap());
+        id
+    };
+    let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    assert_eq!(
+        s.archive.still(id).unwrap().as_deref(),
+        Some(&b"\xff\xd8jpeg"[..])
+    );
+    // A newer still replaces the old one.
+    assert!(s.archive.set_still(id, b"\xff\xd8newer").unwrap());
+    assert_eq!(
+        s.archive.still(id).unwrap().as_deref(),
+        Some(&b"\xff\xd8newer"[..])
+    );
+    // An empty still records a failed try.
+    assert!(s.archive.set_still(id, &[]).unwrap());
+    assert_eq!(s.archive.still(id).unwrap(), Some(vec![]));
+    assert!(s.archive.set_still(id, b"\xff\xd8newer").unwrap());
+    // Deleting for everyone drops it with the file details.
+    s.archive.revoke("c1", "v1").unwrap();
+    assert_eq!(s.archive.still(id).unwrap(), None);
+    assert!(!s.archive.set_still(id, b"\xff\xd8jpeg").unwrap());
+    // Clearing the chat removes the rest.
+    let id = new(
+        &s,
+        NewMessage {
+            media: Some(&video),
+            ..note("c1", "v2", "")
+        },
+    );
+    assert!(s.archive.set_still(id, b"\xff\xd8jpeg").unwrap());
+    s.archive.clear_chat("c1", None).unwrap();
+    assert_eq!(s.archive.still(id).unwrap(), None);
 }

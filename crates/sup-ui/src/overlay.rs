@@ -128,6 +128,14 @@ impl Inbox {
                 ) && !matches!(self.media.state(sid), Some(State::Gone(_)));
             }
             ctx.forwardable = m.forwardable;
+            ctx.album = chat
+                .position(m.id)
+                .is_some_and(|p| match crate::rich::album(&chat, p) {
+                    crate::rich::Album::Lead(start, end) => {
+                        crate::rich::album_files(&chat, start, end, &self.media).missing > 0
+                    }
+                    _ => false,
+                });
             ctx.queued = queued;
             ctx.held = m.store_id.is_some_and(|id| self.held.contains(&id));
             ctx.failed = m.delivery == Delivery::Failed;

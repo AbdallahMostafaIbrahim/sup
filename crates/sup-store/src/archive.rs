@@ -175,7 +175,16 @@ pub(crate) const STEPS: &[&str] = &[
         ts INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (message, voter)
      ) STRICT;",
+    // Stills Sup made on this PC: a video's frame or a document's first
+    // page, as a small JPEG. They show on the next start without the file.
+    "CREATE TABLE stills (
+        message INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        jpeg BLOB NOT NULL
+     ) STRICT;",
 ];
+
+/// The largest still the archive keeps. A 640 px JPEG is far smaller.
+pub const MAX_STILL: usize = 256 * 1024;
 
 /// WhatsApp allows three pinned chats.
 pub const MAX_PINNED: usize = 3;
@@ -2104,8 +2113,39 @@ impl Archive {
                  (SELECT id FROM messages WHERE chat = ?1 AND remote_id = ?2)",
             params![chat, remote_id],
         )?;
+        conn.execute(
+            "DELETE FROM stills WHERE message IN
+                 (SELECT id FROM messages WHERE chat = ?1 AND remote_id = ?2)",
+            params![chat, remote_id],
+        )?;
         drop(conn);
         self.find(chat, remote_id)
+    }
+
+    /// The still Sup made for message `id`, if any. Empty when Sup tried
+    /// and could not make one, so it does not try again.
+    pub fn still(&self, id: i64) -> Result<Option<Vec<u8>>> {
+        self.read(|c| {
+            c.prepare_cached("SELECT jpeg FROM stills WHERE message = ?1")?
+                .query_row([id], |r| r.get(0))
+                .optional()
+        })
+    }
+
+    /// Keep a still for message `id`, or an empty one when none could be
+    /// made. Returns false when the message is gone, has no media, or the
+    /// still is past [`MAX_STILL`].
+    pub fn set_still(&self, id: i64, jpeg: &[u8]) -> Result<bool> {
+        if jpeg.len() > MAX_STILL {
+            return Ok(false);
+        }
+        let changed = self.write().execute(
+            "INSERT INTO stills (message, jpeg)
+                 SELECT id, ?2 FROM messages WHERE id = ?1 AND deleted = 0 AND media_kind IS NOT NULL
+             ON CONFLICT(message) DO UPDATE SET jpeg = excluded.jpeg",
+            params![id, jpeg],
+        )?;
+        Ok(changed > 0)
     }
 
     /// Delete disappearing messages whose time has come, with their search

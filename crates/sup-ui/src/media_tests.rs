@@ -321,19 +321,28 @@ fn media_actions_come_from_the_registry() {
             .collect()
     };
     let doc_actions = actions(7);
-    for a in ["save", "download", "open-file"] {
+    for a in ["save", "save-as", "open-file"] {
         assert!(doc_actions.iter().any(|x| x == a), "{a} in {doc_actions:?}");
     }
+    // One Download in the menu: it saves and shows the file. Getting a
+    // file into Sup stays in the command menu.
+    assert!(!doc_actions.iter().any(|x| x == "download"));
+    assert_eq!(commands::action("save").map(|a| a.label), Some("Download"));
+    assert_eq!(
+        commands::action("save-as").map(|a| a.label),
+        Some("Save as…")
+    );
     assert!(!doc_actions.iter().any(|x| x == "play"));
     let voice_actions = actions(8);
     assert!(voice_actions.iter().any(|x| x == "play"));
-    // A file on this PC no longer offers a download.
+    // A file on this PC no longer offers to get it.
+    assert!(commands::action("download").is_some_and(|a| a.runnable));
     s.apply(Update::Downloaded {
         chat: backend::MIRA.into(),
         id: 7,
         bytes: b"%PDF".to_vec(),
     });
-    assert!(!actions(7).iter().any(|x| x == "download"));
+    assert!(actions(7).iter().any(|x| x == "save"));
     // The command menu lists them too.
     assert!(commands::action("attach").is_some_and(|a| a.runnable));
     assert_eq!(commands::action("play").map(|a| a.keys), Some("P"));
@@ -803,4 +812,278 @@ fn expired_photos_leave_the_viewer_and_filmstrip() {
     assert_eq!(s.app.get_viewer_strip().row_count(), 0);
     assert!(s.app.get_shown().caption.is_empty());
     assert_eq!(s.app.get_shown().picture.size().width, 0);
+}
+
+fn saved_still(s: &Setup, id: i64) -> Option<Vec<u8>> {
+    s.requests().into_iter().find_map(|r| match r {
+        Request::SaveStill { id: got, jpeg } if got == id => Some(jpeg),
+        _ => None,
+    })
+}
+
+#[test]
+fn video_stills_are_kept_and_come_back_without_the_file() {
+    if !video::supported() {
+        return;
+    }
+    let Ok(mp4) = video::sample_mp4(320, 240, 2.0, false) else {
+        return;
+    };
+    let s = setup();
+    history(&s, vec![stored(40, "", video_info(false, mp4.len()))]);
+    s.rows();
+    s.requests();
+    s.apply(Update::Downloaded {
+        chat: backend::MIRA.into(),
+        id: 40,
+        bytes: mp4,
+    });
+    let jpeg = saved_still(&s, 40).expect("a still for the archive");
+    assert!(jpeg.starts_with(&[0xFF, 0xD8]), "a JPEG");
+    assert!(jpeg.len() <= sup_store::MAX_STILL);
+
+    // The next start: the kept still arrives, the video does not.
+    // Another video stands in for the same one after a restart.
+    history(&s, vec![stored(41, "", video_info(false, 999_999))]);
+    assert!(
+        s.row_of(41).picture.size().width <= 24,
+        "a blurred thumbnail"
+    );
+    s.requests();
+    s.apply(Update::Still { id: 41, jpeg });
+    assert!(s.state.borrow().media.has_poster(41));
+    let row = s.row_of(41);
+    assert_eq!(row.picture.size().width, 320, "the sharp still");
+    assert_eq!(row.media_state, "remote", "the video itself is not here");
+    assert!(
+        !s.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Download { .. } | Request::SaveStill { .. })),
+        "nothing downloads and nothing is kept again"
+    );
+}
+
+#[test]
+fn kept_stills_stay_bounded_in_memory() {
+    let s = setup();
+    let still = media::pixels(&attach::sample_png(64, 36, 0), 64).unwrap();
+    let jpeg = media::jpeg(&still, 64).unwrap();
+    let n = media::POSTERS as i64 + 6;
+    history(
+        &s,
+        (100..100 + n)
+            .map(|id| stored(id, "", video_info(false, 999_999)))
+            .collect(),
+    );
+    s.rows();
+    for id in 100..100 + n {
+        s.apply(Update::Still {
+            id,
+            jpeg: jpeg.clone(),
+        });
+    }
+    {
+        let st = s.state.borrow();
+        assert_eq!(st.media.poster_count(), media::POSTERS);
+        assert!(
+            !st.media.has_poster(100),
+            "the oldest went back to its thumbnail"
+        );
+        assert!(st.media.has_poster(100 + n - 1));
+    }
+    // Its row asks for the kept still again when it shows.
+    s.requests();
+    s.rows();
+    assert!(
+        s.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Prefetch(ids) if ids.contains(&100)))
+    );
+}
+
+#[test]
+fn documents_show_their_first_page() {
+    let s = setup();
+    let doc = |name: &str, mime: &str, thumbnail: Vec<u8>| MediaInfo {
+        kind: MediaKind::Document,
+        mime: mime.into(),
+        file_name: name.into(),
+        size: 52_000,
+        pages: 3,
+        thumbnail,
+        handle: "h".into(),
+        ..Default::default()
+    };
+    history(
+        &s,
+        vec![
+            stored(
+                50,
+                "",
+                doc(
+                    "Report تقرير.pdf",
+                    "application/pdf",
+                    media::sample_page(300, 424),
+                ),
+            ),
+            stored(51, "", doc("Plan.pdf", "application/pdf", vec![])),
+            stored(
+                52,
+                "",
+                doc("Budget.xlsx", "application/vnd.ms-excel", vec![]),
+            ),
+        ],
+    );
+    let row = s.row_of(50);
+    assert_eq!(row.kind, "document");
+    assert_eq!(
+        row.picture.size().width,
+        300,
+        "the sender's first page stays sharp"
+    );
+    assert_eq!(row.file_meta, "3 pages  ·  50 KB  ·  PDF");
+    assert_eq!(s.row_of(51).picture.size().width, 0, "no preview yet");
+    s.requests();
+    // A click on the preview opens the document.
+    s.app.invoke_action("open".into(), row.id);
+    assert_eq!(s.requests(), [Request::Download { id: 50, keep: true }]);
+    // A PDF without a thumbnail gets its first page once it is here, and
+    // the archive keeps it.
+    s.apply(Update::Downloaded {
+        chat: backend::MIRA.into(),
+        id: 51,
+        bytes: pdf::sample_pdf(),
+    });
+    let kept = saved_still(&s, 51).expect("a still for the archive");
+    if cfg!(windows) {
+        assert!(kept.starts_with(&[0xFF, 0xD8]));
+        assert!(s.state.borrow().media.has_poster(51));
+        assert_eq!(s.row_of(51).picture.size().width, media::PAGE_EDGE);
+    }
+    // Other documents keep their icon and are not drawn.
+    s.apply(Update::Downloaded {
+        chat: backend::MIRA.into(),
+        id: 52,
+        bytes: b"PK\x03\x04".to_vec(),
+    });
+    assert_eq!(saved_still(&s, 52), None);
+    assert_eq!(s.row_of(52).picture.size().width, 0);
+    // A damaged PDF is tried once: an empty still says so.
+    history(
+        &s,
+        vec![stored(53, "", doc("Broken.pdf", "application/pdf", vec![]))],
+    );
+    s.apply(Update::Downloaded {
+        chat: backend::MIRA.into(),
+        id: 53,
+        bytes: b"%PDF-1.4 broken".to_vec(),
+    });
+    assert_eq!(saved_still(&s, 53), Some(vec![]));
+}
+
+#[test]
+fn an_album_gets_every_file_and_shows_progress() {
+    let s = setup();
+    history(
+        &s,
+        (60..66)
+            .map(|id| stored(id, "", photo_info(true)))
+            .collect(),
+    );
+    let lead = s.row_of(60);
+    assert_eq!(lead.tiles.row_count(), 4);
+    assert_eq!(
+        (lead.album_get, lead.album_here, lead.album_count),
+        (6, 0, 6)
+    );
+    assert!(!lead.album_busy && !lead.album_phone);
+    // Two expired on the server: those come from the phone.
+    for id in [62, 63] {
+        s.apply(Update::DownloadFailed {
+            chat: backend::MIRA.into(),
+            id,
+            reason: sup_protocol::MEDIA_EXPIRED.into(),
+            gone: false,
+        });
+    }
+    let menu = {
+        let id = sup_core::MessageId::from_ui(lead.id).unwrap();
+        s.state
+            .borrow_mut()
+            .open_menu(&s.app, id, 100.0, 100.0, false);
+        let entries = s.app.get_menu_entries();
+        (0..entries.row_count())
+            .map(|i| entries.row_data(i).unwrap().action.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert!(menu.iter().any(|a| a == "album-get"), "{menu:?}");
+    s.app.set_modal("".into());
+    s.requests();
+    s.app.invoke_action("album-get".into(), lead.id);
+    let asked: Vec<i64> = s
+        .requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::Download { id, keep: false } => Some(id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        [65, 64, 63, 62, 61, 60],
+        "every file, asked for last to first so the first starts first"
+    );
+    let lead = s.row_of(60);
+    assert!(lead.album_busy);
+    assert_eq!(lead.album_here, 0);
+    for id in [60, 61, 62] {
+        s.apply(Update::Downloaded {
+            chat: backend::MIRA.into(),
+            id,
+            bytes: attach::sample_png(64, 40, 0),
+        });
+    }
+    let lead = s.row_of(60);
+    assert_eq!((lead.album_here, lead.album_count), (3, 6), "3 of 6");
+    assert!(lead.album_busy);
+    // A click while it runs cancels the rest.
+    s.requests();
+    s.app.invoke_action("album-cancel".into(), lead.id);
+    let mut cancelled: Vec<i64> = s
+        .requests()
+        .into_iter()
+        .filter_map(|r| match r {
+            Request::CancelDownload(id) => Some(id),
+            _ => None,
+        })
+        .collect();
+    cancelled.sort();
+    assert_eq!(cancelled, [63, 64, 65]);
+    let lead = s.row_of(60);
+    assert!(!lead.album_busy);
+    assert_eq!((lead.album_get, lead.album_here), (3, 3));
+
+    // When every missing file expired, the button says they come from
+    // the phone. Ten minutes later, so it is another album.
+    history(
+        &s,
+        (70..74)
+            .map(|id| {
+                let mut m = stored(id, "", photo_info(true));
+                m.ts += 600_000;
+                m
+            })
+            .collect(),
+    );
+    for id in 70..74 {
+        s.apply(Update::DownloadFailed {
+            chat: backend::MIRA.into(),
+            id,
+            reason: sup_protocol::MEDIA_EXPIRED.into(),
+            gone: false,
+        });
+    }
+    let lead = s.row_of(70);
+    assert!(lead.album_phone);
+    assert_eq!(lead.album_get, 4);
 }

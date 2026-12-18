@@ -456,6 +456,8 @@ export global Clip {
 export component CopyButton inherits Rectangle {
     in property <string> what: "Text";
     in property <string> text;
+    // Shown on hover of a row, the row keeps it visible while this is hovered.
+    out property <bool> hovered: area.has-hover;
     width: 28px; height: 28px; border-radius: 8px;
     background: area.pressed ? Theme.wash-strong : area.has-hover ? Theme.wash : transparent;
     animate background { duration: Motion.quick; }

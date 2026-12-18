@@ -49,6 +49,10 @@ export struct Row {
     system:bool, system-icon:image, system-alert:bool,
     // An album: the first message shows the grid, the rest stay hidden.
     hidden:bool, tiles:[Tile],
+    // The album's button: files a click can get, files here, all files,
+    // whether some are downloading, and whether the missing ones come
+    // from the phone.
+    album-get:int, album-here:int, album-count:int, album-busy:bool, album-phone:bool,
     // The body with WhatsApp formatting applied, and whether it starts in a
     // right-to-left script. See src/compose.rs.
     styled:styled-text, rtl:bool,
@@ -127,6 +131,8 @@ export component Bubble inherits Rectangle {
     private property <float> ratio: msg.aspect > 0 ? clamp(msg.aspect, 0.5, 2.2) : 1.6;
     private property <length> photo-w: ratio >= 1 ? 344px : max(220px, 380px * ratio);
     private property <bool> doc-preview: msg.kind == "document" && msg.picture.width > 0;
+    // The first-page preview is a wide crop from the top of the page.
+    private property <length> page-h: 150px;
     private property <bool> carded: msg.card != "";
     // Set by the card once it knows its height. Until then a close guess
     // keeps the list from jumping when the card lays out.
@@ -238,6 +244,18 @@ export component Bubble inherits Rectangle {
     }
     changed align-request => {
         if root.msg.id == root.align-id { root.align-to(root.align-offset - root.lead-y); }
+    }
+    // A click on a document's preview or file row opens it, unless it
+    // selects. A right click opens the message menu.
+    function file-pointer(e: PointerEvent, hover: bool, x: length, y: length) {
+        if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && hover && !root.held {
+            if e.modifiers.shift { root.action("range"); }
+            else if root.selecting || e.modifiers.control { root.action("select"); }
+            else if msg.media-state != "gone" && msg.media-state != "loading" { root.action("open"); }
+        }
+        if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+            root.menu(x, y);
+        }
     }
     // A click on a card or tile while selecting toggles the message.
     function card-action(a: string) {
@@ -458,7 +476,7 @@ export component Bubble inherits Rectangle {
                 : album ? (msg.tiles.length > 2 ? self.width : (self.width - 3px) / 2)
                 : carded ? root.card-h
                 : sticker ? 150px
-                : msg.kind == "document" ? (root.doc-preview ? 186px : 56px)
+                : msg.kind == "document" ? (root.doc-preview ? root.page-h + 56px : 56px)
                 : msg.kind == "voice" ? 56px
                 : msg.kind == "audio" ? 64px : 0px;
             clip: true;
@@ -528,7 +546,11 @@ export component Bubble inherits Rectangle {
             if album: AlbumGrid {
                 tiles: msg.tiles;
                 label: "Album, " + msg.tiles.length + " items";
+                get: msg.album-get; here: msg.album-here; count: msg.album-count;
+                busy: msg.album-busy; phone: msg.album-phone;
                 open(id) => { root.card-action("tile:" + id); }
+                get-all => { root.card-action("album-get"); }
+                cancel-all => { root.card-action("album-cancel"); }
             }
 
             if msg.card == "location": LocationCard {
@@ -566,16 +588,34 @@ export component Bubble inherits Rectangle {
                 changed want => { root.card-h = self.want; }
             }
 
-            // A document's first page, when the sender included one.
-            if root.doc-preview: Image {
-                y: 0; width: parent.width; height: 130px;
-                source: msg.picture; image-fit: cover;
+            // A document's first page: the sender's thumbnail, or a page
+            // drawn on this PC. The top of the page shows, as in WhatsApp.
+            // A click opens the document, as the file row does.
+            if root.doc-preview: Rectangle {
+                y: 0; width: parent.width; height: root.page-h;
+                background: #ffffff;
+                accessible-role: button; accessible-label: "Open " + msg.file-name;
+                accessible-action-default => { root.action("open"); }
+                Image {
+                    width: parent.width; height: parent.height;
+                    source: msg.picture; image-fit: cover; vertical-alignment: ImageVerticalAlignment.top;
+                }
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.edge-soft; }
+                Rectangle { background: page-area.has-hover && !root.selecting ? #00000010 : transparent; animate background { duration: Motion.hover; } }
+                page-area := TouchArea {
+                    mouse-cursor: pointer;
+                    pointer-event(e) => { root.file-pointer(e, self.has-hover, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                }
             }
 
             if msg.kind == "document": Rectangle {
                 property <bool> waiting: msg.media-state == "loading";
-                y: root.doc-preview ? 130px : 0px; height: 56px;
+                y: root.doc-preview ? root.page-h : 0px; height: 56px;
                 background: Theme.inset;
+                TouchArea {
+                    mouse-cursor: msg.media-state == "gone" ? default : pointer;
+                    pointer-event(e) => { root.file-pointer(e, self.has-hover, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                }
                 Rectangle {
                     x: 8px; width: 40px; height: 40px; border-radius: 8px; background: Theme.wash-strong;
                     Image { width: 22px; height: 22px; source: @image-url("../../../assets/icons/file-text.svg"); colorize: Theme.text; }
@@ -597,7 +637,7 @@ export component Bubble inherits Rectangle {
                     background: doc-area.has-hover ? Theme.wash-strong : transparent;
                     opacity: waiting || msg.media-state == "gone" ? 0.45 : 1;
                     accessible-role: button;
-                    accessible-label: (i == 0 ? "Save " : "Open ") + msg.file-name;
+                    accessible-label: (i == 0 ? "Download " : "Open ") + msg.file-name;
                     accessible-action-default => { root.action(i == 0 ? "save" : "open-file"); }
                     Image { width: 17px; height: 17px; source: icon; colorize: Theme.text; }
                     doc-area := TouchArea {

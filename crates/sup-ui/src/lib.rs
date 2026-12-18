@@ -27,6 +27,7 @@ mod lock;
 pub mod measure;
 mod media;
 mod notify;
+mod pdf;
 mod privacy;
 mod rich;
 mod settings;

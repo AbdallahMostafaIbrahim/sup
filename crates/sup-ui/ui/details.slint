@@ -33,8 +33,11 @@ component FileState inherits Rectangle {
 }
 
 // A small button on a hovered tile or row that shows the message in the chat.
+// The tile keeps it visible while the pointer is on it: its own hover hides
+// the tile's, so `visible` follows both.
 component GotoButton inherits Rectangle {
     in property <bool> dark;
+    out property <bool> hovered: hit.has-hover;
     callback clicked();
     width: 26px; height: 26px; border-radius: 7px;
     background: root.dark ? (hit.pressed ? #000000d0 : hit.has-hover ? #000000b8 : #00000090)
@@ -239,7 +242,8 @@ export component Details inherits Rectangle {
                 }
                 KeyButton { enabled: !m.you; activate => { root.act("member", i); } }
                 row := TouchArea { mouse-cursor: m.you ? default : pointer; clicked => { if !m.you { root.act("member", i); } } }
-                if row.has-hover: CopyButton {
+                name-copy := CopyButton {
+                    visible: row.has-hover || self.hovered;
                     x: parent.width - role.width - self.width - (m.role != "" ? 16px : 10px); y: (parent.height - self.height) / 2;
                     what: "Name"; text: m.name;
                 }
@@ -263,6 +267,8 @@ export component Details inherits Rectangle {
                     property <int> k: r * 3 + c;
                     property <Shared> item: k < root.media.length ? root.media[k] : { id: -1, msg: -1 };
                     property <bool> waiting: self.item.state != "";
+                    // The pointer is on the tile or on its chat button.
+                    property <bool> hot: cell-area.has-hover || tile-goto.hovered;
                     visible: k < root.media.length;
                     // Tiles ask for their file as they scroll into view, as
                     // chat rows do: cached photos load, others follow the
@@ -277,11 +283,11 @@ export component Details inherits Rectangle {
                         width: parent.width; height: parent.height; image-fit: cover;
                         source: item.picture;
                         opacity: item.state == "gone" ? 0.5 : 1;
-                        transform-scale: Motion.reduce ? 1 : cell-area.pressed ? 0.97 : cell-area.has-hover ? 1.04 : 1;
+                        transform-scale: Motion.reduce ? 1 : cell-area.pressed ? 0.97 : hot ? 1.04 : 1;
                         animate transform-scale { duration: Motion.side; easing: Ease.settle; }
                     }
                     // Files not on this PC: a veil, then the icon and note.
-                    if waiting: Rectangle { background: cell-area.has-hover ? #00000070 : #00000048; animate background { duration: Motion.hover; } }
+                    if waiting: Rectangle { background: hot ? #00000070 : #00000048; animate background { duration: Motion.hover; } }
                     if waiting: Rectangle {
                         width: 36px; height: 36px; y: (parent.height - self.height) / 2 - (note.visible ? 8px : 0px);
                         border-radius: 18px; background: #000000a0;
@@ -303,7 +309,8 @@ export component Details inherits Rectangle {
                         mouse-cursor: item.state == "loading" || item.state == "gone" ? default : pointer;
                         clicked => { if k < root.media.length { root.act("media", k); } }
                     }
-                    if cell-area.has-hover && (item.id >= 0 || item.msg >= 0): GotoButton {
+                    tile-goto := GotoButton {
+                        visible: k < root.media.length && (item.id >= 0 || item.msg >= 0) && hot;
                         x: parent.width - self.width - 5px; y: 5px; dark: true;
                         clicked => { root.act("media-goto", k); }
                     }
@@ -324,7 +331,9 @@ export component Details inherits Rectangle {
                 property <bool> file: f.kind == "file";
                 accessible-role: button; accessible-label: f.title + (f.note != "" ? ". " + f.note : "");
                 accessible-action-default => { if self.file { root.act("file", i); } else { root.act("open", f.msg); } }
-                Rectangle { border-radius: 9px; background: hit.pressed ? Theme.menu-press : hit.has-hover ? Theme.row-hover : transparent; animate background { duration: Motion.hover; } }
+                // The pointer is on the row or on its button.
+                property <bool> hot: hit.has-hover || row-goto.hovered || copy.hovered;
+                Rectangle { border-radius: 9px; background: hit.pressed ? Theme.menu-press : hot ? Theme.row-hover : transparent; animate background { duration: Motion.hover; } }
                 Rectangle {
                     x: 10px; width: 36px; height: 36px; border-radius: 9px;
                     background: f.state == "" ? Theme.mint-deep : f.state == "gone" ? Theme.badge-muted : Theme.mint;
@@ -348,11 +357,13 @@ export component Details inherits Rectangle {
                     mouse-cursor: f.state == "loading" || f.state == "gone" ? default : pointer;
                     clicked => { if f.kind == "file" { root.act("file", i); } else { root.act("open", f.msg); } }
                 }
-                if hit.has-hover && f.kind == "file": GotoButton {
+                row-goto := GotoButton {
+                    visible: hot && f.kind == "file";
                     x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
                     clicked => { root.act("file-goto", i); }
                 }
-                if hit.has-hover && f.kind != "file": CopyButton {
+                copy := CopyButton {
+                    visible: hot && f.kind != "file";
                     x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
                     what: "Link"; text: f.title;
                 }

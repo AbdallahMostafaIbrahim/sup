@@ -484,8 +484,8 @@ export component Viewer inherits FocusScope {
                 if !root.is-video: IconBtn { night: true; icon: @image-url("../../../assets/icons/rotate-cw.svg"); label: "Rotate (R)"; fired => { root.rotate(); } }
                 if !root.is-video: IconBtn { night: true; icon: @image-url("../../../assets/icons/copy.svg"); label: "Copy image (Ctrl+C)"; fired => { root.act("copy-image"); } }
                 IconBtn { night: true; icon: @image-url("../../../assets/icons/forward.svg"); label: "Forward"; fired => { root.act("forward"); } }
-                IconBtn { night: true; icon: @image-url("../../../assets/icons/download.svg"); label: "Save to downloads (S)"; fired => { Player.save(); } }
-                IconBtn { night: true; icon: @image-url("../../../assets/icons/floppy-disk.svg"); label: "Save as (Shift+S)"; tip-end: true; fired => { root.act("save-as"); } }
+                IconBtn { night: true; icon: @image-url("../../../assets/icons/download.svg"); label: "Download (S)"; fired => { Player.save(); } }
+                IconBtn { night: true; icon: @image-url("../../../assets/icons/floppy-disk.svg"); label: "Save as… (Shift+S)"; tip-end: true; fired => { root.act("save-as"); } }
                 Rectangle { width: 6px; }
                 IconBtn { night: true; icon: @image-url("../../../assets/icons/x.svg"); label: root.full ? "Exit full screen (Esc)" : "Close (Esc)"; tip-end: true; fired => { if root.full { Player.toggle-fullscreen(); } else { root.dismiss(); } } }
             }
@@ -640,14 +640,14 @@ export component Viewer inherits FocusScope {
             y: clamp(root.menu-y, 8px, root.height - self.height - 8px);
             origin-x: root.menu-x - self.x; origin-y: root.menu-y - self.y;
             entries: root.is-video ? [
-                { action: "save", label: "Save to downloads", hint: "S", icon: @image-url("../../../assets/icons/download.svg") },
-                { action: "save-as", label: "Save as", hint: "Shift+S", icon: @image-url("../../../assets/icons/floppy-disk.svg") },
+                { action: "save", label: "Download", hint: "S", icon: @image-url("../../../assets/icons/download.svg") },
+                { action: "save-as", label: "Save as…", hint: "Shift+S", icon: @image-url("../../../assets/icons/floppy-disk.svg") },
                 { action: "forward", label: "Forward", hint: "", icon: @image-url("../../../assets/icons/forward.svg") },
                 { action: "show", label: "Show in chat", hint: "", icon: @image-url("../../../assets/icons/arrow-left.svg") },
             ] : [
                 { action: "copy-image", label: "Copy image", hint: "Ctrl+C", icon: @image-url("../../../assets/icons/copy.svg") },
-                { action: "save", label: "Save to downloads", hint: "S", icon: @image-url("../../../assets/icons/download.svg") },
-                { action: "save-as", label: "Save as", hint: "Shift+S", icon: @image-url("../../../assets/icons/floppy-disk.svg") },
+                { action: "save", label: "Download", hint: "S", icon: @image-url("../../../assets/icons/download.svg") },
+                { action: "save-as", label: "Save as…", hint: "Shift+S", icon: @image-url("../../../assets/icons/floppy-disk.svg") },
                 { action: "forward", label: "Forward", hint: "", icon: @image-url("../../../assets/icons/forward.svg") },
                 { action: "rotate", label: "Rotate", hint: "R", icon: @image-url("../../../assets/icons/rotate-cw.svg") },
                 { action: root.tz > 1.01 ? "fit" : "actual", label: root.tz > 1.01 ? "Fit to window" : "Actual size", hint: "", icon: @image-url("../../../assets/icons/zoom-in.svg") },

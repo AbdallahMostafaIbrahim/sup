@@ -333,13 +333,83 @@ fn prefetch_skips_documents_and_large_files() {
         keep: true,
     });
     assert_eq!(b.downloaded(doc.id), vec![b'%'; 10]);
-    // A cached document stays in the cache when its row is drawn again.
+    // A cached document stays in the cache when its row is drawn again,
+    // once the UI tried to make its first page.
+    b.request(Request::SaveStill {
+        id: doc.id,
+        jpeg: vec![],
+    });
     b.request(Request::Prefetch(vec![doc.id]));
     assert!(
         !b.drain(Duration::from_millis(150))
             .iter()
-            .any(|u| matches!(u, Update::Downloaded { .. }))
+            .any(|u| matches!(u, Update::Downloaded { .. } | Update::Still { .. }))
     );
+}
+
+#[test]
+fn kept_stills_come_back_after_a_restart_without_the_file() {
+    let s = server();
+    let db = tempfile::tempdir().unwrap();
+    let mut b = start_with(db.path(), "b", &s, |c| c.prefetch_max_large = 0);
+    b.pair(&s, B);
+    let video = MediaInfo {
+        kind: MediaKind::Video,
+        mime: "video/mp4".into(),
+        duration: 3,
+        ..Default::default()
+    };
+    s.send_as(A, B, "", Some((video.clone(), vec![7; 64])));
+    let clip = b.media_message();
+    s.send_as(A, B, "", Some((video, vec![8; 64])));
+    let cached = b.media_message();
+    s.send_as(A, B, "", Some(document(10)));
+    let pdf = b.media_message();
+    // A cached video or PDF without a still goes to the UI once, so it
+    // can make one. One that is not here waits.
+    for id in [cached.id, pdf.id] {
+        b.request(Request::Download { id, keep: false });
+        b.downloaded(id);
+    }
+    b.request(Request::Prefetch(vec![clip.id, cached.id, pdf.id]));
+    let mut sent = vec![];
+    for u in b.drain(Duration::from_millis(200)) {
+        if let Update::Downloaded { id, .. } = u {
+            sent.push(id);
+        }
+    }
+    sent.sort();
+    assert_eq!(sent, [cached.id, pdf.id]);
+    assert_eq!(s.downloads(), 2, "nothing downloads just for a still");
+    b.request(Request::SaveStill {
+        id: clip.id,
+        jpeg: vec![0xFF, 0xD8, 1],
+    });
+    b.request(Request::SaveStill {
+        id: pdf.id,
+        jpeg: vec![0xFF, 0xD8, 2],
+    });
+    b.stop();
+    let b = start_with(db.path(), "b", &s, |c| c.prefetch_max_large = 0);
+    b.online();
+    b.request(Request::Prefetch(vec![clip.id, pdf.id]));
+    let mut stills = vec![];
+    for u in b.drain(Duration::from_millis(200)) {
+        match u {
+            Update::Still { id, jpeg } => stills.push((id, jpeg)),
+            Update::Downloaded { id, .. } => panic!("{id} sent its file again"),
+            _ => {}
+        }
+    }
+    stills.sort();
+    assert_eq!(
+        stills,
+        [
+            (clip.id, vec![0xFF, 0xD8, 1]),
+            (pdf.id, vec![0xFF, 0xD8, 2])
+        ]
+    );
+    assert_eq!(s.downloads(), 2);
 }
 
 #[test]

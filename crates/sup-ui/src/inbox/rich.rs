@@ -126,6 +126,21 @@ impl Inbox {
                 }
                 true
             }
+            "album-get" => {
+                if let Some(id) = id {
+                    self.album_get(id);
+                }
+                true
+            }
+            "album-cancel" => {
+                for sid in id
+                    .map(|id| self.album_files(id, &["loading"]))
+                    .unwrap_or_default()
+                {
+                    self.media.cancel(sid);
+                }
+                true
+            }
             "pinned-jump" => {
                 self.jump_pin(app);
                 true
@@ -136,6 +151,32 @@ impl Inbox {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// The files of the album that message `id` leads, in one of `states`.
+    pub(super) fn album_files(&self, id: MessageId, states: &[&str]) -> Vec<i64> {
+        let chat = self.chat();
+        let Some(position) = chat.position(id) else {
+            return vec![];
+        };
+        match crate::rich::album(&chat, position) {
+            crate::rich::Album::Lead(start, end) => {
+                crate::rich::album_ids(&chat, start, end, &self.media, states)
+            }
+            _ => vec![],
+        }
+    }
+
+    /// Get every file of an album that is not on this PC. Each is a
+    /// download the user asked for, so an expired one comes from the
+    /// phone. The engine runs them a few at a time and asks the phone for
+    /// one file at a time. The first file is asked for last: the engine
+    /// starts the newest request first.
+    pub(super) fn album_get(&self, id: MessageId) {
+        let files = self.album_files(id, &["remote", "expired", "failed"]);
+        for sid in files.into_iter().rev() {
+            self.media.fetch(sid, false, None);
         }
     }
 
@@ -260,7 +301,9 @@ impl Inbox {
             "rich-cards" => sup_core::demo::RICH_CHATS[0],
             "rich-business" => sup_core::demo::RICH_CHATS[1],
             "rich-system" => sup_core::demo::RICH_CHATS[2],
-            "rich-media" => sup_core::demo::RICH_CHATS[3],
+            "rich-media" | "doc-preview" | "album-get" | "album-progress" => {
+                sup_core::demo::RICH_CHATS[3]
+            }
             "rich-loading" => "Weekend hikers",
             _ => return,
         };
@@ -310,10 +353,141 @@ impl Inbox {
                 self.sync_progress(app, 128, Some(42), false);
                 app.set_loading_older(true);
             }
+            "doc-preview" => self.stage_documents(i),
+            "album-get" | "album-progress" => self.stage_album(i, name == "album-progress"),
             _ => {}
         }
         self.render(app);
         crate::inbox::scroll_bottom(app);
+        if name.starts_with("album-") {
+            // The album sits above the newest messages: scroll up to it
+            // once the rows have their heights, as the wheel would.
+            let weak = app.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(700), move || {
+                if let Some(app) = weak.upgrade() {
+                    app.window()
+                        .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                            position: slint::LogicalPosition::new(700.0, 400.0),
+                            delta_x: 0.0,
+                            delta_y: 820.0,
+                        });
+                }
+            });
+        }
+    }
+
+    /// Synthetic documents on this PC: a PDF with the sender's first-page
+    /// thumbnail, a PDF whose first page Windows draws here, and a sheet
+    /// with no preview.
+    fn stage_documents(&mut self, i: usize) {
+        use crate::media::State;
+        use sup_core::{Media, MediaInfo, MediaKind, Message};
+        for (minutes, name, bytes) in [
+            (40, "Route notes.pdf", 96_256),
+            (41, "Budget 2027.xlsx", 48_128),
+        ] {
+            self.chats[i].borrow_mut().push(|id| {
+                let time = format!("09:{minutes}");
+                let mut m =
+                    Message::new(id, sup_core::YOU, "", true, &time).with_media(Media::Document {
+                        name: name.into(),
+                        bytes,
+                    });
+                m.ts = 1_797_498_000_000 + minutes * 60_000;
+                m.pages = if name.ends_with(".pdf") { 1 } else { 0 };
+                m
+            });
+        }
+        let rows: Vec<(MessageId, String, u64)> = self.chats[i]
+            .borrow()
+            .messages()
+            .iter()
+            .filter_map(|m| match &m.media {
+                Some(Media::Document { name, bytes }) => Some((m.id, name.clone(), *bytes)),
+                _ => None,
+            })
+            .collect();
+        for (n, (id, name, size)) in rows.into_iter().enumerate() {
+            let store_id = 910_000 + n as i64;
+            let pdf = name.ends_with(".pdf");
+            let thumbnail = if name == "Trail map.pdf" {
+                crate::media::sample_page(360, 510)
+            } else {
+                vec![]
+            };
+            let info = MediaInfo {
+                kind: MediaKind::Document,
+                mime: if pdf {
+                    "application/pdf"
+                } else {
+                    "application/vnd.ms-excel"
+                }
+                .into(),
+                size,
+                file_name: name,
+                pages: if pdf { 12 } else { 0 },
+                thumbnail,
+                ..Default::default()
+            };
+            if let Some(m) = self.chats[i].borrow_mut().get_mut(id) {
+                m.store_id = Some(store_id);
+            }
+            self.media.stage_as(store_id, &info, State::Ready, false);
+            if pdf && info.thumbnail.is_empty() {
+                // As if it had just downloaded: its first page is drawn.
+                self.media.downloaded(store_id, crate::pdf::sample_pdf());
+            }
+        }
+        self.history.changed_all();
+    }
+
+    /// The album in the photo walk chat with files not on this PC: two
+    /// here and four expired, or downloading at the user's request.
+    fn stage_album(&mut self, i: usize, busy: bool) {
+        use crate::media::State;
+        use sup_core::{Media, MediaInfo, MediaKind};
+        let start = {
+            let chat = self.chats[i].borrow();
+            (0..chat.len())
+                .find(|&p| matches!(crate::rich::album(&chat, p), crate::rich::Album::Lead(..)))
+        };
+        let Some(start) = start else { return };
+        let rows: Vec<(MessageId, bool)> = {
+            let chat = self.chats[i].borrow();
+            let end = match crate::rich::album(&chat, start) {
+                crate::rich::Album::Lead(_, end) => end,
+                _ => start,
+            };
+            chat.messages()[start..end]
+                .iter()
+                .map(|m| (m.id, matches!(m.media, Some(Media::Video { .. }))))
+                .collect()
+        };
+        for (n, (id, video)) in rows.into_iter().enumerate() {
+            let store_id = 920_000 + n as i64;
+            let info = MediaInfo {
+                kind: if video {
+                    MediaKind::Video
+                } else {
+                    MediaKind::Photo
+                },
+                width: 1200,
+                height: 800,
+                size: 2_400_000,
+                ..Default::default()
+            };
+            let state = match n {
+                0 | 1 => State::Ready,
+                2 if busy => State::Ready,
+                3 | 4 if busy => State::Loading,
+                _ => State::Failed(sup_protocol::MEDIA_EXPIRED.into()),
+            };
+            if let Some(m) = self.chats[i].borrow_mut().get_mut(id) {
+                m.store_id = Some(store_id);
+            }
+            self.media.stage_as(store_id, &info, state, busy);
+        }
+        self.history.changed_all();
     }
 }
 

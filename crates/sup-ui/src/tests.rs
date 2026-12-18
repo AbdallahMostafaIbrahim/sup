@@ -3082,3 +3082,59 @@ fn right_click_on_text_opens_the_message_menu_and_keeps_the_selection() {
     assert_eq!(app.get_modal(), "");
     assert_eq!(pasted(&app), sup_core::demo::MIXED);
 }
+
+#[test]
+fn the_chat_button_on_a_media_tile_stays_under_the_pointer_and_jumps() {
+    use slint::platform::PointerEventButton::Left;
+    let (app, state, _) = sized_window();
+    let wait = |ms| i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(ms));
+    // A one-to-one chat with photos, so the panel has no group header.
+    let chat = {
+        let s = state.borrow();
+        s.chats
+            .iter()
+            .position(|c| {
+                let c = c.borrow();
+                !c.is_group() && c.messages().iter().any(|m| m.photo().is_some())
+            })
+            .expect("a demo chat with photos")
+    };
+    app.invoke_open_chat(chat as i32);
+    app.invoke_toggle_info();
+    app.set_details_tab("media".into());
+    wait(600);
+    let media = app.get_details_media();
+    assert!(media.row_count() > 0, "the panel lists the photos");
+    let tile = media.row_data(0).unwrap();
+    assert!(tile.msg >= 0, "a loaded message");
+    // The panel is 360 px wide on a 1120 px window, under the 38 px title
+    // bar. Tiles start 362 px down, 16 px in, three to a row.
+    let (left, top) = (1120.0 - 360.0 + 16.0, 38.0 + 362.0);
+    let cell = (360.0 - 32.0 - 8.0) / 3.0;
+    let move_to = |x: f32, y: f32| {
+        app.window().dispatch_event(WindowEvent::PointerMoved {
+            position: slint::LogicalPosition::new(x, y),
+        });
+        wait(16);
+    };
+    assert_eq!(app.get_flash_id(), -1);
+    // Hover the tile, then slide onto its chat button in the top corner.
+    move_to(left + cell / 2.0, top + cell / 2.0);
+    let (bx, by) = (left + cell - 5.0 - 13.0, top + 5.0 + 13.0);
+    for step in (0..=4).rev() {
+        move_to(bx - step as f32 * 6.0, by + step as f32 * 6.0);
+    }
+    pointer(&app, bx, by, Left, true);
+    pointer(&app, bx, by, Left, false);
+    // Tiles with the same title are told apart by their message.
+    let same: Vec<i32> = (0..media.row_count())
+        .filter_map(|i| media.row_data(i))
+        .filter(|r| r.title == tile.title)
+        .map(|r| r.msg)
+        .collect();
+    assert!(
+        same.contains(&app.get_flash_id()),
+        "the message is shown in the chat, not opened in the viewer: flash {}",
+        app.get_flash_id()
+    );
+}
