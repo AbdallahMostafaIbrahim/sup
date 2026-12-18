@@ -712,6 +712,73 @@ pub fn hold_uploads(hold: bool) {
     });
 }
 
+/// Hold downloads in mock mode, for screenshots of download progress. A
+/// held file of 1 MB or more reports part of its bytes.
+pub fn hold_downloads(hold: bool) {
+    MOCK.with(|m| {
+        if let Some(server) = &*m.borrow() {
+            server.hold_downloads(hold);
+        }
+    });
+}
+
+/// Mira sends a 30 MB document and a 24 MB video, for screenshots of
+/// download progress. Their bytes are synthetic. Mock mode only.
+pub fn mock_big_files() {
+    use sup_core::{MediaInfo, MediaKind};
+    let Some(server) = MOCK.with(|m| m.borrow().clone()) else {
+        return;
+    };
+    let now = sup_protocol::now_ms();
+    let files = [
+        (
+            "mock-big-doc",
+            "",
+            MediaInfo {
+                kind: MediaKind::Document,
+                mime: "application/pdf".into(),
+                size: 30 << 20,
+                file_name: "Site plans 2027 — مخططات.pdf".into(),
+                pages: 48,
+                handle: "mock-big-doc".into(),
+                ..Default::default()
+            },
+        ),
+        (
+            "mock-big-video",
+            "Drone survey — مسح",
+            MediaInfo {
+                kind: MediaKind::Video,
+                mime: "video/mp4".into(),
+                size: 24 << 20,
+                duration: 94,
+                width: 480,
+                height: 270,
+                thumbnail: crate::attach::thumbnail_of(&crate::video::sample_poster(480, 270)),
+                handle: "mock-big-video".into(),
+                ..Default::default()
+            },
+        ),
+    ];
+    for (n, (handle, caption, info)) in files.into_iter().enumerate() {
+        server.seed_media(handle, vec![0x25; info.size as usize]);
+        server.push(
+            ME,
+            sup_protocol::Event::Message(sup_protocol::Incoming {
+                id: format!("{handle}-msg"),
+                chat: MIRA.into(),
+                chat_name: "Mira (mock)".into(),
+                sender: MIRA.into(),
+                sender_name: "Mira (mock)".into(),
+                text: caption.into(),
+                ts: now + n as i64,
+                media: Some(info),
+                ..Default::default()
+            }),
+        );
+    }
+}
+
 pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
     UI.with(|ui| *ui.borrow_mut() = Some((app.as_weak(), state.clone())));
     let server = MockServer::new();

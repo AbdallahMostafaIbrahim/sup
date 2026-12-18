@@ -5,9 +5,12 @@
 //! under [`KEY`], so the list survives a restart. Running ones are saved as
 //! stopped. The list keeps at most [`CAP`] entries.
 //!
-//! A pause stops the download. WhatsApp's media server answers whole files
-//! only through whatsapp-rust, so a resume downloads the file again from the
-//! start. The row says so.
+//! A pause stops the download. whatsapp-rust always fetches a file from its
+//! first byte, so a resume downloads the file again from the start. The row
+//! says so.
+//!
+//! A running entry shows the bytes received, "12.4 of 30.0 MB", once the
+//! engine reports them. Progress is not saved.
 
 use std::path::PathBuf;
 use sup_core::MediaKind;
@@ -48,6 +51,27 @@ pub struct Transfer {
 #[derive(Debug, Default)]
 pub struct Transfers {
     list: Vec<Transfer>,
+    /// Bytes received by running entries.
+    received: std::collections::HashMap<i64, u64>,
+}
+
+/// "12.4 of 30.0 MB": bytes received of the total, in the total's unit.
+/// Just the bytes received when the total is unknown.
+pub fn progress_text(received: u64, total: u64) -> String {
+    const MB: u64 = 1 << 20;
+    const KB: u64 = 1 << 10;
+    if total == 0 {
+        return sup_core::file_size(received);
+    }
+    match total.max(received) {
+        t if t >= MB => format!(
+            "{:.1} of {:.1} MB",
+            received as f64 / MB as f64,
+            t as f64 / MB as f64
+        ),
+        t if t >= KB => format!("{} of {} KB", received / KB, t / KB),
+        t => format!("{received} of {t} B"),
+    }
 }
 
 fn kind_code(kind: MediaKind) -> &'static str {
@@ -106,12 +130,35 @@ impl Transfers {
         }
         t.state = State::Running;
         t.slow = false;
+        self.received.remove(&t.id);
         self.list.insert(0, t);
         self.list.truncate(CAP);
     }
 
+    /// Bytes of a running entry received so far, of `total`. Returns true
+    /// when the entry changed. Bytes arriving clear the slow mark.
+    pub fn progress(&mut self, id: i64, received: u64, total: u64) -> bool {
+        let Some(t) = self.list.iter_mut().find(|t| t.id == id) else {
+            return false;
+        };
+        if t.state != State::Running {
+            return false;
+        }
+        if t.size == 0 {
+            t.size = total;
+        }
+        t.slow = false;
+        self.received.insert(id, received) != Some(received)
+    }
+
+    /// Bytes a running entry received so far, once reported.
+    pub fn received(&self, id: i64) -> Option<u64> {
+        self.received.get(&id).copied()
+    }
+
     /// Returns true when a running entry changed.
     fn finish(&mut self, id: i64, state: State, at: i64) -> bool {
+        self.received.remove(&id);
         match self.get_mut(id) {
             Some(t) if t.state == State::Running => {
                 t.state = state;
@@ -144,6 +191,7 @@ impl Transfers {
     /// The user paused a running download, which stopped it. Returns true
     /// when the entry changed.
     pub fn paused(&mut self, id: i64, at: i64) -> bool {
+        self.received.remove(&id);
         match self.get_mut(id) {
             Some(t) if matches!(t.state, State::Running | State::Cancelled) => {
                 t.state = State::Paused;
@@ -342,6 +390,35 @@ mod tests {
             State::Running,
             "resume starts over"
         );
+    }
+
+    #[test]
+    fn running_entries_show_their_bytes_until_they_end() {
+        let mut list = Transfers::default();
+        let mut big = t(1, "Survey.pdf");
+        big.size = 0;
+        list.start(big);
+        assert!(list.slow(1));
+        assert!(list.progress(1, 13_002_342, 31_457_280));
+        assert!(!list.progress(1, 13_002_342, 31_457_280), "no change");
+        assert_eq!(list.received(1), Some(13_002_342));
+        let entry = list.get(1).unwrap();
+        assert_eq!(entry.size, 31_457_280, "the total fills an unknown size");
+        assert!(!entry.slow, "bytes clear the slow mark");
+        assert!(list.done(1, 5));
+        assert_eq!(list.received(1), None);
+        assert!(!list.progress(1, 10, 20), "a finished entry stays finished");
+        assert!(!list.progress(7, 10, 20), "unknown entries stay out");
+        assert!(!list.encode().contains("13002342"), "progress is not saved");
+    }
+
+    #[test]
+    fn progress_reads_in_the_totals_unit() {
+        assert_eq!(progress_text(13_002_342, 31_457_280), "12.4 of 30.0 MB");
+        assert_eq!(progress_text(0, 31_457_280), "0.0 of 30.0 MB");
+        assert_eq!(progress_text(350_000, 900_000), "341 of 878 KB");
+        assert_eq!(progress_text(10, 600), "10 of 600 B");
+        assert_eq!(progress_text(2_097_152, 0), "2.0 MB");
     }
 
     #[test]

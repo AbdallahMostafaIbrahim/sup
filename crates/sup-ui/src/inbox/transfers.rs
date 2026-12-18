@@ -137,13 +137,25 @@ impl Inbox {
                 if !chat.is_empty() {
                     parts.push(chat);
                 }
-                if t.size > 0 {
-                    parts.push(file_size(t.size));
+                // A running file shows "12.4 of 30.0 MB" instead of its size.
+                let received = list.received(t.id);
+                match received {
+                    Some(r) => parts.push(downloads::progress_text(r, t.size)),
+                    None if t.size > 0 => parts.push(file_size(t.size)),
+                    None => {}
                 }
+                let fraction = match received {
+                    Some(r) if t.size > 0 && t.state == downloads::State::Running => {
+                        (r as f64 / t.size as f64).clamp(0.0, 1.0) as f32
+                    }
+                    _ => 0.0,
+                };
                 let (state, note) = match &t.state {
                     downloads::State::Running if t.slow => ("running", "Slow connection".into()),
                     downloads::State::Running => {
-                        parts.push("Downloading".into());
+                        if received.is_none() {
+                            parts.push("Downloading".into());
+                        }
                         ("running", String::new())
                     }
                     downloads::State::Done => {
@@ -162,6 +174,7 @@ impl Inbox {
                     kind: kind_name(t.kind).into(),
                     note: note.into(),
                     saved: t.saved.is_some(),
+                    fraction,
                 }
             })
             .collect();

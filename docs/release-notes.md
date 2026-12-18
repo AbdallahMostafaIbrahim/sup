@@ -101,8 +101,6 @@ Every feature below carries one label. Nothing in automated testing touched a re
 - Creating polls, voting, creating events, RSVP, sharing contacts and sharing locations. Polls show counts only.
 - Calls, Status, Channels, group administration and community management. These are outside V1.
 - Archive, pin, mute, mark unread, star and delete chat made in Sup stay on this PC. Your phone and other devices do not see them. Marking a chat read sends read receipts.
-- Reordering staged files, pausing and resuming transfers, byte-level progress and files over 100 MB.
-- Full screen for photos and dragging a photo out to Explorer.
 - Skin tones, sticker packs, importing or creating stickers and syncing sticker favorites with the phone.
 - Configurable reply gestures and bulk actions inside the details sidebar.
 - Power modes and in-app CPU or frame measurements.
@@ -122,7 +120,7 @@ See [the protocol notes](protocol.md) for detail.
 - A direct chat first seen by its anonymous LID stays separate from the same contact's phone-number chat.
 - Whether WhatsApp sends presence and typing to a companion that never announces itself online is unknown. **Appear online while Sup is focused** is the fallback.
 - Blocks made on the phone do not show.
-- Downloads and uploads hold the whole file in memory.
+- Uploads stream from disk and downloads stream into the cache, but a finished download still reaches the window whole. Neither streamed path has run against a server.
 
 ### Performance
 

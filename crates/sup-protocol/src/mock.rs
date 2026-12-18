@@ -18,6 +18,13 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+/// Files this large or larger report download progress at each quarter.
+pub const PROGRESS_FROM: u64 = 1 << 20;
+/// The share of a held download's bytes it reports, in thousandths.
+pub const HELD_SHARE: u64 = 413;
+/// How much the mock writes into a sink at a time.
+const STREAM_PIECE: usize = 64 * 1024;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     /// Accept the next send but lose its acknowledgment.
@@ -28,8 +35,15 @@ pub enum Fault {
     DuplicateNextDelivery,
     /// Answer the next download as if the server deleted the file.
     ExpireNextDownload,
-    /// Interrupt the next download. Trying again works.
+    /// Interrupt the next download. Trying again works. Into a sink, it
+    /// stops halfway.
     FailNextDownload,
+    /// Stream half of the next download into its sink, then fail it as a
+    /// file whose check did not pass.
+    DamageNextDownload,
+    /// Restart the next download into a sink a third of the way in, as
+    /// when a media host drops and the next one serves the file.
+    RetryNextDownload,
     /// Answer the next picture lookup with a rate limit.
     SlowNextPicture,
     /// Answer the next profile lookup with a rate limit.
@@ -927,6 +941,60 @@ impl State {
         }
     }
 
+    /// Write a file into a download's sink in pieces, as the adapter does.
+    /// A file of [`PROGRESS_FROM`] bytes or more reports progress at each
+    /// quarter. Faults cut the stream short, damage it or retry it once.
+    fn stream(
+        &mut self,
+        client: u64,
+        chat: &str,
+        id: &str,
+        bytes: &[u8],
+        sink: &crate::Sink,
+    ) -> Result<(), String> {
+        use std::io::Write as _;
+        let total = bytes.len() as u64;
+        let io = |e: std::io::Error| format!("The file could not be stored: {e}");
+        let mut writer = sink.open().map_err(io)?;
+        if self.take(Fault::RetryNextDownload) {
+            // The first host stops a third of the way; the next one works.
+            writer.write_all(&bytes[..bytes.len() / 3]).map_err(io)?;
+            writer.restart().map_err(io)?;
+        }
+        let cut = if self.take(Fault::FailNextDownload) {
+            Some("The download was interrupted")
+        } else if self.take(Fault::DamageNextDownload) {
+            Some("The file did not pass its check. Try again")
+        } else {
+            None
+        };
+        let quarter = bytes.len().div_ceil(4).max(1);
+        for (n, piece) in bytes.chunks(quarter).enumerate() {
+            if let Some(reason) = cut
+                && n * 2 >= 4
+            {
+                // Dropping the writer discards the half it got.
+                return Err(reason.into());
+            }
+            for part in piece.chunks(STREAM_PIECE) {
+                writer.write_all(part).map_err(io)?;
+            }
+            let received = ((n + 1) * quarter).min(bytes.len()) as u64;
+            if total >= PROGRESS_FROM && received < total {
+                self.reply(
+                    client,
+                    Event::DownloadProgress {
+                        chat: chat.into(),
+                        id: id.into(),
+                        received,
+                        total,
+                    },
+                );
+            }
+        }
+        writer.finish()
+    }
+
     /// Accept a message from `me` and hand it to its recipients. `client`
     /// gets the acknowledgment, when the sender has a connection.
     #[allow(clippy::too_many_arguments)]
@@ -1106,6 +1174,27 @@ impl State {
             return true;
         };
         if self.hold_downloads && matches!(cmd, Command::Download { .. }) {
+            // A large file into a sink reports part of its bytes, as a
+            // slow download would, then waits.
+            if let Command::Download {
+                chat,
+                id,
+                handle,
+                sink: Some(_),
+                ..
+            } = &cmd
+                && let Some(total) = self.media.get(handle).map(|b| b.len() as u64)
+                && total >= PROGRESS_FROM
+                && !self.parked.iter().any(|(_, c)| c == &cmd)
+            {
+                let event = Event::DownloadProgress {
+                    chat: chat.clone(),
+                    id: id.clone(),
+                    received: total * HELD_SHARE / 1000,
+                    total,
+                };
+                self.reply(client, event);
+            }
             self.parked.push((client, cmd));
             return true;
         }
@@ -1253,7 +1342,11 @@ impl State {
                     .retain(|(_, c)| !matches!(c, Command::SendMedia { id: i, .. } if *i == id));
             }
             Command::Download {
-                chat, id, handle, ..
+                chat,
+                id,
+                handle,
+                sink,
+                ..
             } => {
                 self.downloads += 1;
                 let event = if self.take(Fault::ExpireNextDownload)
@@ -1265,6 +1358,21 @@ impl State {
                         id,
                         reason: "The file is no longer on the server".into(),
                         gone: true,
+                    }
+                } else if let Some(sink) = sink {
+                    let bytes = self.media[&handle].clone();
+                    match self.stream(client, &chat, &id, &bytes, &sink) {
+                        Ok(()) => Event::Downloaded {
+                            chat,
+                            id,
+                            bytes: vec![],
+                        },
+                        Err(reason) => Event::DownloadFailed {
+                            chat,
+                            id,
+                            reason,
+                            gone: false,
+                        },
                     }
                 } else if self.take(Fault::FailNextDownload) {
                     Event::DownloadFailed {
@@ -1998,6 +2106,7 @@ mod tests {
             sender: String::new(),
             mine: false,
             recover: true,
+            sink: None,
         };
         b.commands.send(download(&media.handle)).await.unwrap();
         assert!(matches!(
@@ -2027,6 +2136,145 @@ mod tests {
             assert!(matches!(next(&mut b).await, Event::Downloaded { .. }));
         }
         assert_eq!(s.downloads(), 5);
+    }
+
+    /// What a test sink holds: bytes so far, the finished file and how
+    /// many restarts it took.
+    type Held = (Vec<u8>, Option<Vec<u8>>, usize);
+
+    /// A sink that keeps what it gets, for the stream checks.
+    #[derive(Clone, Default)]
+    struct Kept(Arc<Mutex<Held>>);
+
+    struct KeptWriter(Kept);
+
+    impl std::io::Write for KeptWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            (self.0).0.lock().unwrap().0.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl crate::SinkWriter for KeptWriter {
+        fn restart(&mut self) -> std::io::Result<()> {
+            let mut k = (self.0).0.lock().unwrap();
+            k.0.clear();
+            k.2 += 1;
+            Ok(())
+        }
+        fn finish(self: Box<Self>) -> Result<(), String> {
+            let mut k = (self.0).0.lock().unwrap();
+            k.1 = Some(std::mem::take(&mut k.0));
+            Ok(())
+        }
+    }
+
+    impl Kept {
+        fn sink(&self) -> crate::Sink {
+            let kept = self.clone();
+            crate::Sink::new(move || {
+                kept.0.lock().unwrap().0.clear();
+                Ok(Box::new(KeptWriter(kept.clone())))
+            })
+        }
+        fn stored(&self) -> Option<Vec<u8>> {
+            self.0.lock().unwrap().1.clone()
+        }
+    }
+
+    #[tokio::test]
+    async fn downloads_into_a_sink_stream_report_quarters_and_drop_damage() {
+        let s = server();
+        let (mut b, _) = linked(&s, "b@s.whatsapp.net").await;
+        let big: Vec<u8> = (0..(PROGRESS_FROM * 2) as usize)
+            .map(|i| (i % 253) as u8)
+            .collect();
+        s.seed_media("big", big.clone());
+        s.seed_media("small", vec![4; 10]);
+        let download = |handle: &str, sink: &Kept| Command::Download {
+            chat: "a@s.whatsapp.net".into(),
+            id: handle.into(),
+            handle: handle.into(),
+            sender: String::new(),
+            mine: false,
+            recover: false,
+            sink: Some(sink.sink()),
+        };
+        let kept = Kept::default();
+        b.commands.send(download("big", &kept)).await.unwrap();
+        let mut seen = vec![];
+        loop {
+            match next(&mut b).await {
+                Event::DownloadProgress {
+                    received, total, ..
+                } => seen.push((received, total)),
+                Event::Downloaded { bytes, .. } => {
+                    assert!(bytes.is_empty(), "the sink has the file");
+                    break;
+                }
+                e => panic!("unexpected {e:?}"),
+            }
+        }
+        let total = big.len() as u64;
+        assert_eq!(
+            seen,
+            [
+                (total / 4, total),
+                (total / 2, total),
+                (total * 3 / 4, total)
+            ]
+        );
+        assert_eq!(kept.stored().as_deref(), Some(&big[..]));
+
+        // A small file reports nothing before it lands.
+        let small = Kept::default();
+        b.commands.send(download("small", &small)).await.unwrap();
+        assert!(matches!(next(&mut b).await, Event::Downloaded { .. }));
+        assert_eq!(small.stored(), Some(vec![4; 10]));
+
+        // A retry restarts the writer and still stores the file whole.
+        let retried = Kept::default();
+        s.inject(Fault::RetryNextDownload);
+        b.commands.send(download("big", &retried)).await.unwrap();
+        while !matches!(next(&mut b).await, Event::Downloaded { .. }) {}
+        assert_eq!(retried.stored().as_deref(), Some(&big[..]));
+        assert_eq!(retried.0.lock().unwrap().2, 1, "one restart");
+
+        // A damaged stream is never finished.
+        let damaged = Kept::default();
+        s.inject(Fault::DamageNextDownload);
+        b.commands.send(download("big", &damaged)).await.unwrap();
+        loop {
+            match next(&mut b).await {
+                Event::DownloadProgress { received, .. } => assert!(received <= total / 2),
+                Event::DownloadFailed { gone, .. } => {
+                    assert!(!gone);
+                    break;
+                }
+                e => panic!("unexpected {e:?}"),
+            }
+        }
+        assert_eq!(damaged.stored(), None);
+
+        // A held download reports part of its bytes and waits.
+        s.hold_downloads(true);
+        let held = Kept::default();
+        b.commands.send(download("big", &held)).await.unwrap();
+        assert_eq!(
+            next(&mut b).await,
+            Event::DownloadProgress {
+                chat: "a@s.whatsapp.net".into(),
+                id: "big".into(),
+                received: total * HELD_SHARE / 1000,
+                total,
+            }
+        );
+        s.hold_downloads(false);
+        while !matches!(next(&mut b).await, Event::Downloaded { .. }) {}
+        assert_eq!(held.stored().as_deref(), Some(&big[..]));
     }
 
     #[tokio::test]

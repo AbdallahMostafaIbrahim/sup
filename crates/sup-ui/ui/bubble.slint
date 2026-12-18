@@ -26,6 +26,8 @@ export struct Row {
     // or gone, with a short note. Voice notes add playback state.
     media-state:string, media-note:string,
     playing:bool, progress:float, play-time:string, speed:string,
+    // How much of a running download arrived, 0 to 1. 0 until it reports.
+    download:float,
     // A voice note was played: by the user when it is incoming, by every
     // recipient when it is ours.
     played:bool,
@@ -303,11 +305,27 @@ export component Bubble inherits Rectangle {
         return root.msg.body != "" && !root.selecting && !root.filtered
             && root.within(x, y, body.absolute-position.x, body.absolute-position.y, body.width, body.height);
     }
-    // What a press at (x, y) lands on. See `probed`.
+    // The message whose file lies at (x, y): this one on a photo, video or
+    // document, an album's tile, or -1. A press there can drag the file
+    // out of Sup.
+    pure function file-at(x: length, y: length) -> int {
+        let mx = x - bubble.absolute-position.x - media.x;
+        let my = y - bubble.absolute-position.y - media.y;
+        if media.height <= 0 || mx < 0 || my < 0 || mx >= media.width || my >= media.height { return -1; }
+        if root.album {
+            let cell = (media.width - 3px) / 2;
+            let i = (mx < cell + 1.5px ? 0 : 1) + 2 * floor(my / (cell + 3px));
+            return i < msg.tiles.length ? msg.tiles[i].id : -1;
+        }
+        return root.photo-kind || msg.kind == "document" ? msg.id : -1;
+    }
+    // What a press at (x, y) lands on. See `probed`. A file answers
+    // "media:" and the message that holds it.
     pure function spot(x: length, y: length) -> string {
         if root.msg.system { return "row"; }
         if root.on-text(x, y) { return "text"; }
         if root.on-grip(x, y) { return "control"; }
+        if root.file-at(x, y) >= 0 { return "media:" + root.file-at(x, y); }
         if root.within(x, y, bubble.absolute-position.x, bubble.absolute-position.y, bubble.width, bubble.height) { return "bubble"; }
         return "row";
     }
@@ -602,6 +620,7 @@ export component Bubble inherits Rectangle {
                 state: msg.media-state; note: msg.media-note;
             }
             if (photo-kind || sticker) && msg.asked && msg.media-state == "loading": ProgressRing {
+                fraction: msg.download;
                 cancel => { root.action("cancel-download"); }
             }
 
@@ -693,6 +712,7 @@ export component Bubble inherits Rectangle {
                 }
                 if waiting && msg.asked: ProgressRing {
                     x: parent.width - 48px; y: 6px; width: 44px; height: 44px; border-radius: 22px;
+                    fraction: msg.download;
                     cancel => { root.action("cancel-download"); }
                 }
                 for icon[i] in [@image-url("../../../assets/icons/download.svg"), @image-url("../../../assets/icons/external-link.svg")]: Rectangle {

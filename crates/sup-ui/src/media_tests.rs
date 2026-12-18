@@ -1240,3 +1240,158 @@ fn photos_go_full_screen_and_drag_out_as_a_copy_unless_restricted() {
     media.forget(40);
     assert!(!path.exists());
 }
+
+#[test]
+fn a_download_shows_its_bytes_in_the_bubble_and_the_downloads_list() {
+    let s = setup();
+    let doc = MediaInfo {
+        kind: MediaKind::Document,
+        mime: "application/pdf".into(),
+        size: 31_457_280,
+        file_name: "Site plans.pdf".into(),
+        handle: "h".into(),
+        ..Default::default()
+    };
+    history(&s, vec![stored(7, "", doc)]);
+    s.app.invoke_action("download".into(), s.ui_id(7));
+    let row = s.row_of(7);
+    assert_eq!((row.media_state.as_str(), row.download), ("loading", 0.0));
+    assert_eq!(row.media_note, "Downloading", "no bytes reported yet");
+    s.apply(Update::DownloadProgress {
+        chat: backend::MIRA.into(),
+        id: 7,
+        received: 13_002_342,
+        total: 31_457_280,
+    });
+    let row = s.row_of(7);
+    assert!(row.asked, "a click shows the ring");
+    assert!((row.download - 0.413).abs() < 0.001, "{}", row.download);
+    assert_eq!(row.media_note, "12.4 of 30.0 MB");
+    s.state.borrow_mut().open_downloads(&s.app);
+    let rows = s.app.global::<Transfers>().get_rows();
+    let entry = rows.row_data(0).unwrap();
+    assert!(entry.detail.contains("12.4 of 30.0 MB"), "{}", entry.detail);
+    assert!((entry.fraction - 0.413).abs() < 0.001);
+    // The file lands: the ring and the bytes go.
+    s.apply(Update::Downloaded {
+        chat: backend::MIRA.into(),
+        id: 7,
+        bytes: b"%PDF-1.4 synthetic".to_vec(),
+    });
+    let row = s.row_of(7);
+    assert_eq!((row.media_state.as_str(), row.download), ("", 0.0));
+    // The list redraws on the next event in the app; here it reopens.
+    s.state.borrow_mut().open_downloads(&s.app);
+    let entry = s.app.global::<Transfers>().get_rows().row_data(0).unwrap();
+    assert_eq!((entry.state.as_str(), entry.fraction), ("done", 0.0));
+    // Progress for a file that is not downloading changes nothing.
+    s.apply(Update::DownloadProgress {
+        chat: backend::MIRA.into(),
+        id: 7,
+        received: 10,
+        total: 20,
+    });
+    assert_eq!(s.row_of(7).download, 0.0);
+}
+
+#[test]
+fn a_file_dragged_from_the_chat_comes_from_the_cache_or_starts_downloading() {
+    let s = setup();
+    let doc = |size: u64| MediaInfo {
+        kind: MediaKind::Document,
+        mime: "application/pdf".into(),
+        size,
+        file_name: "Plan خطة.pdf".into(),
+        handle: "h".into(),
+        ..Default::default()
+    };
+    let bytes = b"%PDF-1.4 synthetic plan".to_vec();
+    history(
+        &s,
+        vec![
+            stored(50, "", doc(bytes.len() as u64)),
+            stored(51, "", doc(1_200)),
+            stored(52, "", doc(media::DRAG_MAX + 1)),
+        ],
+    );
+    s.rows();
+    s.requests();
+    let media = s.state.borrow().media.clone();
+
+    // Not on this PC: the drag starts the download, as a click would.
+    let err = media.drag_file(51, 10.0, 20.0).unwrap_err();
+    assert_eq!(err, "Downloading. Drag it again once it is here");
+    assert_eq!(
+        s.requests(),
+        [Request::Download {
+            id: 51,
+            keep: false
+        }]
+    );
+    assert_eq!(
+        media.drag_file(51, 10.0, 20.0).unwrap_err(),
+        "Still downloading. Drag it again once it is here"
+    );
+    assert!(s.requests().is_empty(), "one download");
+
+    // In the cache: the copy comes from there, then drags at once.
+    s.apply(Update::Downloaded {
+        chat: backend::MIRA.into(),
+        id: 50,
+        bytes: bytes.clone(),
+    });
+    assert_eq!(media.drag_file(50, 10.0, 20.0), Ok(media::Drag::Later));
+    let downloads = |r: Vec<Request>| -> Vec<Request> {
+        r.into_iter()
+            .filter(|r| matches!(r, Request::Download { .. }))
+            .collect()
+    };
+    assert_eq!(
+        downloads(s.requests()),
+        [Request::Download {
+            id: 50,
+            keep: false
+        }]
+    );
+    assert!(
+        media.transfers.borrow().get(50).is_none(),
+        "a drag adds nothing to the downloads list"
+    );
+    s.apply(Update::Downloaded {
+        chat: backend::MIRA.into(),
+        id: 50,
+        bytes: bytes.clone(),
+    });
+    let Ok(media::Drag::Now(path)) = media.drag_file(50, 10.0, 20.0) else {
+        panic!("the copy is ready");
+    };
+    assert!(path.starts_with(media::open_dir()));
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert!(downloads(s.requests()).is_empty(), "the copy is reused");
+
+    // Too large, restricted and gone files never drag.
+    assert!(
+        media
+            .drag_file(52, 0.0, 0.0)
+            .unwrap_err()
+            .contains("Save them instead")
+    );
+    media.restrict(50, true);
+    assert_eq!(
+        media.drag_file(50, 0.0, 0.0).unwrap_err(),
+        media::RESTRICTED
+    );
+    media.restrict(50, false);
+    s.apply(Update::DownloadFailed {
+        chat: backend::MIRA.into(),
+        id: 51,
+        reason: "The file is no longer on the server".into(),
+        gone: true,
+    });
+    assert_eq!(
+        media.drag_file(51, 0.0, 0.0).unwrap_err(),
+        "This file is no longer available"
+    );
+    media.forget(50);
+    assert!(!path.exists(), "the copy leaves with its message");
+}

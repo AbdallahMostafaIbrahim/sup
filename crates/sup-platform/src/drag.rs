@@ -28,6 +28,32 @@ pub fn files(_path: &Path) -> Result<Dropped, String> {
     Err("Dragging files out needs Windows".into())
 }
 
+/// Whether the primary mouse button is down now. A drag must start while
+/// it is: with the button up, the system drops at once under the pointer.
+#[cfg(windows)]
+pub fn left_button_down() -> bool {
+    use windows_sys::Win32::UI::{
+        Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON},
+        WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON},
+    };
+    // SAFETY: both calls only read input and system state.
+    unsafe {
+        // The virtual keys name physical buttons. With swapped buttons,
+        // the primary one is on the right.
+        let key = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        (GetAsyncKeyState(key.into()) as u16) & 0x8000 != 0
+    }
+}
+
+#[cfg(not(windows))]
+pub fn left_button_down() -> bool {
+    false
+}
+
 #[cfg(windows)]
 mod win {
     use super::Dropped;

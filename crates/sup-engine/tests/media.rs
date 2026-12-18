@@ -671,3 +671,117 @@ fn an_unreadable_file_is_refused_before_anything_is_stored() {
     });
     assert_eq!(error, "The file could not be read, so it was not sent");
 }
+
+fn big_document(size: usize, seed: u8) -> (MediaInfo, Vec<u8>) {
+    let (info, _) = document(0);
+    let bytes = (0..size).map(|i| (i % 249) as u8 ^ seed).collect();
+    (info, bytes)
+}
+
+/// Progress reports as bytes received and total, then the file or why it
+/// failed.
+type Ended = (Vec<(u64, u64)>, Result<Vec<u8>, String>);
+
+/// Download `id` and collect its progress until the file or a failure.
+fn download_with_progress(c: &Client, id: i64) -> Ended {
+    c.request(Request::Download { id, keep: true });
+    let mut progress = vec![];
+    let end = c.wait("the end of a download", |u| match u {
+        Update::DownloadProgress {
+            id: got,
+            received,
+            total,
+            ..
+        } if *got == id => {
+            progress.push((*received, *total));
+            None
+        }
+        Update::Downloaded { id: got, bytes, .. } if *got == id => Some(Ok(bytes.clone())),
+        Update::DownloadFailed {
+            id: got, reason, ..
+        } if *got == id => Some(Err(reason.clone())),
+        _ => None,
+    });
+    (progress, end)
+}
+
+#[test]
+fn a_large_download_streams_into_the_cache_and_reports_progress() {
+    let s = server();
+    let db = tempfile::tempdir().unwrap();
+    let b = start(db.path(), "b", &s);
+    b.pair(&s, B);
+    let size = (sup_protocol::mock::PROGRESS_FROM * 3) as usize;
+    let (info, bytes) = big_document(size, 1);
+    let remote = s.send_as(A, B, "", Some((info, bytes.clone())));
+    let doc = b.media_message();
+    let (progress, end) = download_with_progress(&b, doc.id);
+    assert_eq!(end.as_deref(), Ok(&bytes[..]), "the file reads back whole");
+    let total = size as u64;
+    assert_eq!(
+        progress,
+        [
+            (total / 4, total),
+            (total / 2, total),
+            (total * 3 / 4, total)
+        ]
+    );
+    let store = AccountStore::open(db.path(), "b", &Unprotected).unwrap();
+    assert!(store.media.is_kept(A, &remote).unwrap(), "a click keeps it");
+    assert_eq!(store.media.usage().unwrap().items, 1);
+
+    // A host that drops partway and a retry on the next one still store
+    // the file once, whole.
+    let (info, second) = big_document(size, 2);
+    s.send_as(A, B, "", Some((info, second.clone())));
+    let retried = b.media_message();
+    s.inject(sup_protocol::mock::Fault::RetryNextDownload);
+    let (_, end) = download_with_progress(&b, retried.id);
+    assert_eq!(end.as_deref(), Ok(&second[..]));
+    assert_eq!(store.media.usage().unwrap().items, 2);
+}
+
+#[test]
+fn a_damaged_or_cancelled_stream_leaves_nothing_in_the_cache() {
+    let s = server();
+    let db = tempfile::tempdir().unwrap();
+    let b = start(db.path(), "b", &s);
+    b.pair(&s, B);
+    let size = (sup_protocol::mock::PROGRESS_FROM * 2) as usize;
+    let (info, bytes) = big_document(size, 3);
+    let remote = s.send_as(A, B, "", Some((info, bytes.clone())));
+    let doc = b.media_message();
+    let store = AccountStore::open(db.path(), "b", &Unprotected).unwrap();
+
+    s.inject(sup_protocol::mock::Fault::DamageNextDownload);
+    let (progress, end) = download_with_progress(&b, doc.id);
+    assert!(end.is_err(), "a damaged file fails");
+    assert!(progress.iter().all(|(r, _)| *r <= size as u64 / 2));
+    assert_eq!(store.media.usage().unwrap().items, 0, "no half file stays");
+    // Trying again works.
+    let (_, end) = download_with_progress(&b, doc.id);
+    assert_eq!(end.as_deref(), Ok(&bytes[..]));
+    assert!(store.media.remove(A, &remote).unwrap());
+
+    // A cancel stops the stream before anything is stored.
+    s.hold_downloads(true);
+    b.request(Request::Download {
+        id: doc.id,
+        keep: false,
+    });
+    b.wait("held progress", |u| {
+        matches!(u, Update::DownloadProgress { id, .. } if *id == doc.id).then_some(())
+    });
+    b.request(Request::CancelDownload(doc.id));
+    b.wait("the cancel", |u| {
+        matches!(u, Update::DownloadCancelled { id, .. } if *id == doc.id).then_some(())
+    });
+    s.hold_downloads(false);
+    for u in b.drain(Duration::from_millis(300)) {
+        assert!(
+            !matches!(u, Update::Downloaded { id, .. } | Update::DownloadFailed { id, .. } if id == doc.id),
+            "a cancelled download stays quiet: {u:?}"
+        );
+    }
+    assert_eq!(store.media.usage().unwrap().items, 0);
+}

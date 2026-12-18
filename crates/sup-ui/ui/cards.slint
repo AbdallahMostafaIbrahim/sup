@@ -24,20 +24,63 @@ export component Shimmer inherits Rectangle {
     }
 }
 
-// A download the user asked for: a turning ring with a cancel button.
+// A ring that fills clockwise from the top as a download moves, for
+// `fraction` from 0 to 1. The fill eases between reports, which come a few
+// times a second; reduced motion jumps instead.
+export component ArcRing inherits Rectangle {
+    in property <float> fraction;
+    in property <color> ink: Theme.mint;
+    in property <color> track: Theme.wash-strong;
+    in property <length> stroke: 3px;
+    // A whole circle has no arc to draw, so the fill stops just short.
+    private property <float> shown: clamp(root.fraction, 0, 0.999);
+    animate shown { duration: Motion.reduce ? 0ms : Motion.base; easing: ease-out; }
+    accessible-role: progress-indicator;
+    accessible-value: round(root.fraction * 100) + "%";
+    Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 100; viewbox-height: 100;
+        stroke: root.track; stroke-width: root.stroke; fill: transparent;
+        MoveTo { x: 50; y: 4; }
+        ArcTo { x: 50; y: 96; radius-x: 46; radius-y: 46; sweep: true; }
+        ArcTo { x: 50; y: 4; radius-x: 46; radius-y: 46; sweep: true; }
+    }
+    if root.shown > 0.002: Path {
+        width: parent.width; height: parent.height;
+        viewbox-width: 100; viewbox-height: 100;
+        stroke: root.ink; stroke-width: root.stroke; fill: transparent;
+        MoveTo { x: 50; y: 4; }
+        ArcTo {
+            x: 50 + 46 * sin(root.shown * 360deg);
+            y: 50 - 46 * cos(root.shown * 360deg);
+            radius-x: 46; radius-y: 46;
+            large-arc: root.shown > 0.5; sweep: true;
+        }
+    }
+}
+
+// A download the user asked for, with a cancel button: a ring that fills
+// with the bytes received, or turns until the first report.
 export component ProgressRing inherits Rectangle {
+    in property <float> fraction;
     callback cancel();
     width: 52px; height: 52px; border-radius: 26px;
     background: cancel-area.has-hover ? #0b0e10e0 : #0b0e10c0;
     accessible-role: button;
-    accessible-label: "Cancel download";
+    accessible-label: root.fraction > 0 ? "Cancel download, " + floor(root.fraction * 100) + "% done" : "Cancel download";
     accessible-action-default => { root.cancel(); }
-    Image {
-        width: 40px; height: 40px;
+    if root.fraction <= 0: Image {
+        width: parent.width * 0.77; height: parent.height * 0.77;
         source: @image-url("../../../assets/icons/loader-circle.svg");
         colorize: Theme.bright;
         transform-rotation: Motion.reduce ? 0deg : mod(animation-tick() / 900ms, 1.0) * 360deg;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
+    }
+    if root.fraction > 0: ArcRing {
+        width: parent.width * 0.77; height: parent.height * 0.77;
+        fraction: root.fraction;
+        ink: Theme.bright; track: Theme.bright.transparentize(78%);
+        stroke: 2.5px;
     }
     Image { width: 16px; height: 16px; source: @image-url("../../../assets/icons/x.svg"); colorize: #ffffff; }
     cancel-area := TouchArea { mouse-cursor: pointer; clicked => { root.cancel(); } }

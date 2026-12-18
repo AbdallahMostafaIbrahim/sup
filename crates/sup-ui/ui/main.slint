@@ -448,9 +448,16 @@ export component App inherits Window {
     callback drag-begin(bool);
     callback drag-over(int, bool);
     // The row under a probe: the request it answers, the message, whether
-    // it is yours, the spot (row, bubble, text or control), whether it can
-    // swipe to reply, and its bubble's top and bottom in window coordinates.
+    // it is yours, the spot (row, bubble, text, control, or media: and the
+    // message whose file lies there), whether it can swipe to reply, and
+    // its bubble's top and bottom in window coordinates.
     callback probed(int, int, bool, string, bool, length, length);
+    // A press on a file left the history: drag message `id`'s file to
+    // Explorer, from (x, y) in window coordinates. See src/gesture.rs.
+    callback drag-file(int, length, length);
+    // A press on a details tile left the panel: "media" or "file", the
+    // tile's place in its list, and the pointer in window coordinates.
+    callback details-drag(string, int, length, length);
     callback drag-end();
     callback drag-cancel();
     callback open-photo(int, length, length, length, length);
@@ -1468,6 +1475,7 @@ export component App inherits Window {
         search-messages => { root.info = false; root.show-search(); }
         search-members => { root.details-search(); }
         act(a, id) => { root.action("details-" + a, id); }
+        drag-out(what, k, x, y) => { root.details-drag(what, k, x, y); }
     }
     // Drag the details panel's edge to resize it; a double-click resets it.
     if root.info && root.width >= 1000px && !Locker.locked && !root.onboarding-up: TouchArea {

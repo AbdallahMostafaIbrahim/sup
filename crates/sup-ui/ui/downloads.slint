@@ -2,7 +2,7 @@
 // first. Rust fills Transfers and handles its actions. See src/downloads.rs.
 import { ListView } from "std-widgets.slint";
 import { Label, Theme, Motion, Ease, IconBtn, EmptyState } from "controls.slint";
-import { Spinner } from "cards.slint";
+import { Spinner, ArcRing } from "cards.slint";
 
 export struct TransferRow {
     id: int,
@@ -16,6 +16,8 @@ export struct TransferRow {
     // A reason under a failed row, or "Slow connection" for a slow one.
     note: string,
     saved: bool,
+    // How much of a running download arrived, 0 to 1. 0 until it reports.
+    fraction: float,
 }
 
 export global Transfers {
@@ -75,7 +77,8 @@ component TransferLine inherits Rectangle {
     actions := HorizontalLayout {
         x: parent.width - self.width - 10px; width: self.preferred-width;
         alignment: end; spacing: 4px; padding-top: 14px; padding-bottom: 14px;
-        if root.live: Rectangle { width: 36px; Spinner { width: 18px; height: 18px; } }
+        if root.live && item.fraction <= 0: Rectangle { width: 36px; Spinner { width: 18px; height: 18px; } }
+        if root.live && item.fraction > 0: Rectangle { width: 36px; ArcRing { width: 20px; height: 20px; fraction: item.fraction; stroke: 2.5px; } }
         if item.state == "running": IconBtn {
             icon: @image-url("../../../assets/icons/pause.svg"); label: "Pause. Resuming starts over"; tip-end: true;
             fired => { Transfers.act("pause", item.id); }

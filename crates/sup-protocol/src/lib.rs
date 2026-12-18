@@ -3,7 +3,9 @@
 //! for tests and the offline mock mode. No library type crosses this line.
 
 pub mod mock;
+pub mod progress;
 
+pub use progress::{Sink, SinkWriter, Throttle};
 use tokio::sync::mpsc;
 
 pub use sup_core::rich::LinkPreview;
@@ -293,7 +295,9 @@ pub enum Command {
     /// [`Event::DownloadFailed`]. When WhatsApp's copy has expired and
     /// `recover` is set, the phone is asked to upload the file again, as
     /// WhatsApp Web does after a click. Without `recover` the failure says
-    /// [`MEDIA_EXPIRED`] and is not final.
+    /// [`MEDIA_EXPIRED`] and is not final. With a `sink` the file streams
+    /// into it and [`Event::Downloaded`] comes with empty bytes; progress
+    /// arrives as [`Event::DownloadProgress`].
     Download {
         chat: Jid,
         id: String,
@@ -302,6 +306,7 @@ pub enum Command {
         sender: Jid,
         mine: bool,
         recover: bool,
+        sink: Option<Sink>,
     },
     /// Upload a file and send it. `media` describes it. The caption goes
     /// in `caption`. Acks and failures arrive as for text. With empty
@@ -519,7 +524,17 @@ pub enum Event {
         sent: u64,
         total: u64,
     },
-    /// The file of message `id`.
+    /// Bytes of message `id`'s file received so far, of `total`, which is
+    /// 0 when unknown. At most four times a second while a download that
+    /// has a sink runs; see [`progress::Throttle`].
+    DownloadProgress {
+        chat: Jid,
+        id: String,
+        received: u64,
+        total: u64,
+    },
+    /// The file of message `id`. Empty when it went into the download's
+    /// sink.
     Downloaded {
         chat: Jid,
         id: String,

@@ -356,3 +356,102 @@ fn a_damaged_stream_fails_at_the_end_instead_of_passing_as_good() {
     let err = std::io::Read::read_to_end(&mut reader, &mut out).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 }
+
+#[test]
+fn a_cache_writer_stores_odd_pieces_across_batches_and_starts_over_on_restart() {
+    let (_dir, c) = shared_cache();
+    // Past one batch of chunks, so the writer commits midway.
+    let bytes = file(7, CHUNK * (STREAM_BATCH + 1) + 333);
+    let mut w = c
+        .writer("a", "dl", bytes.len() as u64, false, 1, "video")
+        .unwrap();
+    // A first attempt that the network cut short.
+    w.push(&bytes[..CHUNK * 2 + 5]).unwrap();
+    assert!(
+        c.get("a", "dl", 2).unwrap().is_none(),
+        "no reader sees half a file"
+    );
+    w.restart().unwrap();
+    assert_eq!(w.written(), 0);
+    for piece in bytes.chunks(65_521) {
+        std::io::Write::write_all(&mut w, piece).unwrap();
+    }
+    assert_eq!(w.written(), bytes.len() as u64);
+    assert!(c.get("a", "dl", 2).unwrap().is_none());
+    w.finish().unwrap();
+    assert_eq!(c.get("a", "dl", 3).unwrap().unwrap(), bytes);
+    let u = c.usage().unwrap();
+    assert_eq!((u.items, u.bytes), (1, bytes.len() as u64));
+    assert!(!c.is_kept("a", "dl").unwrap());
+}
+
+#[test]
+fn a_dropped_cache_writer_leaves_nothing_and_a_full_disk_stops_it_midway() {
+    let (_dir, c) = shared_cache();
+    let bytes = file(5, CHUNK * 3);
+    let mut w = c
+        .writer("a", "gone", bytes.len() as u64, true, 1, "")
+        .unwrap();
+    w.push(&bytes).unwrap();
+    drop(w);
+    assert_eq!(c.usage().unwrap().items, 0, "the unfinished file went");
+
+    // The sender said 1 KB; the file keeps growing until the disk is full.
+    let big = file(6, CHUNK * (STREAM_BATCH + 2));
+    let mut w = c.writer("a", "grows", 1024, false, 2, "").unwrap();
+    c.set_space_probe(|_| Some(RESERVE + 1024));
+    assert!(matches!(w.push(&big), Err(StoreError::DiskFull { .. })));
+    drop(w);
+    assert_eq!(c.usage().unwrap().items, 0);
+    // A full disk refuses a writer before it starts.
+    assert!(matches!(
+        c.writer("a", "x", CHUNK as u64, false, 3, ""),
+        Err(StoreError::DiskFull { .. })
+    ));
+}
+
+#[test]
+fn a_streamed_copy_of_a_cached_file_is_stored_once() {
+    let (_dir, c) = shared_cache();
+    let bytes = file(8, CHUNK * 2 + 77);
+    c.put_as("a", "first", &bytes, false, 1, "photo").unwrap();
+    let mut w = c
+        .writer("b", "forwarded", bytes.len() as u64, true, 2, "photo")
+        .unwrap();
+    w.push(&bytes).unwrap();
+    w.finish().unwrap();
+    let u = c.usage().unwrap();
+    assert_eq!(
+        (u.items, u.bytes),
+        (2, bytes.len() as u64),
+        "one set of chunks"
+    );
+    assert_eq!(c.get("b", "forwarded", 3).unwrap().unwrap(), bytes);
+    // A different file of the same size stays its own.
+    let other = file(9, bytes.len());
+    let mut w = c
+        .writer("b", "other", other.len() as u64, false, 4, "")
+        .unwrap();
+    w.push(&other).unwrap();
+    w.finish().unwrap();
+    assert_eq!(c.usage().unwrap().bytes, 2 * bytes.len() as u64);
+    assert!(c.remove("a", "first").unwrap());
+    assert_eq!(c.get("b", "forwarded", 5).unwrap().unwrap(), bytes);
+}
+
+#[test]
+fn a_cache_writer_whose_chunks_went_missing_drops_the_file() {
+    let (_dir, c) = shared_cache();
+    let bytes = file(3, CHUNK * (STREAM_BATCH + 1));
+    let mut w = c
+        .writer("a", "torn", bytes.len() as u64, false, 1, "")
+        .unwrap();
+    w.push(&bytes).unwrap();
+    // A committed batch vanishes under the writer.
+    c.conn()
+        .execute("DELETE FROM chunks WHERE seq = 3", [])
+        .unwrap();
+    assert!(matches!(w.finish(), Err(StoreError::Incomplete)));
+    assert_eq!(c.usage().unwrap().items, 0, "nothing half stored stays");
+    assert!(c.get("a", "torn", 2).unwrap().is_none());
+}

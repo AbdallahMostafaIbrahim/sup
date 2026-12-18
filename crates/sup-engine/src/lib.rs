@@ -17,9 +17,13 @@
 //!   report first. A failed download is reported once and retried only
 //!   when the user asks. Auto-download rules decide which kinds prefetch,
 //!   per chat and per connection cost. See [`storage`].
-//! - A download that takes longer than [`Config::slow_after`] is reported
-//!   slow; one past [`Config::download_timeout`] fails and frees its slot.
-//!   A file that arrives later is still stored.
+//! - Downloads stream into the encrypted media cache through a
+//!   [`sup_protocol::Sink`], so a large file never sits in memory on its
+//!   way in. The adapter reports progress, which reaches the UI as
+//!   [`Update::DownloadProgress`]. A cancel stops the stream.
+//! - A download that gets no bytes for [`Config::slow_after`] is reported
+//!   slow; one that gets none for [`Config::download_timeout`] fails and
+//!   frees its slot. A file that arrives later is still stored.
 //! - A cache write that would fill the disk fails the download with a
 //!   clear reason instead of writing.
 //! - Profile pictures come from the cache first. Lookups run one at a time,
@@ -663,6 +667,15 @@ pub enum Update {
         id: i64,
         paused: bool,
     },
+    /// Bytes of message `id`'s file received so far, of `total` (0 when
+    /// unknown). At most four times a second per download, and only for
+    /// downloads that run longer than a quarter of a second.
+    DownloadProgress {
+        chat: String,
+        id: i64,
+        received: u64,
+        total: u64,
+    },
     /// The file of message `id`, from the cache or the network.
     Downloaded {
         chat: String,
@@ -1050,8 +1063,64 @@ struct Job {
     explicit: bool,
     /// When the connection started on it.
     started: Option<Instant>,
+    /// When its last bytes arrived. Slow and timed-out downloads count
+    /// from here, so a large file that keeps moving never times out.
+    moved: Option<Instant>,
     /// Reported slow already.
     slow: bool,
+    /// The declared size and kind, for the cache writer.
+    size: u64,
+    kind: &'static str,
+    /// The file streams into the cache; the adapter answers with empty
+    /// bytes.
+    streamed: bool,
+    /// Set when the user cancels: the cache writer refuses more bytes, so
+    /// the transfer stops.
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// Why a file could not go into the cache, in words for the user.
+fn stored_reason(e: &sup_store::StoreError) -> String {
+    match e {
+        sup_store::StoreError::DiskFull { .. } => {
+            "Not enough disk space to keep this file. Free some space or lower the cache budget in Settings".into()
+        }
+        sup_store::StoreError::Incomplete => "The file did not store whole. Try again".into(),
+        e => e.to_string(),
+    }
+}
+
+/// A download's way into the encrypted media cache. See
+/// [`sup_store::CacheWriter`].
+struct CacheSink {
+    writer: sup_store::CacheWriter,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl std::io::Write for CacheSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(std::io::Error::other("The download was cancelled"));
+        }
+        self.writer.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl sup_protocol::SinkWriter for CacheSink {
+    fn restart(&mut self) -> std::io::Result<()> {
+        self.writer.restart().map_err(std::io::Error::other)
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), String> {
+        self.writer
+            .finish()
+            .map(|_| ())
+            .map_err(|e| stored_reason(&e))
+    }
 }
 
 /// Free space where a moved cache would go. The store's probe covers only
@@ -1186,7 +1255,9 @@ impl<P: Fn(Update)> Worker<P> {
                 break;
             };
             job.started = Some(Instant::now());
+            job.moved = None;
             job.slow = false;
+            job.streamed = true;
             let command = Command::Download {
                 chat: job.chat.clone(),
                 id: job.remote_id.clone(),
@@ -1195,6 +1266,7 @@ impl<P: Fn(Update)> Worker<P> {
                 mine: job.mine,
                 // Only a click asks the phone to upload an expired file.
                 recover: job.explicit,
+                sink: Some(self.sink(&job)),
             };
             self.active.push(job);
             self.plan_transfers();
@@ -1204,6 +1276,24 @@ impl<P: Fn(Update)> Worker<P> {
                 return;
             }
         }
+    }
+
+    /// Where a download streams: the encrypted media cache, under a
+    /// temporary name until the whole file passed its checks.
+    fn sink(&self, job: &Job) -> sup_protocol::Sink {
+        let cache = self.store.media.clone();
+        let clock = self.config.clock.clone();
+        let (chat, id) = (job.chat.clone(), job.remote_id.clone());
+        let (size, keep, kind, stop) = (job.size, job.keep, job.kind, job.stop.clone());
+        sup_protocol::Sink::new(move || {
+            let writer = cache
+                .writer(&chat, &id, size, keep, clock(), kind)
+                .map_err(|e| std::io::Error::other(stored_reason(&e)))?;
+            Ok(Box::new(CacheSink {
+                writer,
+                stop: stop.clone(),
+            }))
+        })
     }
 
     fn take_active(&mut self, chat: &str, remote_id: &str) -> Option<Job> {
@@ -1324,7 +1414,12 @@ impl<P: Fn(Update)> Worker<P> {
             keep,
             explicit,
             started: None,
+            moved: None,
             slow: false,
+            size: info.size,
+            kind: storage::kind_name(info.kind),
+            streamed: false,
+            stop: Default::default(),
         };
         if explicit {
             self.queued.push_front(job);
@@ -1385,7 +1480,7 @@ impl<P: Fn(Update)> Worker<P> {
             .active
             .iter()
             .filter_map(|j| {
-                let started = j.started?;
+                let started = j.moved.or(j.started)?;
                 Some(if j.explicit && !j.slow {
                     started + slow.min(timeout)
                 } else {
@@ -1401,7 +1496,9 @@ impl<P: Fn(Update)> Worker<P> {
         let (slow, timeout) = (self.config.slow_after, self.config.download_timeout);
         let mut expired = vec![];
         for job in &mut self.active {
-            let Some(started) = job.started else { continue };
+            let Some(started) = job.moved.or(job.started) else {
+                continue;
+            };
             let ran = now.duration_since(started);
             if ran >= timeout {
                 expired.push(job.id);
@@ -2860,8 +2957,38 @@ impl<P: Fn(Update)> Worker<P> {
                 percent,
                 done,
             }),
+            Event::DownloadProgress {
+                chat,
+                id,
+                received,
+                total,
+            } => {
+                let now = Instant::now();
+                // Bytes moved: the slow and timeout clocks start again.
+                let job = self
+                    .active
+                    .iter_mut()
+                    .find(|j| j.chat == chat && j.remote_id == id)
+                    .map(|job| {
+                        job.moved = Some(now);
+                        job.slow = false;
+                        job.id
+                    });
+                if let Some(message) = job {
+                    (self.publish)(Update::DownloadProgress {
+                        chat,
+                        id: message,
+                        received,
+                        total,
+                    });
+                    self.plan_transfers();
+                }
+            }
             Event::Downloaded { chat, id, bytes } => {
                 let job = self.take_active(&chat, &id);
+                // A download that timed out has no job left, and its late
+                // file streamed into the cache like any other.
+                let streamed = job.as_ref().map_or(bytes.is_empty(), |j| j.streamed);
                 let message = self.report(self.store.archive.find(&chat, &id)).flatten();
                 // The message may have been deleted while its file was on the way.
                 if let Some(m) = message.filter(|m| !m.deleted && m.media.is_some()) {
@@ -2872,7 +2999,22 @@ impl<P: Fn(Update)> Worker<P> {
                         .as_ref()
                         .map(|i| storage::kind_name(i.kind))
                         .unwrap_or("");
-                    let stored = if bytes.is_empty() {
+                    let mut bytes = bytes;
+                    let stored = if bytes.is_empty() && streamed {
+                        // The file streamed into the cache. Reading it back
+                        // checks its size and hash; a damaged copy is
+                        // dropped there.
+                        if keep {
+                            self.report(self.store.media.keep(&chat, &id));
+                        }
+                        match self.report(self.store.media.get(&chat, &id, now)) {
+                            Some(Some(file)) => {
+                                bytes = file;
+                                Ok(())
+                            }
+                            _ => Err("The file was damaged on the way. Try again".to_string()),
+                        }
+                    } else if bytes.is_empty() {
                         Err("The file arrived empty. Try again".to_string())
                     } else {
                         match self.store.media.put_as(&chat, &id, &bytes, keep, now, kind) {
@@ -2906,6 +3048,9 @@ impl<P: Fn(Update)> Worker<P> {
                             });
                         }
                     }
+                } else if streamed {
+                    // Deleted on the way: its streamed file goes too.
+                    self.report(self.store.media.remove(&chat, &id));
                 }
                 self.plan_transfers();
                 self.pump().await;
@@ -3432,6 +3577,9 @@ impl<P: Fn(Update)> Worker<P> {
                 let mut stopped = self.queued.len() != before;
                 if let Some(i) = self.active.iter().position(|j| j.id == id) {
                     let job = self.active.remove(i);
+                    // Its cache writer refuses the next bytes, which stops
+                    // the transfer.
+                    job.stop.store(true, std::sync::atomic::Ordering::Relaxed);
                     self.cancelled.insert((job.chat, job.remote_id));
                     stopped = true;
                 }

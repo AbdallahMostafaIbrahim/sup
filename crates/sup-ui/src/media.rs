@@ -113,7 +113,25 @@ pub enum After {
     Reveal,
     /// Copy the photo to the clipboard.
     Copy,
+    /// Hand a copy to a drag out of Sup that started at (x, y), if the
+    /// left button is still down. See [`MediaStore::drag_file`].
+    Drag(f32, f32),
 }
+
+/// What a drag of a file out of Sup does next.
+#[derive(Debug, PartialEq)]
+pub enum Drag {
+    /// The copy is ready: start the drag with it.
+    Now(PathBuf),
+    /// The copy is on its way from the cache. The drag starts when it
+    /// arrives, if the button is still down.
+    Later,
+}
+
+/// Files larger than this never drag out of Sup: the copy would take long
+/// to write while the pointer waits. The viewer holds files up to the same
+/// size. Save them instead.
+pub const DRAG_MAX: u64 = HOLD_BYTES;
 
 impl After {
     /// Whether a fetch for this joins the downloads list even when the
@@ -179,6 +197,8 @@ pub struct View {
     /// Play was pressed and the file is downloading or decoding.
     pub preparing: bool,
     pub progress: f32,
+    /// How much of a running download arrived, 0 to 1. 0 when unknown.
+    pub download: f32,
     pub time: String,
     pub speed: String,
 }
@@ -312,6 +332,9 @@ pub struct MediaStore {
     held: RefCell<Option<(i64, Vec<u8>)>>,
     /// Our files on their way up, by store ID. See [`MediaStore::upload_progress`].
     uploads: RefCell<HashMap<i64, Upload>>,
+    /// Files on their way down: bytes received and the total, by store ID.
+    /// See [`MediaStore::download_progress`].
+    downloads: RefCell<HashMap<i64, (u64, u64)>>,
     /// File hashes of stickers whose files arrived, by message. Favorites
     /// are known by file hash.
     sticker_hashes: RefCell<std::collections::HashMap<i64, String>>,
@@ -386,6 +409,7 @@ impl MediaStore {
             restricted: Default::default(),
             held: Default::default(),
             uploads: Default::default(),
+            downloads: Default::default(),
             sticker_hashes: Default::default(),
         });
         STORE.with(|s| *s.borrow_mut() = Rc::downgrade(&store));
@@ -578,7 +602,7 @@ impl MediaStore {
             return;
         }
         let track = match &after {
-            Some(After::Play | After::View) => false,
+            Some(After::Play | After::View | After::Drag(..)) => false,
             Some(a) if a.saves() => true,
             _ => !matches!(self.state(id), Some(State::Ready)),
         };
@@ -726,8 +750,29 @@ impl MediaStore {
             .filter(|p| p.is_file())
     }
 
+    /// Bytes of file `id` received so far, of `total`. The bubble's ring
+    /// and the downloads list follow.
+    pub fn download_progress(&self, id: i64, received: u64, total: u64) {
+        let loading = self
+            .entries
+            .borrow()
+            .get(&id)
+            .is_some_and(|e| matches!(e.state, State::Loading));
+        if !loading {
+            return;
+        }
+        self.downloads.borrow_mut().insert(id, (received, total));
+        self.repaint(id);
+    }
+
+    /// Bytes received and the total of a running download, if it reported.
+    pub fn download(&self, id: i64) -> Option<(u64, u64)> {
+        self.downloads.borrow().get(&id).copied()
+    }
+
     /// The engine sent a file.
     pub fn downloaded(&self, id: i64, bytes: Vec<u8>) {
+        self.downloads.borrow_mut().remove(&id);
         if self.transfers.borrow_mut().done(id, sup_protocol::now_ms()) {
             self.transfers_moved();
         }
@@ -812,6 +857,17 @@ impl MediaStore {
                     }
                 }
                 After::Copy => self.run(Job::Copy(bytes.clone())),
+                After::Drag(x, y) => match self.copy_out(id, &bytes) {
+                    Ok(path) => {
+                        let app = self.app.borrow().upgrade();
+                        if let Some(app) = app
+                            && sup_platform::drag::left_button_down()
+                        {
+                            drag_out(&app, path, x, y);
+                        }
+                    }
+                    Err(e) => self.say(&e),
+                },
                 After::Open => {
                     let info = self.info(id).unwrap_or_default();
                     match open_external(&info.save_name(&format!("Sup-{id}")), &bytes) {
@@ -938,6 +994,7 @@ impl MediaStore {
             e.state = State::Remote;
             e.explicit = false;
         }
+        self.downloads.borrow_mut().remove(&id);
         let pending = self.pending.borrow_mut().remove(&id).unwrap_or_default();
         if pending.contains(&After::Batch) {
             self.batch_done(id, Err("Cancelled"));
@@ -951,6 +1008,7 @@ impl MediaStore {
     }
 
     fn fail(&self, id: i64, reason: String, gone: bool) {
+        self.downloads.borrow_mut().remove(&id);
         if self
             .transfers
             .borrow_mut()
@@ -1204,12 +1262,14 @@ impl MediaStore {
         let Some((_, bytes)) = held.as_ref().filter(|(h, _)| *h == id) else {
             return Err("The file is still loading. Try again in a moment".into());
         };
-        // A copy from an earlier drag or open is reused.
-        if let Some(path) = self.opened.borrow().get(&id).and_then(|p| {
-            p.iter()
-                .find(|p| std::fs::metadata(p).is_ok_and(|m| m.len() == bytes.len() as u64))
-        }) {
-            return Ok(path.clone());
+        self.copy_out(id, bytes)
+    }
+
+    /// A decrypted copy of file `id` in [`open_dir`], for a drag or an
+    /// open. A copy from an earlier drag or open is reused.
+    fn copy_out(&self, id: i64, bytes: &[u8]) -> Result<PathBuf, String> {
+        if let Some(path) = self.ready_copy(id, bytes.len() as u64) {
+            return Ok(path);
         }
         let info = self.info(id).unwrap_or_default();
         let dir = open_dir();
@@ -1222,6 +1282,64 @@ impl MediaStore {
             .or_default()
             .push(path.clone());
         Ok(path)
+    }
+
+    /// An earlier copy of file `id` in [`open_dir`] that still has all its
+    /// `len` bytes.
+    fn ready_copy(&self, id: i64, len: u64) -> Option<PathBuf> {
+        self.opened.borrow().get(&id).and_then(|p| {
+            p.iter()
+                .find(|p| std::fs::metadata(p).is_ok_and(|m| m.len() == len))
+                .cloned()
+        })
+    }
+
+    /// A press on file `id` in the chat or the details panel left its pane
+    /// at (x, y). A copy ready from an earlier open, drag or the viewer
+    /// drags at once; a file in the cache comes from there first. A file
+    /// that is not on this PC starts downloading instead, as a click would,
+    /// and the error says to drag it again. Files of disappearing and
+    /// view-once messages, and files over [`DRAG_MAX`], never drag.
+    pub fn drag_file(&self, id: i64, x: f32, y: f32) -> Result<Drag, String> {
+        if self.restricted.borrow().contains(&id) {
+            return Err(RESTRICTED.into());
+        }
+        let Some((size, state, here)) = self.entries.borrow().get(&id).map(|e| {
+            let here = match e.state {
+                State::Ready => true,
+                State::Remote => e.full || e.cached,
+                _ => false,
+            };
+            (e.info.size, e.state.clone(), here)
+        }) else {
+            return Err("This file is not on this PC".into());
+        };
+        if size > DRAG_MAX {
+            return Err(format!(
+                "Files over {} do not drag out. Save them instead",
+                file_size(DRAG_MAX)
+            ));
+        }
+        if size > 0
+            && let Some(path) = self.ready_copy(id, size)
+        {
+            return Ok(Drag::Now(path));
+        }
+        if self.holds(id) {
+            return self.drag_copy(id).map(Drag::Now);
+        }
+        if here {
+            self.fetch(id, false, Some(After::Drag(x, y)));
+            return Ok(Drag::Later);
+        }
+        match state {
+            State::Gone(_) => Err("This file is no longer available".into()),
+            State::Loading => Err("Still downloading. Drag it again once it is here".into()),
+            _ => {
+                self.fetch(id, false, None);
+                Err("Downloading. Drag it again once it is here".into())
+            }
+        }
     }
 
     /// Whether the viewer's file is here to drag.
@@ -1458,7 +1576,12 @@ impl MediaStore {
         let (state, note) = match &e.state {
             State::Remote if e.full || e.cached => ("", String::new()),
             State::Remote => ("remote", file_size(e.info.size)),
-            State::Loading => ("loading", "Downloading".into()),
+            State::Loading => match self.download(id) {
+                Some((received, total)) => {
+                    ("loading", crate::downloads::progress_text(received, total))
+                }
+                None => ("loading", "Downloading".into()),
+            },
             State::Ready
                 if !e.full && matches!(e.info.kind, MediaKind::Photo | MediaKind::Sticker) =>
             {
@@ -1514,8 +1637,15 @@ impl MediaStore {
                     .borrow()
                     .get(&id)
                     .is_some_and(|a| a.contains(&After::Play)));
+        let download = match (self.download(id), &e.state) {
+            (Some((received, total)), State::Loading) if total > 0 => {
+                (received as f64 / total as f64).clamp(0.0, 1.0) as f32
+            }
+            _ => 0.0,
+        };
         Some(View {
             preparing,
+            download,
             asked: e.explicit && matches!(e.state, State::Loading),
             state,
             note,
@@ -1851,7 +1981,12 @@ impl MediaStore {
         match &e.state {
             State::Remote if e.full || e.cached => ("", String::new()),
             State::Remote => ("remote", file_size(e.info.size)),
-            State::Loading => ("loading", "Downloading".into()),
+            State::Loading => match self.download(id) {
+                Some((received, total)) => {
+                    ("loading", crate::downloads::progress_text(received, total))
+                }
+                None => ("loading", "Downloading".into()),
+            },
             State::Ready => ("", String::new()),
             State::Failed(r) if r == sup_protocol::MEDIA_EXPIRED => {
                 ("expired", "Get from phone".into())
@@ -2193,6 +2328,11 @@ fn open_external(name: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
 pub fn drag_out(app: &App, path: PathBuf, x: f32, y: f32) {
     let weak = app.as_weak();
     Timer::single_shot(Duration::ZERO, move || {
+        // A drag started with the button up would drop at once, wherever
+        // the pointer is.
+        if !sup_platform::drag::left_button_down() {
+            return;
+        }
         let result = sup_platform::drag::files(&path);
         if let Some(app) = weak.upgrade() {
             app.window()

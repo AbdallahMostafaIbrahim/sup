@@ -173,6 +173,7 @@ A left press on a message's row picks what it does once the pointer moves 8 px. 
 |---|---|---|
 | Space beside the bubble | Selects messages | Swipes to reply, or for message info |
 | The bubble, outside its text | Selects messages | Swipes to reply, or for message info |
+| A photo, video or document, or an album's tile | Selects messages | Swipes to reply, or for message info |
 | The text | Selects text, until the pointer leaves the bubble above or below; then selects messages from this one | Selects text |
 | A voice note, an audio card, the name, a reaction, the avatar | Selects messages | The control keeps it, for example to seek |
 
@@ -189,6 +190,10 @@ A move counts as sideways when it goes further across than up or down.
 A sideways touchpad scroll, or a tilting wheel, over a message slides it the same way. Up and down scrolling waits until the swipe ends. The swipe ends 160 ms after the last sideways scroll, and acts if it went past 64 px.
 
 In split view, the first press on the second pane makes it the working pane and goes on there: it can hold, drag or swipe once the rows settle, about 60 ms later. The R key replies from the keyboard.
+
+**Drag out of Sup.** A press on a photo, video or document, or on one tile of an album, that leaves the history drags a copy of that file to Explorer or any app that takes files. The press must not have picked rows or held still for 450 ms first. Up or down picks rows after 8 px, so a press leaves sideways in practice: an incoming photo pulled left over the chat list, or any file pulled past the window's edge. A swipe under way springs back when the pointer leaves and never replies. Inside the history nothing changes: up and down select messages, and sideways swipes. In the details panel, a press on a photo, video or file that leaves the panel, over the chat, drags it the same way. Up and down scroll the panel's list first.
+
+The copy follows the viewer's rules: Sup writes it to `%TEMP%\Sup\open`, and it goes with its message. A file in the cache arrives from there first and the drag starts if the button is still down; the next drag of it starts at once. Like WhatsApp Web, which offers nothing to drag before a file is here, a file not on this PC starts downloading as a click would, and a notice says to drag it again once it is here. Files of disappearing and view-once messages, and files over 256 MB, never drag; a notice says why.
 
 ### Pinned messages
 
@@ -312,17 +317,21 @@ The wheel zooms around the pointer in small, eased steps. Left-drag pans a zoome
 
 Forward opens the forward flow; until the forward picker lands it says forwarding needs a connection.
 
-F, F11, the header button or the menu puts a photo in full screen; Esc leaves full screen before it closes the viewer. Drag a photo or video at its fitted size to drop a copy in Explorer or any app that takes files. Sup writes the decrypted copy to `%TEMP%\Sup\open`, with opened files, and Windows runs the drag. The copy goes when its message is deleted or expires, and the folder empties at startup. Files of disappearing and view-once messages never drag.
+F, F11, the header button or the menu puts a photo in full screen; Esc leaves full screen before it closes the viewer. Drag a photo or video at its fitted size to drop a copy in Explorer or any app that takes files. Sup writes the decrypted copy to `%TEMP%\Sup\open`, with opened files, and Windows runs the drag. The copy goes when its message is deleted or expires, and the folder empties at startup. Files of disappearing and view-once messages never drag. Files also drag from the chat and the details panel; see [Drag out of Sup](#press-drag-and-swipe).
 
 Large photos decode on the media thread. A photo over twice the viewer's 4096 px edge shrinks with a fast box filter first. Files claiming more than 30,000 px a side or 1 GiB of pixels are refused. Stepping quickly skips decodes for photos no longer on screen.
 
 ### Downloads
 
-Ctrl+J or "Downloads" in the command menu opens the downloads panel. It lists files the user downloaded, opened, saved or played as video, newest first: name, chat, size, state and a spinner while running. Rows offer pause, resume, cancel, retry, open, "Show in folder" and "Go to message". Up and Down move, Enter opens a finished file or goes to the message, P pauses or resumes, R retries and Delete removes a row. whatsapp-rust fetches whole files, so a paused download starts over on resume, and the row says so. Prefetches and voice notes stay out of the list. Finished entries survive a restart; the list keeps 200.
+Ctrl+J or "Downloads" in the command menu opens the downloads panel. It lists files the user downloaded, opened, saved or played as video, newest first: name, chat, size, state and a spinner while running. Once bytes arrive, a running row shows "12.4 of 30.0 MB" and a ring that fills. Rows offer pause, resume, cancel, retry, open, "Show in folder" and "Go to message". Up and Down move, Enter opens a finished file or goes to the message, P pauses or resumes, R retries and Delete removes a row. whatsapp-rust always fetches a file from its first byte, so a paused download starts over on resume, and the row says so. Prefetches and voice notes stay out of the list. Finished entries survive a restart; the list keeps 200.
+
+A download the user asked for shows a ring with a cancel button on its photo, video or document. The ring turns until the first bytes arrive, then fills clockwise with them, and a document's line reads "12.4 of 30.0 MB". Progress comes at most four times a second, and only for downloads that run longer than a quarter of a second, so small photos show none. The fill eases between reports; reduced motion jumps instead. A screen reader hears "Cancel download, 41% done".
+
+Files stream into the encrypted cache as they arrive, in 1 MiB chunks under a temporary name, so a large file never sits in memory on its way in. whatsapp-rust checks the file's MAC and SHA-256 before Sup keeps it. Sup then checks that the stored chunks add up to the bytes written, and reading the file back checks its size and hash. A file that fails any check is dropped and the download fails with "Try again". Cancel or pause stops the transfer at its next bytes. The finished file still reaches the window whole, as before.
 
 Save (S) writes straight to the save folder, `Downloads\Sup` by default, under a free name. Save as asks where. Saved and opened files are kept in the cache and never evicted.
 
-A download running 15 seconds is marked slow. One running two minutes fails with "The download timed out" and frees its slot; a file that arrives later still lands. A cache write that would leave less than 256 MiB free fails the download with a clear reason. A cached file whose size or hash no longer matches is dropped and downloads again.
+A download that gets no bytes for 15 seconds is marked slow; bytes arriving clear the mark. One that gets none for two minutes fails with "The download timed out" and frees its slot; a file that arrives later still lands. A large file that keeps moving never times out. A cache write that would leave less than 256 MiB free fails the download with a clear reason, checked again as the file grows. A cached file whose size or hash no longer matches is dropped and downloads again.
 
 ### Storage and diagnostics
 

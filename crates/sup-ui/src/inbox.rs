@@ -1187,6 +1187,22 @@ impl Inbox {
             Update::UploadProgress { id, sent, total } => {
                 self.media.upload_progress(id, sent, total)
             }
+            Update::DownloadProgress {
+                id,
+                received,
+                total,
+                ..
+            } => {
+                self.media.download_progress(id, received, total);
+                let moved = self
+                    .media
+                    .transfers
+                    .borrow_mut()
+                    .progress(id, received, total);
+                if moved && app.get_modal() == "downloads" {
+                    self.render_downloads(app);
+                }
+            }
             Update::SendPaused { id, paused } => self.media.upload_paused(id, paused),
             Update::Still { id, jpeg } => self.media.still(id, jpeg),
             Update::Pictures(pictures) => {
@@ -2355,6 +2371,40 @@ impl Inbox {
         };
         match self.media.drag_copy(sid) {
             Ok(path) => media::drag_out(app, path, x, y),
+            Err(e) => self.notify(app, &e),
+        }
+    }
+
+    /// A press on a file in the chat left the history at (x, y): drag a
+    /// copy of the file to Explorer. See src/gesture.rs.
+    pub fn drag_file(&mut self, app: &App, id: MessageId, x: f32, y: f32) {
+        match self.media_id(Some(id)) {
+            Some(sid) => self.drag_stored(app, sid, x, y),
+            None => self.notify(app, "Demo files are not on this PC"),
+        }
+    }
+
+    /// A press on a details tile left the panel: drag its file out.
+    pub fn details_drag(&mut self, app: &App, what: &str, k: i32, x: f32, y: f32) {
+        let model = if what == "file" {
+            &self.details_files
+        } else {
+            &self.details_media
+        };
+        let Some(row) = slint::Model::row_data(&**model, k.max(0) as usize) else {
+            return;
+        };
+        if row.id < 0 {
+            self.notify(app, "Demo files are not on this PC");
+            return;
+        }
+        self.drag_stored(app, row.id as i64, x, y);
+    }
+
+    fn drag_stored(&mut self, app: &App, sid: i64, x: f32, y: f32) {
+        match self.media.drag_file(sid, x, y) {
+            Ok(media::Drag::Now(path)) => media::drag_out(app, path, x, y),
+            Ok(media::Drag::Later) => {}
             Err(e) => self.notify(app, &e),
         }
     }

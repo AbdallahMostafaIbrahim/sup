@@ -209,6 +209,14 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_viewer_act, |s, app, action| s
         .viewer_action(&app, &action));
     on!(on_viewer_drag, |s, app, x, y| s.viewer_drag(&app, x, y));
+    on!(
+        on_drag_file,
+        |s, app, file, x, y| if let Some(file) = id(file) {
+            s.drag_file(&app, file, x, y)
+        }
+    );
+    on!(on_details_drag, |s, app, what, k, x, y| s
+        .details_drag(&app, &what, k, x, y));
     transfer_hooks(app, &state);
     {
         // Save and "Open in system player" act on the viewer's item.
