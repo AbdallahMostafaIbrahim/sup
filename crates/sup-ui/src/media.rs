@@ -564,6 +564,44 @@ impl MediaStore {
         }
     }
 
+    /// Chat `chat` left the archive. Like [`Self::forget`] for its loaded
+    /// messages and for every entry it has in the downloads list.
+    pub fn forget_chat(&self, chat: &str, loaded: &[i64]) {
+        let mut ids: Vec<i64> = self
+            .transfers
+            .borrow()
+            .list()
+            .iter()
+            .filter(|t| t.chat == chat)
+            .map(|t| t.id)
+            .collect();
+        ids.extend_from_slice(loaded);
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            self.forget(id);
+        }
+    }
+
+    /// The account's history was deleted. Like [`Self::forget`] for every
+    /// file Sup knows of.
+    pub fn forget_all(&self) {
+        let mut ids: Vec<i64> = self
+            .transfers
+            .borrow()
+            .list()
+            .iter()
+            .map(|t| t.id)
+            .collect();
+        ids.extend(self.opened.borrow().keys());
+        ids.extend(self.entries.borrow().keys());
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids {
+            self.forget(id);
+        }
+    }
+
     /// A cleanup removed these files from the cache. Their rows go back to
     /// waiting for a tap; decoded photos stay until they scroll away.
     pub fn removed(&self, ids: &[i64]) {

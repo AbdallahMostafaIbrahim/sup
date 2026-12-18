@@ -1,5 +1,6 @@
 # Licenses cargo-about accepts for THIRD_PARTY_NOTICES.html. Anything else
-# fails `scripts/package.ps1` until it is reviewed. See docs/release.md.
+# fails `scripts/package.ps1` until it is reviewed. deny.toml holds the
+# same list for CI; change both together. See docs/licenses.md.
 #
 # Slint offers GPL-3.0-only OR its royalty-free license OR a paid license.
 # Sup uses the royalty-free license, which needs attribution. GPL-3.0 is

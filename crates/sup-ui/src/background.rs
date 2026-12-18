@@ -71,7 +71,8 @@ const HINT: &str = "tray-hint";
 pub enum Seen {
     Message(Box<StoredMessage>),
     State(Vec<(String, String)>),
-    /// Chats with nothing unread, perhaps read on the phone.
+    /// Chats whose notifications go: nothing unread, perhaps read on the
+    /// phone, or cleared or removed from the archive.
     Read(Vec<String>),
     /// A message was deleted or expired. Its notification goes too.
     Gone {
@@ -80,6 +81,8 @@ pub enum Seen {
     },
     /// The connection came up. Messages sent before now are catch-up.
     Connected,
+    /// The user deleted this account's history. Every notification goes.
+    Erased,
 }
 
 impl Seen {
@@ -96,6 +99,10 @@ impl Seen {
                 id: *id,
             }),
             Update::Status(sup_engine::Status::Online { .. }) => Some(Self::Connected),
+            Update::Cleared { chat } | Update::ChatRemoved { chat } => {
+                Some(Self::Read(vec![chat.clone()]))
+            }
+            Update::Erased => Some(Self::Erased),
             Update::Chats(list) => Some(Self::Read(
                 list.iter()
                     .filter(|c| c.unread == 0)
@@ -487,6 +494,12 @@ impl Background {
                 self.schedule(self.system.now_ms());
             }
             Seen::Connected => self.connected_at.set(self.system.now_ms()),
+            Seen::Erased => {
+                self.notes.borrow_mut().clear();
+                if let Some(t) = &self.toaster {
+                    t.clear();
+                }
+            }
         }
     }
 

@@ -522,6 +522,12 @@ impl Inbox {
     /// Empty a chat, and take it out of the list when `remove` is set.
     fn drop_chat(&mut self, app: &App, i: usize, remove: bool) {
         self.pins.remove(&i);
+        if remove {
+            // Its files leave memory, the downloads list and %TEMP%.
+            let c = self.chats[i].borrow();
+            let loaded: Vec<i64> = c.messages().iter().filter_map(|m| m.store_id).collect();
+            self.media.forget_chat(&c.jid, &loaded);
+        }
         self.chats[i].borrow_mut().clear();
         self.positions.remove(&i);
         if remove {

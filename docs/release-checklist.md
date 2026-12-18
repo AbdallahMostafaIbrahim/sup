@@ -102,29 +102,57 @@ Unverified: the interactive uninstall dialog, an upgrade over the owner's real i
 
 ### Licenses
 
-Measured. `cargo about generate` with every feature regenerated [THIRD_PARTY_NOTICES.html](../THIRD_PARTY_NOTICES.html) byte for byte, so no dependency changed and every license is accepted. The findings in [release.md](release.md#licenses) still hold, with these updates:
+Measured on December 18, 2026. Full review in [licenses.md](licenses.md).
 
-| Item | Status |
-| --- | --- |
-| Slint royalty-free license | About shows `AboutSlint` ([about.slint](../crates/sup-ui/ui/about.slint)). The earlier blocker is resolved. |
-| libopus, compiled by `opusic-sys` | BSD-3-Clause text with the Xiph.Org notice is in the notices. |
-| Noto Color Emoji 2.051 | Shipped unmodified with its OFL text. |
-| Phosphor icons | MIT text in the notices. [The demo README](../assets/demo/README.md) still named Lucide; fixed. |
-| Logo, wallpaper doodles, demo sticker | Original artwork for Sup, per [icon.svg](../assets/icon.svg), [pattern.svg](../assets/pattern.svg) and [the demo README](../assets/demo/README.md). No third-party notice needed. |
-| Demo photos | Unsplash License, listed. Attribution is not required. |
-| Missing | A license for Sup itself, and confirmation that `wacore-libsignal` is independent of Signal's AGPL code. Both were already open. |
+- `cargo about generate` exited 0 with no rejected license. The committed notices were stale since the `zip` 9 upgrade and are regenerated.
+- The notices now carry the full SQLCipher and Skia texts, and the libraries inside Skia's prebuilt library: libjpeg-turbo with the IJG sentence, libpng, zlib, Expat and Wuffs. Strings in `sup.exe` show they are linked. Before, they were missing or named without their text.
+- `cargo deny --locked check licenses` passes and now runs on every push.
+- Slint's royalty-free terms are met: About shows `AboutSlint`.
+- The live build links no AGPL-headed file. `wacore-libsignal` replaced Signal's AGPL code on November 5, 2026, before the revision Sup pins. Whether that rewrite is independent is [an owner decision](owner-decisions.md#wacore-libsignal-provenance), with a license for Sup.
 
-### Crash logs and diagnostics
+### Crash logs, key storage and data cleanup
 
-Measured. The live log, `%LOCALAPPDATA%\Sup\live\sup.log`, now has its own module, [diagnostics.rs](../crates/sup-ui/src/diagnostics.rs). Every line passes a scrubber that drops quoted text, where debug output puts every string, runs of six or more digits and the user part of each address. A crash logs its file, line and thread, never its message.
+Reviewed on December 18, 2026, from the code and its tests.
 
-`the_diagnostics_log_keeps_no_secrets_from_a_mock_session` runs a mock session with a planted message text, contact name, phone number and the archive key. It logs every engine update with debug formatting, three library-style lines and a crash, then scans the file. None of the markers appear.
+**Crash logs.** Measured by `the_diagnostics_log_keeps_no_secrets_from_a_mock_session`. It runs a mock session with a planted message text, contact name, phone number and the archive key, logs every engine update with debug formatting, three library-style lines and a crash, then scans the file. None of the markers appear.
 
-Unverified: whatsapp-rust can log names without quotes. A review of its info and warning lines found none that do, but a library update could.
+- Only live mode writes a log: `<data>\live\sup.log`, at Info level and above. It starts over past 5 MB, checked at each start. Offline and mock modes write none.
+- Every line passes `storage::scrub` in [storage.rs](../crates/sup-ui/src/storage.rs): quoted text becomes "…", runs of six or more digits become "#", the user part of each address goes and lines stop at 400 characters. Sup's own lines log no message text, names or keys. `Key` prints as `Key(..)`.
+- A panic writes "Crashed at <file>:<line> on thread <name>" and never its message ([diagnostics.rs](../crates/sup-ui/src/diagnostics.rs)). The default panic hook still runs after it and writes the message to standard error. A release build has no console, so the message goes nowhere unless someone redirects it by hand.
+- A panic inside a dependency names its path on the build machine, such as `C:\Users\<builder>\.cargo\registry\...`. That holds the builder's Windows user name, never the end user's data, and the same paths are already inside `sup.exe`. Proposal: build releases with `--remap-path-prefix`.
+- Unverified: whatsapp-rust can log names without quotes. A review of its info and warning lines found none that do, but a library update could.
+- Not covered: a native crash in Skia, SQLCipher or Media Foundation goes to Windows Error Reporting. A full dump, if Windows keeps one, holds process memory, which includes decrypted messages. Sup does not opt out of Windows Error Reporting.
+
+**Key storage.** Reviewed in [keys.rs](../crates/sup-store/src/keys.rs) and [sup-platform](../crates/sup-platform/src/lib.rs).
+
+- Each account has `history.key`, `session.key` and `media.key`: 32 random bytes from the operating system, wrapped with DPAPI `CryptProtectData` in the user's scope, with no prompt. whatsapp-rust's `whatsapp.db` uses the session key.
+- A new key goes to a temporary file first and is renamed, so a crash never leaves half a key. A missing key is reported, never replaced.
+- DPAPI ties keys to the Windows account, not to Sup. Any program running as the same user can unwrap them. An administrator's password reset can make them unreadable.
+- Keys stay in memory, unzeroed, while Sup runs, and SQLCipher receives them as hex text. Disk never sees them unwrapped.
+- The app lock keeps only a salted Argon2id hash, inside the encrypted archive.
+
+**Data cleanup.** This change closes four gaps:
+
+| Gap | Before | Now | Test |
+| --- | --- | --- | --- |
+| Notifications of a deleted or cleared chat | Stayed in Action Center until Sup quit | Withdrawn | `removed_chats_and_deleted_history_withdraw_notifications` |
+| Notifications after "delete history" | Stayed until Sup quit | All withdrawn | same |
+| Downloads entries and `%TEMP%\Sup\open` copies of a deleted chat, or after "delete history" | Stayed until Sup restarted, and entry names were saved again | Removed | `removed_chats_and_deleted_history_leave_the_downloads_list_and_opened_copies` |
+| `%TEMP%\Sup\open` after uninstall | Stayed | Uninstall removes it | Compiled with ISCC, not run |
+
+What stays after each step:
+
+| Step | Removed | Stays |
+| --- | --- | --- |
+| Delete history after an unlink | The account folder with the archive, session, `whatsapp.db`, keys and media cache, plus a moved cache. In-memory files, downloads entries, opened copies and notifications | `live\sup.log` (scrubbed), `sup-icon.png`, the start-with-Windows value, files you saved |
+| Uninstall, box unchecked | App, shortcuts, uninstall entry, start-with-Windows value, notification app ID, `sup-icon.png`, `%TEMP%\Sup\open` | The data folder |
+| Uninstall, box checked or `/REMOVEDATA` | The above and the data folder | A moved media cache, unreadable once its key is gone. Words added to Windows' dictionary. Files you saved. A Windows Error Reporting dump, if one exists |
+
+The test build (`/DTestId`) leaves out the `%TEMP%\Sup\open` entry on purpose, so it cannot touch the real install's files. That is why the entry was compiled, not run.
 
 ## Checks
 
-Measured: `cargo fmt`, Clippy for the workspace and for the live build, and `cargo nextest run --release --workspace`: 493 tests passed. With every core busy, as when other builds run, the engine tests' five-second waits can time out; `-j 4` avoids that.
+Measured on December 18, 2026, after the cleanup fixes: `cargo fmt`, Clippy for the workspace and for the live build, `cargo deny --locked check licenses` and `cargo nextest run --release --workspace --locked -j 4`: 507 tests passed. The adapter's 46 tests, run with `-p sup-wa --features whatsapp`, passed too. With every core busy, as when other builds run, the engine tests' five-second waits can time out; `-j 4` avoids that.
 
 ## Still open
 
@@ -132,3 +160,6 @@ Measured: `cargo fmt`, Clippy for the workspace and for the live build, and `car
 - An archive from a released build on another machine.
 - Scroll restore after a restart, checked by eye.
 - A screen reader pass over the confirm dialog's new labels.
+- A real uninstall that shows `%TEMP%\Sup\open` going.
+- The owner's choice of a license for Sup and of the wacore-libsignal risk. See [owner decisions](owner-decisions.md).
+- Proposals: `--remap-path-prefix` for release builds, and opting Sup out of Windows Error Reporting dumps.

@@ -78,10 +78,10 @@ This review follows [the timeline](timeline.md) in order. Done means the listed 
 
 | Week and task | Status | Evidence and remaining checks |
 | --- | --- | --- |
-| 7. Installer | Partial | [Release guide](release.md) documents Inno Setup. Verify clean install, upgrade, migration, recovery, logout, uninstall, cleanup, licenses, signing and updates. |
+| 7. Installer | Partial | [Release guide](release.md) documents Inno Setup. [The release checklist](release-checklist.md) records install, upgrade, migration, recovery, logout, uninstall, cleanup and the license review. Signing and updates are [owner decisions](owner-decisions.md). Verify the interactive uninstall dialog and an upgrade over a real install. |
 | 7. Reliability and performance | Partial | Prototype results and mock failure tests exist. Record clean CI, long idle, battery, burst and packaged timings against [the targets](engineering.md#performance-targets). |
 | 7. Owner review | Open | [Live test guide](live-test.md) describes risks. The first owner test does not establish a release review of recovery and protocol gaps. |
-| 8. Private build and V1 decision | Open | Keep the alpha label until the release checks, recovery notes and blocker review are complete. |
+| 8. Private build and V1 decision | Partial | [Release notes](release-notes.md) cover features, limitations, recovery and test evidence, with live behavior labeled. Keep the alpha label until the performance numbers and the blocker review are complete. |
 
 ### After V1
 

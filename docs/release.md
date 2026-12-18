@@ -85,7 +85,7 @@ Downgrades are not blocked. An older build may not open an archive that a newer 
 
 ## Uninstall
 
-Open Settings, Apps, Installed apps, Sup, then Uninstall. A dialog asks whether to delete your messages, keys and logs too. The box starts unchecked, so by default only the app goes.
+Open Settings, Apps, Installed apps, Sup, then Uninstall. A dialog asks whether to delete your messages, keys and logs too. The box starts unchecked, so by default only the app goes. Either way, uninstall deletes `%TEMP%\Sup\open`, where Sup keeps decrypted copies of files it opened in other apps.
 
 A silent uninstall keeps your data. Add `/REMOVEDATA` to delete it:
 
@@ -112,7 +112,7 @@ The archives are SQLCipher databases. Their keys are protected with your Windows
 
 ## Code signing
 
-Decision: ship unsigned for the private alpha. Windows SmartScreen will show "Windows protected your PC" on first run. Choose **More info**, then **Run anyway**. Check the SHA-256 hash against the hash file first.
+Decision: ship unsigned for the private alpha. See [owner decisions](owner-decisions.md#code-signing) for the options. Windows SmartScreen will show "Windows protected your PC" on first run. Choose **More info**, then **Run anyway**. Check the SHA-256 hash against the hash file first.
 
 To sign later:
 
@@ -146,21 +146,9 @@ Not yet checked: the interactive uninstall dialog and the live notice page, beca
 
 ## Licenses
 
-`cargo about generate` writes [THIRD_PARTY_NOTICES.html](../THIRD_PARTY_NOTICES.html) for the dependency tree of every flavor. [packaging/about.toml](../packaging/about.toml) lists the accepted licenses. A dependency with any other license fails the build until someone reviews it.
+`cargo about generate` writes [THIRD_PARTY_NOTICES.html](../THIRD_PARTY_NOTICES.html) for the dependency tree of every flavor. [packaging/about.toml](../packaging/about.toml) lists the accepted licenses, and [deny.toml](../deny.toml) holds the same list for `cargo deny check licenses` in CI. A dependency with any other license fails the build until someone reviews it.
 
-Review findings are below. Re-check them when dependencies change.
-
-Findings from December 16, 2026, for 378 crates across both flavors:
-
-| Finding | Action |
-| --- | --- |
-| No dependency is GPL, LGPL, AGPL or MPL only. | None. |
-| Slint is offered under GPL-3.0-only, a royalty-free license or a paid license. Sup uses the royalty-free license. It requires the `AboutSlint` widget in an About screen reached from the top-level menu, or the "Made with Slint" badge on a public download page. Sup has neither. | **Blocker before sharing a build with anyone.** Add an About entry with `AboutSlint` in `sup-ui`. Otherwise the GPL-3.0 option applies, which would require releasing Sup's source under GPL-3.0. |
-| whatsapp-rust and its `wacore` crates are MIT. `wacore-libsignal` is MIT AND BSD-3-Clause. The BSD part is curve25519 code by Henry de Valence and isis lovecruft. Its files carry MIT headers and no AGPL text. | Signal's own libsignal is AGPL-3.0. Confirm with the whatsapp-rust maintainers that `wacore-libsignal` is an independent implementation before a public release. |
-| `waproto` adapts code from buffa under Apache-2.0 and ships a NOTICE file. | Covered by the Apache-2.0 section. |
-| Native code: SQLite (public domain), SQLCipher (BSD-3-Clause), OpenSSL 3.6 (Apache-2.0), Skia (BSD-3-Clause). cargo-about skips build dependencies such as `openssl-src`. | Listed by hand at the end of the notices. |
-| Demo photos (Unsplash License), Phosphor icons (MIT) and Noto Color Emoji (SIL OFL 1.1). The font ships unmodified inside sup.exe; the OFL allows that with its license text. | Listed in the notices, with both license texts. |
-| Sup's own crates have no `license` field. | Choose a license for Sup before any public release. |
+The review, with each component and what its license asks, is in [licenses.md](licenses.md). Decisions left to the owner are in [owner-decisions.md](owner-decisions.md).
 
 ## Release checklist
 
@@ -176,9 +164,9 @@ Mirrors Weeks 7 and 8 in [the timeline](timeline.md#weeks-7-and-8-release). Reco
 - [ ] Recovery: delete or corrupt a key file in a copy of the data folder. Sup reports it and does not overwrite the archive.
 - [ ] Logout: unlink from the phone, then restart Sup. It stops and offers to link again without crashing.
 - [ ] Uninstall with the box unchecked keeps `%LOCALAPPDATA%\Sup`. Uninstall with the box checked removes it. Shortcuts are gone either way.
-- [ ] License review: the notices regenerate without errors and the findings above still hold.
-- [ ] Crash logs, key storage and data cleanup reviewed. Logs hold no message text or phone numbers.
-- [ ] Signing decided. If unsigned, release notes say so and give the hashes.
+- [x] License review: the notices regenerate without errors and [the findings](licenses.md) still hold.
+- [x] Crash logs, key storage and data cleanup reviewed. Logs hold no message text or phone numbers. See [the review](release-checklist.md#crash-logs-key-storage-and-data-cleanup).
+- [x] Signing decided. If unsigned, release notes say so and give the hashes. Unsigned for the private alpha; see [release notes](release-notes.md#before-you-install).
 
 ### Week 8. Private build
 

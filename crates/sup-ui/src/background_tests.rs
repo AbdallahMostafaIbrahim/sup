@@ -253,6 +253,35 @@ fn notifications_group_by_chat_and_skip_the_chat_being_read() {
 }
 
 #[test]
+fn removed_chats_and_deleted_history_withdraw_notifications() {
+    let r = rig();
+    r.app.set_window_active(false);
+    deliver(&r, Update::Message(message(1, GROUP, "Sam", "secret", NOW)));
+    assert_eq!(toasts(&r).len(), 1);
+    // Deleting the chat withdraws what it showed.
+    deliver(&r, Update::ChatRemoved { chat: GROUP.into() });
+    assert_eq!(toasts(&r), vec![format!("remove {}", notify::tag(GROUP))]);
+    // So does clearing it.
+    r.now.set(NOW + 60_000);
+    deliver(
+        &r,
+        Update::Message(message(2, MIRA, "Mira", "secret", NOW + 60_000)),
+    );
+    assert_eq!(toasts(&r).len(), 1);
+    deliver(&r, Update::Cleared { chat: MIRA.into() });
+    assert_eq!(toasts(&r), vec![format!("remove {}", notify::tag(MIRA))]);
+    // Deleting the history withdraws every notification.
+    r.now.set(NOW + 120_000);
+    deliver(
+        &r,
+        Update::Message(message(3, MIRA, "Mira", "secret", NOW + 120_000)),
+    );
+    assert_eq!(toasts(&r).len(), 1);
+    deliver(&r, Update::Erased);
+    assert_eq!(toasts(&r), vec!["clear".to_string()]);
+}
+
+#[test]
 fn muted_chats_and_quiet_hours_stay_silent() {
     let r = rig();
     r.app.invoke_open_chat(1);
