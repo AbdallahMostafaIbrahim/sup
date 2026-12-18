@@ -1,9 +1,13 @@
 //! The downloads list: files the user downloaded, opened, saved or played
 //! as video, newest first. Prefetches and voice notes stay out of it.
 //!
-//! Finished, failed and cancelled entries persist in the archive under
-//! [`KEY`], so the list survives a restart. Running ones are saved as
+//! Finished, failed, cancelled and paused entries persist in the archive
+//! under [`KEY`], so the list survives a restart. Running ones are saved as
 //! stopped. The list keeps at most [`CAP`] entries.
+//!
+//! A pause stops the download. WhatsApp's media server answers whole files
+//! only through whatsapp-rust, so a resume downloads the file again from the
+//! start. The row says so.
 
 use std::path::PathBuf;
 use sup_core::MediaKind;
@@ -19,6 +23,8 @@ pub enum State {
     Done,
     Failed(String),
     Cancelled,
+    /// Stopped by the user. Resuming starts over.
+    Paused,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -135,6 +141,20 @@ impl Transfers {
         self.finish(id, State::Cancelled, at)
     }
 
+    /// The user paused a running download, which stopped it. Returns true
+    /// when the entry changed.
+    pub fn paused(&mut self, id: i64, at: i64) -> bool {
+        match self.get_mut(id) {
+            Some(t) if matches!(t.state, State::Running | State::Cancelled) => {
+                t.state = State::Paused;
+                t.slow = false;
+                t.at = at;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn slow(&mut self, id: i64) -> bool {
         match self.get_mut(id) {
             Some(t) if t.state == State::Running && !t.slow => {
@@ -180,6 +200,7 @@ impl Transfers {
                     State::Done => ("done", ""),
                     State::Failed(r) => ("failed", r.as_str()),
                     State::Cancelled => ("cancelled", ""),
+                    State::Paused => ("paused", ""),
                 };
                 format!(
                     "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
@@ -216,6 +237,7 @@ impl Transfers {
             let state = match state {
                 "done" => State::Done,
                 "cancelled" => State::Cancelled,
+                "paused" => State::Paused,
                 _ => State::Failed(reason.into()),
             };
             self.list.push(Transfer {
@@ -298,6 +320,27 @@ mod tests {
         assert_eq!(
             back.list()[0].state,
             State::Failed("Sup closed before it finished".into())
+        );
+    }
+
+    #[test]
+    fn a_paused_download_stays_paused_across_a_restart_and_resumes_as_new() {
+        let mut list = Transfers::default();
+        list.start(t(1, "Big.zip"));
+        assert!(!list.paused(9, 5), "unknown entries stay out");
+        // The media store cancels first; the pause replaces that.
+        assert!(list.cancelled(1, 10));
+        assert!(list.paused(1, 11));
+        assert_eq!(list.get(1).unwrap().state, State::Paused);
+        assert_eq!(list.running(), 0);
+        let mut back = Transfers::default();
+        back.load(&list.encode());
+        assert_eq!(back.get(1).unwrap().state, State::Paused);
+        back.start(t(1, "Big.zip"));
+        assert_eq!(
+            back.get(1).unwrap().state,
+            State::Running,
+            "resume starts over"
         );
     }
 

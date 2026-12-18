@@ -152,6 +152,7 @@ impl Inbox {
                     }
                     downloads::State::Failed(r) => ("failed", r.clone()),
                     downloads::State::Cancelled => ("cancelled", "Cancelled".into()),
+                    downloads::State::Paused => ("paused", "Paused. Resuming starts over".into()),
                 };
                 TransferRow {
                     id: t.id as i32,
@@ -168,10 +169,12 @@ impl Inbox {
         let finished = list.list().len() - running;
         let failed = rows.iter().filter(|t| t.state == "failed").count();
         let cancelled = rows.iter().filter(|t| t.state == "cancelled").count();
+        let paused = rows.iter().filter(|t| t.state == "paused").count();
         drop(list);
         let summary = [
             (running, "downloading"),
-            (finished - failed - cancelled, "finished"),
+            (finished - failed - cancelled - paused, "finished"),
+            (paused, "paused"),
             (failed, "failed"),
             (cancelled, "cancelled"),
         ]
@@ -216,7 +219,19 @@ impl Inbox {
                     self.transfers_changed(app);
                 }
             }
-            "retry" if known => self.media.fetch(id, false, None),
+            // Stop now, start over later: the server sends whole files.
+            "pause" => {
+                self.media.cancel(id);
+                if self
+                    .media
+                    .transfers
+                    .borrow_mut()
+                    .paused(id, sup_protocol::now_ms())
+                {
+                    self.transfers_changed(app);
+                }
+            }
+            "retry" | "resume" if known => self.media.fetch(id, false, None),
             "open" if known => self.media.fetch(id, true, Some(media::After::Open)),
             "reveal" => match self.media.saved_path(id) {
                 Some(path) => {

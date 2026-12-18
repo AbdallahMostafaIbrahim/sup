@@ -447,6 +447,11 @@ pub fn install(app: &App, gestures: Rc<Gestures>, on_focus: impl Fn(bool) + 'sta
                 crate::media::dropped(path.clone());
                 false
             }
+            // Minimizing resizes the window to nothing. See src/idle.rs.
+            WindowEvent::Resized(_) => {
+                crate::idle::minimized(window.is_minimized());
+                false
+            }
             WindowEvent::Focused(focused) => {
                 if !focused {
                     gestures.cancel();

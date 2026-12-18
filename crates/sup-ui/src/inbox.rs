@@ -203,7 +203,7 @@ pub struct Inbox {
     /// The composer's selection per chat, as byte offsets.
     cursors: HashMap<usize, (usize, usize)>,
     /// Files being restored into a chat's tray, which open no editor.
-    restoring: HashMap<usize, usize>,
+    pub(crate) restoring: HashMap<usize, usize>,
     /// The window's last size, saved at quit.
     window_size: Option<crate::place::Window>,
     /// The saved open chat and tabs, while their chats have not arrived.
@@ -564,7 +564,7 @@ impl Inbox {
         self.backend.is_some() && !self.chats[chat].borrow().jid.is_empty()
     }
 
-    fn ask(&self, app: &App, request: Request) {
+    pub(crate) fn ask(&self, app: &App, request: Request) {
         self.enqueue(app, request);
     }
 
@@ -908,6 +908,9 @@ impl Inbox {
                     if let Some(msg) = c.get_mut(id) {
                         let before = chip_list(msg);
                         msg.delivery = m.delivery;
+                        if m.delivery != sup_core::Delivery::Pending {
+                            self.media.upload_done(m.id);
+                        }
                         msg.text = if m.deleted {
                             DELETED.into()
                         } else {
@@ -1131,6 +1134,10 @@ impl Inbox {
             Update::Cleared { chat } => self.cleared(app, &chat, false),
             Update::ChatRemoved { chat } => self.cleared(app, &chat, true),
             Update::Downloaded { id, bytes, .. } => self.media.downloaded(id, bytes),
+            Update::UploadProgress { id, sent, total } => {
+                self.media.upload_progress(id, sent, total)
+            }
+            Update::SendPaused { id, paused } => self.media.upload_paused(id, paused),
             Update::Still { id, jpeg } => self.media.still(id, jpeg),
             Update::Pictures(pictures) => self.pictures_arrived(pictures),
             Update::AskedPhone { chat } => self.asked_phone(app, &chat),
@@ -1361,7 +1368,14 @@ impl Inbox {
                 .map(|items| {
                     items
                         .iter()
-                        .map(|s| Attachment {
+                        .scan(0.0, |x, s| {
+                            let at = *x;
+                            *x += tray_width(s) + TRAY_GAP;
+                            Some((at, s))
+                        })
+                        .map(|(x, s)| Attachment {
+                            x,
+                            w: tray_width(s),
                             name: if s.media.file_name.is_empty() {
                                 s.media.kind.label().into()
                             } else {
@@ -2189,7 +2203,24 @@ impl Inbox {
     pub fn viewer_closed(&mut self, app: &App) {
         self.media.view(None);
         crate::video::close(app);
+        crate::video::leave_fullscreen(app);
         self.refocus(app);
+    }
+
+    /// The pointer dragged the viewer's photo or video away: hand a copy
+    /// of the file to the system's drag, so it can drop in Explorer.
+    pub fn viewer_drag(&mut self, app: &App, x: f32, y: f32) {
+        let Some(&id) = self.viewer.get(self.viewer_at) else {
+            return;
+        };
+        let Some(sid) = self.media_id(Some(id)) else {
+            self.notify(app, "Demo files are not on this PC");
+            return;
+        };
+        match self.media.drag_copy(sid) {
+            Ok(path) => media::drag_out(app, path, x, y),
+            Err(e) => self.notify(app, &e),
+        }
     }
 
     /// Save or open the item the viewer shows.
@@ -2211,6 +2242,7 @@ impl Inbox {
         // The viewer goes without its close animation: stop the video too.
         self.media.view(None);
         crate::video::close(app);
+        crate::video::leave_fullscreen(app);
         self.jump(app, id);
     }
 
@@ -2633,6 +2665,28 @@ impl Inbox {
                 }
                 return;
             }
+            // The bar on a file on its way up.
+            "pause-send" | "resume-send" => {
+                let store_id = id.and_then(|id| {
+                    self.chat()
+                        .get(id)
+                        .filter(|m| m.delivery == Delivery::Pending)
+                        .and_then(|m| m.store_id)
+                });
+                if let Some(sid) = store_id {
+                    let pause = action == "pause-send";
+                    self.media.upload_paused(sid, pause);
+                    self.ask(
+                        app,
+                        if pause {
+                            Request::PauseSend(sid)
+                        } else {
+                            Request::ResumeSend(sid)
+                        },
+                    );
+                }
+                return;
+            }
             "sticker-favorite" | "sticker-unfavorite" => {
                 let key = id.and_then(|id| {
                     let c = self.chat();
@@ -2959,6 +3013,34 @@ impl Inbox {
         }
     }
 
+    /// Move a tray item, by Alt+arrow or a drag. Captions go with their
+    /// files; the draft still captions whichever file is first. Focus
+    /// follows the item.
+    pub fn move_attachment(&mut self, app: &App, from: usize, to: usize) {
+        let Some(at) = self
+            .staged
+            .get_mut(&self.current)
+            .and_then(|items| crate::attach::reorder(items, from, to))
+        else {
+            return;
+        };
+        self.save_attachments(self.current);
+        self.render(app);
+        app.set_attach_focus(at as i32);
+    }
+
+    /// A tray item dropped with its center `center` px from the tray's
+    /// left edge.
+    pub fn drop_attachment(&mut self, app: &App, from: usize, center: f32) {
+        let widths: Vec<f32> = self
+            .staged
+            .get(&self.current)
+            .map(|items| items.iter().map(tray_width).collect())
+            .unwrap_or_default();
+        let to = crate::attach::drop_index(&widths, TRAY_GAP, from, center);
+        self.move_attachment(app, from, to);
+    }
+
     pub fn remove_attachment(&mut self, app: &App, index: usize) {
         if let Some(items) = self.staged.get_mut(&self.current)
             && index < items.len()
@@ -2991,6 +3073,14 @@ impl History {
     pub fn row_count_now(&self) -> usize {
         slint::Model::row_count(self)
     }
+}
+
+/// Space between tray items, as media.slint lays them out.
+const TRAY_GAP: f32 = 8.0;
+
+/// A tray item's width: a square for a photo, a card for other files.
+fn tray_width(s: &Staged) -> f32 {
+    if s.preview.is_some() { 64.0 } else { 196.0 }
 }
 
 /// Save message files into `folder` and describe the result, naming any

@@ -9,7 +9,7 @@ export struct TransferRow {
     name: string,
     // "Mira · 2.4 MB · 14:02"
     detail: string,
-    // "running", "waiting", "done", "failed" or "cancelled".
+    // "running", "waiting", "done", "failed", "cancelled" or "paused".
     state: string,
     // "photo", "video", "audio", "document" or "sticker".
     kind: string,
@@ -23,8 +23,8 @@ export global Transfers {
     in property <string> summary;
     in property <bool> has-finished;
     in property <string> folder;
-    // "cancel", "retry", "reveal", "open", "goto", "remove", "clear" or
-    // "folder", with the row's id.
+    // "cancel", "pause", "resume", "retry", "reveal", "open", "goto",
+    // "remove", "clear" or "folder", with the row's id.
     callback act(string, int);
 }
 
@@ -50,6 +50,7 @@ component TransferLine inherits Rectangle {
     callback picked();
     private property <bool> live: item.state == "running" || item.state == "waiting";
     private property <bool> bad: item.state == "failed" || item.state == "cancelled";
+    private property <bool> paused: item.state == "paused";
     height: 64px; border-radius: 10px;
     background: root.current && root.keyed ? Theme.wash-strong : area.has-hover ? Theme.wash : transparent;
     animate background { duration: Motion.quick; }
@@ -61,7 +62,7 @@ component TransferLine inherits Rectangle {
         clicked => { root.picked(); }
         double-clicked => { Transfers.act(item.state == "done" ? "open" : "goto", item.id); }
     }
-    KindTile { x: 12px; kind: item.kind; dim: root.bad; }
+    KindTile { x: 12px; kind: item.kind; dim: root.bad || root.paused; }
     Label {
         x: 64px; y: 12px; height: 20px; width: parent.width - 64px - actions.width - 16px;
         text: item.name; font-weight: 600;
@@ -75,6 +76,14 @@ component TransferLine inherits Rectangle {
         x: parent.width - self.width - 10px; width: self.preferred-width;
         alignment: end; spacing: 4px; padding-top: 14px; padding-bottom: 14px;
         if root.live: Rectangle { width: 36px; Spinner { width: 18px; height: 18px; } }
+        if item.state == "running": IconBtn {
+            icon: @image-url("../../../assets/icons/pause.svg"); label: "Pause. Resuming starts over"; tip-end: true;
+            fired => { Transfers.act("pause", item.id); }
+        }
+        if root.paused: IconBtn {
+            icon: @image-url("../../../assets/icons/play.svg"); label: "Resume. Starts over"; tip-end: true;
+            fired => { Transfers.act("resume", item.id); }
+        }
         if root.live: IconBtn {
             icon: @image-url("../../../assets/icons/x.svg"); label: "Cancel"; tip-end: true;
             fired => { Transfers.act("cancel", item.id); }
@@ -135,6 +144,12 @@ export component DownloadsPanel inherits Rectangle {
             }
             if e.text == Key.Delete { Transfers.act("remove", Transfers.rows[root.index].id); return accept; }
             if e.text == "r" || e.text == "R" { Transfers.act("retry", Transfers.rows[root.index].id); return accept; }
+            if e.text == "p" || e.text == "P" {
+                let row = Transfers.rows[root.index];
+                if row.state == "running" { Transfers.act("pause", row.id); }
+                else if row.state == "paused" { Transfers.act("resume", row.id); }
+                return accept;
+            }
             return reject;
         }
     }

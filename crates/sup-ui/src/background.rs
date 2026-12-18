@@ -527,6 +527,7 @@ impl Background {
         let _ = app.show();
         crate::frame::install(&app);
         self.visible.set(true);
+        crate::idle::in_tray(false);
         use slint::winit_030::WinitWindowAccessor;
         app.window().with_winit_window(|w| {
             w.set_minimized(false);
@@ -595,6 +596,7 @@ impl Background {
             return CloseRequestResponse::HideWindow;
         }
         self.visible.set(false);
+        crate::idle::in_tray(true);
         // A hidden window plays no video.
         crate::video::pause();
         if !self.settings.borrow().tray_hinted {

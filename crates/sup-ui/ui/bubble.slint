@@ -1,5 +1,5 @@
 import {Theme, Label, Motion, Ease, Tip, Density} from "controls.slint";
-import {MediaBadge} from "media.slint";
+import {MediaBadge, UploadBar} from "media.slint";
 import {CardLine, Tile, Shimmer, ProgressRing, LocationCard, ContactsCard, PollCard, LinkCard, InfoCard, AlbumGrid} from "cards.slint";
 export {CardLine, Tile}
 
@@ -65,6 +65,9 @@ export component Bubble inherits Rectangle {
     // Pointer position over the history background, in viewport coordinates.
     in property <length> pointer-y: -1px;
     in property <length> viewport-y;
+    // The history's visible height. Animated stickers play only inside it;
+    // zero stops them, as when the viewer covers the history.
+    in property <length> view-height: 100000px;
     in property <bool> dragging;
     in property <int> flash-id: -1;
     in property <int> align-id: -1;
@@ -157,6 +160,10 @@ export component Bubble inherits Rectangle {
     private property <bool> in-band: root.pointer-y >= 0 && root.pointer-y >= band-top && root.pointer-y < band-top + root.height;
     private property <bool> hot: zone.has-hover || react-area.has-hover || (in-band && !root.dragging);
     private property <bool> is-top: band-top <= 0 && band-top + root.height > 0;
+    // Animated stickers play while on screen in a shown window. Reduced
+    // motion keeps the first frame.
+    private property <bool> playing-sticker: sticker && msg.frames.length > 0 && !Motion.reduce && !Motion.hidden
+        && band-top < root.view-height && band-top + root.height > 0;
     // Reading positions measure to the bubble, not the row. A day pill or
     // sender gap above it can come and go as history loads; the bubble
     // stays where the reader saw it.
@@ -486,13 +493,11 @@ export component Bubble inherits Rectangle {
             if photo-kind && msg.picture.width == 0: Shimmer {
                 running: msg.media-state == "loading" || msg.media-state == "remote";
             }
-            if photo-kind || (sticker && (msg.frames.length == 0 || Motion.reduce)): Image {
+            if photo-kind || (sticker && !root.playing-sticker): Image {
                 source: msg.picture; width: parent.width; height: parent.height;
                 image-fit: sticker ? contain : cover;
             }
-            // Animated stickers play while their row exists, which is only
-            // near the viewport. Reduced motion keeps the first frame.
-            if sticker && msg.frames.length > 0 && !Motion.reduce: Image {
+            if root.playing-sticker: Image {
                 source: msg.frames[mod(floor(animation-tick() / (max(msg.frame-ms, 20) * 1ms)), msg.frames.length)];
                 width: parent.width; height: parent.height;
                 image-fit: contain;
@@ -536,7 +541,7 @@ export component Bubble inherits Rectangle {
                 border-radius: 10px; background: #0b0e10a0;
                 video-time := Label { text: msg.file-meta; font-size: 11px; }
             }
-            if (photo-kind || sticker) && msg.media-state != "" && !(msg.asked && msg.media-state == "loading"): MediaBadge {
+            if (photo-kind || sticker) && msg.media-state != "" && msg.media-state != "sending" && msg.media-state != "paused" && !(msg.asked && msg.media-state == "loading"): MediaBadge {
                 state: msg.media-state; note: msg.media-note;
             }
             if (photo-kind || sticker) && msg.asked && msg.media-state == "loading": ProgressRing {
@@ -632,7 +637,7 @@ export component Bubble inherits Rectangle {
                     cancel => { root.action("cancel-download"); }
                 }
                 for icon[i] in [@image-url("../../../assets/icons/download.svg"), @image-url("../../../assets/icons/external-link.svg")]: Rectangle {
-                    visible: !(waiting && msg.asked);
+                    visible: !(waiting && msg.asked) && msg.media-state != "sending" && msg.media-state != "paused";
                     x: parent.width - 72px + i * 36px; y: 10px; width: 32px; height: 32px; border-radius: 8px;
                     background: doc-area.has-hover ? Theme.wash-strong : transparent;
                     opacity: waiting || msg.media-state == "gone" ? 0.45 : 1;
@@ -648,6 +653,14 @@ export component Bubble inherits Rectangle {
                         }
                     }
                 }
+            }
+            // Our file on its way up. See UploadBar in media.slint.
+            if msg.mine && (msg.media-state == "sending" || msg.media-state == "paused") && (photo-kind || msg.kind == "document"): UploadBar {
+                compact: msg.kind == "document";
+                y: msg.kind == "document" ? (root.doc-preview ? root.page-h : 0px) : parent.height - self.height;
+                width: parent.width;
+                fraction: msg.progress; paused: msg.media-state == "paused"; note: msg.media-note;
+                toggle => { root.action(msg.media-state == "paused" ? "resume-send" : "pause-send"); }
             }
             // A thin frame keeps a white page apart from a white bubble.
             if root.doc-preview: Rectangle {

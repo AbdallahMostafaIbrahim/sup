@@ -177,6 +177,9 @@ export component Viewer inherits FocusScope {
     callback act(string);
     callback closed();
     callback show-in-chat();
+    // The pointer dragged the photo or video off its place, at (x, y) in
+    // window coordinates: Rust starts a drag to Explorer.
+    callback drag-out(length, length);
 
     private property <bool> is-video: Player.video;
     // A video with controls: not a GIF.
@@ -316,16 +319,28 @@ export component Viewer inherits FocusScope {
         property <duration> last-t;
         property <float> vx;
         property <float> vy;
+        // The press started on the photo or video at its fitted size, so
+        // moving it far enough drags the file out of Sup.
+        property <bool> may-drag;
+        property <bool> dragged-out;
         property <bool> on-media: self.mouse-x >= root.end-x && self.mouse-x < root.end-x + root.end-w
             && self.mouse-y >= root.end-y && self.mouse-y < root.end-y + root.end-h;
         mouse-cursor: !root.chrome ? none : root.tz > 1 ? (self.left ? MouseCursor.grabbing : MouseCursor.grab) : default;
+        function maybe-drag-out() {
+            if !self.may-drag || !self.left || self.dragged-out { return; }
+            if abs(self.mouse-x - self.down-x) < 8px && abs(self.mouse-y - self.down-y) < 8px { return; }
+            self.dragged-out = true;
+            root.drag-out(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
         changed mouse-x => {
             if root.is-video { Player.wake(); }
             root.drag-to(self.mouse-x, self.mouse-y);
+            self.maybe-drag-out();
         }
         changed mouse-y => {
             if root.is-video { Player.wake(); }
             root.drag-to(self.mouse-x, self.mouse-y);
+            self.maybe-drag-out();
         }
         pointer-event(e) => {
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
@@ -334,6 +349,8 @@ export component Viewer inherits FocusScope {
                 last-x = self.mouse-x; last-y = self.mouse-y; last-t = animation-tick();
                 vx = 0; vy = 0;
                 root.dragging = root.tz > 1;
+                may-drag = root.tz <= 1.01 && self.on-media && root.t > 0.99;
+                dragged-out = false;
             }
             if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && left {
                 left = false;
@@ -354,6 +371,7 @@ export component Viewer inherits FocusScope {
             }
         }
         clicked => {
+            if self.dragged-out { self.dragged-out = false; return; }
             if root.tz == 1 && abs(self.mouse-x - down-x) < 4px && abs(self.mouse-y - down-y) < 4px {
                 if root.player && root.ready && self.on-media { Player.toggle(); } else { root.dismiss(); }
             }
@@ -483,6 +501,7 @@ export component Viewer inherits FocusScope {
                 if !root.is-video: IconBtn { night: true; icon: @image-url("../../../assets/icons/zoom-in.svg"); label: "Zoom in (+)"; enabled: root.tz < root.zoom-max; fired => { root.zoom-by(1.5); } }
                 if !root.is-video: IconBtn { night: true; icon: @image-url("../../../assets/icons/rotate-cw.svg"); label: "Rotate (R)"; fired => { root.rotate(); } }
                 if !root.is-video: IconBtn { night: true; icon: @image-url("../../../assets/icons/copy.svg"); label: "Copy image (Ctrl+C)"; fired => { root.act("copy-image"); } }
+                if !root.player: IconBtn { night: true; icon: root.full ? @image-url("../../../assets/icons/minimize.svg") : @image-url("../../../assets/icons/maximize.svg"); label: root.full ? "Exit full screen (F)" : "Full screen (F)"; fired => { Player.toggle-fullscreen(); } }
                 IconBtn { night: true; icon: @image-url("../../../assets/icons/forward.svg"); label: "Forward"; fired => { root.act("forward"); } }
                 IconBtn { night: true; icon: @image-url("../../../assets/icons/download.svg"); label: "Download (S)"; fired => { Player.save(); } }
                 IconBtn { night: true; icon: @image-url("../../../assets/icons/floppy-disk.svg"); label: "Save as… (Shift+S)"; tip-end: true; fired => { root.act("save-as"); } }
@@ -650,6 +669,7 @@ export component Viewer inherits FocusScope {
                 { action: "save-as", label: "Save as…", hint: "Shift+S", icon: @image-url("../../../assets/icons/floppy-disk.svg") },
                 { action: "forward", label: "Forward", hint: "", icon: @image-url("../../../assets/icons/forward.svg") },
                 { action: "rotate", label: "Rotate", hint: "R", icon: @image-url("../../../assets/icons/rotate-cw.svg") },
+                { action: "full", label: root.full ? "Exit full screen" : "Full screen", hint: "F", icon: root.full ? @image-url("../../../assets/icons/minimize.svg") : @image-url("../../../assets/icons/maximize.svg") },
                 { action: root.tz > 1.01 ? "fit" : "actual", label: root.tz > 1.01 ? "Fit to window" : "Actual size", hint: "", icon: @image-url("../../../assets/icons/zoom-in.svg") },
                 { action: "show", label: "Show in chat", hint: "", icon: @image-url("../../../assets/icons/arrow-left.svg") },
             ];
@@ -658,6 +678,7 @@ export component Viewer inherits FocusScope {
                 root.focus();
                 if a == "save" { Player.save(); }
                 else if a == "rotate" { root.rotate(); }
+                else if a == "full" { Player.toggle-fullscreen(); }
                 else if a == "fit" { root.fit(); }
                 else if a == "actual" { root.toggle-actual(root.width / 2, root.mid-y); }
                 else if a == "show" { root.show-in-chat(); }
@@ -675,7 +696,7 @@ export component Viewer inherits FocusScope {
         }
         if e.text == Key.PageUp { root.step(-1); return accept; }
         if e.text == Key.PageDown { root.step(1); return accept; }
-        if e.text == "f" || e.text == "F" { if root.is-video { Player.toggle-fullscreen(); } return accept; }
+        if e.text == "f" || e.text == "F" || e.text == Key.F11 { Player.toggle-fullscreen(); return accept; }
         if e.modifiers.control && (e.text == "c" || e.text == "C") { if !root.is-video { root.act("copy-image"); } return accept; }
         if e.text == "S" && e.modifiers.shift { root.act("save-as"); return accept; }
         if e.text == "s" || e.text == "S" { Player.save(); return accept; }

@@ -1164,12 +1164,21 @@ impl Inbox {
             .map(|(i, (item, caption))| (item, caption, if i == 0 { quote.clone() } else { None }))
             .collect();
         let run = move |(item, caption, quote): (Staged, String, Option<String>)| {
-            attach::prepare(item, hd).map(|(media, bytes)| Request::SendMedia {
-                chat: jid.clone(),
-                media,
-                bytes,
-                caption,
-                quote,
+            attach::prepare(item, hd).map(|(media, payload)| match payload {
+                attach::Payload::Bytes(bytes) => Request::SendMedia {
+                    chat: jid.clone(),
+                    media,
+                    bytes,
+                    caption,
+                    quote,
+                },
+                attach::Payload::File(path) => Request::SendFile {
+                    chat: jid.clone(),
+                    media,
+                    path,
+                    caption,
+                    quote,
+                },
             })
         };
         if self.media.inline.get() {

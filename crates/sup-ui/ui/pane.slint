@@ -80,7 +80,7 @@ component ChatView inherits Rectangle {
         horizontal-scrollbar-policy: always-off;
         for row in root.messages: Bubble {
             msg: row; width: list.visible-width; margin: root.gap;
-            viewport-y: list.content-y;
+            viewport-y: list.content-y; view-height: list.visible-height;
             align-id: root.align-id; align-request: root.align-request; align-offset: root.align-offset;
             top(y) => { root.top-id = row.id; root.top-y = y; }
             align-to(v) => { list.content-y = clamp(v, min(0px, list.visible-height - list.content-height), 0px); }

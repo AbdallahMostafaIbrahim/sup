@@ -563,3 +563,111 @@ fn deleted_revoked_and_expired_files_leave_the_cache() {
     let store = AccountStore::open(db.path(), "b", &Unprotected).unwrap();
     assert_eq!(store.media.usage().unwrap().items, 0);
 }
+
+/// A file past the in-memory limit goes as a path. It streams into the
+/// cache and out to the server, reports progress, pauses, stays paused
+/// across a restart and finishes on resume. The mock holds it halfway.
+#[test]
+fn a_large_file_streams_pauses_across_a_restart_and_resumes() {
+    let s = server();
+    let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut a = start(da.path(), "a", &s);
+    let b = start(db.path(), "b", &s);
+    a.pair(&s, A);
+    b.pair(&s, B);
+    let len = (sup_engine::STREAM_SEND_BYTES + 123_457) as usize;
+    let body: Vec<u8> = (0..len).map(|i| (i % 249) as u8).collect();
+    let path = da.path().join("Survey 2027.pdf");
+    std::fs::write(&path, &body).unwrap();
+    s.hold_uploads(true);
+    let (info, _) = document(0);
+    a.request(Request::SendFile {
+        chat: B.into(),
+        media: info,
+        path: path.clone(),
+        caption: "Survey · المسح".into(),
+        quote: None,
+    });
+    let sent = a.media_message();
+    assert_eq!(sent.delivery, Delivery::Pending);
+    assert_eq!(sent.media.as_ref().unwrap().size, len as u64);
+    let half = a.wait("progress", |u| match u {
+        Update::UploadProgress { id, sent: n, total } if *id == sent.id => Some((*n, *total)),
+        _ => None,
+    });
+    assert_eq!(half, (len as u64 / 2, len as u64));
+    assert_eq!(s.held_uploads(), std::slice::from_ref(&sent.remote_id));
+    assert!(
+        cache_has_while_running(&a, &sent),
+        "the file is kept in the cache before it goes"
+    );
+
+    a.request(Request::PauseSend(sent.id));
+    a.wait("paused", |u| {
+        matches!(u, Update::SendPaused { id, paused: true } if *id == sent.id).then_some(())
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !s.held_uploads().is_empty() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(s.held_uploads().is_empty(), "the pause reached the server");
+
+    // Paused survives a restart and does not send by itself.
+    a.stop();
+    s.hold_uploads(false);
+    let a = start(da.path(), "a", &s);
+    a.wait("paused after restart", |u| {
+        matches!(u, Update::SendPaused { id, paused: true } if *id == sent.id).then_some(())
+    });
+    a.online();
+    let quiet = a.drain(Duration::from_millis(300));
+    assert!(
+        !quiet
+            .iter()
+            .any(|u| matches!(u, Update::Changed(m) if m.id == sent.id && m.delivery != Delivery::Pending)),
+        "a paused file waits"
+    );
+
+    a.request(Request::ResumeSend(sent.id));
+    a.wait("sent", |u| {
+        matches!(u, Update::Changed(m) if m.id == sent.id && m.delivery == Delivery::Sent)
+            .then_some(())
+    });
+    let got = b.media_message();
+    assert_eq!(got.text, "Survey · المسح");
+    b.request(Request::Download {
+        id: got.id,
+        keep: false,
+    });
+    assert!(b.downloaded(got.id) == body, "the file arrives whole");
+}
+
+fn cache_has_while_running(a: &Client, sent: &StoredMessage) -> bool {
+    // The engine owns the cache; ask through a download from the cache.
+    a.request(Request::Download {
+        id: sent.id,
+        keep: false,
+    });
+    !a.downloaded(sent.id).is_empty()
+}
+
+#[test]
+fn an_unreadable_file_is_refused_before_anything_is_stored() {
+    let s = server();
+    let da = tempfile::tempdir().unwrap();
+    let a = start(da.path(), "a", &s);
+    a.pair(&s, A);
+    a.request(Request::SendFile {
+        chat: B.into(),
+        media: document(0).0,
+        path: da.path().join("missing.bin"),
+        caption: String::new(),
+        quote: None,
+    });
+    let error = a.wait("error", |u| match u {
+        Update::Error(e) => Some(e.clone()),
+        Update::Message(_) => panic!("nothing is stored"),
+        _ => None,
+    });
+    assert_eq!(error, "The file could not be read, so it was not sent");
+}

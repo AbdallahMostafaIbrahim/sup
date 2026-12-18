@@ -18,7 +18,7 @@ pub use archive::{
     QuotedPreview, StoredMessage, StoredPicture, StoredProfile, StoredReaction, VIEW_ONCE_TEXT,
 };
 pub use keys::{Key, KeyFiles, Protector, Unprotected, WindowsUser};
-pub use media::MediaCache;
+pub use media::{CacheReader, MediaCache};
 pub use stats::{Stats, Tally, TopChat};
 
 use rusqlite::{Connection, OpenFlags};
@@ -213,8 +213,9 @@ pub struct AccountStore {
     pub dir: PathBuf,
     pub archive: Archive,
     pub session: Session,
-    /// Downloaded and sent files, encrypted, within a disk budget.
-    pub media: MediaCache,
+    /// Downloaded and sent files, encrypted, within a disk budget. Shared,
+    /// so a large file can stream in or out on another thread.
+    pub media: std::sync::Arc<MediaCache>,
     session_key: Key,
     media_key: Key,
 }
@@ -238,7 +239,11 @@ impl AccountStore {
         let media_path = Self::media_path_in(&dir, &archive);
         let media_key = keys.load_or_create_for("media", &[&media_path])?;
         Ok(Self {
-            media: MediaCache::open(&media_path, &media_key, media::DEFAULT_BUDGET)?,
+            media: std::sync::Arc::new(MediaCache::open(
+                &media_path,
+                &media_key,
+                media::DEFAULT_BUDGET,
+            )?),
             archive,
             session: Session::open(&dir.join("session.db"), &session_key)?,
             session_key,

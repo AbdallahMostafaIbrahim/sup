@@ -263,3 +263,96 @@ fn a_checkpointed_cache_copies_and_reopens_elsewhere() {
     c.put("a", "2", &file(2, 10), false, 2).unwrap();
     assert!(c.writes() > writes, "a write after the copy shows");
 }
+
+fn shared_cache() -> (tempfile::TempDir, std::sync::Arc<MediaCache>) {
+    let (dir, c) = cache(DEFAULT_BUDGET);
+    (dir, std::sync::Arc::new(c))
+}
+
+#[test]
+fn a_streamed_file_reads_back_in_chunks_and_a_crash_leaves_no_half_file() {
+    let (dir, c) = shared_cache();
+    // Three and a half chunks.
+    let bytes = file(9, CHUNK * 3 + CHUNK / 2);
+    c.put_reader(
+        "a",
+        "big",
+        &bytes[..],
+        bytes.len() as u64,
+        true,
+        1,
+        "document",
+    )
+    .unwrap();
+    assert_eq!(c.size_of("a", "big").unwrap(), Some(bytes.len() as u64));
+    assert!(c.is_kept("a", "big").unwrap(), "a sent file is kept");
+    assert_eq!(
+        c.get("a", "big", 2).unwrap().unwrap(),
+        bytes,
+        "whole reads agree"
+    );
+    let mut streamed = vec![];
+    let mut reader = c.reader("a", "big", 3).unwrap().unwrap();
+    std::io::Read::read_to_end(&mut reader, &mut streamed).unwrap();
+    assert_eq!(streamed, bytes);
+    assert!(c.reader("a", "none", 3).unwrap().is_none());
+
+    // A reader that fails midway leaves nothing behind.
+    struct Broken(usize);
+    impl std::io::Read for Broken {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.0 == 0 {
+                return Err(std::io::Error::other("unplugged"));
+            }
+            let n = buf.len().min(self.0);
+            self.0 -= n;
+            Ok(n)
+        }
+    }
+    let cut = c.put_reader(
+        "a",
+        "cut",
+        Broken(CHUNK * 2),
+        (CHUNK * 4) as u64,
+        true,
+        4,
+        "",
+    );
+    assert!(cut.is_err());
+    assert_eq!(c.usage().unwrap().items, 1, "the half file went");
+
+    // A crash between batches leaves a partial file; opening drops it.
+    c.conn()
+        .execute(
+            "INSERT INTO items (chat, remote_id, size, kept, used_at) VALUES ('a', ?1, 0, 0, 5)",
+            [partial_id("crashed")],
+        )
+        .unwrap();
+    let path = c.path().to_path_buf();
+    drop(c);
+    let again = MediaCache::open(&path, &Key::from_bytes([3; 32]), DEFAULT_BUDGET).unwrap();
+    assert_eq!(again.usage().unwrap().items, 1);
+
+    // A full disk refuses the stream before it starts.
+    again.set_space_probe(|_| Some(RESERVE));
+    assert!(matches!(
+        again.put_reader("a", "x", &bytes[..], bytes.len() as u64, false, 6, ""),
+        Err(StoreError::DiskFull { .. })
+    ));
+    drop(dir);
+}
+
+#[test]
+fn a_damaged_stream_fails_at_the_end_instead_of_passing_as_good() {
+    let (_dir, c) = shared_cache();
+    let bytes = file(4, CHUNK + 10);
+    c.put_reader("a", "f", &bytes[..], bytes.len() as u64, false, 1, "")
+        .unwrap();
+    c.conn()
+        .execute("UPDATE chunks SET data = zeroblob(10) WHERE seq = 1", [])
+        .unwrap();
+    let mut out = vec![];
+    let mut reader = c.reader("a", "f", 2).unwrap().unwrap();
+    let err = std::io::Read::read_to_end(&mut reader, &mut out).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}

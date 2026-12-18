@@ -23,6 +23,7 @@ mod fonts;
 mod frame;
 mod gesture;
 mod history;
+mod idle;
 mod inbox;
 mod lock;
 pub mod measure;
@@ -200,6 +201,7 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_viewer_jump, |s, app, index| s.viewer_jump(&app, index));
     on!(on_viewer_act, |s, app, action| s
         .viewer_action(&app, &action));
+    on!(on_viewer_drag, |s, app, x, y| s.viewer_drag(&app, x, y));
     transfer_hooks(app, &state);
     {
         // Save and "Open in system player" act on the viewer's item.
@@ -547,6 +549,24 @@ fn media_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
             data.borrow_mut().open_attachment(&app, index);
         }
     });
+    let weak = app.as_weak();
+    let data = state.clone();
+    app.on_move_attachment(move |from, to| {
+        if let (Some(app), Ok(from), Ok(to)) = (
+            weak.upgrade(),
+            usize::try_from(from),
+            usize::try_from(to.max(0)),
+        ) {
+            data.borrow_mut().move_attachment(&app, from, to);
+        }
+    });
+    let weak = app.as_weak();
+    let data = state.clone();
+    app.on_drop_attachment(move |from, center| {
+        if let (Some(app), Ok(from)) = (weak.upgrade(), usize::try_from(from)) {
+            data.borrow_mut().drop_attachment(&app, from, center);
+        }
+    });
     editor_hooks(app, state);
 }
 
@@ -671,6 +691,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     background::start(&app, state.clone(), resident, &instance, mode, hidden);
+    idle::install(&app, hidden);
     app.set_custom_frame(frame::custom());
     if !hidden {
         app.show()?;
@@ -719,6 +740,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             measure::write_png(&app, std::path::Path::new(&file)).unwrap();
             slint::quit_event_loop().unwrap();
         });
+    }
+    if let Some(file) = std::env::var_os("SUP_IDLE") {
+        let delay = std::env::var("SUP_STAGE_DELAY")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(2500);
+        idle::schedule(
+            &app,
+            state.clone(),
+            Duration::from_millis(delay),
+            file.into(),
+        );
     }
     if let Some(file) = std::env::var_os("SUP_MEASURE") {
         measure::schedule(&app, state.clone(), start, stress, file.into());

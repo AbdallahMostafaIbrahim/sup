@@ -216,7 +216,7 @@ Known gaps:
 - Sup sets `PresencePolicy::Manual`, so the library never announces "available" on its own. Only **Appear online while Sup is focused** does.
 - A wrong-key open of the library store takes about 30 s before it fails, likely while the pool retries.
 - Expired media fails as expired, not gone. A click asks the phone to upload it again (`media_reupload`), one file at a time. Prefetch never asks. The file is gone only when the phone no longer has it.
-- Downloads and uploads hold the whole file in memory. Sup refuses attachments over 100 MB.
+- Uploads stream: the engine reads the file from the cache in 1 MiB chunks, the adapter encrypts it to a temporary file of ciphertext and `upload_stream` sends it with progress. A pause fails the read; resending keeps the ciphertext and token, and the library's `?resume=1` check continues from the server's offset for files of 5 MiB or more. Unit tested; not run against a server. Downloads still arrive whole in memory, with no byte progress.
 - The library's user query drops the time the about text was set, so profiles do not show it. Its query also asks for devices and the LID, and runs in its background context; WhatsApp Web's contact info asks for the about text in its interactive context.
 - Sup knows only the blocks it made. Blocks made on the phone do not show.
 

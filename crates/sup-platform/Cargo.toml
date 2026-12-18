@@ -31,8 +31,12 @@ windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
     "Win32_System_WinRT",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-future = "0.3"
+# The `implement` macro for the drag source. Same version `windows` uses.
+windows-core = "0.62"

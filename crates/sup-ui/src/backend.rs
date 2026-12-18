@@ -47,6 +47,8 @@ type Handle = (slint::Weak<App>, Rc<RefCell<Inbox>>);
 
 thread_local! {
     static UI: RefCell<Option<Handle>> = const { RefCell::new(None) };
+    /// The mock server, for screenshot stages that hold uploads.
+    static MOCK: RefCell<Option<MockServer>> = const { RefCell::new(None) };
 }
 
 /// Apply an engine update on the UI thread.
@@ -491,6 +493,15 @@ pub fn seed_people(server: &MockServer, base: i64) -> Vec<sup_protocol::Incoming
 }
 
 /// Start the mock server, its contacts and the engine.
+/// Hold file sends halfway in mock mode, for screenshots of the upload bar.
+pub fn hold_uploads(hold: bool) {
+    MOCK.with(|m| {
+        if let Some(server) = &*m.borrow() {
+            server.hold_uploads(hold);
+        }
+    });
+}
+
 pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
     UI.with(|ui| *ui.borrow_mut() = Some((app.as_weak(), state.clone())));
     let server = MockServer::new();
@@ -504,6 +515,7 @@ pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
     server.group(GROUP, "Mock group", &[ME, MIRA, SAM, LAYLA, KARIM, OMAR]);
     server.set_auto_pair(Some(ME));
     seed_media(&server);
+    MOCK.with(|m| *m.borrow_mut() = Some(server.clone()));
     let bots = server.clone();
     std::thread::Builder::new()
         .name("sup-mock-contacts".into())

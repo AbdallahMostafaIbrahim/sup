@@ -309,7 +309,7 @@ fn script(
 }
 
 #[cfg(windows)]
-mod process {
+pub(crate) mod process {
     use std::time::Duration;
     use windows_sys::Win32::{
         Foundation::FILETIME,
@@ -357,7 +357,7 @@ mod process {
 }
 
 #[cfg(not(windows))]
-mod process {
+pub(crate) mod process {
     pub fn memory() -> (u64, u64) {
         (0, 0)
     }
@@ -391,7 +391,9 @@ mod process {
 /// `sticker-menu`. Downloads and storage: `downloads`, `viewer-strip`,
 /// `viewer-zoom`, `viewer-menu`, `settings-storage`, `storage-chats`,
 /// `storage-chat`, `settings-diagnostics` and, with `--mock`,
-/// `video-poster`. `a+b`
+/// `video-poster`. The tray, uploads and the viewer: `attach-many`,
+/// `attach-focus`, `viewer-full` and, with `--mock`, `upload` and
+/// `upload-pause`. `a+b`
 /// runs b two seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
 /// Appearance overrides from the environment, for screenshots.
@@ -709,6 +711,101 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         }
         "narrow" => {
             app.window().set_size(slint::LogicalSize::new(740.0, 540.0));
+        }
+        // Four files in the tray, the document focused as after Alt+Right.
+        "attach-many" | "attach-focus" => {
+            let chat = s.current;
+            let files = [
+                crate::attach::from_bytes("sunset.png", crate::attach::sample_png(640, 420, 30)),
+                crate::attach::from_bytes("Synthetic plan.pdf", b"%PDF-1.4 synthetic".to_vec()),
+                crate::attach::from_bytes(
+                    "صورة الرحلة.png",
+                    crate::attach::sample_png(420, 640, 90),
+                ),
+                crate::attach::from_bytes("Budget 2027.xlsx", vec![7; 120_000]),
+            ];
+            // Photos would open the editor; the tray is the point here.
+            s.restoring.insert(chat, files.len());
+            for f in files {
+                s.staged_done(app, chat, f);
+            }
+            app.set_draft("Plans for Friday — خطة الجمعة".into());
+            if name == "attach-focus" {
+                s.move_attachment(app, 1, 2);
+            }
+        }
+        // The viewer's photo in full screen.
+        "viewer-full" => {
+            let target = (0..rows.row_count())
+                .rev()
+                .filter_map(|i| rows.row_data(i))
+                .find(|r| r.kind == "photo" && r.media_state != "gone")
+                .map_or_else(|| find("photo"), |r| r.id);
+            s.open_photo(app, id(target), None);
+            app.global::<crate::Player>().invoke_toggle_fullscreen();
+        }
+        // Mock uploads held halfway: a 24 MB document streamed from disk and
+        // a photo. `upload-pause` pauses the document.
+        "upload" => {
+            crate::backend::hold_uploads(true);
+            mira_media(app, &mut s, "photo");
+            let dir = sup_platform::data_dir().join("stage");
+            let path = dir.join("Site survey 2027.pdf");
+            let written = std::fs::create_dir_all(&dir).and_then(|()| {
+                let block: Vec<u8> = (0..1u32 << 20).map(|i| (i % 251) as u8).collect();
+                let mut f = std::fs::File::create(&path)?;
+                for _ in 0..24 {
+                    std::io::Write::write_all(&mut f, &block)?;
+                }
+                Ok(())
+            });
+            if written.is_ok() {
+                let chat = s.current_jid();
+                s.ask(
+                    app,
+                    sup_engine::Request::SendMedia {
+                        chat: chat.clone(),
+                        media: sup_core::MediaInfo {
+                            kind: sup_core::MediaKind::Photo,
+                            mime: "image/png".into(),
+                            width: 640,
+                            height: 420,
+                            thumbnail: crate::attach::thumbnail_of(&crate::attach::sample_png(
+                                640, 420, 60,
+                            )),
+                            ..Default::default()
+                        },
+                        bytes: crate::attach::sample_png(640, 420, 60),
+                        caption: "Survey photo · صورة المسح".into(),
+                        quote: None,
+                    },
+                );
+                s.ask(
+                    app,
+                    sup_engine::Request::SendFile {
+                        chat,
+                        media: sup_core::MediaInfo {
+                            kind: sup_core::MediaKind::Document,
+                            mime: "application/pdf".into(),
+                            file_name: "Site survey 2027.pdf".into(),
+                            ..Default::default()
+                        },
+                        path,
+                        caption: String::new(),
+                        quote: None,
+                    },
+                );
+            }
+        }
+        "upload-pause" => {
+            let doc = (0..rows.row_count())
+                .rev()
+                .filter_map(|i| rows.row_data(i))
+                .find(|r| r.kind == "document" && r.mine && r.media_state == "sending")
+                .map(|r| r.id);
+            if let Some(doc) = doc {
+                s.act(app, "pause-send", doc);
+            }
         }
         // The photo editor with demo photos. See src/inbox/editor.rs.
         "editor" | "editor-crop" | "editor-draw" | "editor-text" | "editor-many"
@@ -1417,6 +1514,13 @@ fn downloads_stage(s: &Inbox) {
             State::Failed("The download timed out. Check the connection and try again".into()),
             false,
         ),
+        (
+            "Archive 2026.zip",
+            1_400_000_000,
+            MediaKind::Document,
+            State::Paused,
+            false,
+        ),
     ];
     let mut list = s.media.transfers.borrow_mut();
     for (i, (name, size, kind, state, slow)) in entries.into_iter().enumerate().rev() {
@@ -1439,6 +1543,9 @@ fn downloads_stage(s: &Inbox) {
             }
             State::Failed(r) => {
                 list.failed(id, &r, now);
+            }
+            State::Paused => {
+                list.paused(id, now);
             }
             _ if slow => {
                 list.slow(id);

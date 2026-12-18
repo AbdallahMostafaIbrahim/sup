@@ -7,9 +7,14 @@ use crate::edit;
 use std::{path::Path, sync::Arc};
 use sup_core::{MediaInfo, MediaKind, file_size, mime_for};
 
-/// The largest file Sup sends. WhatsApp allows more for documents; Sup
-/// holds files in memory while it sends them, so it stops here for now.
-pub const MAX_BYTES: u64 = 100 * 1024 * 1024;
+/// The largest file Sup sends: WhatsApp's limit for documents, 2 GB.
+pub const MAX_BYTES: u64 = sup_engine::MAX_SEND_BYTES;
+/// Files larger than this stay on disk until they are sent: the tray keeps
+/// the path, and the engine streams the file into the cache.
+pub const STREAM_BYTES: u64 = 64 * 1024 * 1024;
+/// Files larger than this go as documents. Sup's choice, not a WhatsApp
+/// rule: a document needs no preview and plays in any app.
+pub const MEDIA_MAX_BYTES: u64 = 100 * 1024 * 1024;
 /// The long edge of the thumbnail sent with a photo.
 const THUMB_EDGE: u32 = 96;
 /// The long edge of the preview in the attachment tray.
@@ -19,6 +24,8 @@ const PREVIEW_EDGE: u32 = 160;
 #[derive(Clone)]
 pub struct Staged {
     pub media: MediaInfo,
+    /// The file's contents. Empty for a large file, which stays at
+    /// `source` until it is sent.
     pub bytes: Vec<u8>,
     /// The tray preview for photos.
     pub preview: Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>,
@@ -39,9 +46,53 @@ impl Staged {
         format!(
             "{}  ·  {}",
             self.media.kind.label(),
-            file_size(self.bytes.len() as u64)
+            file_size(self.media.size)
         )
     }
+
+    /// Whether the file stays on disk until it is sent.
+    pub fn streamed(&self) -> bool {
+        self.bytes.is_empty() && self.source.is_some()
+    }
+}
+
+/// What goes to the engine: the bytes, or the path of a large file.
+pub enum Payload {
+    Bytes(Vec<u8>),
+    File(std::path::PathBuf),
+}
+
+/// Why a file of `size` bytes cannot be sent, if it cannot.
+pub fn too_large(name: &str, size: u64) -> Option<String> {
+    (size > MAX_BYTES).then(|| format!("{name} is larger than 2 GB, the most WhatsApp sends"))
+}
+
+/// Move the item at `from` to `to` in place, as a drag or Alt+arrow in
+/// the tray does. Out-of-range indexes change nothing. Returns where the
+/// item ended up.
+pub fn reorder<T>(items: &mut Vec<T>, from: usize, to: usize) -> Option<usize> {
+    if from >= items.len() {
+        return None;
+    }
+    let to = to.min(items.len() - 1);
+    let item = items.remove(from);
+    items.insert(to, item);
+    Some(to)
+}
+
+/// The index a tray item dropped with its center at `center` takes: the
+/// number of other items whose centers lie before it. `widths` are the
+/// items' widths, `gap` the space between them.
+pub fn drop_index(widths: &[f32], gap: f32, from: usize, center: f32) -> usize {
+    let mut x = 0.0;
+    let mut before = 0;
+    for (i, w) in widths.iter().enumerate() {
+        if i != from && x + w / 2.0 < center {
+            before += 1;
+        }
+        x += w + gap;
+    }
+    before
 }
 
 /// The kind a file is sent as.
@@ -63,13 +114,43 @@ pub fn load(path: &Path) -> Result<Staged, String> {
     let size = std::fs::metadata(path)
         .map_err(|_| format!("Could not read {name}"))?
         .len();
-    if size > MAX_BYTES {
-        return Err(format!("{name} is larger than 100 MB"));
+    if let Some(e) = too_large(&name, size) {
+        return Err(e);
+    }
+    if size == 0 {
+        return Err(format!("{name} is empty"));
+    }
+    if size > STREAM_BYTES {
+        return Ok(on_disk(&name, path, size));
     }
     let bytes = std::fs::read(path).map_err(|_| format!("Could not read {name}"))?;
     let mut staged = from_bytes(&name, bytes)?;
     staged.source = Some(path.to_path_buf());
     Ok(staged)
+}
+
+/// A large file kept on disk. It gets no preview; one over
+/// [`MEDIA_MAX_BYTES`] goes as a document.
+fn on_disk(name: &str, path: &Path, size: u64) -> Staged {
+    let mut kind = kind_for(name);
+    if kind == MediaKind::Photo || size > MEDIA_MAX_BYTES {
+        kind = MediaKind::Document;
+    }
+    Staged {
+        media: MediaInfo {
+            kind,
+            mime: mime_for(name).into(),
+            size,
+            file_name: name.into(),
+            ..Default::default()
+        },
+        bytes: vec![],
+        preview: None,
+        work: None,
+        session: edit::Session::default(),
+        caption: String::new(),
+        source: Some(path.to_path_buf()),
+    }
 }
 
 /// Prepare file contents with a name.
@@ -131,9 +212,22 @@ pub fn pixels(image: &image::RgbaImage) -> slint::SharedPixelBuffer<slint::Rgba8
 /// The message to send for a staged file: photos go through the editor's
 /// renderer, which applies the edits, keeps the size limit and strips EXIF.
 /// Other files go as they are. Runs off the UI thread.
-pub fn prepare(item: Staged, hd: bool) -> Result<(MediaInfo, Vec<u8>), String> {
+pub fn prepare(item: Staged, hd: bool) -> Result<(MediaInfo, Payload), String> {
+    if item.streamed() {
+        let path = item.source.unwrap_or_default();
+        // The file may have changed since it was added.
+        let size = std::fs::metadata(&path)
+            .map_err(|_| format!("{} is no longer there", item.media.file_name))?
+            .len();
+        if let Some(e) = too_large(&item.media.file_name, size) {
+            return Err(e);
+        }
+        let mut media = item.media;
+        media.size = size;
+        return Ok((media, Payload::File(path)));
+    }
     if item.media.kind != MediaKind::Photo || item.work.is_none() {
-        return Ok((item.media, item.bytes));
+        return Ok((item.media, Payload::Bytes(item.bytes)));
     }
     let out = edit::export(&item.bytes, &item.session.edits, hd)?;
     let media = MediaInfo {
@@ -145,7 +239,7 @@ pub fn prepare(item: Staged, hd: bool) -> Result<(MediaInfo, Vec<u8>), String> {
         thumbnail: jpeg_thumbnail(&image::DynamicImage::ImageRgba8(out.image)),
         ..Default::default()
     };
-    Ok((media, out.bytes))
+    Ok((media, Payload::Bytes(out.bytes)))
 }
 
 /// A pasted image: RGBA pixels from the clipboard, sent as PNG.
@@ -317,5 +411,68 @@ mod tests {
         let sticker = sample_webp(64);
         assert_eq!(&sticker[..4], b"RIFF");
         assert!(crate::media::pixels(&sticker, 512).is_some());
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+
+    #[test]
+    fn large_files_stay_on_disk_and_the_limit_is_two_gigabytes() {
+        let dir = std::env::temp_dir().join(format!("sup-attach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let small = dir.join("notes.pdf");
+        std::fs::write(&small, b"%PDF-1.4 synthetic").unwrap();
+        let s = load(&small).unwrap();
+        assert!(!s.streamed() && !s.bytes.is_empty());
+        // A sparse-free large file would take real disk space, so the
+        // limit is checked on its own.
+        assert!(too_large("big.mp4", MAX_BYTES).is_none());
+        assert_eq!(
+            too_large("big.mp4", MAX_BYTES + 1).unwrap(),
+            "big.mp4 is larger than 2 GB, the most WhatsApp sends"
+        );
+        let big = on_disk("clip.mp4", &small, MEDIA_MAX_BYTES + 1);
+        assert!(big.streamed());
+        assert_eq!(
+            big.media.kind,
+            MediaKind::Document,
+            "large media goes as a document"
+        );
+        assert_eq!(
+            big.meta(),
+            format!("Document  ·  {}", file_size(MEDIA_MAX_BYTES + 1))
+        );
+        let video = on_disk("clip.mp4", &small, STREAM_BYTES + 1);
+        assert_eq!(video.media.kind, MediaKind::Video);
+        // Sending reads the size again and passes the path, not the bytes.
+        let (media, payload) = prepare(video, true).unwrap();
+        assert_eq!(media.size, 18);
+        assert!(matches!(payload, Payload::File(p) if p == small));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_tray_reorders_by_index_and_by_drop_position() {
+        let mut items = vec!['a', 'b', 'c', 'd'];
+        assert_eq!(reorder(&mut items, 0, 2), Some(2));
+        assert_eq!(items, ['b', 'c', 'a', 'd']);
+        assert_eq!(reorder(&mut items, 3, 99), Some(3), "clamped to the end");
+        assert_eq!(reorder(&mut items, 9, 0), None);
+        // Two photos and a document: 64, 64 and 196 px wide, 8 px apart.
+        let widths = [64.0, 64.0, 196.0];
+        assert_eq!(drop_index(&widths, 8.0, 0, 32.0), 0, "dropped where it was");
+        assert_eq!(
+            drop_index(&widths, 8.0, 0, 110.0),
+            1,
+            "past the second photo"
+        );
+        assert_eq!(drop_index(&widths, 8.0, 0, 300.0), 2, "past the document");
+        assert_eq!(
+            drop_index(&widths, 8.0, 2, 10.0),
+            0,
+            "the document to the front"
+        );
     }
 }

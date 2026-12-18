@@ -53,9 +53,9 @@ This review follows [the timeline](timeline.md) in order. Done means the listed 
 
 | Week and task | Status | Evidence and remaining checks |
 | --- | --- | --- |
-| 4. Media cache | Partial | [Media tests](../crates/sup-ui/src/media_tests.rs) and store tests cover encryption, prefetch, size limits and eviction. Verify idle animations and cache pressure with many chats. |
-| 4. Transfers | Partial | Viewer and editor tests cover attachments, retry, cancel, history and navigation. Byte progress, pause and resume need protocol support and tests. |
-| 4. Shared viewer | Partial | Viewer tests cover large image limits, video posters and the filmstrip. [Viewer notes](interactions.md#viewer-tools) explain the missing drag to Explorer. |
+| 4. Media cache | Partial | [Media tests](../crates/sup-ui/src/media_tests.rs) and store tests cover encryption, prefetch, size limits and eviction. [Idle drawing](idle.md) measures stickers on and off screen. Verify cache pressure with many chats. |
+| 4. Transfers | Partial | Tray reorder, upload progress, pause across a restart and resume, and 2 GB streaming have UI, engine, store and adapter tests on the mock. Verify a live upload over 100 MB; downloads have no byte progress. |
+| 4. Shared viewer | Partial | Viewer tests cover large image limits, video posters, the filmstrip, full screen for photos and the drag copy. Drop a photo into Explorer by hand on a real desktop. |
 | 5. Voice and playback | Partial | [Voice tests](../crates/sup-ui/src/voice_tests.rs) use synthetic audio. [Video tests](../crates/sup-ui/src/video.rs) decode a generated MP4. Verify a microphone, real audio sync, round video and codec distribution. |
 | 5. Emoji and stickers | Partial | Desktop and voice tests cover search, recents, favorites and animated stickers. Packs, creation, import, tones, aliases and phone sync remain open. |
 | 5. Structured messages | Partial | [Card tests](../crates/sup-ui/src/rich_tests.rs) and [protocol notes](protocol.md#structured-messages) cover incoming cards and actions. Verify event edits, cancellation, RSVP and business buttons. |

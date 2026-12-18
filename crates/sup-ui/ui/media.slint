@@ -1,50 +1,162 @@
-import {KeyButton, Theme, Label} from "controls.slint";
+import {KeyButton, Theme, Label, Motion} from "controls.slint";
 
-// A file waiting in the composer.
-export struct Attachment { name:string, meta:string, thumb:image, has-thumb:bool }
+// A file waiting in the composer. `x` and `w` place it in the tray.
+export struct Attachment { name:string, meta:string, thumb:image, has-thumb:bool, x:length, w:length }
 
 // Files waiting to be sent. The composer text becomes the caption. A click
-// on a photo opens it in the editor.
+// on a photo opens it in the editor. Drag an item, or focus it and press
+// Alt+Left or Alt+Right, to change the order. Delete removes it.
 export component AttachTray inherits Rectangle {
     in property <[Attachment]> items;
+    // The item to focus, so focus follows an item the keyboard moved. The
+    // item takes focus and sets it back to -1.
+    in-out property <int> focus-at: -1;
     callback remove(int);
     callback open(int);
+    // Move item `from` to index `to`.
+    callback move(int, int);
+    // A dragged item dropped with its center `center` from the left edge.
+    callback dropped(int, length);
+    private property <int> drag-index: -1;
+    private property <length> drag-dx;
+    private property <length> drag-center: root.drag-index >= 0
+        ? root.items[root.drag-index].x + root.items[root.drag-index].w / 2 + root.drag-dx : 0px;
+    private property <length> drag-room: root.drag-index >= 0 ? root.items[root.drag-index].w + 8px : 0px;
     height: 64px;
     clip: true;
     accessible-role: list;
-    accessible-label: items.length == 1 ? "1 file to send" : items.length + " files to send";
-    HorizontalLayout {
-        spacing: 8px;
-        alignment: start;
-        for item[i] in root.items: Rectangle {
-            width: item.has-thumb ? 64px : 196px;
-            height: 64px;
-            border-radius: 9px;
-            background: Theme.well;
-            clip: true;
-            accessible-role: list-item;
-            accessible-label: item.name + ", " + item.meta;
-            if item.has-thumb: Image { width: parent.width; height: parent.height; source: item.thumb; image-fit: cover; }
-            KeyButton { enabled: item.has-thumb; activate => { root.open(i); } }
-            if item.has-thumb: TouchArea { mouse-cursor: pointer; clicked => { root.open(i); } }
-            if !item.has-thumb: Rectangle {
-                Rectangle {
-                    x: 10px; width: 36px; height: 36px; border-radius: 8px; background: Theme.wash-strong;
-                    Image { width: 20px; height: 20px; source: @image-url("../../../assets/icons/file-text.svg"); colorize: Theme.text; }
-                }
-                Label { x: 54px; y: 12px; height: 20px; width: parent.width - 86px; text: item.name; font-weight: 600; font-size: 13px; }
-                Label { x: 54px; y: 32px; height: 18px; width: parent.width - 86px; text: item.meta; font-size: 12px; color: Theme.muted; }
-            }
+    accessible-label: (items.length == 1 ? "1 file to send" : items.length + " files to send")
+        + (items.length > 1 ? ". Alt+Left and Alt+Right change the order" : "");
+    for item[i] in root.items: Rectangle {
+        property <bool> lifted: root.drag-index == i;
+        // Items between the dragged one and the pointer step aside.
+        property <length> room: root.drag-index < 0 || self.lifted ? 0px
+            : i > root.drag-index && item.x + item.w / 2 < root.drag-center ? -root.drag-room
+            : i < root.drag-index && item.x + item.w / 2 > root.drag-center ? root.drag-room
+            : 0px;
+        property <int> want: root.focus-at;
+        changed want => { if i == root.focus-at { keys.focus(); root.focus-at = -1; } }
+        init => { if i == root.focus-at { keys.focus(); root.focus-at = -1; } }
+        x: clamp(item.x + (self.lifted ? root.drag-dx : self.room), 0px, max(0px, root.width - item.w));
+        animate x { duration: self.lifted || Motion.reduce ? 0ms : Motion.quick; easing: ease-out; }
+        z: self.lifted ? 1 : 0;
+        width: item.w;
+        height: 64px;
+        border-radius: 9px;
+        background: Theme.well;
+        clip: true;
+        opacity: self.lifted ? 0.92 : 1;
+        accessible-role: list-item;
+        accessible-label: item.name + ", " + item.meta + ", " + (i + 1) + " of " + root.items.length;
+        accessible-action-default => { if item.has-thumb { root.open(i); } }
+        if item.has-thumb: Image { width: parent.width; height: parent.height; source: item.thumb; image-fit: cover; }
+        if !item.has-thumb: Rectangle {
             Rectangle {
-                x: parent.width - 26px; y: 4px; width: 22px; height: 22px; border-radius: 11px;
-                background: close.has-hover ? #000000c0 : #00000088;
-                accessible-role: button; accessible-label: "Remove " + item.name;
-                accessible-action-default => { root.remove(i); }
-                Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/x.svg"); colorize: white; }
-                KeyButton { radius: 11px; activate => { root.remove(i); } }
-                close := TouchArea { mouse-cursor: pointer; clicked => { root.remove(i); } }
+                x: 10px; width: 36px; height: 36px; border-radius: 8px; background: Theme.wash-strong;
+                Image { width: 20px; height: 20px; source: @image-url("../../../assets/icons/file-text.svg"); colorize: Theme.text; }
+            }
+            Label { x: 54px; y: 12px; height: 20px; width: parent.width - 86px; text: item.name; font-weight: 600; font-size: 13px; }
+            Label { x: 54px; y: 32px; height: 18px; width: parent.width - 86px; text: item.meta; font-size: 12px; color: Theme.muted; }
+        }
+        keys := FocusScope {
+            focus-on-click: false;
+            key-pressed(e) => {
+                if e.modifiers.alt && e.text == Key.LeftArrow { root.move(i, max(0, i - 1)); return accept; }
+                if e.modifiers.alt && e.text == Key.RightArrow { root.move(i, i + 1); return accept; }
+                if e.text == Key.Delete || e.text == Key.Backspace { root.remove(i); return accept; }
+                if item.has-thumb && !e.modifiers.alt && (e.text == Key.Return || e.text == " ") { root.open(i); return accept; }
+                return reject;
             }
         }
+        drag := TouchArea {
+            property <length> down-x;
+            property <bool> was-dragged;
+            mouse-cursor: parent.lifted ? MouseCursor.grabbing : item.has-thumb ? MouseCursor.pointer : MouseCursor.default;
+            pointer-event(e) => {
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                    self.down-x = self.mouse-x; self.was-dragged = false;
+                }
+                if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && root.drag-index == i {
+                    root.dropped(i, root.drag-center);
+                    root.drag-index = -1; root.drag-dx = 0;
+                }
+            }
+            // mouse-x is relative to the item, which moves with the drag,
+            // so each move adds what the pointer went past the press point.
+            moved => {
+                if !self.pressed { return; }
+                if root.drag-index == i {
+                    root.drag-dx += self.mouse-x - self.down-x;
+                } else if root.items.length > 1 && abs(self.mouse-x - self.down-x) > 6px {
+                    self.was-dragged = true;
+                    root.drag-index = i;
+                    root.drag-dx = self.mouse-x - self.down-x;
+                }
+            }
+            clicked => { if !self.was-dragged && item.has-thumb { root.open(i); } }
+        }
+        if keys.has-focus: Rectangle { border-radius: 9px; border-width: 2px; border-color: Theme.mint; }
+        Rectangle {
+            x: parent.width - 26px; y: 4px; width: 22px; height: 22px; border-radius: 11px;
+            background: close.has-hover ? #000000c0 : #00000088;
+            accessible-role: button; accessible-label: "Remove " + item.name;
+            accessible-action-default => { root.remove(i); }
+            Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/x.svg"); colorize: white; }
+            KeyButton { radius: 11px; activate => { root.remove(i); } }
+            close := TouchArea { mouse-cursor: pointer; clicked => { root.remove(i); } }
+        }
+    }
+}
+
+// Our file on its way up: how far it got, with pause and resume. Over a
+// photo or video it sits on a dark band at the bottom. `compact` lays it
+// over a document's row: a line along the bottom and the button where the
+// row's own buttons go.
+export component UploadBar inherits Rectangle {
+    in property <float> fraction;
+    in property <bool> paused;
+    in property <string> note;
+    in property <bool> compact;
+    callback toggle();
+    height: root.compact ? 56px : 40px;
+    background: root.compact ? transparent : #0b0e10c0;
+    accessible-role: progress-indicator;
+    accessible-label: root.note;
+    accessible-value: round(root.fraction * 100) + "%";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    if !root.compact: Label {
+        x: 12px; y: 5px; width: parent.width - 60px; height: 18px;
+        text: root.note; font-size: 12px; color: #ffffff;
+    }
+    Rectangle {
+        x: root.compact ? 58px : 12px;
+        y: root.compact ? parent.height - 7px : 27px;
+        width: parent.width - self.x - (root.compact ? 88px : 52px);
+        height: 4px; border-radius: 2px;
+        background: root.compact ? Theme.wash-strong : #ffffff38;
+        Rectangle {
+            x: 0; width: parent.width * root.fraction; border-radius: 2px;
+            background: root.paused ? (root.compact ? Theme.muted : #ffffffb0) : Theme.mint;
+            animate width { duration: Motion.quick; easing: ease-out; }
+        }
+    }
+    Rectangle {
+        x: parent.width - (root.compact ? 56px : 42px);
+        y: root.compact ? 10px : 4px;
+        width: root.compact ? 36px : 32px; height: self.width; border-radius: self.width / 2;
+        background: toggle-area.has-hover ? (root.compact ? Theme.wash-strong : #ffffff2e) : (root.compact ? Theme.wash : transparent);
+        animate background { duration: Motion.hover; }
+        accessible-role: button;
+        accessible-label: root.paused ? "Resume upload" : "Pause upload";
+        accessible-action-default => { root.toggle(); }
+        Image {
+            width: 16px; height: 16px;
+            source: root.paused ? @image-url("../../../assets/icons/play.svg") : @image-url("../../../assets/icons/pause.svg");
+            colorize: root.compact ? Theme.text : #ffffff;
+        }
+        KeyButton { radius: parent.width / 2; activate => { root.toggle(); } }
+        toggle-area := TouchArea { mouse-cursor: pointer; clicked => { root.toggle(); } }
     }
 }
 
