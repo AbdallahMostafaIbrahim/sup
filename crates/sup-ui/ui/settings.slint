@@ -42,6 +42,9 @@ export global Prefs {
     in-out property <bool> close-to-tray: true;
     // When Sup saves power: 0 with Windows battery saver, 1 always, 2 never.
     in-out property <int> power;
+    // Which gestures reply to a message.
+    in-out property <bool> reply-swipe: true;
+    in-out property <bool> reply-double: true;
     in-out property <bool> autostart;
     // A tray icon exists, so Sup can keep running with the window closed.
     in-out property <bool> tray;
@@ -646,6 +649,19 @@ export component SettingsPanel inherits Rectangle {
                         label: "Start with Windows"; note: "Sup starts in the tray";
                         on: Prefs.autostart; enabled: Prefs.tray;
                         toggled => { Prefs.set("autostart", Prefs.autostart ? "off" : "on"); }
+                    }
+                }
+                Heading { text: "Replies"; }
+                Group {
+                    ToggleRow {
+                        label: "Swipe to reply"; note: "Slide a message sideways. Slide yours right for message info";
+                        on: Prefs.reply-swipe;
+                        toggled => { Prefs.set("reply-swipe", Prefs.reply-swipe ? "off" : "on"); }
+                    }
+                    ToggleRow {
+                        label: "Double-click to reply"; note: "Beside a message or on its edges. On text it selects a word";
+                        on: Prefs.reply-double;
+                        toggled => { Prefs.set("reply-double", Prefs.reply-double ? "off" : "on"); }
                     }
                 }
                 Heading { text: "Power"; }

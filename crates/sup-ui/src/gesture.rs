@@ -78,6 +78,26 @@ const FRAME: Duration = Duration::from_millis(16);
 /// click there makes it the working pane.
 const SETTLE: Duration = Duration::from_millis(60);
 
+/// Whether a swipe replies (and opens message info on yours), and whether
+/// a double-click replies. Both are on by default; Settings turns them off.
+static SWIPE_REPLIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static DOUBLE_REPLIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Choose which gestures reply. See Settings, General, Replies.
+pub fn set_reply_gestures(swipe: bool, double: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    SWIPE_REPLIES.store(swipe, Relaxed);
+    DOUBLE_REPLIES.store(double, Relaxed);
+}
+
+fn swipe_replies() -> bool {
+    SWIPE_REPLIES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn double_replies() -> bool {
+    DOUBLE_REPLIES.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The longest gap between the two clicks of a double-click: Windows'
 /// setting, 500 ms by default.
 fn double_click() -> Duration {
@@ -454,7 +474,7 @@ impl Gestures {
                         id,
                         mine,
                         spot,
-                        swipe,
+                        swipe: swipe && swipe_replies(),
                         top,
                         bottom,
                         file,
@@ -532,9 +552,12 @@ impl Gestures {
                 }
                 if clicks > 1 && app.invoke_hold_target(x, y) && app.get_counts().total == 0 {
                     if clicks == 2 {
-                        // Outside the text this replies. On the text the
-                        // press goes on, and the text selects a word.
-                        app.invoke_reply_at(x, y);
+                        // Outside the text this replies, unless Settings
+                        // turned that off. On the text the press goes on,
+                        // and the text selects a word.
+                        if double_replies() {
+                            app.invoke_reply_at(x, y);
+                        }
                     } else {
                         // The whole message, not the paragraph the text
                         // would pick, so this press stops here.

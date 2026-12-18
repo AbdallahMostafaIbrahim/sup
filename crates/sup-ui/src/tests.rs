@@ -3789,3 +3789,34 @@ fn the_chat_button_on_a_media_tile_stays_under_the_pointer_and_jumps() {
         app.get_flash_id()
     );
 }
+
+#[test]
+fn settings_can_turn_off_each_reply_gesture() {
+    use gesture::{Button::Left, Spot};
+    let (app, _, g) = sized_window();
+    let flush = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    // Double-click off: two clicks beside a bubble reply no more.
+    gesture::set_reply_gestures(true, false);
+    let (x, y) = (1100.0, 600.0);
+    g.press(Left, x, y);
+    g.release(Left);
+    g.press(Left, x + 2.0, y + 1.0);
+    g.release(Left);
+    flush();
+    assert_eq!(app.get_reply_request(), 0);
+    assert_eq!(app.get_context().kind, "");
+    g.cancel();
+    // Swipe off: a sideways drag never slides a message.
+    gesture::set_reply_gestures(false, true);
+    let (x, y, t) = find_spot(&g, &PADDING, |t| t.spot == Spot::Bubble);
+    assert!(!t.swipe, "the swipe setting is off");
+    let toward = if t.mine { -1.0 } else { 1.0 };
+    g.press(Left, x, y);
+    wait(1);
+    glide(&g, (x, y), (toward * 120.0, 0.0));
+    assert_eq!(app.get_swipe_id(), -1);
+    g.release(Left);
+    wait(1);
+    assert_eq!(app.get_context().kind, "");
+    gesture::set_reply_gestures(true, true);
+}

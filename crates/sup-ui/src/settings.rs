@@ -160,6 +160,11 @@ pub struct Settings {
     pub received_previews: bool,
     /// When Sup saves power. See [`crate::perf::PowerMode`].
     pub power: crate::perf::PowerMode,
+    /// A sideways swipe on a message replies; on yours, the other way
+    /// opens message info.
+    pub reply_swipe: bool,
+    /// A double-click beside a message or on its edges replies.
+    pub reply_double: bool,
 }
 
 impl Default for Settings {
@@ -187,6 +192,8 @@ impl Default for Settings {
             link_previews: false,
             received_previews: false,
             power: crate::perf::PowerMode::Auto,
+            reply_swipe: true,
+            reply_double: true,
         }
     }
 }
@@ -245,6 +252,8 @@ impl Settings {
                 "link-previews" => s.link_previews = on,
                 "received-previews" => s.received_previews = on,
                 "power" => s.power = crate::perf::PowerMode::decode(value),
+                "reply-swipe" => s.reply_swipe = on,
+                "reply-double" => s.reply_double = on,
                 _ => {}
             }
         }
@@ -276,6 +285,8 @@ impl Settings {
             ("link-previews", flag(self.link_previews)),
             ("received-previews", flag(self.received_previews)),
             ("power", self.power.encode().into()),
+            ("reply-swipe", flag(self.reply_swipe)),
+            ("reply-double", flag(self.reply_double)),
         ]
         .into_iter()
         .map(|(k, v)| (format!("{PREFIX}{k}"), v))
@@ -480,6 +491,24 @@ mod tests {
         ] {
             assert!(saved.iter().any(|k| k == key), "{key}");
         }
+    }
+
+    #[test]
+    fn reply_gestures_and_power_round_trip() {
+        let s = Settings {
+            reply_swipe: false,
+            reply_double: false,
+            power: crate::perf::PowerMode::Save,
+            ..Default::default()
+        };
+        let back = Settings::load(&s.pairs());
+        assert!(!back.reply_swipe && !back.reply_double);
+        assert_eq!(back.power, crate::perf::PowerMode::Save);
+        let fresh = Settings::load(&[]);
+        assert!(
+            fresh.reply_swipe && fresh.reply_double,
+            "both reply gestures start on"
+        );
     }
 
     #[test]
