@@ -1,7 +1,9 @@
 import {ListView} from "std-widgets.slint";
 import {KeyButton, Label, Theme, Motion} from "controls.slint";
 
-export struct SearchHit { chat:string, sender:string, pre:string, hit:string, post:string, time:string, rtl:bool }
+// `kind` says where the words matched when not in the text: "file" for a
+// file name, "link" for a web address, empty otherwise.
+export struct SearchHit { chat:string, sender:string, pre:string, hit:string, post:string, time:string, rtl:bool, kind:string }
 export struct FilterChip { key:string, label:string, active:bool, removable:bool }
 
 // One line of message text with the match highlighted. Arabic lines run
@@ -159,11 +161,22 @@ export component SearchPanel inherits Rectangle {
                 background: i == root.index ? Theme.row-current : hot.has-hover ? Theme.row-hover : transparent;
                 animate background { duration: Motion.hover; }
                 accessible-role: list-item;
-                accessible-label: h.chat + ", " + h.sender + ": " + h.pre + h.hit + h.post + ", " + h.time;
+                accessible-label: h.chat + ", " + h.sender + ": "
+                    + (h.kind == "file" ? "file name " : h.kind == "link" ? "link " : "")
+                    + h.pre + h.hit + h.post + ", " + h.time;
                 Label { x: 12px; y: 8px; height: 20px; width: parent.width - 24px - when.preferred-width - 8px; text: h.chat; font-weight: 600; }
                 when := Label { x: parent.width - self.preferred-width - 12px; y: 8px; height: 20px; text: h.time; font-size: 11px; color: Theme.muted; }
                 Label { x: 12px; y: 29px; height: 18px; width: parent.width - 24px; text: h.sender; font-size: 12px; color: Theme.muted; }
-                Snippet { x: 12px; y: h.sender == "" ? 29px : 47px; width: parent.width - 24px; pre: h.pre; hit: h.hit; post: h.post; rtl: h.rtl; }
+                // A file or link match leads with its icon.
+                if h.kind != "": Image {
+                    x: 12px; y: (h.sender == "" ? 29px : 47px) + 3px; width: 14px; height: 14px;
+                    source: h.kind == "file" ? @image-url("../../../assets/icons/file.svg") : @image-url("../../../assets/icons/link.svg");
+                    colorize: Theme.muted;
+                }
+                Snippet {
+                    x: h.kind != "" ? 32px : 12px; y: h.sender == "" ? 29px : 47px; width: parent.width - self.x - 12px;
+                    pre: h.pre; hit: h.hit; post: h.post; rtl: h.rtl;
+                }
                 hot := TouchArea { mouse-cursor: pointer; clicked => { root.index = i; root.open-hit(i); } }
             }
         }

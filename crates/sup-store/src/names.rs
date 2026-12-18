@@ -115,6 +115,33 @@ impl Names {
         }
         self.person(jid, "")
     }
+
+    /// People whose address book name or push name contains `key`, folded
+    /// with [`sup_core::search_key`], under both address forms. Digits also
+    /// match the phone number. Sorted, without repeats.
+    pub fn people_named(&self, key: &str) -> Vec<String> {
+        let key = key.trim();
+        if key.is_empty() {
+            return vec![];
+        }
+        let digits = key.len() >= 3 && key.bytes().all(|b| b.is_ascii_digit());
+        let mut out = std::collections::BTreeSet::new();
+        let known = self.book.keys().chain(self.push.keys());
+        for jid in known.chain(self.pn_of.values()) {
+            let hit = [self.book(jid), self.push(jid)]
+                .into_iter()
+                .flatten()
+                .any(|n| sup_core::search_key(n).contains(key))
+                || (digits && self.pn(jid).is_some_and(|pn| pn.contains(key)));
+            if hit {
+                out.insert(jid.clone());
+                if let Some(other) = self.counterpart(jid) {
+                    out.insert(other.to_string());
+                }
+            }
+        }
+        out.into_iter().collect()
+    }
 }
 
 /// Whether a display name marks someone outside the address book: the name

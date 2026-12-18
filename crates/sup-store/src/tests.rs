@@ -106,7 +106,7 @@ fn restart_restores_history_and_session() {
         s.session.set("token", b"t-1").unwrap();
     }
     let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
-    assert_eq!(s.archive.version().unwrap(), 12);
+    assert_eq!(s.archive.version().unwrap(), 13);
     assert_eq!(s.archive.message_count().unwrap(), 50);
     assert_eq!(s.archive.chats().unwrap()[0].unread, 50);
     let page = s.archive.messages("c1", None, 20).unwrap();
@@ -613,6 +613,12 @@ fn structured_search_filters_sender_chat_kind_and_dates() {
         })
         .unwrap();
     }
+    // The engine learns the names messages carry, as it does live.
+    a.set_push_names(&[
+        ("nadia@s".into(), "Nadia Karim".into()),
+        ("mira@s".into(), "Mira".into()),
+    ])
+    .unwrap();
     let ids = |f: &SearchFilter| -> Vec<String> {
         a.search_filtered(f, None, 50)
             .unwrap()
@@ -622,6 +628,7 @@ fn structured_search_filters_sender_chat_kind_and_dates() {
     };
     let q = |text: &str| ids(&Query::parse(text).filter(0));
 
+    // "Document: plan.pdf" is a text label here, so plan matches its text.
     assert_eq!(q("plan"), ["8", "7", "3", "2", "1"], "newest first");
     assert_eq!(q("from:nadia"), ["6", "5", "2"]);
     assert_eq!(q("from:me plan"), ["3"]);
@@ -676,6 +683,300 @@ fn structured_search_filters_sender_chat_kind_and_dates() {
     // Deleted messages never match a filter.
     a.revoke("trip@g.us", "5").unwrap();
     assert_eq!(q("from:nadia in:رحلات"), ["6"]);
+}
+
+fn document(name: &str) -> sup_core::MediaInfo {
+    sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Document,
+        mime: "application/pdf".into(),
+        size: 4096,
+        file_name: name.into(),
+        handle: format!("doc-{name}"),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn files_links_and_text_are_separate_fields() {
+    use sup_core::query::{Field, Query, SearchFilter};
+    use sup_core::{Extra, Rich, rich::LinkPreview};
+    let (_root, a) = archive();
+    a.upsert_chat("work@g.us", "Work Group", true).unwrap();
+    a.upsert_chat("201001234567@s.whatsapp.net", "", false)
+        .unwrap();
+    a.upsert_contact("201001234567@s.whatsapp.net", "Salma Fathy")
+        .unwrap();
+    let preview = Extra {
+        rich: Some(Rich::Link(LinkPreview {
+            url: "https://news.example.org/budget".into(),
+            title: "Budget news".into(),
+            description: "Ministry figures".into(),
+            thumbnail: vec![],
+        })),
+        ..Default::default()
+    };
+    let budget = document("Budget_2026.pdf");
+    let video = sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Video,
+        mime: "video/mp4".into(),
+        handle: "v1".into(),
+        ..Default::default()
+    };
+    let rows: Vec<NewMessage> = vec![
+        NewMessage {
+            text: "التقرير النهائي",
+            media: Some(&budget),
+            ..note("work@g.us", "1", "")
+        },
+        NewMessage {
+            extra: Some(&preview),
+            ..note(
+                "work@g.us",
+                "2",
+                "read this https://news.example.org/budget",
+            )
+        },
+        note("work@g.us", "3", "the budget meeting is at ٥ في المدرسة"),
+        NewMessage {
+            sender: "201001234567@s.whatsapp.net",
+            sender_name: "",
+            media: Some(&video),
+            ..note("201001234567@s.whatsapp.net", "4", "رحلة المستشفى")
+        },
+        note("work@g.us", "5", "visit www.example.com/news today"),
+    ];
+    for m in &rows {
+        a.insert(m).unwrap();
+    }
+    let hits = |text: &str| -> Vec<String> {
+        a.search_filtered(&Query::parse(text).filter(0), None, 50)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.remote_id)
+            .collect()
+    };
+    // Plain words match every field, newest first.
+    assert_eq!(hits("budget"), ["3", "2", "1"]);
+    assert_eq!(hits("file:budget"), ["1"]);
+    assert_eq!(hits("link:budget"), ["2"]);
+    assert_eq!(hits("link:example.com"), ["5"], "the scheme and www drop");
+    assert_eq!(hits("link:news"), ["5", "2"]);
+    assert_eq!(hits("file:pdf التقرير"), ["1"]);
+    assert_eq!(hits("file:20"), ["1"], "short words match a word start");
+    assert_eq!(hits("link:www"), Vec::<String>::new());
+    assert_eq!(hits("has:link"), ["5", "2"]);
+    assert_eq!(hits("has:video"), ["4"]);
+    assert_eq!(hits("file:budget has:link"), Vec::<String>::new());
+    // A preview's title is text; its address is a link.
+    assert_eq!(hits("ministry"), ["2"]);
+    // Arabic forms and digits fold on both sides.
+    assert_eq!(hits("مدرسه 5"), ["3"]);
+    assert_eq!(hits("المدرسة"), ["3"]);
+    assert_eq!(hits("مستشفي"), ["4"]);
+    assert_eq!(hits("رحله"), ["4"]);
+    assert_eq!(hits("budget في"), ["3"], "mixed Arabic and English");
+    // Direct chats match by their address book name, senders by name or
+    // phone number.
+    assert_eq!(hits("in:salma"), ["4"]);
+    assert_eq!(hits("from:سلمى"), Vec::<String>::new());
+    assert_eq!(hits("from:salma"), ["4"]);
+    assert_eq!(hits("from:1001234"), ["4"]);
+
+    // Results show where they matched.
+    let field = |m: &crate::StoredMessage, f: &SearchFilter| {
+        let rich = m.extra.rich.as_ref();
+        let url = match rich {
+            Some(Rich::Link(l)) => l.url.as_str(),
+            _ => "",
+        };
+        let name = m.media.as_ref().map(|m| m.file_name.as_str()).unwrap_or("");
+        sup_core::query::Fields::new(&m.text, name, "", &[url]).hit(&f.words())
+    };
+    let f = Query::parse("budget").filter(0);
+    let found = a.search_filtered(&f, None, 50).unwrap();
+    let kinds: Vec<_> = found.iter().map(|m| field(m, &f)).collect();
+    assert_eq!(
+        kinds,
+        [Some(Field::Text), Some(Field::Link), Some(Field::File)]
+    );
+
+    // Edits, revokes and expiry update every field.
+    a.edit("work@g.us", "5", "visit www.sample.net instead")
+        .unwrap();
+    assert_eq!(hits("link:example.com"), Vec::<String>::new());
+    assert_eq!(hits("link:sample"), ["5"]);
+    a.edit("work@g.us", "1", "Final report").unwrap();
+    assert_eq!(
+        hits("file:budget"),
+        ["1"],
+        "the file name stays after an edit"
+    );
+    assert_eq!(hits("التقرير"), Vec::<String>::new());
+    a.revoke("work@g.us", "1").unwrap();
+    assert_eq!(hits("file:budget"), Vec::<String>::new());
+    a.insert(&NewMessage {
+        expires_at: Some(10),
+        media: Some(&budget),
+        ..note("work@g.us", "6", "short lived")
+    })
+    .unwrap();
+    assert_eq!(hits("file:budget"), ["6"]);
+    a.expire(20).unwrap();
+    assert_eq!(hits("file:budget"), Vec::<String>::new());
+    assert_eq!(hits("lived"), Vec::<String>::new());
+}
+
+#[test]
+fn narrow_filters_find_common_words_past_the_index_window() {
+    use sup_core::query::{Query, SearchFilter};
+    let (_root, a) = archive();
+    a.upsert_chat("quiet", "Quiet chat", false).unwrap();
+    a.upsert_chat("busy@g.us", "Busy group", true).unwrap();
+    let ids: Vec<String> = (0..2600).map(|i| format!("b{i}")).collect();
+    // The quiet chat's two matches are older than 2,000 busy ones.
+    a.insert(&note("quiet", "q1", "hello there")).unwrap();
+    a.insert(&note("quiet", "q2", "hello again")).unwrap();
+    let rows: Vec<NewMessage> = ids
+        .iter()
+        .map(|id| NewMessage {
+            ts: 5_000,
+            ..note("busy@g.us", id, "hello from the group")
+        })
+        .collect();
+    a.insert_many(&rows).unwrap();
+    a.insert(&note("quiet", "q3", "hello at last")).unwrap();
+    let scoped = |text: &str, before: Option<i64>, limit: usize| -> Vec<String> {
+        let f = SearchFilter {
+            text: text.into(),
+            chat: Some("quiet".into()),
+            ..Default::default()
+        };
+        a.search_filtered(&f, before, limit)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.remote_id)
+            .collect()
+    };
+    assert_eq!(scoped("hello", None, 40), ["q3", "q2", "q1"]);
+    assert_eq!(scoped("he", None, 40), ["q3", "q2", "q1"], "two letters");
+    // Pages continue across the window.
+    let first = a
+        .search_filtered(
+            &SearchFilter {
+                text: "hello".into(),
+                chat: Some("quiet".into()),
+                ..Default::default()
+            },
+            None,
+            2,
+        )
+        .unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(scoped("hello", Some(first[1].id), 40), ["q1"]);
+    let named = |text: &str| -> Vec<String> {
+        a.search_filtered(&Query::parse(text).filter(0), None, 40)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.remote_id)
+            .collect()
+    };
+    assert_eq!(named("in:quiet hello"), ["q3", "q2", "q1"]);
+    assert_eq!(named("from:me hello"), Vec::<String>::new());
+    assert_eq!(named("hello").len(), 40);
+    assert_eq!(
+        named("before:1970-01-01 hello"),
+        Vec::<String>::new(),
+        "no row is that old"
+    );
+    a.set_push_names(&[("mock-2@s.whatsapp.net".into(), "Mock two".into())])
+        .unwrap();
+    assert_eq!(named("from:mock in:quiet hello"), ["q3", "q2", "q1"]);
+}
+
+#[test]
+fn date_and_starred_searches_page_by_time() {
+    use sup_core::query::Query;
+    let (_root, a) = archive();
+    a.upsert_chat("c", "Chat", false).unwrap();
+    // History arrives out of order: row IDs and times disagree.
+    for (id, day) in [("a", 5), ("b", 2), ("c", 4), ("d", 1), ("e", 3)] {
+        a.insert(&NewMessage {
+            ts: day * 86_400_000,
+            ..note("c", id, "hello")
+        })
+        .unwrap();
+    }
+    for m in a.search("hello", 10).unwrap() {
+        a.star(m.id, true).unwrap();
+    }
+    for query in ["after:1970-01-01", "is:starred"] {
+        let f = Query::parse(query).filter(0);
+        let first = a.search_filtered(&f, None, 2).unwrap();
+        let ids: Vec<_> = first.iter().map(|m| m.remote_id.as_str()).collect();
+        assert_eq!(ids, ["a", "c"], "{query}: newest by time");
+        let next = a.search_filtered(&f, Some(first[1].id), 2).unwrap();
+        let ids: Vec<_> = next.iter().map(|m| m.remote_id.as_str()).collect();
+        assert_eq!(ids, ["e", "b"], "{query}: the next page");
+        let last = a.search_filtered(&f, Some(next[1].id), 2).unwrap();
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].remote_id, "d");
+    }
+}
+
+#[test]
+fn version_twelve_archive_refolds_and_splits_fields() {
+    use sup_core::query::Query;
+    let root = tempfile::tempdir().unwrap();
+    let key = Key::random().unwrap();
+    let path = root.path().join("v12.db");
+    {
+        let mut conn = open_keyed(&path, &key).unwrap();
+        assert_eq!(migrate(&mut conn, &archive::STEPS[..12]).unwrap(), 12);
+        // Rows as version 12 stored them: the file name and links folded
+        // into one search column, with ta marbuta unfolded.
+        conn.execute_batch(
+            "INSERT INTO chats (jid, name, is_group, updated_at) VALUES ('g@g.us', 'Old group', 1, 1000);
+             INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery, media_kind, media_name)
+                 VALUES ('g@g.us', 'a', 'old@s', 'Old Sender', 0, 'ملف المدرسة', ' ملف المدرسة plan pdf ', 1000, 0, 'document', 'plan.pdf');
+             INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery)
+                 VALUES ('g@g.us', 'b', 'old@s', 'Old Sender', 0, 'see https://example.com/x', ' see https example com x ', 2000, 0);
+             INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery, deleted)
+                 VALUES ('g@g.us', 'c', 'old@s', 'Old Sender', 0, '', '', 3000, 0, 1);",
+        )
+        .unwrap();
+        // The version 12 index holds the old rows.
+        conn.execute_batch("INSERT INTO messages_tri (messages_tri) VALUES ('rebuild');")
+            .unwrap();
+    }
+    let a = Archive::open(&path, &key, 1).unwrap();
+    assert_eq!(a.version().unwrap(), 13);
+    let hits = |text: &str| -> Vec<String> {
+        a.search_filtered(&Query::parse(text).filter(0), None, 50)
+            .unwrap()
+            .into_iter()
+            .map(|m| m.remote_id)
+            .collect()
+    };
+    assert_eq!(hits("مدرسه"), ["a"], "rows refold with the new rules");
+    assert_eq!(hits("file:plan"), ["a"]);
+    assert_eq!(hits("link:example"), ["b"]);
+    assert_eq!(hits("has:link"), ["b"]);
+    assert_eq!(hits("plan"), ["a"]);
+    assert_eq!(
+        hits(r#"from:"old sender""#),
+        ["b", "a"],
+        "carried names count"
+    );
+    assert_eq!(
+        a.names().unwrap().person("old@s", ""),
+        "~ Old Sender",
+        "the carried name becomes the push name"
+    );
+    // New rows keep the index in step after the rebuild.
+    a.insert(&note("g@g.us", "d", "مدرسة جديدة")).unwrap();
+    assert_eq!(hits("مدرسه"), ["d", "a"]);
+    a.edit("g@g.us", "d", "تغيير").unwrap();
+    assert_eq!(hits("مدرسه"), ["a"]);
 }
 
 const LID: &str = "100000000000007@lid";
@@ -1066,7 +1367,7 @@ fn version_five_archive_migrates_through_names_and_media() {
     }
     let a = Archive::open(&path, &key, 1).unwrap();
     assert_eq!(a.version().unwrap(), archive::STEPS.len() as u32);
-    assert_eq!(a.version().unwrap(), 12);
+    assert_eq!(a.version().unwrap(), 13);
     assert!(a.picture("mock-2@s").unwrap().is_none());
 
     // Both steps added their tables and columns.
@@ -1208,7 +1509,7 @@ fn version_eight_archive_migrates_to_profiles() {
         .unwrap();
     }
     let a = Archive::open(&path, &key, 1).unwrap();
-    assert_eq!(a.version().unwrap(), 12);
+    assert_eq!(a.version().unwrap(), 13);
     assert_eq!(a.picture("p1@s.whatsapp.net").unwrap().unwrap().checked, 5);
     assert!(a.profile("p1@s.whatsapp.net").unwrap().is_none());
     assert!(a.group_info("g@g.us").unwrap().is_none());
@@ -1343,7 +1644,7 @@ fn version_nine_archive_migrates_to_rich_content() {
     }
     let a = Archive::open(&path, &key, 1).unwrap();
     assert_eq!(a.version().unwrap(), archive::STEPS.len() as u32);
-    assert_eq!(a.version().unwrap(), 12);
+    assert_eq!(a.version().unwrap(), 13);
 
     // Old rows read back with no rich content, flags or pins.
     let old = a.find(GROUP, "loc-1").unwrap().unwrap();

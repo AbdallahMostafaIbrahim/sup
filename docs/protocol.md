@@ -40,14 +40,16 @@ Building SQLCipher compiles OpenSSL from source. On Windows that needs a full Pe
 
 ## Search
 
-The archive folds Arabic diacritics, alef variants, elongation and Arabic-Indic digits, turns punctuation into spaces and keeps the original text.
+The archive folds Arabic diacritics, tatweel, alef forms, ta marbuta (to ha), alef maqsura and Persian ya (to ya), Persian kaf and Arabic-Indic digits. It turns punctuation into spaces and keeps the original text. Each character folds to at most one, so highlights map back to the original letters.
 
-- Words of three or more characters use an FTS5 trigram index, so `كتاب` finds `الكتاب`.
-- Shorter words, such as `في`, match the start of a word.
-- Search in one chat scans that chat's rows. Search across chats walks the index newest first and stops at the limit.
-- `Archive::search_filtered` adds filters for sender, chat name, content kind and date range, with pages that continue from the last result. Names fold through a `sup_fold` SQL function. Content kinds read the media columns: `has:voice` covers voice notes and audio. Rows stored before media details existed still match by their text label, such as `Photo: caption`. File names are indexed with the caption. Starring is not stored yet, so `is:starred` finds nothing.
-- [query.rs](../crates/sup-core/src/query.rs) parses the query syntax: `from:`, `in:"chat"`, `has:image|document|voice|link`, `before:` and `after:` with `YYYY-MM-DD`, and `is:starred`. After is inclusive and before is exclusive, at local midnight.
-- `cargo run --release -p sup-bench --example search_scale` builds an encrypted archive of 1,000,000 synthetic messages across 10,000 chats and times queries. Results are in [the prototype notes](prototype.md#search-at-scale).
+- Each message has three search fields: `search` holds the text without web addresses plus the words of structured content, `search_file` the file name, and `search_link` the web addresses from the text and a link preview, without the scheme or `www.`. One FTS5 trigram index covers all three. Plain words match any field; `file:` and `link:` match one.
+- Words of three or more characters match anywhere, so `كتاب` finds `الكتاب`. Two-letter words match the start of a word: the index sees the space before each word, so `" في"` is a three-character trigram. One-letter words fall back to `LIKE`.
+- `Archive::search_filtered` picks the index that bounds the work. One chat, `in:` chats and `from:` senders read their rows through `messages_by_chat` or `messages_by_sender` and check the words on each row. Otherwise words go through the trigram index newest first and stop at the limit. Starred messages and date ranges without words walk `messages_starred` or `messages_by_ts` by time. Pages continue from the last result in the same order.
+- `from:` and `in:` resolve names first. Senders match address book names, push names and phone numbers under both address forms. Chats match the name the chat list shows. A name that matches nobody returns no results without touching messages.
+- Content kinds read the media columns: `has:voice` covers voice notes and audio, `has:video` videos and GIFs, `has:link` rows with a link field. Rows stored before media details existed still match by their text label, such as `Photo: caption`.
+- [query.rs](../crates/sup-core/src/query.rs) parses the query syntax: `from:`, `in:"chat"`, `file:`, `link:`, `has:image|video|document|voice|link`, `before:` and `after:` with `YYYY-MM-DD`, and `is:starred`. After is inclusive and before is exclusive, at local midnight.
+- Archive version 13 adds the file and link fields and the sender index. The migration refolds every row in chunks, writes only rows whose fields change, then rebuilds the index once, all in one transaction. It also stores the name each sender's messages carried as their push name when none is stored, so `from:` finds senders older builds never named.
+- `cargo run --release -p sup-bench --example search_scale` builds an encrypted archive of 1,000,000 synthetic messages across 10,000 chats and times queries and the migration. Results are in [the search benchmark](search-benchmark.md).
 
 ## Engine rules
 

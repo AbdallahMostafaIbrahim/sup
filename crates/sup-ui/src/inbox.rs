@@ -1650,10 +1650,14 @@ impl Inbox {
         }
     }
 
-    /// Apply the in-chat search box.
+    /// Apply the in-chat search box. It filters the loaded messages with
+    /// the archive's word rules; "Search the whole chat" looks further back.
     pub fn refresh(&mut self, app: &App) {
-        let query = search_key(&app.get_query());
-        let mut filter = (!query.is_empty()).then(|| self.chat().search(&query));
+        let words: Vec<String> = sup_core::index_text(&app.get_query())
+            .split_whitespace()
+            .map(String::from)
+            .collect();
+        let mut filter = (!words.is_empty()).then(|| self.chat().search(&words));
         if let Some((jid, name)) = &self.sender {
             let chat = self.chat();
             let from: Vec<usize> = chat
@@ -2286,8 +2290,8 @@ impl Inbox {
                 return;
             }
             // Registry actions that are not about one message.
-            "palette" | "shortcuts" | "search-all" | "search-chat" | "details" | "next-chat"
-            | "zoom-in" | "zoom-out" | "zoom-reset" | "previous-chat" => {
+            "palette" | "shortcuts" | "search-all" | "search-chat" | "search-whole-chat"
+            | "details" | "next-chat" | "zoom-in" | "zoom-out" | "zoom-reset" | "previous-chat" => {
                 self.run_action(app, action, id);
                 return;
             }

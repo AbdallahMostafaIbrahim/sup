@@ -169,6 +169,7 @@ impl Action {
             self.id,
             "details"
                 | "search-chat"
+                | "search-whole-chat"
                 | "sender-clear"
                 | "back"
                 | "forward"
@@ -400,6 +401,17 @@ pub static ACTIONS: &[Action] = &[
             |c| c.chats > 0,
         ),
         "find filter",
+    ),
+    alias(
+        act(
+            "search-whole-chat",
+            "Search the whole chat",
+            Group::General,
+            "",
+            Scope::Global,
+            |c| c.chats > 0,
+        ),
+        "find older messages archive history",
     ),
     alias(
         act(

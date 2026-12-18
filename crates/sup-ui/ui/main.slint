@@ -924,8 +924,28 @@ export component App inherits Window {
             IconBtn { x: parent.width - 100px; icon: @image-url("../../../assets/icons/search.svg"); label: "Search this chat (Ctrl+F)"; tip-end: true; active: root.is-search; fired => { if root.is-search { root.dismiss(); } else { root.show-search(); } } }
             IconBtn { x: parent.width - 56px; icon: @image-url("../../../assets/icons/panel-right.svg"); label: "Chat details (Ctrl+I)"; tip-end: true; active: root.info; fired => { root.toggle-info(); } }
         }
+        // The filter checks loaded messages. This button searches the whole
+        // chat through the archive, in the search panel.
+        if root.is-search && root.query != "": Rectangle {
+            property <bool> narrow: parent.width < 560px;
+            x: parent.width - root.gap - self.width; y: 76px; height: 38px;
+            width: whole-label.preferred-width + 24px;
+            border-radius: 10px;
+            background: whole-area.pressed ? Theme.menu-press : whole-area.has-hover ? Theme.hover : Theme.surface;
+            animate background { duration: Motion.hover; }
+            accessible-role: button;
+            accessible-label: "Search the whole chat";
+            accessible-action-default => { root.action("search-whole-chat", -1); }
+            whole-label := Label {
+                x: 12px; text: parent.narrow ? "Whole chat" : "Search whole chat";
+                font-size: 12px; font-weight: 600; color: Theme.mint;
+            }
+            KeyButton { radius: 10px; activate => { root.action("search-whole-chat", -1); } }
+            whole-area := TouchArea { mouse-cursor: pointer; clicked => { root.action("search-whole-chat", -1); } }
+        }
         local := SearchBox {
-            y: 76px; x: root.gap; width: parent.width - root.gap * 2; visible: root.is-search;
+            y: 76px; x: root.gap; visible: root.is-search;
+            width: parent.width - root.gap * 2 - (root.query != "" ? (parent.width < 560px ? 104px : 146px) : 0px);
             hint: "Filter messages in this chat"; changed-query => { root.refresh(); } close => { root.dismiss(); } shortcut(e) => { return root.keys(e); }
             // Enter shows the focused result, or the newest, in the chat.
             submit => { root.history-key("context"); }
@@ -1044,7 +1064,7 @@ export component App inherits Window {
             y: history.top + 40px; height: compose-box.y - self.y - 40px;
             icon: root.is-search ? @image-url("../../../assets/icons/search.svg") : @image-url("../../../assets/icons/chats.svg");
             title: root.is-search ? "No matching messages" : "No messages yet";
-            note: root.is-search ? "Try another word, or clear the filter with Esc." : "Messages you send to " + root.person.name + " show here.";
+            note: root.is-search ? "No loaded message matches. Search the whole chat to look further back, or clear the filter with Esc." : "Messages you send to " + root.person.name + " show here.";
         }
 
         // Keyboard navigation through history: arrows move, Space selects,

@@ -9,6 +9,10 @@ pub mod media;
 pub mod names;
 pub mod stats;
 
+/// Archive migrations, for benchmarks that build an archive at an older
+/// version. Not part of the stable interface.
+#[doc(hidden)]
+pub use archive::STEPS as ARCHIVE_STEPS;
 pub use archive::{
     Archive, ChatRecord, Inserted, MAX_PINNED, MAX_STILL, ME, Member, Mention, NewMessage,
     QuotedPreview, StoredMessage, StoredPicture, StoredProfile, StoredReaction, VIEW_ONCE_TEXT,
@@ -68,10 +72,22 @@ pub fn open_keyed(path: &Path, key: &Key) -> Result<Connection> {
 /// transaction with the version bump, so a crash leaves the previous version
 /// intact and the next open retries the step.
 pub fn migrate(conn: &mut Connection, steps: &[&str]) -> Result<u32> {
+    migrate_with(conn, steps, |_, _| Ok(()))
+}
+
+/// [`migrate`] with work in Rust after a step's SQL. `after` gets the
+/// transaction and the version the step brings the file to, and runs
+/// before the version bump, so a crash rolls both back.
+pub(crate) fn migrate_with(
+    conn: &mut Connection,
+    steps: &[&str],
+    mut after: impl FnMut(&rusqlite::Transaction, u32) -> Result<()>,
+) -> Result<u32> {
     let mut version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (i, sql) in steps.iter().enumerate().skip(version as usize) {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch(sql)?;
+        after(&tx, i as u32 + 1)?;
         tx.execute_batch(&format!("PRAGMA user_version = {}", i + 1))?;
         tx.commit()?;
         version = i as u32 + 1;

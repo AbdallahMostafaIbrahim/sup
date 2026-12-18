@@ -282,6 +282,7 @@ impl Inbox {
             "resync-history" => self.ask(app, sup_engine::Request::ResyncHistory),
             "search-all" => self.open_search(app),
             "search-chat" => app.invoke_show_search(),
+            "search-whole-chat" => self.search_whole_chat(app),
             "details" => app.invoke_toggle_info(),
             "back" => self.go_back(app),
             "forward" => self.go_forward(app),

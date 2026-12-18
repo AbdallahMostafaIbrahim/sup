@@ -373,7 +373,8 @@ mod process {
 /// `menu-photo`, `menu-select`, `react`, `picker`, `picker-search`,
 /// `picker-arabic`, `picker-flags`, `picker-empty`, `picker-composer`,
 /// `viewer`, `select`, `about`, `reply`, `search`, `search-arabic`,
-/// `search-jump`, `search-filters`, `search-narrow`, `palette`, `guide`,
+/// `search-jump`, `search-filters`, `search-narrow`, `search-chat`,
+/// `search-fields`, `palette`, `guide`,
 /// `guide-capture`, `chats`, `archived`, `starred`, `chat-menu`,
 /// `chat-select`, `confirm`, `attach`, `media`, `header-narrow`, `editor`,
 /// `editor-crop`, `editor-draw`, `editor-text`, `editor-many`,
@@ -727,6 +728,20 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             if name == "search-jump" {
                 s.open_hit(app, 0);
             }
+        }
+        // The in-chat filter hands its words to the panel, scoped to the
+        // open chat.
+        "search-chat" => {
+            app.invoke_show_search();
+            app.set_query("the".into());
+            s.refresh(app);
+            s.search_whole_chat(app);
+        }
+        // File name and link matches, marked with their icons.
+        "search-fields" => {
+            s.open_search(app);
+            app.set_search_query("file:map".into());
+            s.search_changed(app);
         }
         "search-filters" => {
             s.open_search(app);
