@@ -216,6 +216,10 @@ Search folds Arabic letter forms and digits: alef forms (أ إ آ ٱ) match ا, 
 
 Open profile pictures from avatars. The avatar and name in the chat header open chat details, as do the details button and Ctrl+I. Details show the profile picture, name, phone number or member count, mute, pin and archive toggles, a searchable member list with roles, and the photos, files and links in the loaded messages. The group sidebar includes a searchable member list, roles, shared media, links, documents, voice notes and polls. Let users filter by sender or date and select several items.
 
+Pick several photos, files or links in the details panel. Ctrl+click toggles an item and Shift+click adds the range from the last pick. Select, above each tab's list, turns on select mode: a click or Space picks, and Shift+Space adds a range. While anything is picked the row becomes a selection bar with the count and its actions: Get from phone for files WhatsApp no longer has, Save to the Sup folder, Save as a ZIP, Forward, Show in chat for one item, and Copy links on the Links tab. Each button's tooltip says how many picked items it affects. Files of disappearing and view-once messages stay in Sup, and saving says how many it left out. Picks belong to one tab of one chat; switching either clears them, and so does Esc. Get from phone asks for the files one at a time.
+
+A large archive from an older build converts on the first start of a new one. When that takes longer than 400 ms, the chat list shows "Updating search… 42%" in the sync row, and the empty list says chats are on the way. Chats appear when the conversion ends.
+
 Names, phone numbers, usernames, about text and business details in profiles, and the chat name and number in details, are read-only selectable text: drag to select and press Ctrl+C. A copy button shows on hover beside them, beside the group description, member names and file names, and says what it copied in a notice.
 
 Every context menu entry has its own Phosphor Bold icon. A test fails when an action names a missing icon or two actions in one menu share one.

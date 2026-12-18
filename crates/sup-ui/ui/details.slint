@@ -12,8 +12,106 @@ export struct Member { name:string, role:string, initials:string, tint:color, ph
 // A shared photo, video, file or link. `id` is its archive ID, -1 when
 // not synced; `msg` is the loaded message, -1 when not loaded. `state` is
 // "" when the file is on this PC, else "remote", "loading", "expired",
-// "failed" or "gone", and `note` says it in a few words.
-export struct Shared { id:int, msg:int, kind:string, picture:image, title:string, meta:string, state:string, note:string }
+// "failed" or "gone", and `note` says it in a few words. `picked` is
+// true while it is part of a multi-select.
+export struct Shared { id:int, msg:int, kind:string, picture:image, title:string, meta:string, state:string, note:string, picked:bool }
+// What the picked shared items allow. Each label says how many items the
+// action affects; an empty `phone` or `copy` hides that button.
+export struct PickBar { count:int, title:string, phone:string, save:string, save-ok:bool, zip:string, zip-ok:bool, forward:string, forward-ok:bool, copy:string, goto:bool }
+
+// The row above the shared items. At rest it counts them and offers
+// Select. While picking it shows the count and the actions.
+component PickRow inherits Rectangle {
+    in property <PickBar> pick;
+    in property <bool> on;
+    in property <string> summary;
+    in property <int> total;
+    in property <bool> links;
+    callback act(string);
+    height: 36px;
+    if !root.on: Rectangle {
+        Label { x: 4px; width: parent.width - 96px; text: root.summary; font-size: 12px; color: Theme.muted; }
+        if root.total > 0: Rectangle {
+            x: parent.width - self.width; width: select-text.preferred-width + 20px; height: 28px; border-radius: 8px;
+            background: select-area.pressed ? Theme.menu-press : select-area.has-hover ? Theme.wash-strong : transparent;
+            animate background { duration: Motion.hover; }
+            accessible-role: button; accessible-label: "Select items";
+            accessible-action-default => { root.act("pick-mode"); }
+            select-text := Text { text: "Select"; font-size: 12px; font-weight: 600; color: Theme.mint; vertical-alignment: center; horizontal-alignment: center; }
+            KeyButton { radius: 8px; activate => { root.act("pick-mode"); } }
+            select-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("pick-mode"); } }
+        }
+    }
+    if root.on: Rectangle {
+        border-radius: 10px; background: Theme.mint-deep;
+        accessible-role: groupbox; accessible-label: root.pick.count == 0 ? "Select items" : root.pick.title;
+        IconBtn {
+            x: 3px; y: 3px; width: 30px; height: 30px; glyph: 15px;
+            icon: @image-url("../../../assets/icons/x.svg"); label: "Clear selection (Esc)";
+            fired => { root.act("pick-clear"); }
+        }
+        Label {
+            x: 38px; width: parent.width - self.x - actions.preferred-width - 8px;
+            text: root.pick.count == 0 ? "Select items" : root.pick.title;
+            font-size: 13px; font-weight: 600; color: Theme.text;
+        }
+        actions := HorizontalLayout {
+            x: parent.width - self.preferred-width - 3px; y: 3px; height: 30px; spacing: 0px;
+            IconBtn {
+                width: 30px; height: 30px; glyph: 15px; tip-end: true;
+                icon: @image-url("../../../assets/icons/check-check.svg");
+                label: "Select all " + root.total;
+                fired => { root.act("pick-all"); }
+            }
+            if root.pick.phone != "": IconBtn {
+                width: 30px; height: 30px; glyph: 15px; tip-end: true;
+                icon: @image-url("../../../assets/icons/smartphone.svg"); label: root.pick.phone;
+                fired => { root.act("pick-phone"); }
+            }
+            if !root.links: IconBtn {
+                width: 30px; height: 30px; glyph: 15px; tip-end: true; enabled: root.pick.save-ok;
+                icon: @image-url("../../../assets/icons/download.svg"); label: root.pick.save;
+                fired => { root.act("pick-save"); }
+            }
+            if !root.links: IconBtn {
+                width: 30px; height: 30px; glyph: 15px; tip-end: true; enabled: root.pick.zip-ok;
+                icon: @image-url("../../../assets/icons/file-zip.svg"); label: root.pick.zip;
+                fired => { root.act("pick-zip"); }
+            }
+            if root.links: IconBtn {
+                width: 30px; height: 30px; glyph: 15px; tip-end: true; enabled: root.pick.count > 0;
+                icon: @image-url("../../../assets/icons/copy.svg"); label: root.pick.copy;
+                fired => { root.act("pick-copy"); }
+            }
+            IconBtn {
+                width: 30px; height: 30px; glyph: 15px; tip-end: true; enabled: root.pick.forward-ok;
+                icon: @image-url("../../../assets/icons/forward.svg"); label: root.pick.forward;
+                fired => { root.act("pick-forward"); }
+            }
+            IconBtn {
+                width: 30px; height: 30px; glyph: 15px; tip-end: true; enabled: root.pick.goto;
+                icon: @image-url("../../../assets/icons/message-circle.svg"); label: "Show in chat";
+                fired => { root.act("pick-goto"); }
+            }
+        }
+    }
+}
+
+// The check on a picked tile or row. While picking, unpicked items show an
+// empty ring so it is clear a click picks them.
+component PickMark inherits Rectangle {
+    in property <bool> picked;
+    // Over a photo: a light ring that reads on any picture.
+    in property <bool> night;
+    width: 20px; height: 20px; border-radius: self.height / 2;
+    background: root.picked ? Theme.mint : root.night ? #00000050 : Theme.panel;
+    border-width: 2px;
+    border-color: root.picked ? (root.night ? Theme.mint : Theme.panel) : root.night ? #ffffffe0 : Theme.muted;
+    animate background, border-color { duration: Motion.quick; }
+    if root.picked: Image {
+        width: 12px; height: 12px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent;
+    }
+}
 
 // What a file that is not on this PC shows: a spinner while it downloads,
 // else an icon for getting it. Expired files come from the phone.
@@ -98,18 +196,33 @@ export component Details inherits Rectangle {
     in property <string> invite-state;
     in-out property <string> query;
     in-out property <string> tab: "members";
+    // Picking shared items: select mode, and what the picked items allow.
+    in property <bool> picking;
+    in property <PickBar> pick;
     callback close();
     callback photo();
     callback search-messages();
     callback search-members();
     // A details action: "pin", "mute", "archive", "open" with a message,
-    // "member" with a row, "invite" or "copy-invite".
+    // "member" with a row, "invite" or "copy-invite". Picking sends
+    // "pick" and "pick-range" with a row, and "pick-…" for the bar.
     callback act(string, int);
     background: Theme.panel;
     accessible-role: groupbox;
     accessible-label: "Chat details";
     // Groups open on members; chats on media.
     private property <string> shown: !root.group && root.tab == "members" ? "media" : root.tab;
+    // A plain click picks instead of opening while this is true.
+    private property <bool> choosing: root.picking || root.pick.count > 0;
+    // Picks belong to one tab.
+    changed shown => { if root.choosing { root.act("pick-clear", -1); } }
+    // A click or Space on a shared item: Shift adds the range from the
+    // last pick, Ctrl or select mode toggles it, else `what` runs on `arg`.
+    function tap(what: string, k: int, arg: int, shift: bool, ctrl: bool) {
+        if shift { root.act("pick-range", k); }
+        else if ctrl || root.choosing { root.act("pick", k); }
+        else { root.act(what, arg); }
+    }
     TouchArea {}
     Rectangle { x: 0; width: 1px; height: parent.height; background: Theme.line; }
 
@@ -254,8 +367,20 @@ export component Details inherits Rectangle {
 
     // Photos and videos in a grid, newest first. A file that is not on
     // this PC shows how to get it; a click gets it, or opens it when it is.
+    // The count and Select above shared items, or the selection bar.
+    if root.shown != "members": PickRow {
+        x: 16px; y: root.body-y; width: parent.width - 32px;
+        on: root.choosing; pick: root.pick; links: root.shown == "links";
+        total: root.shown == "media" ? root.media.length : root.shown == "files" ? root.files.length : root.links.length;
+        summary: root.shown == "media" ? (root.media.length == 1 ? "1 photo or video" : root.media.length + " photos and videos")
+            : root.shown == "files" ? (root.files.length == 1 ? "1 file" : root.files.length + " files")
+            : (root.links.length == 1 ? "1 link" : root.links.length + " links");
+        act(a) => { root.act(a, -1); }
+    }
+    property <length> list-y: root.body-y + 44px;
+
     if root.shown == "media": media-box := Rectangle {
-        y: root.body-y; height: parent.height - self.y;
+        y: root.list-y; height: parent.height - self.y;
         property <int> cols: 3;
         property <length> cell: (self.width - 32px - 2 * 4px) / cols;
         grid := ListView {
@@ -269,21 +394,27 @@ export component Details inherits Rectangle {
                     property <bool> waiting: self.item.state != "";
                     // The pointer is on the tile or on its chat button.
                     property <bool> hot: cell-area.has-hover || tile-goto.hovered;
+                    // Modifiers held when the press began.
+                    property <bool> shift;
+                    property <bool> ctrl;
                     visible: k < root.media.length;
                     // Tiles ask for their file as they scroll into view, as
                     // chat rows do: cached photos load, others follow the
                     // auto-download rules.
                     init => { if k < root.media.length { root.act("media-shown", k); } }
                     x: c * (media-box.cell + 4px); width: media-box.cell; height: self.width;
-                    border-radius: 8px; clip: true; background: Theme.surface;
+                    border-radius: 8px; clip: true; background: item.picked ? Theme.mint-deep : Theme.surface;
+                    animate background { duration: Motion.quick; }
                     accessible-role: button;
-                    accessible-label: self.item.title + (self.item.note != "" ? ". " + self.item.note : "");
-                    accessible-action-default => { root.act("media", k); }
+                    accessible-label: self.item.title + (self.item.note != "" ? ". " + self.item.note : "") + (self.item.picked ? ", selected" : "");
+                    accessible-checkable: root.choosing; accessible-checked: self.item.picked;
+                    accessible-action-default => { root.tap("media", k, k, false, false); }
                     if k < root.media.length: Image {
                         width: parent.width; height: parent.height; image-fit: cover;
                         source: item.picture;
                         opacity: item.state == "gone" ? 0.5 : 1;
-                        transform-scale: Motion.reduce ? 1 : cell-area.pressed ? 0.97 : hot ? 1.04 : 1;
+                        // A picked tile sits inside a ring, as in a gallery.
+                        transform-scale: Motion.reduce ? 1 : item.picked ? 0.86 : cell-area.pressed ? 0.97 : hot ? 1.04 : 1;
                         animate transform-scale { duration: Motion.side; easing: Ease.settle; }
                     }
                     // Files not on this PC: a veil, then the icon and note.
@@ -304,13 +435,20 @@ export component Details inherits Rectangle {
                         x: 6px; y: parent.height - 24px; height: 18px; width: dur.preferred-width + 12px; border-radius: 5px; background: #000000a0;
                         dur := Text { text: item.meta; font-size: 11px; color: white; vertical-alignment: center; horizontal-alignment: center; }
                     }
-                    KeyButton { enabled: k < root.media.length; activate => { root.act("media", k); } }
+                    if item.picked: Rectangle { border-radius: 8px; border-width: 2px; border-color: Theme.mint; }
+                    if root.choosing && k < root.media.length: PickMark { x: 6px; y: 6px; picked: item.picked; night: true; }
+                    tile-keys := KeyButton { enabled: k < root.media.length; activate => { root.tap("media", k, k, tile-keys.shift, false); } }
                     cell-area := TouchArea {
-                        mouse-cursor: item.state == "loading" || item.state == "gone" ? default : pointer;
-                        clicked => { if k < root.media.length { root.act("media", k); } }
+                        mouse-cursor: root.choosing ? pointer : item.state == "loading" || item.state == "gone" ? default : pointer;
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                                parent.shift = e.modifiers.shift; parent.ctrl = e.modifiers.control;
+                            }
+                        }
+                        clicked => { if k < root.media.length { root.tap("media", k, k, parent.shift, parent.ctrl); } }
                     }
                     tile-goto := GotoButton {
-                        visible: k < root.media.length && (item.id >= 0 || item.msg >= 0) && hot;
+                        visible: k < root.media.length && (item.id >= 0 || item.msg >= 0) && hot && !root.choosing;
                         x: parent.width - self.width - 5px; y: 5px; dark: true;
                         clicked => { root.act("media-goto", k); }
                     }
@@ -321,7 +459,7 @@ export component Details inherits Rectangle {
     }
 
     if root.shown == "files" || root.shown == "links": lists := Rectangle {
-        y: root.body-y; height: parent.height - self.y;
+        y: root.list-y; height: parent.height - self.y;
         property <[Shared]> items: root.shown == "files" ? root.files : root.links;
         item-list := ListView {
             x: 8px; width: parent.width - 9px; height: parent.height;
@@ -329,11 +467,22 @@ export component Details inherits Rectangle {
             for f[i] in lists.items: Rectangle {
                 height: 56px; width: item-list.visible-width - 12px;
                 property <bool> file: f.kind == "file";
-                accessible-role: button; accessible-label: f.title + (f.note != "" ? ". " + f.note : "");
-                accessible-action-default => { if self.file { root.act("file", i); } else { root.act("open", f.msg); } }
+                // What a plain click does, and with which argument.
+                property <string> what: self.file ? "file" : "open";
+                property <int> arg: self.file ? i : f.msg;
+                // Modifiers held when the press began.
+                property <bool> shift;
+                property <bool> ctrl;
+                accessible-role: button; accessible-label: f.title + (f.note != "" ? ". " + f.note : "") + (f.picked ? ", selected" : "");
+                accessible-checkable: root.choosing; accessible-checked: f.picked;
+                accessible-action-default => { root.tap(self.what, i, self.arg, false, false); }
                 // The pointer is on the row or on its button.
                 property <bool> hot: hit.has-hover || row-goto.hovered || copy.hovered;
-                Rectangle { border-radius: 9px; background: hit.pressed ? Theme.menu-press : hot ? Theme.row-hover : transparent; animate background { duration: Motion.hover; } }
+                Rectangle {
+                    border-radius: 9px;
+                    background: hit.pressed ? Theme.menu-press : f.picked ? Theme.row-selected : hot ? Theme.row-hover : transparent;
+                    animate background { duration: Motion.hover; }
+                }
                 Rectangle {
                     x: 10px; width: 36px; height: 36px; border-radius: 9px;
                     background: f.state == "" ? Theme.mint-deep : f.state == "gone" ? Theme.badge-muted : Theme.mint;
@@ -363,18 +512,24 @@ export component Details inherits Rectangle {
                     text: f.note != "" && f.state != "remote" ? f.note + "  ·  " + f.meta : f.meta;
                     color: f.state == "expired" ? Theme.mint : f.state == "failed" ? Theme.danger-ink : Theme.muted;
                 }
-                KeyButton { activate => { if f.kind == "file" { root.act("file", i); } else { root.act("open", f.msg); } } }
+                if root.choosing: PickMark { x: 32px; y: 30px; width: 18px; height: 18px; picked: f.picked; }
+                row-keys := KeyButton { activate => { root.tap(parent.what, i, parent.arg, row-keys.shift, false); } }
                 hit := TouchArea {
-                    mouse-cursor: f.state == "loading" || f.state == "gone" ? default : pointer;
-                    clicked => { if f.kind == "file" { root.act("file", i); } else { root.act("open", f.msg); } }
+                    mouse-cursor: root.choosing ? pointer : f.state == "loading" || f.state == "gone" ? default : pointer;
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                            parent.shift = e.modifiers.shift; parent.ctrl = e.modifiers.control;
+                        }
+                    }
+                    clicked => { root.tap(parent.what, i, parent.arg, parent.shift, parent.ctrl); }
                 }
                 row-goto := GotoButton {
-                    visible: hot && f.kind == "file";
+                    visible: hot && f.kind == "file" && !root.choosing;
                     x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
                     clicked => { root.act("file-goto", i); }
                 }
                 copy := CopyButton {
-                    visible: hot && f.kind != "file";
+                    visible: hot && f.kind != "file" && !root.choosing;
                     x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
                     what: "Link"; text: f.title;
                 }

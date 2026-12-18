@@ -394,6 +394,16 @@ impl MediaStore {
         }
     }
 
+    /// Whether message `id`'s file stays in Sup. See [`MediaStore::restrict`].
+    pub fn restricted(&self, id: i64) -> bool {
+        self.restricted.borrow().contains(&id)
+    }
+
+    /// The Sup folder, where Download saves files.
+    pub fn save_folder(&self) -> PathBuf {
+        self.saves.borrow().clone()
+    }
+
     /// The message was deleted, revoked or expired. Its file leaves memory,
     /// the downloads list and the decrypted copies opened in other apps.
     /// A copy another app still holds goes when Sup next starts.

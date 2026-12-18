@@ -261,14 +261,18 @@ impl Inbox {
                     meta: format!("{}  ·  {}", m.sender, m.time).into(),
                     state: Default::default(),
                     note: Default::default(),
+                    picked: false,
                 });
             }
         }
+        self.pick_rows(app, &mut media, &mut files, &mut links);
         self.details_media.set_vec(media);
         self.details_files.set_vec(files);
+        self.details_links.set_vec(links);
         app.set_details_media(self.details_media.clone().into());
         app.set_details_files(self.details_files.clone().into());
-        app.set_details_links(list(links));
+        app.set_details_links(self.details_links.clone().into());
+        self.repaint_picks(app);
     }
 
     /// A shared photo, video or file row. `store_id` is -1 for messages
@@ -292,6 +296,7 @@ impl Inbox {
             meta: Default::default(),
             state: state.into(),
             note: note.into(),
+            picked: false,
         }
     }
 
@@ -499,18 +504,12 @@ impl Inbox {
                 } else {
                     &self.details_media
                 };
-                let Some(row) = model.row_data(raw.max(0) as usize) else {
-                    return true;
-                };
-                match MessageId::from_ui(row.msg).filter(|_| row.msg >= 0) {
-                    Some(id) => self.jump(app, id),
-                    None if row.id >= 0 => {
-                        let jid = self.current_jid();
-                        self.goto_message(app, &jid, row.id as i64);
-                    }
-                    None => {}
+                if let Some(row) = model.row_data(raw.max(0) as usize) {
+                    self.show_shared(app, &row);
                 }
             }
+            "pick" => self.pick_action(app, what, raw),
+            pick if pick.starts_with("pick-") => self.pick_action(app, what, raw),
             _ => return false,
         }
         true

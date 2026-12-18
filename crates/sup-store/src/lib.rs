@@ -138,33 +138,61 @@ pub fn open_keyed(path: &Path, key: &Key) -> Result<Connection> {
 /// transaction with the version bump, so a crash leaves the previous version
 /// intact and the next open retries the step.
 pub fn migrate(conn: &mut Connection, steps: &[&str]) -> Result<u32> {
-    migrate_with(conn, steps, |_, _| Ok(()))
+    migrate_with(conn, steps, &mut |_| {}, |_, _, _| Ok(()))
 }
 
-/// [`migrate`] with work in Rust after a step's SQL. `after` gets the
-/// transaction and the version the step brings the file to, and runs
-/// before the version bump, so a crash rolls both back.
+/// How far opening an older archive got. Only a file that already had a
+/// version reports: a new archive has nothing to convert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Upgrade {
+    /// The version the running step brings the file to.
+    pub version: u32,
+    /// The newest version.
+    pub last: u32,
+    /// How far the search index rebuild got, from 0 to 100, when this
+    /// step rebuilds it. Other steps give no measure.
+    pub percent: Option<u32>,
+}
+
+/// What a step's Rust work gets: the transaction, the version the step
+/// brings the file to and where to report progress.
+pub(crate) type After<'a> =
+    &'a mut dyn FnMut(&rusqlite::Transaction, u32, &mut dyn FnMut(Upgrade)) -> Result<()>;
+
+/// [`migrate`] with work in Rust after a step's SQL. `after` runs before
+/// the version bump, so a crash rolls both back. `progress` hears each
+/// step as it starts on a file that already had a version.
 pub(crate) fn migrate_with(
     conn: &mut Connection,
     steps: &[&str],
-    after: impl FnMut(&rusqlite::Transaction, u32) -> Result<()>,
+    progress: &mut dyn FnMut(Upgrade),
+    mut after: impl FnMut(&rusqlite::Transaction, u32, &mut dyn FnMut(Upgrade)) -> Result<()>,
 ) -> Result<u32> {
-    run_steps(conn, steps, after).map_err(opening_error)
+    run_steps(conn, steps, progress, &mut after).map_err(opening_error)
 }
 
 fn run_steps(
     conn: &mut Connection,
     steps: &[&str],
-    mut after: impl FnMut(&rusqlite::Transaction, u32) -> Result<()>,
+    progress: &mut dyn FnMut(Upgrade),
+    after: After<'_>,
 ) -> Result<u32> {
     let mut version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let mut quiet = |_: Upgrade| {};
+    let report: &mut dyn FnMut(Upgrade) = if version > 0 { progress } else { &mut quiet };
     for (i, sql) in steps.iter().enumerate().skip(version as usize) {
+        let next = i as u32 + 1;
+        report(Upgrade {
+            version: next,
+            last: steps.len() as u32,
+            percent: None,
+        });
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute_batch(sql)?;
-        after(&tx, i as u32 + 1)?;
-        tx.execute_batch(&format!("PRAGMA user_version = {}", i + 1))?;
+        after(&tx, next, report)?;
+        tx.execute_batch(&format!("PRAGMA user_version = {next}"))?;
         tx.commit()?;
-        version = i as u32 + 1;
+        version = next;
     }
     Ok(version)
 }
@@ -221,6 +249,17 @@ pub struct AccountStore {
 
 impl AccountStore {
     pub fn open(root: &Path, account: &str, protector: &dyn Protector) -> Result<Self> {
+        Self::open_with(root, account, protector, &mut |_| {})
+    }
+
+    /// [`AccountStore::open`] that reports an archive upgrade as it runs.
+    /// See [`Upgrade`].
+    pub fn open_with(
+        root: &Path,
+        account: &str,
+        protector: &dyn Protector,
+        progress: &mut dyn FnMut(Upgrade),
+    ) -> Result<Self> {
         if account.is_empty()
             || !account
                 .chars()
@@ -234,7 +273,7 @@ impl AccountStore {
         // A key is made only for a database that does not exist yet.
         let session_key = keys.load_or_create_for("session", &[&dir.join("session.db")])?;
         let history_key = keys.load_or_create_for("history", &[&dir.join("history.db")])?;
-        let archive = Archive::open(&dir.join("history.db"), &history_key, 2)?;
+        let archive = Archive::open_with(&dir.join("history.db"), &history_key, 2, progress)?;
         let media_path = Self::media_path_in(&dir, &archive);
         let media_key = keys.load_or_create_for("media", &[&media_path])?;
         Ok(Self {

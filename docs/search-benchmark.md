@@ -37,7 +37,9 @@ Measured:
 
 Batches of 500 or more rows use a 64 MB page cache while they run, then shrink back to SQLite's 2 MB default. With the default cache the same run inserted about 1,800 messages per second; at 200,000 messages, 8 MB gave 3,500 and 32 MB gave 7,300 per second.
 
-The migration adds the file and link fields and the sender index, refolds every row, then rebuilds the trigram index once in one transaction. It runs on the engine thread when the archive opens, so the window stays responsive but cached chats appear after it ends. The 1,000,000-message run was measured while other builds kept the processor busy; the rest ran on an idle machine.
+The migration adds the file and link fields and the sender index, refolds every row, then rebuilds the trigram index once in one transaction. It runs on the engine thread when the archive opens, so the window stays responsive but cached chats appear after it ends. The chat list shows its progress: "Updating the archive…" while a step without a measure runs, then "Updating search… 42%" while rows refold and fill the index in chunks by ID.
+
+Measured December 18, 2026 on a busy machine, with the index filled in chunks: a version 12 archive of 300,000 messages took 22 to 26 s. Steps 13 and 14 ran 8 to 14 s before the search rebuild began, refolding took about 3 s and filling the index about 8 s. The single `rebuild` it replaced took 6 to 8 s on the same runs. Each whole percent is reported once, and the banner waits 400 ms so a quick upgrade shows nothing. `SUP_BENCH_APP_DIR=<folder>` writes the version 12 archive for `SUP_DATA_DIR=<folder> sup --mock`, to see the banner. The 1,000,000-message run was measured while other builds kept the processor busy; the rest ran on an idle machine.
 
 ## Queries
 

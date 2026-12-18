@@ -114,6 +114,9 @@ pub struct Inbox {
     /// download state as it changes.
     details_media: Rc<VecModel<crate::Shared>>,
     details_files: Rc<VecModel<crate::Shared>>,
+    details_links: Rc<VecModel<crate::Shared>>,
+    /// Shared items picked in the details panel. See inbox/pick.rs.
+    details_pick: RefCell<pick::Pick>,
     /// The emoji picker's recent picks.
     emoji: crate::emoji::Picker,
     /// The oldest archive ID already requested for older history, so one
@@ -234,6 +237,7 @@ mod gone;
 mod home;
 mod hooks;
 mod look;
+mod pick;
 mod pictures;
 mod place;
 mod presence;
@@ -406,6 +410,8 @@ impl Inbox {
             shared_asked: Default::default(),
             details_media,
             details_files,
+            details_links: Default::default(),
+            details_pick: Default::default(),
             emoji: Default::default(),
             loading_before: None,
             read_pending: false,
@@ -1155,6 +1161,7 @@ impl Inbox {
                 percent,
                 done,
             } => self.sync_progress(app, chats, percent, done),
+            Update::Upgrading { percent, done } => self.upgrade_progress(app, percent, done),
             Update::Preview { url, preview } => self.preview_arrived(app, url, preview),
             Update::Forwarded(results) => self.forwarded(app, results),
             Update::Error(e) => self.notify(app, &e),

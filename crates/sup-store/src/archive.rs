@@ -1,5 +1,5 @@
 use crate::names::Names;
-use crate::{Key, Result, migrate_with, open_keyed};
+use crate::{Key, Result, Upgrade, migrate_with, open_keyed};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::{
     path::Path,
@@ -737,10 +737,20 @@ fn set_media(conn: &Connection, id: i64, media: Option<&MediaInfo>) -> rusqlite:
 /// Also records the name each sender's messages carried as their push
 /// name when none is stored, so `from:` finds senders that older builds
 /// never named.
-fn reindex(tx: &rusqlite::Transaction) -> Result<()> {
+///
+/// `percent` hears how far it got, from 0 to 100. The new index starts
+/// empty, so rows go into it in chunks by ID too, which a single
+/// `rebuild` could not report.
+fn reindex(tx: &rusqlite::Transaction, percent: &mut dyn FnMut(u32)) -> Result<()> {
     const CHUNK: usize = 5000;
     tx.execute_batch(BULK_CACHE)?;
     tx.execute_batch("DROP TRIGGER messages_au;")?;
+    let (low, high): (i64, i64) = tx.query_row(
+        "SELECT coalesce(min(id), 0), coalesce(max(id), 0) FROM messages",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let mut meter = Meter::new(low, high, percent);
     {
         let mut read = tx.prepare(
             "SELECT id, text, coalesce(media_name, ''), rich, search FROM messages
@@ -767,12 +777,25 @@ fn reindex(tx: &rusqlite::Transaction) -> Result<()> {
                 }
             }
             last = end;
+            meter.refolded(last);
         }
     }
-    tx.execute_batch(concat!(
-        update_trigger!(),
-        "INSERT INTO messages_tri (messages_tri) VALUES ('rebuild');"
-    ))?;
+    tx.execute_batch(update_trigger!())?;
+    {
+        // Every row goes in, as `rebuild` would add them.
+        let mut add = tx.prepare(
+            "INSERT INTO messages_tri (rowid, search, search_file, search_link)
+                 SELECT id, search, search_file, search_link FROM messages
+                 WHERE id >= ?1 AND id < ?2 ORDER BY id",
+        )?;
+        let mut from = low;
+        while from <= high {
+            let to = from.saturating_add(CHUNK as i64 * 4);
+            add.execute(params![from, to])?;
+            meter.indexed(to - 1);
+            from = to;
+        }
+    }
     tx.execute(
         "INSERT INTO contacts (jid, push_name)
              SELECT sender, name FROM (
@@ -784,7 +807,65 @@ fn reindex(tx: &rusqlite::Transaction) -> Result<()> {
              WHERE contacts.push_name = ''",
         [],
     )?;
+    meter.done();
     Ok(())
+}
+
+/// The share of [`reindex`]'s time spent refolding rows, in percent. The
+/// rest fills the index. `search_scale` at 300,000 messages: refolding
+/// took about 3 s, filling the index about 8 s.
+const REFOLD_SHARE: u32 = 30;
+
+/// Turns [`reindex`]'s place in the ID range into a percentage, and
+/// reports each whole percent once.
+struct Meter<'a> {
+    low: i64,
+    span: i64,
+    last: Option<u32>,
+    report: &'a mut dyn FnMut(u32),
+}
+
+impl<'a> Meter<'a> {
+    fn new(low: i64, high: i64, report: &'a mut dyn FnMut(u32)) -> Self {
+        let mut meter = Self {
+            low,
+            span: (high - low).max(0) + 1,
+            last: None,
+            report,
+        };
+        meter.put(0);
+        meter
+    }
+
+    /// Fraction of the ID range up to `id`, in thousandths.
+    fn part(&self, id: i64) -> u64 {
+        let done = (id - self.low + 1).clamp(0, self.span);
+        (done as u128 * 1000 / self.span as u128) as u64
+    }
+
+    /// Rows up to `id` are refolded.
+    fn refolded(&mut self, id: i64) {
+        let p = self.part(id) * u64::from(REFOLD_SHARE) / 1000;
+        self.put(p as u32);
+    }
+
+    /// Rows up to `id` are in the index.
+    fn indexed(&mut self, id: i64) {
+        let p = u64::from(REFOLD_SHARE) + self.part(id) * u64::from(100 - REFOLD_SHARE) / 1000;
+        // 100 waits for the last statement.
+        self.put((p as u32).min(99));
+    }
+
+    fn done(&mut self) {
+        self.put(100);
+    }
+
+    fn put(&mut self, p: u32) {
+        if self.last.is_none_or(|last| p > last) {
+            self.last = Some(p);
+            (self.report)(p);
+        }
+    }
 }
 
 /// `sup_fold(text)` folds text as search does, so names compare the way
@@ -920,11 +1001,29 @@ pub struct Archive {
 
 impl Archive {
     pub fn open(path: &Path, key: &Key, readers: usize) -> Result<Self> {
+        Self::open_with(path, key, readers, &mut |_| {})
+    }
+
+    /// [`Archive::open`] that reports an upgrade of an older file as it
+    /// runs. See [`Upgrade`].
+    pub fn open_with(
+        path: &Path,
+        key: &Key,
+        readers: usize,
+        progress: &mut dyn FnMut(Upgrade),
+    ) -> Result<Self> {
         let mut writer = open_keyed(path, key)?;
         add_functions(&writer)?;
-        migrate_with(&mut writer, STEPS, |tx, version| {
+        migrate_with(&mut writer, STEPS, progress, |tx, version, report| {
             if version == REINDEX_VERSION {
-                reindex(tx)?;
+                let last = STEPS.len() as u32;
+                reindex(tx, &mut |p| {
+                    report(Upgrade {
+                        version,
+                        last,
+                        percent: Some(p),
+                    })
+                })?;
             }
             Ok(())
         })?;
