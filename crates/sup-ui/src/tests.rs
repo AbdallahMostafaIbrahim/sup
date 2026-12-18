@@ -1708,8 +1708,79 @@ fn search_filters_chips_and_arabic() {
     );
     assert!(search_for(&app, "is:starred").is_empty());
     assert_eq!(app.get_search_status(), "No starred messages found.");
+    // Star a message: the Starred filter finds it.
+    let (_, row) = find(&app, |r| !r.body.is_empty() && !r.mine);
+    app.invoke_action("star".into(), row.id);
+    let starred = search_for(&app, "is:starred");
+    assert_eq!(starred.len(), 1);
+    assert_eq!(starred[0].chat, app.get_person().name);
     assert!(search_for(&app, "zebra").is_empty());
     assert_eq!(app.get_search_status(), "No messages found.");
+    // A file name match shows the file name with a file mark.
+    let files = search_for(&app, "file:proofs");
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].kind, "file");
+    assert_eq!(files[0].hit, "proofs");
+    let plain = search_for(&app, "proofs");
+    assert!(plain.len() > 1, "text mentions match too");
+    assert!(plain.iter().any(|h| h.kind == "file" && h.pre == "Print "));
+    assert!(plain.iter().any(|h| h.kind.is_empty()));
+    assert_eq!(search_for(&app, "link:proofs").len(), 0);
+}
+
+#[test]
+fn whole_chat_search_takes_over_the_filter() {
+    let (app, _) = wide();
+    let name = app.get_person().name.to_string();
+    let plain = |w: &&str| w.chars().count() >= 3 && w.chars().all(char::is_alphanumeric);
+    let (_, row) = find(&app, |r| {
+        !r.mine && r.body.split_whitespace().any(|w| plain(&w))
+    });
+    let word = row.body.split_whitespace().find(plain).unwrap().to_string();
+    app.invoke_show_search();
+    app.set_query(word.as_str().into());
+    app.invoke_refresh();
+    assert!(app.get_history_filtered());
+    // The button hands the words to the panel, scoped to this chat.
+    app.invoke_action("search-whole-chat".into(), -1);
+    assert!(app.get_search_open());
+    assert_eq!(app.get_search_query(), word.as_str());
+    assert!(!app.get_is_search(), "the in-chat filter clears");
+    assert!(!app.get_history_filtered());
+    let found = hits(&app);
+    assert!(!found.is_empty());
+    assert!(found.iter().all(|h| h.chat == name.as_str()), "{found:?}");
+    let extra = app.get_search_extra();
+    let labels: Vec<_> = (0..extra.row_count())
+        .map(|i| extra.row_data(i).unwrap().label.to_string())
+        .collect();
+    assert_eq!(labels, ["Starred", format!("This chat: {name}").as_str()]);
+    // Opening a result keeps the scope; removing the chip searches every chat.
+    app.invoke_search_open_hit(0);
+    assert_eq!(app.get_person().name, name.as_str());
+    app.invoke_search_chip("scope".into());
+    assert_eq!(app.get_search_extra().row_count(), 1);
+    assert_eq!(app.get_search_query(), word.as_str());
+}
+
+#[test]
+fn in_chat_filter_matches_words_like_the_archive() {
+    let (app, _) = window(false);
+    let plain = |w: &&str| w.chars().count() >= 3 && w.chars().all(char::is_alphanumeric);
+    let (_, row) = find(&app, |r| {
+        !r.mine && r.body.split_whitespace().filter(plain).count() >= 3
+    });
+    let words: Vec<&str> = row.body.split_whitespace().filter(plain).collect();
+    // Two words in any order, not as one phrase.
+    app.invoke_show_search();
+    app.set_query(format!("{} {}", words[2], words[0]).into());
+    app.invoke_refresh();
+    assert!(app.get_history_filtered());
+    let rows = app.get_messages();
+    assert!(
+        (0..rows.row_count()).any(|i| rows.row_data(i).unwrap().id == row.id),
+        "words in any order match"
+    );
 }
 
 #[test]
@@ -1842,6 +1913,65 @@ fn context_menu_shows_registry_shortcuts() {
     app.invoke_open_menu(target.id, 10.0, 10.0, false);
     let entries = app.get_menu_entries();
     assert_eq!(entries.row_data(0).unwrap().label, "Copy text (1)");
+}
+
+#[test]
+fn synced_whole_chat_search_asks_the_archive_and_marks_files() {
+    use backend::MIRA;
+    use sup_core::Delivery;
+    use sup_engine::{Request, Update};
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    let log = Rc::new(RefCell::new(vec![]));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(log.clone())));
+    app.show().unwrap();
+    let apply = |u: Update| state.borrow_mut().apply(&app, u);
+    app.invoke_show_search();
+    app.set_query("plan".into());
+    app.invoke_refresh();
+    app.invoke_action("search-whole-chat".into(), -1);
+    let Some(Request::Search { filter, before, .. }) = log.borrow().last().cloned() else {
+        panic!("no search request")
+    };
+    assert_eq!(filter.text, "plan");
+    assert!(filter.chat.is_some(), "the archive searches one chat");
+    assert_eq!(before, None);
+    let name = app.get_person().name.to_string();
+    let extra = app.get_search_extra();
+    assert_eq!(
+        extra.row_data(1).unwrap().label,
+        format!("This chat: {name}").as_str()
+    );
+
+    let mut file = stored(7, MIRA, "r7", false, "", Delivery::None, None);
+    file.media = Some(sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Document,
+        file_name: "Q3 plan.pdf".into(),
+        ..Default::default()
+    });
+    let link = stored(
+        6,
+        MIRA,
+        "r6",
+        false,
+        "see https://example.com/plan",
+        Delivery::None,
+        None,
+    );
+    let text = stored(5, MIRA, "r5", false, "the plan", Delivery::None, None);
+    apply(Update::Results {
+        filter,
+        before: None,
+        messages: vec![file, link, text],
+    });
+    let found = hits(&app);
+    let kinds: Vec<_> = found.iter().map(|h| h.kind.to_string()).collect();
+    assert_eq!(kinds, ["file", "link", ""]);
+    assert_eq!(found[0].pre, "Q3 ");
+    assert_eq!(found[0].hit, "plan");
 }
 
 #[test]

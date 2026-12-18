@@ -1,6 +1,11 @@
 //! The global search panel. Synced chats search the encrypted archive
 //! through the engine; the offline demo searches its chats in memory with
 //! the same query rules. Results arrive a page at a time.
+//!
+//! The panel also searches one whole chat. The in-chat filter only checks
+//! loaded messages, so "Search the whole chat" hands its words to the
+//! panel with the chat as a removable scope. Results page through the
+//! archive and open with the same jump and way back as global results.
 
 use super::Inbox;
 use crate::{App, FilterChip, SearchHit};
@@ -8,8 +13,8 @@ use chrono::{Datelike, Local};
 use slint::{Model, ModelRc, VecModel};
 use std::rc::Rc;
 use sup_core::{
-    Media, MessageId, index_text,
-    query::{Kind, Query, SearchFilter, has_link, means_me, snippet, words_match},
+    Media, MessageId, Rich,
+    query::{Field, Fields, Kind, Query, SearchFilter, means_me, snippet},
     search_key,
 };
 use sup_engine::Request;
@@ -28,6 +33,8 @@ pub(super) struct Hit {
     pub sender: String,
     pub text: String,
     pub time: String,
+    /// Where the words matched, when not in the text.
+    pub field: Option<Field>,
 }
 
 pub(super) struct Search {
@@ -41,6 +48,8 @@ pub(super) struct Search {
     loading: bool,
     more: bool,
     query: Query,
+    /// One chat to search through, by index. Shown as a removable chip.
+    pub scope: Option<usize>,
     model: Rc<VecModel<SearchHit>>,
 }
 
@@ -54,6 +63,7 @@ impl Default for Search {
             loading: false,
             more: false,
             query: Query::default(),
+            scope: None,
             model: Rc::new(VecModel::default()),
         }
     }
@@ -90,6 +100,21 @@ fn right_to_left(text: &str) -> bool {
         .is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
 }
 
+/// Where a result matched. Plain words decide when present; otherwise a
+/// `file:` or `link:` filter does.
+fn field_of(f: &SearchFilter, fields: &Fields) -> Option<Field> {
+    let words = f.words();
+    if !words.is_empty() {
+        fields.hit(&words)
+    } else if f.file.is_some() {
+        Some(Field::File)
+    } else if f.link.is_some() {
+        Some(Field::Link)
+    } else {
+        None
+    }
+}
+
 fn chip(key: &str, label: &str, active: bool, removable: bool) -> FilterChip {
     FilterChip {
         key: key.into(),
@@ -110,8 +135,11 @@ impl Inbox {
     /// The query changed: start over from the first page.
     pub fn search_changed(&mut self, app: &App) {
         let query = Query::parse(&app.get_search_query());
-        let filter = query.filter(offset_ms());
-        self.search.words = filter.words();
+        let mut filter = query.filter(offset_ms());
+        if let Some(c) = self.scope() {
+            filter.chat = Some(self.chats[c].borrow().jid.clone());
+        }
+        self.search.words = filter.highlight();
         self.search.hits.clear();
         self.search.rest.clear();
         self.search.model.set_vec(vec![]);
@@ -136,13 +164,41 @@ impl Inbox {
                 },
             );
         } else {
-            let mut all = self.demo_hits(&filter);
+            let mut all = self.demo_hits(&filter, self.scope());
             let rest = all.split_off(PAGE.min(all.len()));
             self.search.more = !rest.is_empty();
             self.search.rest = rest;
             self.push_hits(all);
         }
         self.render_search(app);
+    }
+
+    /// The chat the panel searches, when it still exists.
+    fn scope(&self) -> Option<usize> {
+        self.search.scope.filter(|&c| c < self.chats.len())
+    }
+
+    /// Search the open chat through the whole archive. The in-chat filter's
+    /// words move to the panel, the filter clears and the chat returns to
+    /// where the reader was, so opening a result can come back there.
+    pub fn search_whole_chat(&mut self, app: &App) {
+        if self.chats.is_empty() || app.get_home() {
+            return;
+        }
+        let text = app.get_query().trim().to_string();
+        if self.history.is_filtered() || app.get_is_search() {
+            let anchor = self.before_search;
+            self.clear_filter(app);
+            if let Some(anchor) = anchor {
+                self.restore(app, anchor, false);
+            }
+            self.render(app);
+        }
+        self.search.scope = Some(self.current);
+        app.set_search_query(text.into());
+        app.set_search_scroll(0.0);
+        self.search_changed(app);
+        self.open_search(app);
     }
 
     /// The list nears its end: show the next page.
@@ -204,13 +260,25 @@ impl Inbox {
                 } else {
                     m.sender_name.clone()
                 };
+                let file = m.media.as_ref().map(|i| i.file_name.as_str()).unwrap_or("");
+                let url = match &m.extra.rich {
+                    Some(Rich::Link(l)) => l.url.as_str(),
+                    _ => "",
+                };
+                let field = field_of(&filter, &Fields::new(&m.text, file, "", &[url]));
                 Hit {
                     chat,
                     store_id: Some(m.id),
                     id: None,
                     sender,
-                    text: stored_text(m),
+                    // A file name match shows the file name.
+                    text: if field == Some(Field::File) && !file.trim().is_empty() {
+                        file.trim().to_string()
+                    } else {
+                        stored_text(m)
+                    },
                     time: when(m.ts, ""),
+                    field,
                 }
             })
             .collect();
@@ -252,22 +320,29 @@ impl Inbox {
                 hit: hit.into(),
                 post: post.into(),
                 time: h.time.as_str().into(),
+                kind: match h.field {
+                    Some(Field::File) => "file",
+                    Some(Field::Link) => "link",
+                    _ => "",
+                }
+                .into(),
             });
         }
         self.search.hits.extend(hits);
     }
 
-    /// Search the demo chats with the archive's rules.
-    fn demo_hits(&self, f: &SearchFilter) -> Vec<Hit> {
+    /// Search the demo chats with the archive's rules. `scope` limits the
+    /// search to one chat.
+    fn demo_hits(&self, f: &SearchFilter, scope: Option<usize>) -> Vec<Hit> {
         let mut out = vec![];
-        if f.starred {
-            // The demo search does not cover stars.
-            return out;
-        }
         let chat_name = f.chat_name.as_deref().map(|n| search_key(n.trim()));
         let from = f.from.as_deref().map(str::trim);
-        let words = f.words();
-        for &ci in &self.order {
+        let (words, file_words, link_words) = (f.words(), f.file_words(), f.link_words());
+        let chats: Vec<usize> = match scope {
+            Some(c) => vec![c],
+            None => self.order.clone(),
+        };
+        for ci in chats {
             let chat = self.chats[ci].borrow();
             if chat_name
                 .as_deref()
@@ -276,7 +351,7 @@ impl Inbox {
                 continue;
             }
             for m in chat.messages().iter().rev() {
-                if m.deleted {
+                if m.deleted || (f.starred && !m.starred) {
                     continue;
                 }
                 if let Some(from) = from {
@@ -289,14 +364,23 @@ impl Inbox {
                         continue;
                     }
                 }
+                let file = match &m.media {
+                    Some(Media::Document { name, .. }) => name.as_str(),
+                    _ => "",
+                };
+                let fields = Fields::new(&m.text, file, "", &[]);
                 let kind_ok = match f.kind {
                     None => true,
                     Some(Kind::Image) => m.photo().is_some(),
+                    Some(Kind::Video) => matches!(m.media, Some(Media::Video { .. })),
                     Some(Kind::Document) => matches!(m.media, Some(Media::Document { .. })),
                     Some(Kind::Voice) => matches!(m.media, Some(Media::Voice { .. })),
-                    Some(Kind::Link) => has_link(&m.text),
+                    Some(Kind::Link) => !fields.link.is_empty(),
                 };
-                if !kind_ok {
+                if !kind_ok
+                    || (f.file.is_some() && fields.file.is_empty())
+                    || (f.link.is_some() && fields.link.is_empty())
+                {
                     continue;
                 }
                 if (f.after.is_some() || f.before.is_some())
@@ -306,14 +390,17 @@ impl Inbox {
                 {
                     continue;
                 }
-                let searchable = match &m.media {
-                    Some(Media::Document { name, .. }) => format!("{} {name}", m.text),
-                    _ => m.text.clone(),
-                };
-                if !words.is_empty() && !words_match(&words, &index_text(&searchable)) {
+                let all = format!("{} {} {}", fields.body, fields.file, fields.link);
+                if !sup_core::query::words_match(&words, &all)
+                    || !sup_core::query::words_match(&file_words, &fields.file)
+                    || !sup_core::query::words_match(&link_words, &fields.link)
+                {
                     continue;
                 }
-                let text = if m.has_text() {
+                let field = field_of(f, &fields);
+                let text = if field == Some(Field::File) {
+                    file.to_string()
+                } else if m.has_text() {
                     m.text.clone()
                 } else {
                     m.preview()
@@ -325,6 +412,7 @@ impl Inbox {
                     sender: m.sender.clone(),
                     text,
                     time: when(m.ts, &m.time),
+                    field,
                 });
                 if out.len() >= DEMO_LIMIT {
                     return out;
@@ -341,6 +429,9 @@ impl Inbox {
             "is:starred" => q.starred = !q.starred,
             "from" => q.from = None,
             "in" => q.chat = None,
+            "file" => q.file = None,
+            "link" => q.link = None,
+            "scope" => self.search.scope = None,
             "after" => q.after = None,
             "before" => q.before = None,
             other => {
@@ -373,11 +464,21 @@ impl Inbox {
             })
             .collect::<Vec<_>>();
         let mut extra = vec![chip("is:starred", "Starred", q.starred, false)];
+        let scope = self.scope().map(|c| self.chats[c].borrow().name.clone());
+        if let Some(name) = &scope {
+            extra.push(chip("scope", &format!("This chat: {name}"), true, true));
+        }
         if let Some(from) = &q.from {
             extra.push(chip("from", &format!("From {from}"), true, true));
         }
         if let Some(chat) = &q.chat {
             extra.push(chip("in", &format!("In {chat}"), true, true));
+        }
+        if let Some(file) = &q.file {
+            extra.push(chip("file", &format!("File {file}"), true, true));
+        }
+        if let Some(link) = &q.link {
+            extra.push(chip("link", &format!("Link {link}"), true, true));
         }
         if let Some(day) = q.after {
             extra.push(chip("after", &format!("After {day}"), true, true));
@@ -389,15 +490,20 @@ impl Inbox {
         app.set_search_extra(ModelRc::from(Rc::new(VecModel::from(extra))));
         let shown = self.search.hits.len();
         let status = if q.is_empty() {
-            "Search messages in every chat. Narrow it with from:name, in:\"chat\", has:image or after:2026-01-01."
+            match &scope {
+                Some(name) => format!(
+                    "Search every message in {name}, including older ones. Narrow it with from:name, file:name or has:image."
+                ),
+                None => "Search messages in every chat. Narrow it with from:name, in:\"chat\", file:name, link:site or has:image.".into(),
+            }
         } else if self.search.loading && shown == 0 {
-            "Searching…"
+            "Searching…".into()
         } else if shown == 0 && q.starred {
-            "No starred messages found."
+            "No starred messages found.".into()
         } else if shown == 0 {
-            "No messages found."
+            "No messages found.".into()
         } else {
-            ""
+            String::new()
         };
         app.set_search_status(status.into());
         app.set_search_count(

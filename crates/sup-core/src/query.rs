@@ -4,6 +4,8 @@
 //! `from:ahmed has:image in:"Work group" after:2026-01-01 كتاب` reads as
 //! text `كتاب` from a sender whose name contains `ahmed`, in chats whose
 //! name contains `Work group`, with a photo, on or after 1 January 2026.
+//! `file:plan` matches file names only and `link:example.com` web
+//! addresses only. Plain words match text, file names and links.
 
 use crate::{index_text, search_key};
 use std::ops::Range;
@@ -12,18 +14,26 @@ use std::ops::Range;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Image,
+    Video,
     Document,
     Voice,
     Link,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Image, Kind::Document, Kind::Voice, Kind::Link];
+    pub const ALL: [Kind; 5] = [
+        Kind::Image,
+        Kind::Video,
+        Kind::Document,
+        Kind::Voice,
+        Kind::Link,
+    ];
 
     /// The word after `has:`.
     pub fn word(self) -> &'static str {
         match self {
             Kind::Image => "image",
+            Kind::Video => "video",
             Kind::Document => "document",
             Kind::Voice => "voice",
             Kind::Link => "link",
@@ -34,6 +44,7 @@ impl Kind {
     pub fn label(self) -> &'static str {
         match self {
             Kind::Image => "Photos",
+            Kind::Video => "Videos",
             Kind::Document => "Documents",
             Kind::Voice => "Voice",
             Kind::Link => "Links",
@@ -43,6 +54,7 @@ impl Kind {
     pub fn parse(word: &str) -> Option<Kind> {
         Some(match word.to_lowercase().as_str() {
             "image" | "images" | "photo" | "photos" | "picture" => Kind::Image,
+            "video" | "videos" | "gif" => Kind::Video,
             "document" | "documents" | "doc" | "file" | "files" | "pdf" => Kind::Document,
             "voice" | "audio" | "ptt" => Kind::Voice,
             "link" | "links" | "url" => Kind::Link,
@@ -56,6 +68,7 @@ impl Kind {
         let label = |l: &str| text == l || text.starts_with(&format!("{l}: "));
         match self {
             Kind::Image => label("Photo"),
+            Kind::Video => label("Video"),
             Kind::Document => label("Document"),
             Kind::Voice => text == "Voice message",
             Kind::Link => has_link(text),
@@ -67,6 +80,102 @@ impl Kind {
 pub fn has_link(text: &str) -> bool {
     let lower = text.to_lowercase();
     lower.contains("http://") || lower.contains("https://") || lower.contains("www.")
+}
+
+/// Whether a whitespace-separated word is a web address.
+fn is_link(word: &str) -> bool {
+    let lower = word.to_lowercase();
+    lower.contains("http://") || lower.contains("https://") || lower.starts_with("www.")
+}
+
+/// The web addresses in text, in order.
+pub fn links(text: &str) -> Vec<&str> {
+    text.split_whitespace().filter(|w| is_link(w)).collect()
+}
+
+/// Text without its web addresses.
+pub fn without_links(text: &str) -> String {
+    text.split_whitespace()
+        .filter(|w| !is_link(w))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A web address as the link field indexes it: without the scheme or
+/// `www.`, so `link:example.com` finds `https://www.example.com/a`.
+pub fn link_words(url: &str) -> String {
+    let mut rest = url.trim();
+    if let Some(at) = rest.to_ascii_lowercase().find("://") {
+        rest = &rest[at + 3..];
+    }
+    if rest.len() >= 4 && rest.is_char_boundary(4) && rest[..4].eq_ignore_ascii_case("www.") {
+        rest = &rest[4..];
+    }
+    rest.to_string()
+}
+
+/// The three searchable fields of a message, each folded with
+/// [`index_text`]. Body holds the text without web addresses and the words
+/// of structured content. File holds the file name. Link holds the web
+/// addresses from the text and from a link preview.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fields {
+    pub body: String,
+    pub file: String,
+    pub link: String,
+}
+
+impl Fields {
+    /// `words` are structured-content words, such as a poll question;
+    /// `urls` are addresses from structured content, such as a preview.
+    pub fn new(text: &str, file_name: &str, words: &str, urls: &[&str]) -> Fields {
+        let mut all: Vec<String> = links(text).into_iter().map(link_words).collect();
+        all.extend(
+            urls.iter()
+                .filter(|u| !u.trim().is_empty())
+                .map(|u| link_words(u)),
+        );
+        Fields {
+            body: index_text(&format!("{} {words}", without_links(text))),
+            file: index_text(file_name),
+            link: index_text(&all.join(" ")),
+        }
+    }
+
+    /// Which field the words matched. Text wins over a file name, a file
+    /// name over a link. `None` when no single field holds every word.
+    pub fn hit(&self, words: &[String]) -> Option<Field> {
+        if words.is_empty() {
+            return None;
+        }
+        [
+            (Field::Text, &self.body),
+            (Field::File, &self.file),
+            (Field::Link, &self.link),
+        ]
+        .into_iter()
+        .find(|(_, f)| words_match(words, f))
+        .map(|(field, _)| field)
+    }
+}
+
+/// Where a result matched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Text,
+    File,
+    Link,
+}
+
+impl Field {
+    /// The word the UI uses for the field.
+    pub fn word(self) -> &'static str {
+        match self {
+            Field::Text => "text",
+            Field::File => "file",
+            Field::Link => "link",
+        }
+    }
 }
 
 /// A calendar day from `YYYY-MM-DD`.
@@ -147,6 +256,10 @@ pub struct SearchFilter {
     /// messages.
     pub from: Option<String>,
     pub kind: Option<Kind>,
+    /// Words to find in file names only.
+    pub file: Option<String>,
+    /// Words to find in web addresses only.
+    pub link: Option<String>,
     /// Unix milliseconds, inclusive.
     pub after: Option<i64>,
     /// Unix milliseconds, exclusive.
@@ -162,6 +275,8 @@ impl SearchFilter {
             && self.chat_name.is_none()
             && self.from.is_none()
             && self.kind.is_none()
+            && self.file_words().is_empty()
+            && self.link_words().is_empty()
             && self.after.is_none()
             && self.before.is_none()
             && !self.starred
@@ -169,11 +284,36 @@ impl SearchFilter {
 
     /// Folded words of the text part.
     pub fn words(&self) -> Vec<String> {
-        index_text(&self.text)
-            .split_whitespace()
-            .map(String::from)
-            .collect()
+        folded_words(&self.text)
     }
+
+    /// Folded words that must match a file name.
+    pub fn file_words(&self) -> Vec<String> {
+        self.file.as_deref().map(folded_words).unwrap_or_default()
+    }
+
+    /// Folded words that must match a web address.
+    pub fn link_words(&self) -> Vec<String> {
+        self.link
+            .as_deref()
+            .map(|l| folded_words(&link_words(l)))
+            .unwrap_or_default()
+    }
+
+    /// Every folded word a result highlights: text, file and link words.
+    pub fn highlight(&self) -> Vec<String> {
+        let mut all = self.words();
+        all.extend(self.file_words());
+        all.extend(self.link_words());
+        all
+    }
+}
+
+fn folded_words(text: &str) -> Vec<String> {
+    index_text(text)
+        .split_whitespace()
+        .map(String::from)
+        .collect()
 }
 
 /// Whether `from:` names our own messages.
@@ -201,6 +341,8 @@ pub struct Query {
     pub from: Option<String>,
     pub chat: Option<String>,
     pub kind: Option<Kind>,
+    pub file: Option<String>,
+    pub link: Option<String>,
     pub before: Option<Day>,
     pub after: Option<Day>,
     pub starred: bool,
@@ -280,6 +422,14 @@ impl Query {
                     q.chat = Some(value);
                     true
                 }
+                "file" if !value.is_empty() => {
+                    q.file = Some(value);
+                    true
+                }
+                "link" | "url" if !value.is_empty() => {
+                    q.link = Some(value);
+                    true
+                }
                 "has" => Kind::parse(&value).map(|k| q.kind = Some(k)).is_some(),
                 "before" => Day::parse(&value).map(|d| q.before = Some(d)).is_some(),
                 "after" => Day::parse(&value).map(|d| q.after = Some(d)).is_some(),
@@ -303,6 +453,8 @@ impl Query {
             && self.from.is_none()
             && self.chat.is_none()
             && self.kind.is_none()
+            && self.file.is_none()
+            && self.link.is_none()
             && self.before.is_none()
             && self.after.is_none()
             && !self.starred
@@ -317,6 +469,8 @@ impl Query {
             chat_name: self.chat.clone(),
             from: self.from.clone(),
             kind: self.kind,
+            file: self.file.clone(),
+            link: self.link.clone(),
             after: self.after.map(|d| d.start_ms(offset_ms)),
             before: self.before.map(|d| d.start_ms(offset_ms)),
             starred: self.starred,
@@ -337,6 +491,12 @@ impl std::fmt::Display for Query {
         }
         if let Some(kind) = self.kind {
             parts.push(format!("has:{}", kind.word()));
+        }
+        if let Some(file) = &self.file {
+            parts.push(format!("file:{}", quote(file)));
+        }
+        if let Some(link) = &self.link {
+            parts.push(format!("link:{}", quote(link)));
         }
         if let Some(day) = self.after {
             parts.push(format!("after:{day}"));
@@ -558,5 +718,85 @@ mod tests {
         assert!(words_match(&["air".into()], &indexed));
         assert!(!words_match(&["ai".into()], &indexed));
         assert!(means_me("Me") && means_me("you") && !means_me("mira"));
+    }
+
+    #[test]
+    fn file_and_link_keywords_read_and_write_back() {
+        let q = Query::parse(r#"file:"Q3 plan" link:example.com has:video تقرير"#);
+        assert_eq!(q.file.as_deref(), Some("Q3 plan"));
+        assert_eq!(q.link.as_deref(), Some("example.com"));
+        assert_eq!(q.kind, Some(Kind::Video));
+        assert_eq!(q.text, "تقرير");
+        assert_eq!(Query::parse(&q.to_string()), q);
+        let f = q.filter(0);
+        assert_eq!(f.file_words(), ["q3", "plan"]);
+        assert_eq!(f.link_words(), ["example", "com"]);
+        assert_eq!(f.highlight(), ["تقرير", "q3", "plan", "example", "com"]);
+        assert!(!Query::parse("file:report.pdf").filter(0).is_empty());
+        // An empty value stays text.
+        assert_eq!(Query::parse("file: link:").text, "file: link:");
+        assert_eq!(
+            Query::parse("url:https://www.example.com/a")
+                .filter(0)
+                .link_words(),
+            ["example", "com", "a"]
+        );
+    }
+
+    #[test]
+    fn fields_split_text_files_and_links() {
+        let f = Fields::new(
+            "التقرير هنا https://www.Example.com/Plan?q=1 شكراً",
+            "Budget_2026.pdf",
+            "Weekly sync",
+            &["http://docs.example.org/sheet"],
+        );
+        assert_eq!(f.body, " التقرير هنا شكرا weekly sync ");
+        assert_eq!(f.file, " budget 2026 pdf ");
+        assert_eq!(f.link, " example com plan q 1 docs example org sheet ");
+        let w = |s: &str| SearchFilter {
+            text: s.into(),
+            ..Default::default()
+        };
+        assert_eq!(f.hit(&w("تقرير").words()), Some(Field::Text));
+        assert_eq!(f.hit(&w("budget").words()), Some(Field::File));
+        assert_eq!(f.hit(&w("example").words()), Some(Field::Link));
+        assert_eq!(f.hit(&w("sync").words()), Some(Field::Text));
+        // Words spread over two fields match no single one.
+        assert_eq!(f.hit(&w("budget example").words()), None);
+        assert_eq!(f.hit(&[]), None);
+        assert_eq!(link_words("WWW.example.com"), "example.com");
+        assert_eq!(
+            links("see www.a.com and https://b.org/x now"),
+            ["www.a.com", "https://b.org/x"]
+        );
+        assert_eq!(without_links("see www.a.com now"), "see now");
+    }
+
+    #[test]
+    fn arabic_short_words_and_digits_match_mixed_text() {
+        let indexed = index_text("موعدنا في المدرسة الساعة ٥ with Sara ok");
+        let words = |s: &str| {
+            SearchFilter {
+                text: s.into(),
+                ..Default::default()
+            }
+            .words()
+        };
+        // Ta marbuta and ha meet in the middle, so either spelling finds it.
+        assert!(words_match(&words("مدرسه"), &indexed));
+        assert!(words_match(&words("المدرسة"), &indexed));
+        assert!(words_match(&words("ساعه 5"), &indexed));
+        assert!(words_match(&words("في sara"), &indexed));
+        // Short words match word starts only.
+        assert!(words_match(&words("ok"), &indexed));
+        assert!(!words_match(&words("ra"), &indexed));
+        assert!(words_match(&words("sa"), &indexed));
+        // Alef maqsura and ya.
+        assert!(words_match(&words("مستشفي"), &index_text("في المستشفى")));
+        // The highlight still covers the original letters.
+        let text = "زرت المستشفى أمس";
+        let range = find_match(text, &words("مستشفي")).unwrap();
+        assert_eq!(&text[range], "مستشفى");
     }
 }

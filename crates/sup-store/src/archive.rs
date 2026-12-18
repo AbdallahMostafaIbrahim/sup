@@ -1,5 +1,5 @@
 use crate::names::Names;
-use crate::{Key, Result, migrate, open_keyed};
+use crate::{Key, Result, migrate_with, open_keyed};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::{
     path::Path,
@@ -10,14 +10,27 @@ use std::{
 };
 use sup_core::{
     BusinessProfile, Delivery, Extra, Forward, GroupInfo, Header, MediaInfo, MediaKind,
-    ProfileInfo, Rich, Vote, index_text,
-    query::{Kind, SearchFilter, means_me},
+    ProfileInfo, Rich, Vote,
+    query::{Fields, Kind, SearchFilter, means_me},
     rich::flags,
     search_key,
 };
 
+/// Keeps the search index in step with edits. Reindexing drops it while it
+/// rewrites rows, then rebuilds the index once.
+macro_rules! update_trigger {
+    () => {
+        "CREATE TRIGGER messages_au AFTER UPDATE OF search, search_file, search_link ON messages BEGIN
+         INSERT INTO messages_tri (messages_tri, rowid, search, search_file, search_link)
+             VALUES ('delete', old.id, old.search, old.search_file, old.search_link);
+         INSERT INTO messages_tri (rowid, search, search_file, search_link)
+             VALUES (new.id, new.search, new.search_file, new.search_link);
+     END;"
+    };
+}
+
 /// Migrations for the history archive, in order. Never edit a released step.
-pub(crate) const STEPS: &[&str] = &[
+pub const STEPS: &[&str] = &[
     "CREATE TABLE chats (
         jid TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -188,7 +201,51 @@ pub(crate) const STEPS: &[&str] = &[
     // their tokens until a merge. The rebuild drops tokens marked before.
     "INSERT INTO messages_tri (messages_tri, rank) VALUES ('secure-delete', 1);
      INSERT INTO messages_tri (messages_tri) VALUES ('rebuild');",
+    // File names and links get their own search fields, so `file:` and
+    // `link:` match only there. The index drops per-row sizes, which only
+    // relevance ranking reads. `from:` reads a sender's rows through their
+    // own index. `Archive::open` refolds every row and rebuilds the search
+    // index in the same transaction. See `reindex`.
+    concat!(
+        "ALTER TABLE messages ADD COLUMN search_file TEXT NOT NULL DEFAULT '';
+     ALTER TABLE messages ADD COLUMN search_link TEXT NOT NULL DEFAULT '';
+     CREATE INDEX messages_by_sender ON messages (sender, id);
+     DROP TRIGGER messages_ai;
+     DROP TRIGGER messages_ad;
+     DROP TRIGGER messages_au;
+     DROP TABLE messages_tri;
+     CREATE VIRTUAL TABLE messages_tri USING fts5(
+         search, search_file, search_link,
+         content='messages', content_rowid='id', tokenize='trigram', columnsize=0);
+     CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
+         INSERT INTO messages_tri (rowid, search, search_file, search_link)
+             VALUES (new.id, new.search, new.search_file, new.search_link);
+     END;
+     CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
+         INSERT INTO messages_tri (messages_tri, rowid, search, search_file, search_link)
+             VALUES ('delete', old.id, old.search, old.search_file, old.search_link);
+     END;
+     ",
+        update_trigger!(),
+        // The new index keeps deleted text out for good, as step 13 set
+        // for the old one.
+        "INSERT INTO messages_tri (messages_tri, rank) VALUES ('secure-delete', 1);"
+    ),
 ];
+
+/// The archive version that refolds rows and rebuilds the search index.
+const REINDEX_VERSION: u32 = 14;
+
+/// Batches at least this long get [`BULK_CACHE`].
+const BULK_ROWS: usize = 500;
+
+/// Bulk writes touch the search index and the message indexes all over.
+/// SQLite's default 2 MB page cache then rereads and decrypts the same
+/// pages again and again: a larger cache made history imports about four
+/// times faster in `search_scale`. The cache shrinks back after the write,
+/// so idle memory stays as it was.
+const BULK_CACHE: &str = "PRAGMA cache_size = -65536;";
+const NORMAL_CACHE: &str = "PRAGMA cache_size = -2000; PRAGMA shrink_memory;";
 
 /// The largest still the archive keeps. A 640 px JPEG is far smaller.
 pub const MAX_STILL: usize = 256 * 1024;
@@ -433,19 +490,42 @@ fn delivery(rank: i64) -> Delivery {
 
 const COLUMNS: &str = "id, chat, remote_id, sender, sender_name, from_me, text, ts, delivery, quote, attempts, edited, deleted, view_once, expires_at, starred, media_kind, media_mime, media_size, media_name, media_seconds, media_width, media_height, media_thumb, media_handle, rich, rich_thumb, header, flags, media_pages, pinned_at";
 
-/// What the search index holds for a message: its text, a file name and
-/// the words of structured content, such as a place or a poll question.
-fn searchable(text: &str, media: Option<&MediaInfo>, extra: Option<&Extra>) -> String {
-    let words = extra
-        .and_then(|e| e.rich.as_ref())
-        .map(rich_words)
-        .unwrap_or_default();
+/// What the search index holds for a message: its text and the words of
+/// structured content, such as a place or a poll question; the file name;
+/// and web addresses from the text and a link preview.
+fn searchable(text: &str, media: Option<&MediaInfo>, extra: Option<&Extra>) -> Fields {
+    let rich = extra.and_then(|e| e.rich.as_ref());
     let name = media.map(|m| m.file_name.as_str()).unwrap_or_default();
-    name_search(text, Some(&format!("{name} {words}")))
+    fields(text, name, rich)
+}
+
+fn fields(text: &str, file_name: &str, rich: Option<&Rich>) -> Fields {
+    let words = rich.map(rich_words).unwrap_or_default();
+    let url = match rich {
+        Some(Rich::Link(l)) => l.url.as_str(),
+        _ => "",
+    };
+    Fields::new(text, file_name, &words, &[url])
+}
+
+/// The search fields of a stored row after its text changed. The file name
+/// and structured content stay.
+fn refold(conn: &Connection, id: i64, text: &str) -> rusqlite::Result<Fields> {
+    let (name, rich): (String, Option<String>) = conn
+        .query_row(
+            "SELECT coalesce(media_name, ''), rich FROM messages WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .unwrap_or_default();
+    let rich = rich.and_then(|t| Rich::decode(&t));
+    Ok(fields(text, &name, rich.as_ref()))
 }
 
 /// Searchable words of structured content. Notices name people by phone
-/// number here; display names resolve when read.
+/// number here; display names resolve when read. A link preview's address
+/// goes to the link field instead.
 fn rich_words(rich: &Rich) -> String {
     match rich {
         Rich::Location(l) => format!("{} {}", l.name, l.address),
@@ -457,7 +537,7 @@ fn rich_words(rich: &Rich) -> String {
             .collect::<Vec<_>>()
             .join(" "),
         Rich::Poll(p) => format!("{} {}", p.question, p.options.join(" ")),
-        Rich::Link(l) => format!("{} {} {}", l.title, l.description, l.url),
+        Rich::Link(l) => format!("{} {}", l.title, l.description),
         Rich::Card(c) => format!(
             "{} {} {} {}",
             c.title,
@@ -468,13 +548,6 @@ fn rich_words(rich: &Rich) -> String {
         Rich::Notice(n) => n.text(&crate::names::fallback),
         Rich::Call(c) => c.text(false),
         Rich::Unsupported(kind) => kind.clone(),
-    }
-}
-
-fn name_search(text: &str, name: Option<&str>) -> String {
-    match name.filter(|n| !n.is_empty()) {
-        Some(name) => index_text(&format!("{text} {name}")),
-        None => index_text(text),
     }
 }
 
@@ -656,26 +729,61 @@ fn set_media(conn: &Connection, id: i64, media: Option<&MediaInfo>) -> rusqlite:
     Ok(())
 }
 
-/// Recompute the search column with the current folding rules. The update
-/// trigger refreshes the index.
-fn reindex(conn: &mut Connection) -> Result<()> {
-    let tx = conn.transaction()?;
-    let rows: Vec<(i64, String, String, Option<String>)> = tx
-        .prepare("SELECT id, text, coalesce(media_name, ''), rich FROM messages WHERE deleted = 0 AND view_once = 0")?
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
-        .collect::<rusqlite::Result<_>>()?;
-    for (id, text, name, rich) in rows {
-        let words = rich
-            .and_then(|t| Rich::decode(&t))
-            .map(|r| rich_words(&r))
-            .unwrap_or_default();
-        let search = name_search(&text, Some(&format!("{name} {words}")));
-        tx.execute(
-            "UPDATE messages SET search = ?2 WHERE id = ?1",
-            params![id, search],
+/// Refold every row's search fields with the current rules, then rebuild
+/// the index once. Runs inside the migration's transaction, so a crash
+/// leaves the old version and the next open starts again. Rows go in
+/// chunks by ID, and only rows whose fields change are written.
+///
+/// Also records the name each sender's messages carried as their push
+/// name when none is stored, so `from:` finds senders that older builds
+/// never named.
+fn reindex(tx: &rusqlite::Transaction) -> Result<()> {
+    const CHUNK: usize = 5000;
+    tx.execute_batch(BULK_CACHE)?;
+    tx.execute_batch("DROP TRIGGER messages_au;")?;
+    {
+        let mut read = tx.prepare(
+            "SELECT id, text, coalesce(media_name, ''), rich, search FROM messages
+             WHERE id > ?1 AND deleted = 0 AND view_once = 0 ORDER BY id LIMIT ?2",
         )?;
+        let mut write = tx.prepare(
+            "UPDATE messages SET search = ?2, search_file = ?3, search_link = ?4 WHERE id = ?1",
+        )?;
+        let mut last = 0i64;
+        loop {
+            let rows: Vec<(i64, String, String, Option<String>, String)> = read
+                .query_map(params![last, CHUNK as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
+                .collect::<rusqlite::Result<_>>()?;
+            let Some(end) = rows.last().map(|r| r.0) else {
+                break;
+            };
+            for (id, text, name, rich, old) in rows {
+                let rich = rich.and_then(|t| Rich::decode(&t));
+                let f = fields(&text, &name, rich.as_ref());
+                if f.body != old || !f.file.is_empty() || !f.link.is_empty() {
+                    write.execute(params![id, f.body, f.file, f.link])?;
+                }
+            }
+            last = end;
+        }
     }
-    tx.commit()?;
+    tx.execute_batch(concat!(
+        update_trigger!(),
+        "INSERT INTO messages_tri (messages_tri) VALUES ('rebuild');"
+    ))?;
+    tx.execute(
+        "INSERT INTO contacts (jid, push_name)
+             SELECT sender, name FROM (
+                 SELECT sender, trim(sender_name) AS name, max(id) FROM messages
+                 WHERE from_me = 0 AND trim(sender_name) != '' AND instr(sender_name, '@') = 0
+                 GROUP BY sender)
+             WHERE 1
+         ON CONFLICT(jid) DO UPDATE SET push_name = excluded.push_name
+             WHERE contacts.push_name = ''",
+        [],
+    )?;
     Ok(())
 }
 
@@ -718,6 +826,88 @@ fn like(w: &str) -> String {
     w.replace('!', "!!").replace('%', "!%").replace('_', "!_")
 }
 
+/// A JSON array of strings, for `json_each` in a query.
+fn json_list(items: &[String]) -> String {
+    let quoted: Vec<String> = items
+        .iter()
+        .map(|i| format!("\"{}\"", i.replace('\\', "\\\\").replace('"', "\\\"")))
+        .collect();
+    format!("[{}]", quoted.join(","))
+}
+
+/// The search fields, as the archive and its index name them.
+const FIELDS: &[&str] = &["search", "search_file", "search_link"];
+
+/// How many word matches a narrow filter checks at a time.
+const WINDOW: usize = 2000;
+
+/// The index a search query walks.
+#[derive(Clone, Copy, PartialEq)]
+enum Drive {
+    /// The trigram index, newest match first.
+    Words,
+    Chat,
+    Senders,
+    Starred,
+    Days,
+    Rows,
+}
+
+/// Windows of word matches a narrow filter checks before it reads its own
+/// rows.
+const ROUNDS: usize = 8;
+
+/// How a search query matches words.
+#[derive(Clone, Copy)]
+enum Check<'a> {
+    /// Through the trigram index, which drives the query.
+    Index(&'a str),
+    /// Among these row IDs, which the trigram index matched.
+    Ids(&'a [i64]),
+    /// LIKE on each row, newest first by row ID.
+    Like,
+    /// LIKE on each row, newest first by time.
+    LikeByTime,
+}
+
+/// A row ID limit on a search query.
+#[derive(Clone, Copy)]
+enum Bound {
+    /// Rows before this one, such as the last result of the previous page.
+    Below(i64),
+}
+
+/// The parts of a search every query plan shares: the words with their
+/// fields, and SQL conditions with their arguments.
+struct Plan<'a> {
+    words: &'a [(String, &'static [&'static str])],
+    filters: &'a str,
+    args: &'a [rusqlite::types::Value],
+}
+
+impl Plan<'_> {
+    /// The trigram query for words of two or more characters, or `None`
+    /// when there are none. A two-letter word carries the space before it,
+    /// so it matches the start of a word.
+    fn terms(&self) -> Option<String> {
+        let terms: Vec<String> = self
+            .words
+            .iter()
+            .filter(|(w, _)| w.chars().count() >= 2)
+            .map(|(w, cols)| {
+                let lead = if w.chars().count() == 2 { " " } else { "" };
+                let phrase = format!("\"{lead}{}\"", w.replace('"', "\"\""));
+                if cols.len() == FIELDS.len() {
+                    phrase
+                } else {
+                    format!("{{{}}} : {phrase}", cols.join(" "))
+                }
+            })
+            .collect();
+        (!terms.is_empty()).then(|| terms.join(" AND "))
+    }
+}
+
 /// The message archive. One writer and a few readers, each keyed when it
 /// opens, before migrations run.
 pub struct Archive {
@@ -732,11 +922,13 @@ impl Archive {
     pub fn open(path: &Path, key: &Key, readers: usize) -> Result<Self> {
         let mut writer = open_keyed(path, key)?;
         add_functions(&writer)?;
-        let before: u32 = writer.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        migrate(&mut writer, STEPS)?;
-        if before > 0 && before < 4 {
-            reindex(&mut writer)?;
-        }
+        migrate_with(&mut writer, STEPS, |tx, version| {
+            if version == REINDEX_VERSION {
+                reindex(tx)?;
+            }
+            Ok(())
+        })?;
+        writer.execute_batch(NORMAL_CACHE)?;
         let readers = (0..readers)
             .map(|_| {
                 let conn = open_keyed(path, key)?;
@@ -829,26 +1021,29 @@ impl Archive {
         if let Some(id) = existing {
             return Ok(Inserted::Duplicate(id));
         }
+        let f = if m.view_once {
+            Fields::default()
+        } else {
+            searchable(m.text, m.media, m.extra)
+        };
         tx.execute(
-            "INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery, quote, seen, expires_at, view_once)
-             VALUES (?1, ?2, ?3, ?10, ?4, ?5, ?6, ?7, ?8, ?9, ?4, ?11, ?12)",
+            "INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery, quote, seen, expires_at, view_once, search_file, search_link)
+             VALUES (?1, ?2, ?3, ?10, ?4, ?5, ?6, ?7, ?8, ?9, ?4, ?11, ?12, ?13, ?14)",
             params![
                 m.chat,
                 m.remote_id,
                 m.sender,
                 m.from_me,
                 if m.view_once { VIEW_ONCE_TEXT } else { m.text },
-                if m.view_once {
-                    String::new()
-                } else {
-                    searchable(m.text, m.media, m.extra)
-                },
+                f.body,
                 m.ts,
                 rank(m.delivery),
                 m.quote,
                 m.sender_name,
                 m.expires_at,
-                m.view_once
+                m.view_once,
+                f.file,
+                f.link
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -1222,18 +1417,19 @@ impl Archive {
     /// Replace a message's text after its author edited it.
     pub fn edit(&self, chat: &str, remote_id: &str, text: &str) -> Result<Option<StoredMessage>> {
         let conn = self.write();
-        let name: Option<String> = conn
+        let id: Option<i64> = conn
             .query_row(
-                "SELECT coalesce(media_name, '') FROM messages WHERE chat = ?1 AND remote_id = ?2",
+                "SELECT id FROM messages WHERE chat = ?1 AND remote_id = ?2",
                 params![chat, remote_id],
                 |r| r.get(0),
             )
             .optional()?;
-        let search = name_search(text, name.as_deref());
+        let Some(id) = id else { return Ok(None) };
+        let f = refold(&conn, id, text)?;
         let changed = conn.execute(
-            "UPDATE messages SET text = ?3, search = ?4, edited = 1
-             WHERE chat = ?1 AND remote_id = ?2 AND deleted = 0 AND view_once = 0",
-            params![chat, remote_id, text, search],
+            "UPDATE messages SET text = ?2, search = ?3, search_file = ?4, search_link = ?5, edited = 1
+             WHERE id = ?1 AND deleted = 0 AND view_once = 0",
+            params![id, text, f.body, f.file, f.link],
         )?;
         drop(conn);
         if changed == 0 {
@@ -1366,9 +1562,14 @@ impl Archive {
         self.search_in(query, None, limit)
     }
 
-    /// Search with filters, newest first by archive order. `before` continues
-    /// from the last result of the previous page. Text words match as in
-    /// [`Archive::search_in`]. A filter with only a chat returns nothing.
+    /// Search with filters, newest first: by archive order, or by time for
+    /// starred messages and date ranges without words. `before` continues
+    /// from the last result of the previous page. Plain words match the
+    /// text, file name or link fields; `file:` and `link:` words match only
+    /// their field. Words of three or more characters match anywhere,
+    /// shorter words at the start of a word. Senders and chats match by
+    /// display name: the address book, push names and aliases. A filter
+    /// with only a chat returns nothing.
     pub fn search_filtered(
         &self,
         f: &SearchFilter,
@@ -1379,48 +1580,46 @@ impl Archive {
         if f.is_empty() {
             return Ok(vec![]);
         }
-        let folded = index_text(&f.text);
-        let words: Vec<&str> = folded.split_whitespace().collect();
-        const LIKE: &str = " AND m.search LIKE ? ESCAPE '!'";
-        let columns = COLUMNS
-            .split(", ")
-            .map(|c| format!("m.{c}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        // Conditions every path shares. Deleted and view-once rows keep no
+        let mut words: Vec<(String, &[&str])> = vec![];
+        words.extend(f.words().into_iter().map(|w| (w, FIELDS)));
+        words.extend(f.file_words().into_iter().map(|w| (w, &FIELDS[1..2])));
+        words.extend(f.link_words().into_iter().map(|w| (w, &FIELDS[2..3])));
+        // Conditions every plan shares. Deleted and view-once rows keep no
         // text, so filters alone must skip them too.
         let mut filters = String::from(" AND m.deleted = 0 AND m.view_once = 0");
-        let mut filter_args: Vec<Value> = vec![];
+        let mut args: Vec<Value> = vec![];
         if f.starred {
             filters.push_str(" AND m.starred = 1");
         }
         if let Some(chat) = &f.chat {
             filters.push_str(" AND m.chat = ?");
-            filter_args.push(chat.clone().into());
+            args.push(chat.clone().into());
         }
-        if let Some(name) = f
-            .chat_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-        {
-            filters.push_str(
-                " AND m.chat IN (SELECT jid FROM chats WHERE sup_fold(name) LIKE ? ESCAPE '!')",
-            );
-            filter_args.push(format!("%{}%", like(&search_key(name))).into());
-        }
+        // Senders and chats resolve to addresses first. A name that matches
+        // nobody matches no message.
+        let mut senders = None;
         if let Some(from) = f.from.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
             if means_me(from) {
                 filters.push_str(" AND m.from_me = 1");
             } else {
-                filters.push_str(
-                    " AND m.from_me = 0 AND (sup_fold(m.sender_name) LIKE ? ESCAPE '!'
-                       OR m.sender IN (SELECT jid FROM contacts WHERE sup_fold(name) LIKE ? ESCAPE '!'))",
-                );
-                let pattern: Value = format!("%{}%", like(&search_key(from))).into();
-                filter_args.push(pattern.clone());
-                filter_args.push(pattern);
+                senders = Some(self.names()?.people_named(&search_key(from)));
             }
+        }
+        let chats = match f.chat_name.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() => Some(self.chats_named(name)?),
+            _ => None,
+        };
+        if senders.as_ref().is_some_and(Vec::is_empty) || chats.as_ref().is_some_and(Vec::is_empty)
+        {
+            return Ok(vec![]);
+        }
+        if let Some(jids) = &senders {
+            filters.push_str(" AND m.from_me = 0 AND m.sender IN (SELECT value FROM json_each(?))");
+            args.push(json_list(jids).into());
+        }
+        if let Some(jids) = &chats {
+            filters.push_str(" AND m.chat IN (SELECT value FROM json_each(?))");
+            args.push(json_list(jids).into());
         }
         // Media rows carry their kind. Rows stored before media details
         // existed kept a text label such as `Photo: caption` instead.
@@ -1428,6 +1627,10 @@ impl Archive {
             Some(Kind::Image) => filters.push_str(
                 " AND (m.media_kind = 'photo' OR (m.media_kind IS NULL
                    AND (m.text = 'Photo' OR substr(m.text, 1, 7) = 'Photo: ')))",
+            ),
+            Some(Kind::Video) => filters.push_str(
+                " AND (m.media_kind IN ('video', 'gif') OR (m.media_kind IS NULL
+                   AND (m.text = 'Video' OR substr(m.text, 1, 7) = 'Video: ')))",
             ),
             Some(Kind::Document) => filters.push_str(
                 " AND (m.media_kind = 'document' OR (m.media_kind IS NULL
@@ -1437,73 +1640,218 @@ impl Archive {
                 " AND (m.media_kind IN ('voice', 'audio')
                    OR (m.media_kind IS NULL AND m.text = 'Voice message'))",
             ),
-            Some(Kind::Link) => filters.push_str(
-                " AND (m.text LIKE '%http://%' OR m.text LIKE '%https://%' OR m.text LIKE '%www.%')",
-            ),
+            Some(Kind::Link) => filters.push_str(" AND m.search_link != ''"),
             None => {}
+        }
+        if f.file.is_some() {
+            filters.push_str(" AND m.search_file != ''");
+        }
+        if f.link.is_some() {
+            filters.push_str(" AND m.search_link != ''");
         }
         if let Some(after) = f.after {
             filters.push_str(" AND m.ts >= ?");
-            filter_args.push(after.into());
+            args.push(after.into());
         }
         if let Some(end) = f.before {
             filters.push_str(" AND m.ts < ?");
-            filter_args.push(end.into());
+            args.push(end.into());
         }
-        if let Some(id) = before {
-            filters.push_str(" AND m.id < ?");
-            filter_args.push(id.into());
-        }
+        let plan = Plan {
+            words: &words,
+            filters: &filters,
+            args: &args,
+        };
 
-        let mut args: Vec<Value> = vec![];
-        let long: Vec<&str> = words
-            .iter()
-            .copied()
-            .filter(|w| w.chars().count() >= 3)
-            .collect();
-        let short = |w: &str| format!("% {}%", like(w));
-        let mut sql;
-        if f.chat.is_some() || long.is_empty() {
-            // One chat is small, and short words cannot use the trigram
-            // index: walk rows newest first and stop at the limit. Long
-            // words match anywhere, short words at the start of a word.
-            sql = format!("SELECT {columns} FROM messages m WHERE 1");
-            for w in &words {
-                sql.push_str(LIKE);
-                args.push(
-                    if w.chars().count() >= 3 {
-                        format!("%{}%", like(w))
-                    } else {
-                        short(w)
-                    }
-                    .into(),
-                );
-            }
-            sql.push_str(&filters);
-            args.extend(filter_args);
-            sql.push_str(" ORDER BY m.id DESC");
+        // Pick the index that bounds the work. Words of two or more
+        // characters go through the trigram index: the space before every
+        // indexed word makes a two-letter word three characters long.
+        // Without such words, one chat, a few chats or a few senders read
+        // their own rows; starred rows and date ranges walk their time
+        // indexes; anything else walks rows newest first.
+        let by_rows = if f.chat.is_some() || chats.is_some() {
+            Some(Drive::Chat)
+        } else if senders.is_some() {
+            Some(Drive::Senders)
+        } else if f.after.is_some() || f.before.is_some() {
+            Some(Drive::Days)
         } else {
-            // The trigram index returns rows newest first by row ID, so the
-            // limit stops the scan instead of sorting every match.
-            sql = format!(
-                "SELECT {columns} FROM messages_tri t JOIN messages m ON m.id = t.rowid
-                 WHERE messages_tri MATCH ?"
+            None
+        };
+        let Some(terms) = plan.terms() else {
+            let drive = by_rows.unwrap_or(if f.starred {
+                Drive::Starred
+            } else {
+                Drive::Rows
+            });
+            // Time indexes list rows by time; the rest by row ID.
+            let check = if matches!(drive, Drive::Starred | Drive::Days) {
+                Check::LikeByTime
+            } else {
+                Check::Like
+            };
+            return self.run(&plan, drive, check, before.map(Bound::Below), limit);
+        };
+        // A date range checks its rows by time, not by ID, so words walk the
+        // trigram index with the dates as a condition.
+        let Some(drive) = by_rows.filter(|d| *d != Drive::Days) else {
+            // Every row older than the range's end has a row ID up to the
+            // largest the time index holds for it. Reading that from the
+            // index is far cheaper than reading every newer match.
+            let ceiling = match f.before {
+                Some(end) => Some(self.read(|c| {
+                    c.prepare_cached(
+                        "SELECT coalesce(max(rowid), 0) + 1 FROM messages
+                         INDEXED BY messages_by_ts WHERE ts < ?1",
+                    )?
+                    .query_row([end], |r| r.get::<_, i64>(0))
+                })?),
+                None => None,
+            };
+            let below = match (before, ceiling) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+            return self.run(
+                &plan,
+                Drive::Words,
+                Check::Index(&terms),
+                below.map(Bound::Below),
+                limit,
             );
-            args.push(
-                long.iter()
-                    .map(|w| format!("\"{}\"", w.replace('"', "\"\"")))
-                    .collect::<Vec<_>>()
-                    .join(" ")
-                    .into(),
-            );
-            for w in words.iter().filter(|w| w.chars().count() < 3) {
-                sql.push_str(LIKE);
-                args.push(short(w).into());
+        };
+        // Words under a narrow filter. The trigram index lists the newest
+        // matching row IDs, a window at a time, and the filter's own index
+        // keeps those it holds, without reading any row's text. Rare words
+        // end in the first window. Common words that the filter's rows lack
+        // stop after a few windows and read the filter's rows instead,
+        // below the last ID checked.
+        let mut rows = vec![];
+        let mut below = before;
+        for _ in 0..ROUNDS {
+            let ids: Vec<i64> = self.read(|c| {
+                let mut sql =
+                    String::from("SELECT rowid FROM messages_tri WHERE messages_tri MATCH ?");
+                let mut window: Vec<Value> = vec![terms.clone().into()];
+                if let Some(id) = below {
+                    sql.push_str(" AND rowid < ?");
+                    window.push(id.into());
+                }
+                sql.push_str(&format!(" ORDER BY rowid DESC LIMIT {WINDOW}"));
+                c.prepare_cached(&sql)?
+                    .query_map(rusqlite::params_from_iter(window.iter()), |r| r.get(0))?
+                    .collect()
+            })?;
+            let Some(&floor) = ids.last() else {
+                return Ok(rows);
+            };
+            let found = self.run(&plan, drive, Check::Ids(&ids), None, limit - rows.len())?;
+            rows.extend(found);
+            if rows.len() >= limit || ids.len() < WINDOW {
+                return Ok(rows);
             }
-            sql.push_str(&filters);
-            args.extend(filter_args);
-            sql.push_str(" ORDER BY t.rowid DESC");
+            below = Some(floor);
         }
+        let rest = self.run(
+            &plan,
+            drive,
+            Check::Like,
+            below.map(Bound::Below),
+            limit - rows.len(),
+        )?;
+        rows.extend(rest);
+        Ok(rows)
+    }
+
+    /// One search query: `drive` picks the index and `check` how words
+    /// match. Results come newest first by row ID, or by time for
+    /// [`Check::LikeByTime`].
+    fn run(
+        &self,
+        plan: &Plan,
+        drive: Drive,
+        check: Check,
+        bound: Option<Bound>,
+        limit: usize,
+    ) -> Result<Vec<StoredMessage>> {
+        let terms = match check {
+            Check::Index(terms) => Some(terms),
+            _ => None,
+        };
+        let by_time = matches!(check, Check::LikeByTime);
+        // Words the trigram index already matched skip LIKE.
+        let indexed = matches!(check, Check::Index(_) | Check::Ids(_));
+        use rusqlite::types::Value;
+        let columns = COLUMNS
+            .split(", ")
+            .map(|c| format!("m.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let index = match drive {
+            Drive::Words => "",
+            Drive::Chat => " INDEXED BY messages_by_chat",
+            Drive::Senders => " INDEXED BY messages_by_sender",
+            Drive::Starred => " INDEXED BY messages_starred",
+            Drive::Days => " INDEXED BY messages_by_ts",
+            Drive::Rows => "",
+        };
+        let mut args: Vec<Value> = vec![];
+        let mut sql = match terms {
+            Some(terms) => {
+                args.push(terms.to_string().into());
+                format!(
+                    "SELECT {columns} FROM messages_tri t JOIN messages m ON m.id = t.rowid
+                     WHERE messages_tri MATCH ?"
+                )
+            }
+            None => format!("SELECT {columns} FROM messages m{index} WHERE 1"),
+        };
+        if let Check::Ids(ids) = check {
+            let list: Vec<String> = ids.iter().map(i64::to_string).collect();
+            sql.push_str(" AND m.id IN (SELECT value FROM json_each(?))");
+            args.push(format!("[{}]", list.join(",")).into());
+        }
+        for (w, cols) in plan.words {
+            if indexed && w.chars().count() >= 2 {
+                continue;
+            }
+            // Long words anywhere, short words at the start of a word.
+            let pattern: Value = if w.chars().count() >= 3 {
+                format!("%{}%", like(w))
+            } else {
+                format!("% {}%", like(w))
+            }
+            .into();
+            let any = cols
+                .iter()
+                .map(|c| format!("m.{c} LIKE ? ESCAPE '!'"))
+                .collect::<Vec<_>>()
+                .join(" OR ");
+            sql.push_str(&format!(" AND ({any})"));
+            args.extend(std::iter::repeat_n(pattern, cols.len()));
+        }
+        sql.push_str(plan.filters);
+        args.extend(plan.args.iter().cloned());
+        // The trigram index honors row ID bounds on its own column.
+        let id = if terms.is_some() { "t.rowid" } else { "m.id" };
+        match bound {
+            Some(Bound::Below(id)) if by_time => {
+                sql.push_str(" AND (m.ts, m.id) < (SELECT ts, id FROM messages WHERE id = ?)");
+                args.push(id.into());
+            }
+            Some(Bound::Below(below)) => {
+                sql.push_str(&format!(" AND {id} < ?"));
+                args.push(below.into());
+            }
+            None => {}
+        }
+        sql.push_str(if by_time {
+            " ORDER BY m.ts DESC, m.id DESC"
+        } else if terms.is_some() {
+            " ORDER BY t.rowid DESC"
+        } else {
+            " ORDER BY m.id DESC"
+        });
         sql.push_str(&format!(" LIMIT {limit}"));
         let mut rows: Vec<StoredMessage> = self.read(|c| {
             c.prepare_cached(&sql)?
@@ -1514,23 +1862,50 @@ impl Archive {
         Ok(rows)
     }
 
+    /// Chats whose display name contains `name`, folded as search folds.
+    /// Direct chats go by the address book first, as the chat list shows
+    /// them.
+    fn chats_named(&self, name: &str) -> Result<Vec<String>> {
+        let key = search_key(name);
+        let names = self.names()?;
+        let chats: Vec<(String, String)> = self.read(|c| {
+            c.prepare_cached("SELECT jid, name FROM chats")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })?;
+        Ok(chats
+            .into_iter()
+            .filter(|(jid, stored)| search_key(&names.chat(jid, stored)).contains(&key))
+            .map(|(jid, _)| jid)
+            .collect())
+    }
+
     /// Store many messages in one transaction, as history sync and imports
     /// do. Duplicates are skipped. They count as already seen, so opening a
     /// chat never sends read receipts for old history.
     pub fn insert_many(&self, messages: &[NewMessage]) -> Result<usize> {
         let mut conn = self.write();
+        let bulk = messages.len() >= BULK_ROWS;
+        if bulk {
+            conn.execute_batch(BULK_CACHE)?;
+        }
         let tx = conn.transaction()?;
         let mut added = 0;
         {
             let mut insert = tx.prepare_cached(
-                "INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery, quote, seen, expires_at, view_once)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12)
+                "INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery, quote, seen, expires_at, view_once, search_file, search_link)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?13, ?14)
                  ON CONFLICT (chat, remote_id) DO NOTHING",
             )?;
             let mut touch = tx.prepare_cached(
                 "UPDATE chats SET updated_at = max(updated_at, ?2) WHERE jid = ?1",
             )?;
             for m in messages {
+                let f = if m.view_once {
+                    Fields::default()
+                } else {
+                    searchable(m.text, m.media, m.extra)
+                };
                 let inserted = insert.execute(params![
                     m.chat,
                     m.remote_id,
@@ -1538,16 +1913,14 @@ impl Archive {
                     m.sender_name,
                     m.from_me,
                     if m.view_once { VIEW_ONCE_TEXT } else { m.text },
-                    if m.view_once {
-                        String::new()
-                    } else {
-                        searchable(m.text, m.media, m.extra)
-                    },
+                    f.body,
                     m.ts,
                     rank(m.delivery),
                     m.quote,
                     m.expires_at,
-                    m.view_once
+                    m.view_once,
+                    f.file,
+                    f.link
                 ])?;
                 if inserted == 1 && !m.view_once {
                     let id = tx.last_insert_rowid();
@@ -1559,6 +1932,9 @@ impl Archive {
             }
         }
         tx.commit()?;
+        if bulk {
+            conn.execute_batch(NORMAL_CACHE)?;
+        }
         Ok(added)
     }
 
@@ -1586,9 +1962,11 @@ impl Archive {
                     else {
                         continue;
                     };
+                    let f = searchable(m.text, m.media, m.extra);
                     tx.execute(
-                        "UPDATE messages SET text = ?2, search = ?3 WHERE id = ?1",
-                        params![id, m.text, searchable(m.text, m.media, m.extra)],
+                        "UPDATE messages SET text = ?2, search = ?3, search_file = ?4, search_link = ?5
+                         WHERE id = ?1",
+                        params![id, m.text, f.body, f.file, f.link],
                     )?;
                     set_media(&tx, id, m.media)?;
                     set_extra(&tx, id, m.extra)?;
@@ -1609,9 +1987,11 @@ impl Archive {
                     else {
                         continue;
                     };
+                    let f = searchable(m.text, None, m.extra);
                     tx.execute(
-                        "UPDATE messages SET text = ?2, search = ?3 WHERE id = ?1",
-                        params![id, m.text, searchable(m.text, None, m.extra)],
+                        "UPDATE messages SET text = ?2, search = ?3, search_file = ?4, search_link = ?5
+                         WHERE id = ?1",
+                        params![id, m.text, f.body, f.file, f.link],
                     )?;
                     set_extra(&tx, id, m.extra)?;
                     changed.push(id);
@@ -2104,7 +2484,8 @@ impl Archive {
     pub fn revoke(&self, chat: &str, remote_id: &str) -> Result<Option<StoredMessage>> {
         let conn = self.write();
         let changed = conn.execute(
-            "UPDATE messages SET text = '', search = '', quote = NULL, deleted = 1,
+            "UPDATE messages SET text = '', search = '', search_file = '', search_link = '',
+                 quote = NULL, deleted = 1,
                  media_kind = NULL, media_mime = NULL, media_size = NULL, media_name = NULL,
                  media_seconds = NULL, media_width = NULL, media_height = NULL,
                  media_thumb = NULL, media_handle = NULL, rich = NULL, rich_thumb = NULL,
@@ -2166,8 +2547,17 @@ impl Archive {
             ))?
             .query_map([now], message)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        // Many rows at once, as after days offline, touch the search index
+        // all over. See `BULK_CACHE`.
+        let bulk = gone.len() >= BULK_ROWS;
+        if bulk {
+            tx.execute_batch(BULK_CACHE)?;
+        }
         tx.execute("DELETE FROM messages WHERE expires_at <= ?1", [now])?;
         tx.commit()?;
+        if bulk {
+            conn.execute_batch(NORMAL_CACHE)?;
+        }
         Ok(gone)
     }
 
@@ -2195,17 +2585,11 @@ impl Archive {
     /// Change the text of a queued message that was never handed to the network.
     pub fn edit_pending(&self, id: i64, text: &str) -> Result<Option<StoredMessage>> {
         let conn = self.write();
-        let name: Option<String> = conn
-            .query_row(
-                "SELECT coalesce(media_name, '') FROM messages WHERE id = ?1",
-                [id],
-                |r| r.get(0),
-            )
-            .optional()?;
+        let f = refold(&conn, id, text)?;
         let changed = conn.execute(
-            "UPDATE messages SET text = ?2, search = ?3
+            "UPDATE messages SET text = ?2, search = ?3, search_file = ?4, search_link = ?5
              WHERE id = ?1 AND from_me = 1 AND delivery IN (1, 5) AND attempts = 0",
-            params![id, text, name_search(text, name.as_deref())],
+            params![id, text, f.body, f.file, f.link],
         )?;
         drop(conn);
         if changed == 0 {

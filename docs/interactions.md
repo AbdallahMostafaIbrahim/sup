@@ -208,7 +208,11 @@ Use the search box above the chat list. Chats filters people and groups by name.
 
 Ctrl+Shift+F focuses Messages. With the field focused, Alt+Shift+Left selects Chats and Alt+Shift+Right selects Messages. Use the arrow keys to move through results and Enter to open one. Esc returns to Chats. Ctrl+F searches the open chat.
 
-Use filter chips or type a query such as `from:ahmed has:image` and `in:"Work Group" after:2026-01-01 has:document`.
+Use filter chips or type a query such as `from:ahmed has:image` and `in:"Work Group" after:2026-01-01 has:document`. Plain words match message text, file names and links. `file:plan` matches file names only, and `link:example.com` web addresses only. A result that matched a file name shows the name with a file icon; a link match shows a link icon. Chips cover photos, videos, documents, voice, links and starred messages. `from:` matches address book names, push names and phone numbers. `in:` matches chat names as the list shows them.
+
+Ctrl+F filters the loaded messages of the open chat with the same word rules. "Search whole chat" beside the filter, or the command of the same name, moves the words to the search panel and searches every message of that chat in the archive, older ones included. The panel shows a "This chat" chip; removing it searches every chat. The filter clears and the chat returns to where the reader was, so Back after opening a result comes back there.
+
+Search folds Arabic letter forms and digits: alef forms (أ إ آ ٱ) match ا, ta marbuta matches ha, alef maqsura and Persian ya match ya, Persian kaf matches kaf, and tatweel and diacritics drop out. Arabic-Indic digits match Western digits. Results show the original text. Words of three or more characters match anywhere in a word; shorter words match the start of a word.
 
 Open profile pictures from avatars. The avatar and name in the chat header open chat details, as do the details button and Ctrl+I. Details show the profile picture, name, phone number or member count, mute, pin and archive toggles, a searchable member list with roles, and the photos, files and links in the loaded messages. The group sidebar includes a searchable member list, roles, shared media, links, documents, voice notes and polls. Let users filter by sender or date and select several items.
 

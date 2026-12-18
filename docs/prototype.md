@@ -123,6 +123,8 @@ The first run sorted every match by time and filtered chat searches after the gl
 
 Limits: the synthetic vocabulary has 30 words, so every query matches many rows. A query whose trigrams are common but whose whole phrase is rare may verify many candidates before it finds 50 results. Re-run with real-shaped text before Week 6 sign-off.
 
+[The search benchmark](search-benchmark.md) replaces these numbers for archive version 13, with a larger vocabulary, files, links, filters and the migration.
+
 ## What remains
 
 The demo uses local data. It has no WhatsApp transport, persistent account, database or background service. The next storage test must cover SQLCipher keys, a packaged restart and Arabic queries against a million messages. Keep account linking manual.

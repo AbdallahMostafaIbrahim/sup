@@ -66,8 +66,8 @@ This review follows [the timeline](timeline.md) in order. Done means the listed 
 
 | Task | Status | Evidence and remaining checks |
 | --- | --- | --- |
-| Search | Partial | Desktop tests cover Arabic queries, filters, pages and return jumps. Check dedicated name, filename and link indexing, starred filters and single-chat archive search. |
-| Search benchmark | Partial | [Search results](prototype.md#search-at-scale) report one million messages. Verify index maintenance after edits, deletions and expiry at that scale. |
+| Search | Done | Store tests cover file and link fields, Arabic folding, name resolution, starred and date paging, narrow filters past the index window and the version 13 migration. Desktop tests cover match icons, starred results and "Search whole chat". |
+| Search benchmark | Done | [The search benchmark](search-benchmark.md) measures one million messages, the migration, and edits, revokes and expiry at that scale. |
 | Details and management | Partial | Desktop, chat and appearance tests cover profiles, members, shared content, bulk changes, favorites and folders. Outbound chat changes still need verification. |
 | Tray and notifications | Partial | [Background tests](../crates/sup-ui/src/background_tests.rs) cover settings, suppression and read state. [Windows checks](background.md#check-on-a-real-desktop) remain open. |
 | Presence and privacy | Partial | Background tests cover viewport receipts, switches, lock and hidden previews. Check Windows Hello, session lock and presence on a real desktop. |

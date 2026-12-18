@@ -12,12 +12,19 @@ pub use rich::{Extra, Forward, Header, Rich, Vote};
 /// and notices.
 pub const ME: &str = "me";
 
-/// Fold Arabic variants, diacritics and digits so queries match the stored text.
+/// Fold Arabic variants, diacritics and digits so queries match the stored
+/// text. Tatweel and diacritics drop out. Alef forms become `ا`, ta marbuta
+/// becomes `ه`, alef maqsura and Persian ya become `ي`, Persian kaf becomes
+/// `ك`, and Arabic-Indic digits become Western digits. Other letters fold to
+/// one letter each, so a match maps back to the original text.
 pub fn search_key(text: &str) -> String {
     text.chars()
         .filter_map(|c| match c {
             '\u{640}' | '\u{64b}'..='\u{65f}' | '\u{670}' => None,
             'أ' | 'إ' | 'آ' | 'ٱ' => Some('ا'),
+            'ة' => Some('ه'),
+            'ى' | 'ی' => Some('ي'),
+            'ک' => Some('ك'),
             '٠'..='٩' | '۰'..='۹' => char::from_digit((c as u32) & 15, 10),
             _ => Some(c),
         })
@@ -760,12 +767,14 @@ impl Chat {
             || self.messages.iter().rev().any(|m| m.matches(query)))
     }
 
-    /// Positions of messages that match a folded query, oldest first.
-    pub fn search(&self, query: &str) -> Vec<usize> {
+    /// Positions of messages that match every folded word, oldest first.
+    /// The rules are the archive's, so the in-chat filter and the archive
+    /// agree. See [`query::words_match`].
+    pub fn search(&self, words: &[String]) -> Vec<usize> {
         self.messages
             .iter()
             .enumerate()
-            .filter(|(_, m)| m.matches(query))
+            .filter(|(_, m)| !m.deleted && m.matches_words(words))
             .map(|(i, _)| i)
             .collect()
     }
@@ -913,11 +922,37 @@ impl Message {
         search_key(&self.text).contains(query)
             || matches!(&self.media, Some(Media::Document { name, .. }) if search_key(name).contains(query))
     }
+
+    /// Whether every folded word matches with the archive's rules: long
+    /// words anywhere, short words at the start of a word. Text and file
+    /// names count.
+    pub fn matches_words(&self, words: &[String]) -> bool {
+        let file = match &self.media {
+            Some(Media::Document { name, .. }) => name.as_str(),
+            _ => "",
+        };
+        query::words_match(words, &index_text(&format!("{} {file}", self.text)))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arabic_letter_forms_fold_one_to_one() {
+        assert_eq!(search_key("مدرسة"), "مدرسه");
+        assert_eq!(search_key("مستشفى"), "مستشفي");
+        assert_eq!(search_key("إسلام آمن أحمد ٱلله"), "اسلام امن احمد الله");
+        assert_eq!(search_key("کتاب فارسی"), "كتاب فارسي");
+        assert_eq!(search_key("جـــميل"), "جميل");
+        assert_eq!(search_key("٢٠٢٦ ۱۲"), "2026 12");
+        assert_eq!(
+            search_key("Meeting في الـمدرسة ٥PM"),
+            "meeting في المدرسه 5pm"
+        );
+        assert_eq!(index_text("غرفة٣، Room-5!"), " غرفه3 room 5 ");
+    }
 
     #[test]
     fn arabic_search_keeps_words_and_folds_variants() {
