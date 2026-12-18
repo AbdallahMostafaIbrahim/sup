@@ -25,11 +25,13 @@ import {ProfileSheet, ProfileView, CommonGroup} from "profile.slint";
 import {Spinner} from "cards.slint";
 import {ComposerCard, ComposerField, ContextBar, MentionPopup, Mention, Context, EmojiHintPopup, EmojiHint, LinkBar, LinkCard} from "composer.slint";
 import {ForwardPicker, ForwardChat, ForwardItem} from "forward.slint";
+import {ToastStack, ToastItem} from "toast.slint";
+import {HomePage, HomeStats, HomeTally, HomeTop, HomeBar, HomeRow} from "home.slint";
 export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker, EmojiPane, AboutInfo }
 export { TabItem, Cap, Member, Shared, ChatWindow, Mention, Context }
 export { EditorView, EditOverlay, EditItem }
 export { Theme, Density, Wall, ListChip, Bulk, FolderPick, Looks, Swatch, Clip }
-export { Player }
+export { Player, ToastItem, HomeStats, HomeTally, HomeTop, HomeBar, HomeRow }
 export { Recording, NowPlaying, StickerPane, StickerCell, VoicePrefs }
 export { Thumb, Transfers, TransferRow, Storage, ChatUse, KindUse, DiagLine }
 export struct Counts { total:int, files:int, text:int, forward:int }
@@ -135,8 +137,19 @@ export component App inherits Window {
     // History shows one sender's messages: their name, or empty.
     in property <string> sender-filter;
     in property <int> sender-count;
-    // The notice offers Undo.
-    in property <bool> notice-undo;
+    // No tab is open: the chat area shows the home page. See
+    // src/inbox/home.rs.
+    in property <bool> home;
+    in property <HomeStats> home-stats;
+    // Bumped to move focus to the home page.
+    private property <int> home-focus;
+    // Toasts above the composer, oldest first. See src/toast.rs.
+    in property <[ToastItem]> toasts;
+    callback toast-dismiss(int);
+    callback toast-act(int);
+    callback toast-hover(bool);
+    // Esc: dismiss the newest toast. False when none shows.
+    callback toast-escape() -> bool;
     // The folder editor. See folders.slint.
     in property <string> folder-title;
     in property <bool> folder-existing;
@@ -268,6 +281,7 @@ export component App inherits Window {
     in-out property <string> modal;
     // The open section of the settings dialog.
     in-out property <int> settings-section;
+    // The newest toast's text, for screen readers and tests.
     in-out property <string> notice;
     in-out property <bool> dragging;
     in-out property <bool> history-focus;
@@ -295,7 +309,8 @@ export component App inherits Window {
     in property <bool> menu-open: true;
     private property <bool> picker-up;
     changed modal => { if modal != "emoji" { picker-up = false; } }
-    private property <bool> info;
+    // The details panel is open. Rust closes it on the home page.
+    in-out property <bool> info;
     // Details slide in over 160 ms and reverse from wherever they are.
     private property <float> info-t: info ? 1 : 0;
     animate info-t { duration: Motion.side; easing: cubic-bezier(0.16, 1, 0.3, 1); }
@@ -475,7 +490,12 @@ export component App inherits Window {
         history.content-y = clamp(history.content-y - dy, min(0px, history.visible-height - history.content-height), 0px);
         root.pinned = root.at-bottom;
     }
-    public function type-here() { history-focus = false; field.focus-input(); }
+    public function type-here() {
+        history-focus = false;
+        // The composer hides on the home page, so focus goes there.
+        if root.home { root.home-focus += 1; return; }
+        field.focus-input();
+    }
     // Select bytes a to b in the composer.
     public function composer-select(a: int, b: int) { field.select(a, b); }
     // The context menu and emoji picker take focus. TextInput clears its anchor on focus loss.
@@ -502,14 +522,14 @@ export component App inherits Window {
     // that already holds the inbox.
     public function focus-history-quiet() { history-focus = true; history-keys.focus(); }
     // Return focus to the composer or the history after an overlay closes.
-    public function restore-focus() { if history-focus { history-keys.focus(); } else { field.focus-input(); } }
+    public function restore-focus() { if root.home { root.home-focus += 1; } else if history-focus { history-keys.focus(); } else { field.focus-input(); } }
     public function search-mode(messages: bool) {
         root.search-open = messages;
         find.query = messages ? root.search-query : root.filter-query;
         find.focus();
     }
     public function focus-search() { root.search-mode(true); }
-    public function toggle-info() { root.info = !root.info; }
+    public function toggle-info() { root.info = !root.home && !root.info; }
     public function menu-at-focus() { menu-request += 1; }
     public function focus-chats() { chat-keys.focus(); root.chat-key("focus"); }
     // Focus only, for Rust, which already holds the state.
@@ -542,7 +562,15 @@ export component App inherits Window {
         // The photo editor asks before it drops edits.
         if modal == "editor" { EditorView.act("escape"); return; }
         if modal != "" { modal = ""; if editing-menu { restore-selection(); } else { restore-focus(); } return; }
-        else if root.bulk.count > 0 { root.bulk-act("bulk-clear", 0, 0); }
+        // Outside the composer, Esc dismisses the newest toast first.
+        if !field.focused && root.toast-escape() { return; }
+        if root.home {
+            if root.bulk.count > 0 { root.bulk-act("bulk-clear", 0, 0); }
+            else if root.side-view != "" { root.action("side-main", 0); }
+            root.type-here();
+            return;
+        }
+        if root.bulk.count > 0 { root.bulk-act("bulk-clear", 0, 0); }
         else if root.side-view != "" { root.action("side-main", 0); }
         else if root.counts.total > 0 { root.action("clear", 0); }
         else if root.is-search { root.is-search = false; query = ""; root.refresh(); }
@@ -698,7 +726,7 @@ export component App inherits Window {
             }
             for c in root.chats: ChatRow {
                 width: chat-list.visible-width - (slim ? 8px : 14px);
-                c: c; current: c.id == root.person.id || (root.split-open && c.id == root.split-person.id);
+                c: c; current: !root.home && (c.id == root.person.id || (root.split-open && c.id == root.split-person.id));
                 compact: slim;
                 focus-ring: c.focused && chat-keys.has-focus;
                 click(toggle, shift) => { root.chat-click(c.id, toggle, shift); }
@@ -1152,6 +1180,17 @@ export component App inherits Window {
             pick(i) => { root.mention-pick(i); }
             hover(i) => { root.mention-index = i; }
         }
+        if root.home: HomePage {
+            width: parent.width; height: parent.height;
+            stats: root.home-stats;
+            wall: root.wall;
+            property <int> request: root.home-focus;
+            changed request => { self.focus(); }
+            init => { self.focus(); }
+            open-chat(i) => { root.open-chat(i); }
+            run(a) => { root.action(a, -1); }
+            key(e) => { return root.keys(e); }
+        }
     }
 
     // Place the emoji picker above the composer's emoji button. Rust calls
@@ -1422,33 +1461,17 @@ export component App inherits Window {
         }
     }
 
-    // A short notice under the chat header. It drops in and fades.
-    if root.notice != "": Rectangle {
-        private property <bool> shown;
-        width: min(root.width - 48px, toast.preferred-width + 62px + (root.notice-undo ? undo.width + 8px : 0px)); height: 40px;
-        y: root.bar-h + 80px;
-        accessible-role: text; accessible-label: root.notice;
-        init => { self.shown = true; }
-        Rectangle {
-            y: parent.shown ? 0px : -Motion.rise;
-            opacity: parent.shown ? 1 : 0;
-            animate y, opacity { duration: Motion.slide; easing: Ease.settle; }
-            background: Theme.raised; border-radius: 20px; border-width: 1px; border-color: Theme.edge-soft;
-            drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow;
-            Image { x: 16px; width: 17px; height: 17px; source: @image-url("../../../assets/icons/info.svg"); colorize: Theme.mint; }
-            toast := Label { x: 42px; text: root.notice; width: parent.width - 58px - (root.notice-undo ? undo.width + 8px : 0px); }
-            undo := Rectangle {
-                visible: root.notice-undo;
-                x: parent.width - self.width - 6px; y: 5px; height: 30px; width: undo-text.preferred-width + 24px;
-                border-radius: 15px; background: undo-area.has-hover ? Theme.mint-deep : transparent;
-                animate background { duration: Motion.quick; }
-                accessible-role: button; accessible-label: "Undo";
-                accessible-action-default => { root.action("undo-chats", 0); }
-                undo-text := Text { text: "Undo"; color: Theme.mint; font-weight: 700; font-size: 13px; vertical-alignment: center; horizontal-alignment: center; }
-                KeyButton { activate => { root.action("undo-chats", 0); } }
-                undo-area := TouchArea { mouse-cursor: pointer; clicked => { root.action("undo-chats", 0); } }
-            }
-        }
+    // Toasts, centered over the conversation and stacked up from just
+    // above the composer.
+    ToastStack {
+        x: root.side + 16px; width: root.content-w - 32px;
+        y: root.bar-h;
+        height: root.home ? root.height - root.bar-h - 20px : compose-box.y - 14px;
+        visible: !Locker.locked && !root.onboarding-up;
+        items: root.toasts;
+        dismiss(id) => { root.toast-dismiss(id); }
+        act(id) => { root.toast-act(id); }
+        hover(on) => { root.toast-hover(on); }
     }
 
     if root.onboarding-t > 0 && !Locker.locked: Onboarding {

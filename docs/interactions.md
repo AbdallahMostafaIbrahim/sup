@@ -20,7 +20,9 @@ A right-click always opens a menu for what is under the pointer. If a menu is al
 
 Tab and Shift+Tab move between controls. A ring marks the focused button. Press Space or Enter to activate it. Release the mouse outside a button to cancel a click.
 
-A faint doodle pattern sits behind the conversation. It never competes with message text.
+A faint doodle pattern sits behind the conversation. It never competes with message text. The tile is `assets/pattern.svg`, written by `scripts/pattern.py`: about 120 small original line doodles in 50 motifs, scattered at random turns on a seamless 420 px tile, with dots and rings in the gaps.
+
+Toasts stack above the composer, centered over the conversation, and above the bottom edge on the home page. The newest sits at the bottom; up to two older ones tuck behind it, each a step higher and 5% smaller. Hovering the stack fans it out and pauses every timer. A toast leaves after 4 seconds, or 6.5 seconds when it offers an action such as Undo. Drag one sideways to dismiss it; a quick flick is enough. Esc dismisses the newest toast when focus is outside the composer. A fourth toast pushes the oldest out, and the same text again moves its toast to the front instead of adding another.
 
 Motion tokens live in the `Motion` and `Ease` globals in `controls.slint`. Hover fills take 120 ms, focus rings and composer growth 160 ms, and sliding bars 200 ms. A press shrinks a surface to 98% over 90 ms and springs back over 200 ms. Chat rows, bubbles, menu items and chips use 98%. Icon buttons and chips use 92%, so the change shows on a small target. Tooltips wait 450 ms under a still pointer, then fade in. Reduced motion sets every duration to zero and turns off every scale and slide.
 
@@ -30,7 +32,7 @@ Icons come from Phosphor Bold: 20 px in buttons and 16 px in menus. Emoji everyw
 
 Sup draws its own title bar, 38 px tall. From the left: the logo, back and forward, the command field (it opens Ctrl+K), the tabs with a "+" button, and the window buttons. Empty space in the bar moves the window. A double-click maximizes or restores it, and a right-click opens the window menu. Windows keeps the resize borders, Aero Snap and the snap layouts flyout on the maximize button. `SUP_NATIVE_FRAME=1` keeps the native frame; the bar then shows no window buttons.
 
-Each tab works in one chat. Ctrl+click or middle-click a chat in the list to open it in a new tab. "+" and Ctrl+T open the command menu as a chat picker. Opening a chat that already has a tab goes to that tab. A plain click opens the chat in the current tab. Close a tab with its x, a middle-click or Ctrl+W; one tab always stays. Drag tabs to reorder them. Ctrl+Tab and Ctrl+Shift+Tab move through tabs, and Ctrl+1 to Ctrl+8 pick one by its place; Ctrl+9 picks the last. Each tab keeps its draft, reading position, filter, search panel, message selection, side view and its own back and forward history. Synced sessions save open tabs and restore them on start.
+Each tab works in one chat. Ctrl+click or middle-click a chat in the list to open it in a new tab. "+" and Ctrl+T open the command menu as a chat picker. Opening a chat that already has a tab goes to that tab. A plain click opens the chat in the current tab. Close a tab with its x, a middle-click or Ctrl+W. Every tab can close. With none open, the chat area shows the home page: today's, this week's and all-time sent and received counts, the last 14 days, the most active chats of the week, the busiest hours of the last 90 days, unread chats by folder, files on this PC and the archive's first message and streaks. The numbers come from the local archive. Click a chat on the home page or in the list to open it in a new tab. Synced sessions save "no tabs" like any other tab state. Drag tabs to reorder them. Ctrl+Tab and Ctrl+Shift+Tab move through tabs, and Ctrl+1 to Ctrl+8 pick one by its place; Ctrl+9 picks the last. Each tab keeps its draft, reading position, filter, search panel, message selection, side view and its own back and forward history. Synced sessions save open tabs and restore them on start.
 
 Drag a chat from the list onto either half of the conversation to open it on that side. The highlighted half shows where the chat will go. Drop a chat on the tab bar to open it at the insertion mark. Esc cancels the drag.
 
@@ -138,7 +140,7 @@ Click to place the caret. Drag to select text. Double-click a word or triple-cli
 
 Spelling suggestions are off by default. Turn on "Spelling suggestions" in Settings under General. Right-click a word to see Windows suggestions or add it to the dictionary. Sup never marks words in the draft. The checker skips links, mentions, shortcodes, code and words with digits.
 
-The composer card keeps one 20 px radius in every state: empty, several lines, reply, edit, link preview and files. The reply, edit and link bars sit inside it with an 8 px inset and a 12 px radius.
+The composer card keeps one 20 px radius in every state: empty, several lines, reply, edit, link preview and files. Focus grows a crisp 2 px accent ring over the 1 px edge, with no glow, and blur shrinks it back. The reply, edit and link bars sit inside it with an 8 px inset and a 12 px radius.
 
 ### Link previews
 

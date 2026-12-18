@@ -133,6 +133,8 @@ pub struct Ctx {
     /// Open tabs, and whether the active tab shows two chats.
     pub tabs: usize,
     pub split: bool,
+    /// No tab is open: the home page shows instead of a chat.
+    pub home: bool,
 }
 
 pub struct Action {
@@ -153,7 +155,33 @@ pub struct Action {
 
 impl Action {
     pub fn available(&self, ctx: &Ctx) -> bool {
-        (self.when)(ctx)
+        !(ctx.home && self.needs_chat(ctx)) && (self.when)(ctx)
+    }
+
+    /// Actions that work on the open chat. The home page has none.
+    fn needs_chat(&self, ctx: &Ctx) -> bool {
+        matches!(
+            self.group,
+            Group::Messages | Group::Selection | Group::Composer
+        ) || matches!(
+            self.id,
+            "details"
+                | "search-chat"
+                | "sender-clear"
+                | "back"
+                | "forward"
+                | "extend"
+                | "menu"
+                | "move"
+                | "split-close"
+                | "split-focus"
+                | "split-pick"
+                | "tab-close"
+                | "tab-next"
+                | "tab-previous"
+                | "tab-number"
+                | "chat-split"
+        ) || (self.menu == Menu::Chat && ctx.chat_targets == 0)
     }
 
     /// The label, with counts for selection actions.
@@ -547,7 +575,7 @@ pub static ACTIONS: &[Action] = &[
         Group::Tabs,
         "Ctrl+W",
         Scope::Global,
-        |c| c.tabs > 1,
+        |c| c.tabs > 0,
     ),
     act(
         "tab-next",

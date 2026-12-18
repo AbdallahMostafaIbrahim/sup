@@ -174,7 +174,7 @@ export component TitleBar inherits Rectangle {
     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; opacity: 0.6; }
 
     Image {
-        x: 15px; width: 18px; height: 18px; source: @image-url("../../../assets/icon.svg");
+        x: 15px; width: 18px; height: 18px; source: @image-url("../../../assets/icon-small.svg");
         opacity: root.window-active ? 1 : 0.6;
         accessible-role: none;
     }
@@ -223,7 +223,7 @@ export component TitleBar inherits Rectangle {
             animate x { duration: me ? 0ms : Motion.hover * 2; easing: Ease.settle; }
             z: me ? 2 : 0;
             width: root.tab-w;
-            tab: tab; active: i == root.active; closable: root.tabs.length > 1;
+            tab: tab; active: i == root.active; closable: true;
             lifted: me;
             hovered: grab.has-hover;
             accessible-role: AccessibleRole.tab;

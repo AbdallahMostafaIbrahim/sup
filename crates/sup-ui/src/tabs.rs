@@ -3,8 +3,9 @@
 //! selection and back and forward history. The inbox stores that place in
 //! `S`; this module only orders tabs.
 //!
-//! One tab always stays open. Opening a chat that already has a tab moves
-//! to that tab instead of adding a second one.
+//! Every tab can close. With none open the inbox shows its home page.
+//! Opening a chat that already has a tab moves to that tab instead of
+//! adding a second one.
 
 /// Which side of the window the second chat of a split tab sits on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -73,16 +74,21 @@ impl<S: Default> Tabs<S> {
         self.list.len()
     }
 
+    /// No tab is open: the home page shows.
+    pub fn is_empty(&self) -> bool {
+        self.list.is_empty()
+    }
+
     pub fn active_index(&self) -> usize {
         self.active
     }
 
-    pub fn active(&self) -> &Tab<S> {
-        &self.list[self.active]
+    pub fn active(&self) -> Option<&Tab<S>> {
+        self.list.get(self.active)
     }
 
-    pub fn active_mut(&mut self) -> &mut Tab<S> {
-        &mut self.list[self.active]
+    pub fn active_mut(&mut self) -> Option<&mut Tab<S>> {
+        self.list.get_mut(self.active)
     }
 
     pub fn get_mut(&mut self, index: usize) -> Option<&mut Tab<S>> {
@@ -103,7 +109,7 @@ impl<S: Default> Tabs<S> {
         if self.list.len() >= MAX {
             return (self.active, false);
         }
-        let at = self.active + 1;
+        let at = (self.active + 1).min(self.list.len());
         self.list.insert(
             at,
             Tab {
@@ -129,7 +135,7 @@ impl<S: Default> Tabs<S> {
 
     /// The tab Ctrl+Tab or Ctrl+Shift+Tab moves to. It wraps around.
     pub fn step(&self, forward: bool) -> usize {
-        let n = self.list.len();
+        let n = self.list.len().max(1);
         if forward {
             (self.active + 1) % n
         } else {
@@ -140,22 +146,25 @@ impl<S: Default> Tabs<S> {
     /// The tab Ctrl+1 to Ctrl+9 moves to. Ctrl+9 is always the last tab.
     pub fn numbered(&self, number: usize) -> Option<usize> {
         match number {
-            9 => Some(self.list.len() - 1),
+            9 => self.list.len().checked_sub(1),
             1..=8 => (number <= self.list.len()).then(|| number - 1),
             _ => None,
         }
     }
 
-    /// Close a tab. The last tab stays. Returns the removed tab. When it
-    /// was active, the tab to its right becomes active, or else the one to
-    /// its left.
+    /// Close a tab and return it. When it was active, the tab to its
+    /// right becomes active, or else the one to its left. Closing the last
+    /// tab leaves none.
     pub fn close(&mut self, index: usize) -> Option<Tab<S>> {
-        if self.list.len() <= 1 || index >= self.list.len() {
+        if index >= self.list.len() {
             return None;
         }
         let tab = self.list.remove(index);
         if index < self.active || self.active >= self.list.len() {
-            self.active = self.active.saturating_sub(1).min(self.list.len() - 1);
+            self.active = self
+                .active
+                .saturating_sub(1)
+                .min(self.list.len().saturating_sub(1));
         }
         Some(tab)
     }
@@ -181,7 +190,7 @@ impl<S: Default> Tabs<S> {
     /// Show `chat` beside the active tab's chat. When another tab already
     /// works in it, that tab merges into this one.
     pub fn split(&mut self, chat: usize, side: Side) {
-        if self.active().chat == chat {
+        if self.active().is_none_or(|t| t.chat == chat) {
             return;
         }
         if let Some(i) = self.find(chat)
@@ -189,13 +198,17 @@ impl<S: Default> Tabs<S> {
         {
             self.close(i);
         }
-        self.active_mut().other = Some((chat, side));
+        if let Some(tab) = self.active_mut() {
+            tab.other = Some((chat, side));
+        }
     }
 
     /// Swap which chat of a split tab is the working one. The chats stay
     /// on their sides of the window.
     pub fn focus_other(&mut self) -> bool {
-        let tab = self.active_mut();
+        let Some(tab) = self.active_mut() else {
+            return false;
+        };
         let Some((other, side)) = tab.other else {
             return false;
         };
@@ -207,7 +220,9 @@ impl<S: Default> Tabs<S> {
     /// End split view in the active tab. With `keep_other`, the second
     /// chat stays and the working one leaves.
     pub fn unsplit(&mut self, keep_other: bool) -> bool {
-        let tab = self.active_mut();
+        let Some(tab) = self.active_mut() else {
+            return false;
+        };
         let Some((other, _)) = tab.other.take() else {
             return false;
         };
@@ -249,7 +264,7 @@ impl<S: Default> Tabs<S> {
     /// Saved form: one line per tab, the working chat's key first and the
     /// split chat's key after a tab character, then a line with the active
     /// index. `key` returns `None` for chats that cannot be saved, such as
-    /// local demo chats.
+    /// local demo chats. With no tabs open, only the index line remains.
     pub fn encode(&self, key: impl Fn(usize) -> Option<String>) -> String {
         let mut lines = vec![];
         let mut active = 0;
@@ -271,10 +286,18 @@ impl<S: Default> Tabs<S> {
     }
 
     /// Restore saved tabs. `find` maps a key back to a chat; unknown chats
-    /// are skipped. Returns false when nothing could be restored.
+    /// are skipped. Returns `None` when saved tabs exist but none could be
+    /// restored. Saved with no tabs open, it restores no tabs.
     pub fn decode(saved: &str, find: impl Fn(&str) -> Option<usize>) -> Option<Self> {
         let mut lines: Vec<&str> = saved.lines().collect();
         let active: usize = lines.pop()?.parse().ok()?;
+        if lines.is_empty() {
+            return Some(Self {
+                list: vec![],
+                active: 0,
+                next_id: 1,
+            });
+        }
         let mut tabs: Option<Self> = None;
         let mut active_index = 0;
         for (n, line) in lines.iter().enumerate() {
@@ -333,11 +356,11 @@ mod tests {
         assert_eq!(t.open(3), (2, false));
         assert!(t.select(2));
         assert!(!t.select(2), "already active");
-        assert_eq!(t.active().chat, 3);
+        assert_eq!(t.active().unwrap().chat, 3);
     }
 
     #[test]
-    fn close_keeps_one_and_picks_a_neighbour() {
+    fn close_picks_a_neighbour_and_can_empty_the_strip() {
         let mut t = Tabs::<()>::new(0);
         t.open(1);
         t.select(1);
@@ -345,21 +368,30 @@ mod tests {
         assert_eq!(chats(&t), [0, 1, 2]);
         // Closing the active middle tab activates the one to its right.
         t.close(1);
-        assert_eq!(t.active().chat, 2);
+        assert_eq!(t.active().unwrap().chat, 2);
         // Closing a tab left of the active one keeps the active chat.
         t.open(4);
         t.close(0);
-        assert_eq!(t.active().chat, 2);
+        assert_eq!(t.active().unwrap().chat, 2);
         t.close(1);
-        t.close(0);
         assert_eq!(chats(&t), [2]);
-        assert!(t.close(0).is_none(), "the last tab stays");
+        assert_eq!(t.close(0).map(|t| t.chat), Some(2), "the last tab closes");
+        assert!(t.is_empty() && t.active().is_none());
+        assert!(t.close(0).is_none());
+        assert_eq!(t.step(true), 0);
+        assert_eq!(t.numbered(9), None);
+        assert!(!t.focus_other() && !t.unsplit(false));
+        t.split(3, Side::Right);
+        assert!(t.is_empty(), "nothing to split with");
+        // A chat opened with no tabs gets the first one.
+        assert_eq!(t.open(7), (0, true));
+        assert_eq!(t.active().unwrap().chat, 7);
         // Closing the active last tab moves left.
         let mut t = Tabs::<()>::new(0);
         t.open(1);
         t.select(1);
         t.close(1);
-        assert_eq!(t.active().chat, 0);
+        assert_eq!(t.active().unwrap().chat, 0);
     }
 
     #[test]
@@ -389,7 +421,7 @@ mod tests {
         t.select(1);
         t.move_tab(1, 3);
         assert_eq!(chats(&t), [0, 2, 3, 1]);
-        assert_eq!(t.active().chat, 1);
+        assert_eq!(t.active().unwrap().chat, 1);
         t.move_tab(0, 9);
         assert_eq!(chats(&t), [2, 3, 1, 0]);
         assert_eq!(t.active_index(), 2);
@@ -401,20 +433,24 @@ mod tests {
         t.open(1);
         t.split(1, Side::Right);
         assert_eq!(chats(&t), [0], "the dragged tab merged");
-        assert_eq!(t.active().other, Some((1, Side::Right)));
-        assert!(t.active().shows(1));
+        assert_eq!(t.active().unwrap().other, Some((1, Side::Right)));
+        assert!(t.active().unwrap().shows(1));
         assert!(t.focus_other());
-        assert_eq!(t.active().chat, 1);
+        assert_eq!(t.active().unwrap().chat, 1);
         assert_eq!(
-            t.active().other,
+            t.active().unwrap().other,
             Some((0, Side::Left)),
             "chats keep their sides"
         );
         assert!(t.unsplit(true));
-        assert_eq!(t.active().chat, 0);
+        assert_eq!(t.active().unwrap().chat, 0);
         assert!(!t.unsplit(false));
         t.split(0, Side::Right);
-        assert_eq!(t.active().other, None, "a chat never splits with itself");
+        assert_eq!(
+            t.active().unwrap().other,
+            None,
+            "a chat never splits with itself"
+        );
     }
 
     #[test]
@@ -424,7 +460,7 @@ mod tests {
         t.open(2);
         t.split(5, Side::Right);
         t.remove_chat(5, 9);
-        assert_eq!(t.active().other, None);
+        assert_eq!(t.active().unwrap().other, None);
         t.remove_chat(2, 9);
         assert_eq!(chats(&t), [0, 1]);
         t.remove_chat(0, 9);
@@ -451,7 +487,7 @@ mod tests {
         let back = Tabs::<()>::decode(&saved, find).unwrap();
         assert_eq!(chats(&back), [1, 3]);
         assert_eq!(
-            back.active().chat,
+            back.active().unwrap().chat,
             3,
             "the active tab survives the skipped one"
         );
@@ -459,5 +495,11 @@ mod tests {
         assert!(Tabs::<()>::decode("", find).is_none());
         assert!(Tabs::<()>::decode("zzz\n0", find).is_none());
         assert!(Tabs::<()>::decode("a@s\na@s\nb@s\n7", find).unwrap().len() == 2);
+        // No tabs open saves as no tabs.
+        let mut none = Tabs::<()>::new(0);
+        none.close(0);
+        let saved = none.encode(key);
+        assert_eq!(saved, "0");
+        assert!(Tabs::<()>::decode(&saved, find).unwrap().is_empty());
     }
 }

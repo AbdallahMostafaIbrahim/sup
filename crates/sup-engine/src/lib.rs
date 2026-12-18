@@ -377,6 +377,12 @@ pub enum Request {
     Focus(bool),
     /// Report what Sup keeps on disk: [`Update::Storage`].
     StorageReport,
+    /// Statistics for the home page: [`Update::Stats`]. `offset_ms` is the
+    /// local time zone's distance ahead of UTC, so days start at local
+    /// midnight.
+    Stats {
+        offset_ms: i64,
+    },
     /// Remove a chat's cached files of these kinds ("photo", "video",
     /// "audio", "document", "sticker"; empty means all) that are at least
     /// `min_size` bytes. Files of messages waiting to send stay.
@@ -413,6 +419,15 @@ pub enum Status {
     LoggedOut,
     /// The server refused the session. Sup waits for the user.
     Blocked(String),
+}
+
+/// The home page's numbers. See [`sup_store::Stats`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StatsReport {
+    pub archive: sup_store::Stats,
+    /// Files in the media cache and the bytes they take on disk.
+    pub files: u64,
+    pub file_bytes: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -540,6 +555,8 @@ pub enum Update {
         chat: String,
         id: i64,
     },
+    /// Statistics from the local archive, for [`Request::Stats`].
+    Stats(Box<StatsReport>),
     /// What Sup keeps on disk, for [`Request::StorageReport`] and after
     /// each cleanup.
     Storage(storage::Report),
@@ -1098,6 +1115,23 @@ impl<P: Fn(Update)> Worker<P> {
         }
         self.plan_transfers();
         self.pump().await;
+    }
+
+    /// Home page statistics: the archive's counts and the media cache.
+    fn stats(&self, offset_ms: i64) {
+        let Some(archive) = self.report(self.store.archive.stats(
+            sup_protocol::now_ms(),
+            offset_ms,
+            5,
+        )) else {
+            return;
+        };
+        let cache = self.report(self.store.media.usage()).unwrap_or_default();
+        (self.publish)(Update::Stats(Box::new(StatsReport {
+            archive,
+            files: cache.items,
+            file_bytes: cache.bytes,
+        })));
     }
 
     /// What Sup keeps on disk. Files cached before kinds were stored get
@@ -3040,6 +3074,7 @@ impl<P: Fn(Update)> Worker<P> {
             Request::Typing { chat, activity } => self.typing(chat, activity).await,
             Request::Focus(focused) => self.focus(focused).await,
             Request::StorageReport => self.storage_report(),
+            Request::Stats { offset_ms } => self.stats(offset_ms),
             Request::DeleteMedia {
                 chat,
                 kinds,

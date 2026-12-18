@@ -7,6 +7,7 @@ mod archive;
 mod keys;
 pub mod media;
 pub mod names;
+pub mod stats;
 
 pub use archive::{
     Archive, ChatRecord, Inserted, MAX_PINNED, ME, Member, Mention, NewMessage, QuotedPreview,
@@ -14,6 +15,7 @@ pub use archive::{
 };
 pub use keys::{Key, KeyFiles, Protector, Unprotected, WindowsUser};
 pub use media::MediaCache;
+pub use stats::{Stats, Tally, TopChat};
 
 use rusqlite::{Connection, OpenFlags};
 use std::path::{Path, PathBuf};

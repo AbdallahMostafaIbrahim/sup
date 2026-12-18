@@ -33,6 +33,7 @@ mod settings;
 mod storage;
 mod tabs;
 mod text;
+mod toast;
 mod video;
 mod voice;
 
@@ -98,6 +99,28 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
         background::opened(&s.current_jid());
     });
     on!(on_send, |s, app| s.send(&app));
+    {
+        // Toast events reach the stack without the inbox, which may be
+        // borrowed when a hover change lands.
+        let toasts = state.borrow().toasts.clone();
+        let t = toasts.clone();
+        app.on_toast_dismiss(move |id| t.dismiss(id as u32));
+        let t = toasts.clone();
+        app.on_toast_hover(move |over| t.hover(over));
+        let t = toasts.clone();
+        app.on_toast_escape(move || t.dismiss_newest());
+        let weak = app.as_weak();
+        let data = state.clone();
+        app.on_toast_act(move |id| {
+            let Some(action) = toasts.action(id as u32) else {
+                return;
+            };
+            toasts.dismiss(id as u32);
+            if let (Some(app), Ok(mut s)) = (weak.upgrade(), data.try_borrow_mut()) {
+                s.act(&app, action.run, 0);
+            }
+        });
+    }
     {
         // The live warning's buttons need the shared state, not a borrow.
         let weak = app.as_weak();

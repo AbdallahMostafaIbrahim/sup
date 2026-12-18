@@ -97,6 +97,7 @@ impl Inbox {
             sender_filter: self.sender.is_some(),
             tabs: self.tabs.len(),
             split: self.split_chat().is_some(),
+            home: self.home(),
             ..Default::default()
         };
         self.chat_ctx(&mut ctx, &self.chat_targets());
@@ -150,7 +151,7 @@ impl Inbox {
     /// on: the selected chats, or else the open chat.
     pub(super) fn chat_targets(&self) -> Vec<usize> {
         if self.chat_selection.is_empty() {
-            (self.current < self.chats.len())
+            (self.current < self.chats.len() && !self.home())
                 .then_some(self.current)
                 .into_iter()
                 .collect()
