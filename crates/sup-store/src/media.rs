@@ -562,6 +562,11 @@ impl MediaCache {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Hand cached pages back to the allocator.
+    pub fn shrink_memory(&self) -> Result<()> {
+        Ok(self.conn().execute_batch("PRAGMA shrink_memory;")?)
+    }
+
     /// The cache file.
     pub fn path(&self) -> &Path {
         &self.path

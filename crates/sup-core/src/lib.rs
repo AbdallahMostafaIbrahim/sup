@@ -765,6 +765,26 @@ impl Chat {
         Some(position)
     }
 
+    /// Keep only the newest `n` messages, to free memory. The kept ones
+    /// keep their identities; a selection, reply or edit of a dropped one
+    /// ends.
+    pub fn keep_newest(&mut self, n: usize) {
+        let cut = self.messages.len().saturating_sub(n);
+        if cut == 0 {
+            return;
+        }
+        self.messages.drain(..cut);
+        self.messages.shrink_to_fit();
+        self.reindex();
+        let index = &self.index;
+        self.selected.retain(|id| index.contains_key(id));
+        for slot in [&mut self.anchor, &mut self.reply, &mut self.editing] {
+            if slot.is_some_and(|id| !index.contains_key(&id)) {
+                *slot = None;
+            }
+        }
+    }
+
     /// Insert older history above the loaded messages. Existing identities
     /// keep pointing at the same messages.
     pub fn prepend(&mut self, count: usize, mut build: impl FnMut(usize, MessageId) -> Message) {
@@ -1027,6 +1047,27 @@ mod tests {
             .map(|m| c.position(m.id).unwrap())
             .collect();
         assert_eq!(picked, [1, 3, 4]);
+    }
+
+    #[test]
+    fn keeping_the_newest_messages_keeps_their_identities() {
+        let mut c = Chat::new("Mira", "", &[]);
+        let ids: Vec<MessageId> = (0..5)
+            .map(|i| c.push(|id| Message::new(id, "Mira", &format!("m{i}"), false, "")))
+            .collect();
+        c.select(ids[0], false, None);
+        c.reply = Some(ids[1]);
+        c.editing = Some(ids[4]);
+        c.keep_newest(2);
+        assert_eq!(c.len(), 2);
+        assert_eq!(c.position(ids[3]), Some(0));
+        assert_eq!(c.get(ids[4]).unwrap().text, "m4");
+        assert!(c.get(ids[0]).is_none());
+        assert!(c.selected.is_empty() && c.anchor.is_none());
+        assert_eq!((c.reply, c.editing), (None, Some(ids[4])));
+        // New messages take fresh identities.
+        let next = c.push(|id| Message::new(id, "Mira", "m5", false, ""));
+        assert!(!ids.contains(&next));
     }
 
     #[test]

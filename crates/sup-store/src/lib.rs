@@ -220,6 +220,11 @@ impl Session {
         Ok(Self { conn })
     }
 
+    /// Hand cached pages back to the allocator.
+    pub fn shrink_memory(&self) -> Result<()> {
+        Ok(self.conn.execute_batch("PRAGMA shrink_memory;")?)
+    }
+
     pub fn get(&self, key: &str) -> Result<Option<Vec<u8>>> {
         use rusqlite::OptionalExtension;
         Ok(self
@@ -296,6 +301,13 @@ impl AccountStore {
             media_key,
             dir,
         })
+    }
+
+    /// Hand every connection's cached pages back to the allocator.
+    pub fn shrink_memory(&self) -> Result<()> {
+        self.archive.shrink_memory()?;
+        self.session.shrink_memory()?;
+        self.media.shrink_memory()
     }
 
     /// The media cache file: in a folder the user chose under Settings,

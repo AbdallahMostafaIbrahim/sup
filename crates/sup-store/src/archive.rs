@@ -1136,6 +1136,17 @@ impl Archive {
         self.writer.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Hand cached pages back to the allocator, as while Sup waits in the
+    /// tray. They load again from disk when needed.
+    pub fn shrink_memory(&self) -> Result<()> {
+        self.write().execute_batch("PRAGMA shrink_memory;")?;
+        for reader in &self.readers {
+            let conn = reader.lock().unwrap_or_else(|e| e.into_inner());
+            conn.execute_batch("PRAGMA shrink_memory;")?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn read<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T> {
         if self.readers.is_empty() {
             return Ok(f(&self.write())?);

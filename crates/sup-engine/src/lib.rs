@@ -150,8 +150,12 @@ pub struct Config {
     /// First reconnect delay. It doubles up to [`Config::max_backoff`].
     pub backoff: Duration,
     pub max_backoff: Duration,
-    /// Messages loaded per chat at startup and per older page.
+    /// Messages per page: a chat's newest page and each older one.
     pub page: usize,
+    /// Chats whose newest page loads at startup: the open chat, then the
+    /// top of the list. The others send only their newest message, as an
+    /// [`Update::Previews`], until the UI asks with [`Request::LoadPage`].
+    pub startup_pages: usize,
     /// Minimum gap between sends, so a long queue does not burst.
     pub send_gap: Duration,
     /// How often disappearing messages are swept.
@@ -221,7 +225,8 @@ impl Config {
             protector,
             backoff: Duration::from_secs(3),
             max_backoff: Duration::from_secs(30),
-            page: 200,
+            page: PAGE,
+            startup_pages: 24,
             send_gap: Duration::from_millis(150),
             sweep: Duration::from_secs(30),
             clock: Arc::new(now_ms),
@@ -375,6 +380,11 @@ pub enum Request {
     /// recipients arrive as [`Update::MessageInfo`], again with each
     /// receipt.
     MessageInfo(Option<i64>),
+    /// Sup went to the tray: hand the archive's cached pages back.
+    ReleaseMemory,
+    /// The newest page of a chat that came only as a preview at startup,
+    /// with its pins. Arrives as a `History` update.
+    LoadPage(String),
     LoadOlder {
         chat: String,
         before: i64,
@@ -579,6 +589,10 @@ pub enum Update {
         preview: Option<sup_core::rich::LinkPreview>,
     },
     Chats(Vec<ChatRecord>),
+    /// The newest message of each chat whose page did not load at
+    /// startup, for the chat list. Ask for the page with
+    /// [`Request::LoadPage`].
+    Previews(Vec<StoredMessage>),
     /// Messages for a chat. `older` pages go above what is loaded. Others
     /// merge in time order, since history can arrive out of order.
     History {
@@ -857,6 +871,9 @@ fn open_store(config: &Config, publish: &impl Fn(Update)) -> sup_store::Result<A
         .join()
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
+
+/// Messages per page, unless [`Config::page`] says otherwise.
+pub const PAGE: usize = 200;
 
 pub struct Engine {
     tx: Option<mpsc::Sender<Request>>,
@@ -1883,8 +1900,9 @@ impl<P: Fn(Update)> Worker<P> {
     /// Cached chats and saved UI state go out before any network work.
     fn publish_cache(&self) {
         let archive = &self.store.archive;
-        if let Some(states) = self.report(archive.states()) {
-            (self.publish)(Update::State(states));
+        let states = self.report(archive.states());
+        if let Some(states) = &states {
+            (self.publish)(Update::State(states.clone()));
         }
         for &id in &self.paused {
             (self.publish)(Update::SendPaused { id, paused: true });
@@ -1897,8 +1915,36 @@ impl<P: Fn(Update)> Worker<P> {
         let Some(chats) = self.report(archive.chats()) else {
             return;
         };
-        for chat in &chats {
+        // The list shows first: the open chat's page, then each other
+        // chat's newest message. Pages for the top of the list follow, and
+        // the rest load when the UI opens them.
+        let selected = states
+            .iter()
+            .flatten()
+            .find(|(k, _)| k == "selected")
+            .map(|(_, v)| v.clone())
+            .filter(|jid| chats.iter().any(|c| c.jid == *jid));
+        if let Some(jid) = &selected {
+            self.publish_page(jid);
+        }
+        let previews: Vec<StoredMessage> = chats
+            .iter()
+            .filter(|c| Some(&c.jid) != selected.as_ref())
+            .filter_map(|c| self.report(archive.messages(&c.jid, None, 1)))
+            .flatten()
+            .collect();
+        if !previews.is_empty() {
+            (self.publish)(Update::Previews(previews));
+        }
+        (self.publish)(Update::Chats(chats.clone()));
+        let paged = chats
+            .iter()
+            .filter(|c| Some(&c.jid) != selected.as_ref())
+            .take(self.config.startup_pages.saturating_sub(1));
+        for chat in paged {
             self.publish_page(&chat.jid);
+        }
+        for chat in &chats {
             if chat.is_group
                 && let Some(members) = self.members(&chat.jid)
                 && !members.is_empty()
@@ -1912,7 +1958,8 @@ impl<P: Fn(Update)> Worker<P> {
                 self.publish_group_info(&chat.jid);
             }
         }
-        (self.publish)(Update::Chats(chats));
+        // The previews read a page from every chat; those stay on disk.
+        self.report(self.store.shrink_memory());
     }
 
     async fn run(mut self, mut rx: mpsc::Receiver<Request>) {
@@ -3753,6 +3800,10 @@ impl<P: Fn(Update)> Worker<P> {
             Request::Unlock => {
                 self.locked = false;
                 self.flush().await;
+            }
+            Request::LoadPage(chat) => self.publish_page(&chat),
+            Request::ReleaseMemory => {
+                self.report(self.store.shrink_memory());
             }
             Request::LoadOlder { chat, before } => {
                 let Some(messages) = self.report(self.store.archive.messages(

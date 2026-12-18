@@ -648,3 +648,87 @@ fn an_hd_copy_upgrades_its_standard_photo() {
     });
     a.message("lone");
 }
+
+#[test]
+fn startup_sends_previews_and_loads_other_pages_on_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let chats = [MIRA, SAM, GROUP, "15550002222@s.whatsapp.net"];
+    {
+        let a = start(dir.path());
+        let mut messages = vec![];
+        for (c, chat) in chats.iter().enumerate() {
+            for n in 0..3 {
+                let ts = 1_000 + (c * 10 + n) as i64;
+                messages.push(incoming(&format!("m{c}-{n}"), chat, chat, "", ts));
+            }
+        }
+        a.net.play(Event::History {
+            messages,
+            last: true,
+        });
+        a.chats("every chat", |c| c.len() == chats.len());
+        a.request(Request::SaveState {
+            key: "selected".into(),
+            value: Some(SAM.into()),
+        });
+        a.engine.shutdown();
+    }
+    let (tx, updates) = mpsc::channel();
+    let mut config = Config::new(dir.path().to_path_buf(), "a", Arc::new(Unprotected));
+    config.startup_pages = 2;
+    let engine = Engine::start(config, Arc::new(Scripted::default()), move |u| {
+        let _ = tx.send(u);
+    });
+    let mut seen = vec![];
+    loop {
+        let u = updates.recv_timeout(TIMEOUT).expect("startup updates");
+        let done = matches!(u, Update::Chats(_));
+        seen.push(u);
+        if done {
+            break;
+        }
+    }
+    // The open chat's page comes first, then one newest message for each
+    // other chat, then the list.
+    let page = seen.iter().position(|u| {
+        matches!(u, Update::History { chat, messages, .. } if chat == SAM && messages.len() == 3)
+    });
+    let previews = seen.iter().position(|u| matches!(u, Update::Previews(_)));
+    assert!(page.unwrap() < previews.unwrap(), "{seen:?}");
+    let Some(Update::Previews(list)) = previews.map(|i| &seen[i]) else {
+        unreachable!()
+    };
+    let mut got: Vec<&str> = list.iter().map(|m| m.chat.as_str()).collect();
+    got.sort_unstable();
+    let mut want: Vec<&str> = chats.iter().copied().filter(|c| *c != SAM).collect();
+    want.sort_unstable();
+    assert_eq!(got, want);
+    assert!(list.iter().all(|m| m.remote_id.ends_with("-2")), "newest");
+    // The top of the list loads next: the newest chat leads it.
+    let top = chats[3];
+    let next = updates.recv_timeout(TIMEOUT).unwrap();
+    assert!(
+        matches!(&next, Update::History { chat, messages, .. } if chat == top && messages.len() == 3),
+        "{next:?}"
+    );
+    // The others wait until asked.
+    assert!(engine.request(Request::LoadPage(MIRA.into())));
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match updates.recv_timeout(left).expect("the asked page") {
+            Update::History {
+                chat,
+                messages,
+                older,
+            } if chat == MIRA => {
+                assert!(!older);
+                assert_eq!(messages.len(), 3);
+                break;
+            }
+            Update::History { chat, .. } => panic!("unasked page for {chat}"),
+            _ => {}
+        }
+    }
+    engine.shutdown();
+}
