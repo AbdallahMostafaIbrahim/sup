@@ -5,6 +5,7 @@ default-members = ["apps/desktop"]
 
 [workspace.package]
 version = "0.1.0"
+license = "AGPL-3.0-or-later"
 edition = "2024"
 publish = false
 

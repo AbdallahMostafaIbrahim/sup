@@ -4,12 +4,14 @@ Decisions only the owner can make before sharing Sup more widely. Each one says 
 
 | Decision | Needed before | Today | Recommendation |
 | --- | --- | --- | --- |
-| [A license for Sup](#a-license-for-sup) | Any public release or public source | None; all rights reserved | Decide after the libsignal question. Pick AGPL-3.0 to remove that risk, or a permissive or proprietary license if you accept it |
-| [wacore-libsignal provenance](#wacore-libsignal-provenance) | A public release | Accepted for the private build | Ask the whatsapp-rust maintainers, then accept or pick AGPL-3.0 |
+| [A license for Sup](#a-license-for-sup) | Any public release or public source | **Decided: AGPL-3.0-or-later** (December 18, 2026) | Done |
+| [wacore-libsignal provenance](#wacore-libsignal-provenance) | A public release | **Settled by AGPL-3.0** | Asking the maintainers is still good practice, no longer a blocker |
 | [Code signing](#code-signing) | Sharing beyond a few trusted people | Unsigned, with SHA-256 hashes | Stay unsigned for the private alpha. Sign with Microsoft's Trusted Signing before a public release |
 | [Updates](#updates) | A second release to other people | Manual: run the newer installer | No updater in 0.1.0. Later, an opt-in check, off by default, for signed installers only |
 
 ## A license for Sup
+
+**Decided December 18, 2026:** the owner asked for a very open license and left the choice open. Sup is AGPL-3.0-or-later, the one open source license that also settles the libsignal question below. The text is in [LICENSE](../LICENSE). The rest of this section is the review that led there.
 
 Sup has no LICENSE file and its crates have no `license` field. Without one, nobody else may copy, change or redistribute Sup. Sharing the private build with a few people works as is: the installer carries every third-party notice.
 
@@ -24,6 +26,8 @@ Constraints from [the license review](licenses.md):
 Recommendation: settle the libsignal question first. If you plan to publish the source anyway, AGPL-3.0 removes the risk at no cost. If you want to keep Sup closed or permissive, accept the libsignal risk in writing first.
 
 ## wacore-libsignal provenance
+
+**Settled by the license choice:** with Sup under AGPL-3.0, the live build complies whether or not the rewrite derives from Signal's AGPL code.
 
 The live build links `wacore-libsignal`, labeled MIT AND BSD-3-Clause. Until November 5, 2026 the same crate held Signal's AGPL-3.0 code. A rewrite replaced it a month before the revision Sup pins. No AGPL file is in what Sup links today. Whether the rewrite is independent is a legal question the files cannot answer. Details are in [the license review](licenses.md#wacore-libsignal-and-signals-agpl-code).
 

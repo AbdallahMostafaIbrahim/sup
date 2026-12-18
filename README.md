@@ -40,7 +40,8 @@ cargo bench -p sup-bench --bench inbox
 | [Interactions](docs/interactions.md) | Keyboard commands, selection, search and media |
 | [Engineering](docs/engineering.md) | Account isolation, local storage and performance targets |
 | [Protocol](docs/protocol.md) | Storage, the engine, the mock server and the whatsapp-rust adapter |
-| [Live test](docs/live-test.md) | How the owner links their own account for a manual test, and the risks || [Roadmap](docs/roadmap.md) | First prototype, release scope and open decisions |
+| [Live test](docs/live-test.md) | How the owner links their own account for a manual test, and the risks |
+| [Roadmap](docs/roadmap.md) | First prototype, release scope and open decisions |
 | [Checklist](docs/checklist.md) | Implementation status and verification |
 
 ## Account risk
@@ -48,3 +49,7 @@ cargo bench -p sup-bench --bench inbox
 Sup will use an unofficial WhatsApp library. [WhatsApp warns](https://faq.whatsapp.com/378279804439436/?locale=en_US) that linking an unofficial client can lead to a temporary or permanent ban. Low traffic does not remove that risk.
 
 Use synthetic conversations and a mock server for development. Keep personal sessions, messages and media out of the repository.
+
+## License
+
+Sup is free software under the [GNU Affero General Public License, version 3 or later](LICENSE). Third-party licenses are listed in [THIRD_PARTY_NOTICES.html](THIRD_PARTY_NOTICES.html) and reviewed in [docs/licenses.md](docs/licenses.md).

@@ -7,8 +7,9 @@ Review of what ships inside `sup.exe` and the installers, and what each license 
 | Question | Answer |
 | --- | --- |
 | Does anything block a private build? | No. |
-| Does anything block a public release? | Two owner decisions: [a license for Sup](owner-decisions.md#a-license-for-sup) and [acceptance of the wacore-libsignal provenance](owner-decisions.md#wacore-libsignal-provenance). |
-| Copyleft in the binary? | MPL-2.0 only, in 11 Symphonia crates, shipped unmodified. No GPL, LGPL or AGPL code is linked. Slint's GPL-3.0 option is not used. |
+| Sup's license | AGPL-3.0-or-later, chosen by the owner on December 18, 2026. See [LICENSE](../LICENSE). |
+| Does anything block a public release? | No. AGPL-3.0 also settles the [wacore-libsignal question](#wacore-libsignal-and-signals-agpl-code): it fits either way. |
+| Copyleft in the binary? | Sup itself is AGPL-3.0. Among dependencies, MPL-2.0 only, in 11 Symphonia crates, shipped unmodified. Slint is available to Sup under its GPL-3.0 option, which AGPL-3.0 allows combining with; its royalty-free terms are met too. |
 | Do the notices ship? | Yes. The installer puts `THIRD_PARTY_NOTICES.html` next to `sup.exe`, and About → Third-party notices opens it. |
 | Is Slint's attribution met? | Yes. About shows `AboutSlint`. |
 | CI check | `cargo deny --locked check licenses` runs on every push ([windows.yml](../.github/workflows/windows.yml)). The release workflow also fails if cargo-about meets an unlisted license. |
@@ -68,7 +69,7 @@ Elsewhere in whatsapp-rust, comments name whatsmeow (MPL-2.0) as a behavior refe
 
 ### Sup's own license
 
-Sup has no LICENSE file and its crates have no `license` field. Until the owner picks one, all rights are reserved. That is fine for a private build. The constraints any choice must meet are in [owner decisions](owner-decisions.md#a-license-for-sup).
+Sup is licensed under the GNU Affero General Public License, version 3 or later (`AGPL-3.0-or-later`). The full text is in [LICENSE](../LICENSE), and every crate inherits the `license` field from the workspace. Anyone may use, study, change and share Sup. Anyone who shares a changed Sup, or runs one for others over a network, must share their source under the same license. AGPL-3.0 is compatible with every dependency license above, and with Signal's AGPL code should the libsignal rewrite turn out to derive from it.
 
 ## Not covered
 
