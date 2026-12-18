@@ -79,6 +79,10 @@ if (-not $SkipChecks) {
         Write-Warning 'cargo-nextest is missing. Using cargo test.'
         Invoke-Step 'Test' { cargo test --release --workspace --locked }
     }
+    # The adapter's tests need whatsapp-rust, which the workspace run leaves out.
+    if ($flavors -contains 'live') {
+        Invoke-Step 'Test the adapter' { cargo test --release --locked -p sup-wa --features whatsapp }
+    }
 }
 
 # Third-party notices ship inside the installer. cargo-about regenerates

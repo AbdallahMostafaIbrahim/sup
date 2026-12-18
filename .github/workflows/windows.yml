@@ -26,7 +26,9 @@ jobs:
       - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest@0.9.154,cargo-audit
+          tool: cargo-nextest@0.9.154,cargo-audit,cargo-deny
+      # Fails on a dependency license that deny.toml does not accept.
+      - run: cargo deny --locked check licenses
       - run: cargo nextest run --release --workspace --locked
       - run: cargo build --release --locked -p sup
       - uses: actions/upload-artifact@v4

@@ -1,0 +1,41 @@
+# `cargo deny check licenses` runs on every push. It accepts the same
+# licenses as packaging/about.toml, which builds THIRD_PARTY_NOTICES.html.
+# Change both together. See docs/licenses.md.
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+all-features = true
+exclude-dev = true
+
+[licenses]
+version = 2
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "MIT-0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    # Slint: GPL-3.0-only OR this OR a paid license. Sup uses this one and
+    # shows AboutSlint in About. GPL-3.0 stays off the list.
+    "LicenseRef-Slint-Royalty-free-2.0",
+    # Symphonia's decoders, through rodio. File-level copyleft; shipped
+    # unmodified.
+    "MPL-2.0",
+]
+confidence-threshold = 0.9
+
+# A build dependency whose C sources compile into sup.exe. SQLite's
+# blessing is its public domain dedication. WTFPL covers LibTomCrypt,
+# which is not compiled: Sup's SQLCipher uses OpenSSL.
+[[licenses.exceptions]]
+crate = "sqlcipher-src"
+allow = ["blessing", "WTFPL"]
+
+# Sup's own crates are unpublished and carry no license field.
+[licenses.private]
+ignore = true
