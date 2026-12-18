@@ -195,6 +195,33 @@ pub struct Inbox {
     /// were asked for. See inbox/home.rs.
     stats: RefCell<Option<sup_engine::StatsReport>>,
     stats_asked: std::cell::Cell<Option<std::time::Instant>>,
+    /// Saved places per chat address that wait for their chat's messages.
+    /// See inbox/place.rs.
+    places: HashMap<String, crate::place::Saved>,
+    /// UI values the archive holds, so unchanged ones are not saved again.
+    saved_values: RefCell<HashMap<String, Option<String>>>,
+    /// The composer's selection per chat, as byte offsets.
+    cursors: HashMap<usize, (usize, usize)>,
+    /// Files being restored into a chat's tray, which open no editor.
+    restoring: HashMap<usize, usize>,
+    /// The window's last size, saved at quit.
+    window_size: Option<crate::place::Window>,
+    /// The saved open chat and tabs, while their chats have not arrived.
+    pending_selected: Option<String>,
+    pending_tabs: Option<String>,
+    /// What the confirm dialog asks, when it is not about chats.
+    asking: Option<Ask>,
+}
+
+/// A question in the confirm dialog besides deleting chats.
+#[derive(Clone, Debug, PartialEq)]
+enum Ask {
+    /// Unlink this PC from WhatsApp.
+    Unlink,
+    /// After an unlink: keep or delete this account's history.
+    Erase,
+    /// The archive did not open. Confirm opens the account folder.
+    Recovery(std::path::PathBuf),
 }
 
 mod batch;
@@ -203,10 +230,12 @@ mod details;
 mod editor;
 mod folders;
 mod forward;
+mod gone;
 mod home;
 mod hooks;
 mod look;
 mod pictures;
+mod place;
 mod presence;
 mod profile;
 mod rich;
@@ -420,6 +449,14 @@ impl Inbox {
             sender: None,
             folder_edit: None,
             chip_target: String::new(),
+            places: HashMap::new(),
+            saved_values: Default::default(),
+            cursors: HashMap::new(),
+            restoring: HashMap::new(),
+            window_size: None,
+            pending_selected: None,
+            pending_tabs: None,
+            asking: None,
         }
     }
 
@@ -434,20 +471,18 @@ impl Inbox {
         };
         let draft = self.wire_text(chat, &draft);
         let value = (!draft.trim().is_empty()).then_some(draft);
-        if let Some(b) = &self.backend {
-            b.request(Request::SaveState {
-                key: format!("draft:{jid}"),
-                value,
-            });
-        }
+        self.save_once(format!("{}{jid}", crate::place::DRAFT), value);
     }
 
-    /// Save the open chat's draft, as on quit.
+    /// Save the open chat's draft and place, as on quit.
     pub fn save_open_draft(&mut self, app: &App) {
         if self.chat().editing.is_none() {
             self.chat().draft = app.get_draft().to_string();
+            self.note_cursor(app);
         }
         self.save_draft(self.current);
+        let anchor = (!self.home()).then(|| self.lasting_anchor(app));
+        self.save_chat_place(self.current, anchor);
     }
 
     /// Switch to the live test with the owner's real account. Sending is
@@ -631,6 +666,8 @@ impl Inbox {
             }
         }
         message.delivery = m.delivery;
+        // View-once notices and deleted rows never forward.
+        message.forwardable = !m.deleted && !m.view_once;
         message.remote_id = Some(m.remote_id.clone());
         message.store_id = Some(m.id);
         message.ts = m.ts;
@@ -691,6 +728,24 @@ impl Inbox {
                 self.order
                     .sort_by_key(|i| rank.get(i).copied().unwrap_or(usize::MAX));
                 self.want_list_pictures(app, 0, PICTURE_ROWS);
+                // Saved places, the open chat and tabs whose chats just came.
+                if !self.places.is_empty() {
+                    let waiting: Vec<usize> = (0..self.chats.len())
+                        .filter(|&i| self.places.contains_key(&self.chats[i].borrow().jid))
+                        .collect();
+                    for i in waiting {
+                        self.apply_place(app, i);
+                    }
+                }
+                if let Some(jid) = self.pending_selected.take()
+                    && let Some(i) = self.chats.iter().position(|c| c.borrow().jid == jid)
+                    && i != self.current
+                {
+                    self.open(app, i);
+                }
+                if let Some(saved) = self.pending_tabs.take() {
+                    self.restore_tabs(app, &saved);
+                }
             }
             Update::History {
                 chat,
@@ -777,6 +832,9 @@ impl Inbox {
                 }
                 self.finish_window_jump(i);
                 self.finish_jump(app);
+                if !older && self.places.contains_key(&chat) {
+                    self.apply_place(app, i);
+                }
             }
             Update::SharedMedia { chat, messages } => {
                 self.shared_arrived(app, chat, messages);
@@ -831,15 +889,17 @@ impl Inbox {
                     return;
                 };
                 self.update_pin(i, &m);
+                if m.deleted {
+                    // Its content leaves quotes, lists and caches too.
+                    self.message_gone(app, i, m.id, &m.remote_id, false);
+                }
                 let Some(id) = self.chats[i].borrow().by_store_id(m.id) else {
                     self.render_pinned(app);
                     self.render_split(app);
                     self.render_windows();
                     return;
                 };
-                if m.deleted {
-                    self.media.forget(m.id);
-                } else {
+                if !m.deleted {
                     self.register_media(std::slice::from_ref(&m));
                 }
                 let chips = {
@@ -885,13 +945,19 @@ impl Inbox {
                 }
                 self.mirror(i, |h| h.changed(id));
             }
-            Update::Removed { chat, id } => {
+            Update::Removed {
+                chat,
+                id,
+                remote_id,
+            } => {
                 let Some(i) = self.chats.iter().position(|c| c.borrow().jid == chat) else {
                     return;
                 };
                 if let Some(pins) = self.pins.get_mut(&i) {
                     pins.remove(id);
                 }
+                self.held.remove(&id);
+                self.message_gone(app, i, id, &remote_id, true);
                 let Some(mid) = self.chats[i].borrow().by_store_id(id) else {
                     self.render(app);
                     return;
@@ -900,8 +966,6 @@ impl Inbox {
                     let mut c = self.chats[i].borrow_mut();
                     c.remove(mid)
                 };
-                self.held.remove(&id);
-                self.media.forget(id);
                 if let (true, Some(p)) = (i == self.current, position) {
                     self.history.removed(p);
                     self.remove_from_viewer(app, mid);
@@ -968,14 +1032,23 @@ impl Inbox {
                 {
                     self.stickers.load(saved);
                 }
-                if let Some((_, jid)) = values.iter().find(|(k, _)| k == "selected")
-                    && let Some(i) = self.chats.iter().position(|c| c.borrow().jid == *jid)
-                    && i != self.current
-                {
-                    self.open(app, i);
+                // Places first, so a switch below saves what was restored.
+                self.load_places(app, &values);
+                // Chats that sync from the archive arrive after the saved
+                // values, so the open chat and tabs may have to wait.
+                if let Some((_, jid)) = values.iter().find(|(k, _)| k == "selected") {
+                    match self.chats.iter().position(|c| c.borrow().jid == *jid) {
+                        Some(i) if i != self.current => self.open(app, i),
+                        Some(_) => {}
+                        None => self.pending_selected = Some(jid.clone()),
+                    }
                 }
                 if let Some((_, saved)) = values.iter().find(|(k, _)| k == TABS_KEY) {
-                    self.restore_tabs(app, saved);
+                    if self.tabs_known(saved) {
+                        self.restore_tabs(app, saved);
+                    } else {
+                        self.pending_tabs = Some(saved.clone());
+                    }
                 }
                 if values
                     .iter()
@@ -983,19 +1056,18 @@ impl Inbox {
                 {
                     app.set_search_open(true);
                 }
-                for (key, value) in values {
-                    let Some(jid) = key.strip_prefix("draft:") else {
-                        continue;
-                    };
-                    let Some(i) = self.chats.iter().position(|c| c.borrow().jid == jid) else {
-                        continue;
-                    };
-                    let value = self.draft_from_wire(i, &value);
-                    self.chats[i].borrow_mut().draft = value.clone();
-                    if i == self.current && app.get_draft().is_empty() {
-                        app.set_draft(value.into());
-                    }
-                }
+            }
+            Update::StoreFailed {
+                reason,
+                advice,
+                folder,
+            } => self.store_failed(app, &reason, &advice, folder),
+            Update::Erased => {
+                app.set_connection(format!("{} · history deleted", self.network).into());
+                self.notify(
+                    app,
+                    "Deleted this account's messages, files and keys from this PC. Restart Sup to link again",
+                );
             }
             Update::Stale(list) => {
                 self.held.extend(list.iter().map(|m| m.id));
@@ -1039,12 +1111,9 @@ impl Inbox {
                             }
                         });
                     }
-                    Status::LoggedOut if self.live => {
-                        self.notify(
-                            app,
-                            "This PC was unlinked from your phone. Restart Sup to link again",
-                        );
-                    }
+                    // Keep or delete the history, then link again after a
+                    // restart. The engine already noted the dead session.
+                    Status::LoggedOut => self.ask_erase(app),
                     Status::Blocked(reason) => {
                         self.notify(app, &format!("WhatsApp stopped this session: {reason}. Sup will not retry on its own"));
                     }
@@ -1098,8 +1167,8 @@ impl Inbox {
     }
 
     fn quote_for(chat: &Chat, m: &StoredMessage) -> Option<Quote> {
-        m.quote.as_deref().map(|q| {
-            chat.by_remote_id(q)
+        m.quote.as_deref().map(|source| {
+            chat.by_remote_id(source)
                 .and_then(|id| chat.get(id))
                 .map(Message::quote_of)
                 .unwrap_or_else(|| match &m.quoted {
@@ -1115,12 +1184,14 @@ impl Inbox {
                         },
                         excerpt: q.excerpt.clone(),
                         thumb: None,
+                        source: Some(source.to_owned()),
                     },
                     None => Quote {
                         id: MessageId(0),
                         sender: String::new(),
                         excerpt: "Original message not loaded".into(),
                         thumb: None,
+                        source: Some(source.to_owned()),
                     },
                 })
         })
@@ -1162,6 +1233,8 @@ impl Inbox {
         for m in messages {
             if let (Some(info), false) = (&m.media, m.deleted) {
                 self.media.register_in(m.id, info, &m.chat);
+                self.media
+                    .restrict(m.id, m.view_once || m.expires_at.is_some());
             }
         }
     }
@@ -1503,7 +1576,9 @@ impl Inbox {
             return;
         }
         let text = app.get_draft().trim().to_string();
-        if let Some(items) = self.staged.remove(&self.current).filter(|s| !s.is_empty()) {
+        let taken = self.staged.remove(&self.current);
+        self.save_attachments(self.current);
+        if let Some(items) = taken.filter(|s| !s.is_empty()) {
             // Captions typed in the editor stay with their files. The draft
             // captions the first file, and the quote goes with it.
             let captions = items
@@ -1597,14 +1672,21 @@ impl Inbox {
         if let Some(anchor) = self.anchor(app) {
             self.positions.insert(self.current, anchor);
         }
-        {
+        let lasting = self.lasting_anchor(app);
+        let editing = {
             let mut old = self.chat();
-            if old.editing.take().is_none() {
+            let editing = old.editing.take().is_some();
+            if !editing {
                 old.draft = app.get_draft().to_string();
             }
             old.clear_selection();
+            editing
+        };
+        if !editing {
+            self.note_cursor(app);
         }
         self.save_draft(self.current);
+        self.save_chat_place(self.current, Some(lasting));
         self.current = id;
         // A request for the last chat's older messages no longer shows.
         self.loading_before = None;
@@ -1634,6 +1716,7 @@ impl Inbox {
         }
         app.set_draft(self.chat().draft.as_str().into());
         self.composer_reset(app);
+        self.apply_cursor(app);
         self.render_link_card(app);
         self.want_received_previews(app);
         app.set_query("".into());
@@ -2689,6 +2772,7 @@ impl Inbox {
             }
             "cancel" if self.cancels_staged() => {
                 self.staged.remove(&self.current);
+                self.save_attachments(self.current);
             }
             "cancel" => {
                 let mut chat = self.chat();
@@ -2807,7 +2891,16 @@ impl Inbox {
 
     /// Prepare a file off the UI thread, then add it to this chat's tray.
     fn stage(&mut self, app: &App, load: impl FnOnce() -> Result<Staged, String> + Send + 'static) {
-        let chat = self.current;
+        self.stage_for(app, self.current, load);
+    }
+
+    /// Prepare a file off the UI thread, then add it to chat `chat`'s tray.
+    fn stage_for(
+        &mut self,
+        app: &App,
+        chat: usize,
+        load: impl FnOnce() -> Result<Staged, String> + Send + 'static,
+    ) {
         if self.media.inline.get() {
             let result = load();
             return self.staged_done(app, chat, result);
@@ -2825,6 +2918,14 @@ impl Inbox {
     }
 
     pub fn staged_done(&mut self, app: &App, chat: usize, result: Result<Staged, String>) {
+        // A file restored after a restart joins the tray without the editor.
+        let restored = match self.restoring.get_mut(&chat) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                true
+            }
+            _ => false,
+        };
         match result {
             Ok(item) => {
                 let items = self.staged.entry(chat).or_default();
@@ -2835,8 +2936,9 @@ impl Inbox {
                 let photo = item.work.is_some();
                 items.push(item);
                 let index = items.len() - 1;
+                self.save_attachments(chat);
                 self.render(app);
-                if chat != self.current {
+                if chat != self.current || restored {
                     return;
                 }
                 // Photos open the editor. Files added while it is open
@@ -2859,6 +2961,7 @@ impl Inbox {
         {
             items.remove(index);
         }
+        self.save_attachments(self.current);
         self.render(app);
         app.invoke_type_here();
     }

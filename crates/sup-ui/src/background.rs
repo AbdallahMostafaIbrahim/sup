@@ -73,6 +73,11 @@ pub enum Seen {
     State(Vec<(String, String)>),
     /// Chats with nothing unread, perhaps read on the phone.
     Read(Vec<String>),
+    /// A message was deleted or expired. Its notification goes too.
+    Gone {
+        chat: String,
+        id: i64,
+    },
     /// The connection came up. Messages sent before now are catch-up.
     Connected,
 }
@@ -82,6 +87,14 @@ impl Seen {
         match update {
             Update::Message(m) if !m.from_me => Some(Self::Message(Box::new(m.clone()))),
             Update::State(values) => Some(Self::State(values.clone())),
+            Update::Changed(m) if m.deleted => Some(Self::Gone {
+                chat: m.chat.clone(),
+                id: m.id,
+            }),
+            Update::Removed { chat, id, .. } => Some(Self::Gone {
+                chat: chat.clone(),
+                id: *id,
+            }),
             Update::Status(sup_engine::Status::Online { .. }) => Some(Self::Connected),
             Update::Chats(list) => Some(Self::Read(
                 list.iter()
@@ -439,6 +452,7 @@ impl Background {
                     ts: m.ts,
                     from_me: m.from_me,
                     mentions_me,
+                    message: m.id,
                 };
                 self.refresh_badge();
                 let at = self.moment();
@@ -464,6 +478,13 @@ impl Background {
                     self.withdraw(&jid);
                 }
                 self.refresh_badge();
+            }
+            Seen::Gone { chat, id } => {
+                let tag = self.notes.borrow_mut().retract(&chat, id);
+                if let (Some(tag), Some(t)) = (tag, &self.toaster) {
+                    t.remove(&tag);
+                }
+                self.schedule(self.system.now_ms());
             }
             Seen::Connected => self.connected_at.set(self.system.now_ms()),
         }

@@ -448,6 +448,7 @@ fn filtered_rows_follow_the_same_message_across_history_changes() {
     s.apply(Update::Removed {
         chat: backend::MIRA.into(),
         id: 2,
+        remote_id: String::new(),
     });
     assert_eq!(s.rows()[0].id, id);
     s.apply(Update::Changed(message(3, "edited")));
@@ -537,6 +538,7 @@ fn split_pin_opens_its_chat_and_clears_when_removed() {
     s.apply(Update::Removed {
         chat: backend::MIRA.into(),
         id: 10,
+        remote_id: String::new(),
     });
     assert_eq!(s.app.get_pinned_count(), 0);
 }

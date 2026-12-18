@@ -271,6 +271,7 @@ impl Inbox {
         self.editor.open = false;
         self.editor.confirm = false;
         self.staged.remove(&self.current);
+        self.save_attachments(self.current);
         app.set_modal("".into());
         self.render(app);
         app.invoke_type_here();
@@ -620,6 +621,7 @@ impl Inbox {
                 if let Some(v) = self.staged.get_mut(&self.current) {
                     v.remove(i);
                 }
+                self.save_attachments(self.current);
                 self.editor.base_for = None;
                 let left = self.files().len();
                 if left == 0 || !self.files().iter().any(|s| s.work.is_some()) {
@@ -1113,7 +1115,9 @@ impl Inbox {
         if self.live_blocked(app) {
             return;
         }
-        let Some(items) = self.staged.remove(&self.current).filter(|s| !s.is_empty()) else {
+        let taken = self.staged.remove(&self.current);
+        self.save_attachments(self.current);
+        let Some(items) = taken.filter(|s| !s.is_empty()) else {
             return;
         };
         self.editor.open = false;

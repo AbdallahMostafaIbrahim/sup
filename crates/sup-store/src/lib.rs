@@ -24,6 +24,16 @@ use std::path::{Path, PathBuf};
 pub enum StoreError {
     #[error("the database key is wrong or the file is not a Sup database")]
     WrongKey,
+    /// A database exists but its key file is gone. Sup never makes a new
+    /// key for an existing database, so putting the key file back works.
+    #[error("the key file {purpose}.key is missing")]
+    MissingKey { purpose: String },
+    /// Another program holds the database.
+    #[error("another program is using the database")]
+    Locked,
+    /// The key opened the database but its pages do not read back.
+    #[error("the database is damaged")]
+    Corrupt,
     #[error("key protection failed: {0}")]
     Keys(#[from] std::io::Error),
     #[error("database error: {0}")]
@@ -37,6 +47,57 @@ pub enum StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+impl StoreError {
+    /// What the user can do when a database does not open. Sup changes
+    /// nothing in the data folder when opening fails.
+    pub fn advice(&self) -> &'static str {
+        match self {
+            Self::WrongKey => {
+                "The key does not open the archive, or the file is not a Sup archive. This \
+                 happens when the data folder comes from another Windows user or PC, or a key \
+                 file was replaced. Put the original key files back, or move the account \
+                 folder aside to start fresh."
+            }
+            Self::MissingKey { .. } => {
+                "A key file is missing, so the archive cannot be read. Put the key file back \
+                 from a backup, or move the account folder aside to start fresh."
+            }
+            Self::Locked => {
+                "Another program is using the archive, such as a backup or sync tool. Close \
+                 it and start Sup again."
+            }
+            Self::Corrupt => {
+                "The archive is damaged. Keep a copy of the account folder, then move it \
+                 aside to start fresh. Your phone still has your chats."
+            }
+            Self::Keys(_) => {
+                "Windows could not unlock the key files. Sign in as the Windows user who set \
+                 up Sup, or move the account folder aside to start fresh."
+            }
+            Self::DiskFull { .. } => "The disk is almost full. Free some space and try again.",
+            Self::BadAccount | Self::Sql(_) => {
+                "Sup could not open its archive. Start Sup again, or move the account folder \
+                 aside to start fresh."
+            }
+        }
+    }
+}
+
+/// Classify an error from opening or migrating a database: a lock held by
+/// another program is not a wrong key, and damage is not a bug.
+pub(crate) fn opening_error(e: StoreError) -> StoreError {
+    use rusqlite::ErrorCode::{DatabaseBusy, DatabaseCorrupt, DatabaseLocked, NotADatabase};
+    let StoreError::Sql(sql) = &e else {
+        return e;
+    };
+    match sql.sqlite_error_code() {
+        Some(DatabaseBusy | DatabaseLocked) => StoreError::Locked,
+        Some(DatabaseCorrupt) => StoreError::Corrupt,
+        Some(NotADatabase) => StoreError::WrongKey,
+        _ => e,
+    }
+}
+
 /// Open a database and apply its key before any other statement runs.
 /// A wrong key fails here, before migrations can touch the file.
 pub fn open_keyed(path: &Path, key: &Key) -> Result<Connection> {
@@ -47,20 +108,25 @@ pub fn open_keyed(path: &Path, key: &Key) -> Result<Connection> {
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.hex()))?;
-    if conn
-        .query_row("SELECT count(*) FROM sqlite_master", [], |r| {
-            r.get::<_, i64>(0)
-        })
-        .is_err()
-    {
-        return Err(StoreError::WrongKey);
+    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+    if let Err(e) = conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| {
+        r.get::<_, i64>(0)
+    }) {
+        // Anything but a lock means the key does not fit.
+        return Err(match opening_error(e.into()) {
+            StoreError::Locked => StoreError::Locked,
+            _ => StoreError::WrongKey,
+        });
     }
+    // Deleted rows are overwritten with zeros, so freed pages keep no
+    // deleted, revoked or expired content.
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = 5000;",
-    )?;
+         PRAGMA secure_delete = ON;",
+    )
+    .map_err(|e| opening_error(e.into()))?;
     Ok(conn)
 }
 
@@ -68,6 +134,10 @@ pub fn open_keyed(path: &Path, key: &Key) -> Result<Connection> {
 /// transaction with the version bump, so a crash leaves the previous version
 /// intact and the next open retries the step.
 pub fn migrate(conn: &mut Connection, steps: &[&str]) -> Result<u32> {
+    run_steps(conn, steps).map_err(opening_error)
+}
+
+fn run_steps(conn: &mut Connection, steps: &[&str]) -> Result<u32> {
     let mut version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     for (i, sql) in steps.iter().enumerate().skip(version as usize) {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -141,11 +211,12 @@ impl AccountStore {
         let dir = root.join("accounts").join(account);
         std::fs::create_dir_all(&dir)?;
         let keys = KeyFiles::new(&dir, protector);
-        let session_key = keys.load_or_create("session")?;
-        let history_key = keys.load_or_create("history")?;
-        let media_key = keys.load_or_create("media")?;
+        // A key is made only for a database that does not exist yet.
+        let session_key = keys.load_or_create_for("session", &[&dir.join("session.db")])?;
+        let history_key = keys.load_or_create_for("history", &[&dir.join("history.db")])?;
         let archive = Archive::open(&dir.join("history.db"), &history_key, 2)?;
         let media_path = Self::media_path_in(&dir, &archive);
+        let media_key = keys.load_or_create_for("media", &[&media_path])?;
         Ok(Self {
             media: MediaCache::open(&media_path, &media_key, media::DEFAULT_BUDGET)?,
             archive,
@@ -196,5 +267,59 @@ impl AccountStore {
     }
 }
 
+/// The marker the engine leaves when WhatsApp unlinks this PC. See
+/// [`take_unlinked`].
+const UNLINKED: &str = "unlinked";
+
+/// Note that WhatsApp unlinked this account, so the next start links again
+/// from scratch instead of reusing a dead session.
+pub fn mark_unlinked(dir: &Path) -> std::io::Result<()> {
+    std::fs::write(dir.join(UNLINKED), b"")
+}
+
+/// After an unlink, delete the protocol session files named in `files`,
+/// with their journals, and clear the marker. Returns whether there was a
+/// marker. Messages, media and keys stay.
+pub fn take_unlinked(dir: &Path, files: &[&str]) -> std::io::Result<bool> {
+    let marker = dir.join(UNLINKED);
+    if !marker.exists() {
+        return Ok(false);
+    }
+    for name in files {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            remove_if_present(&dir.join(format!("{name}{suffix}")))?;
+        }
+    }
+    std::fs::remove_file(marker)?;
+    Ok(true)
+}
+
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Delete one account's local data: the account folder with its archive,
+/// session, keys and media cache, plus `media` when the cache lives in a
+/// folder the user chose. Call only after every connection closed, and only
+/// on the user's explicit request.
+pub fn erase_account(dir: &Path, media: &Path) -> std::io::Result<()> {
+    if !media.starts_with(dir) {
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut name = media.as_os_str().to_owned();
+            name.push(suffix);
+            remove_if_present(Path::new(&name))?;
+        }
+    }
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod release_tests;
 #[cfg(test)]
 mod tests;

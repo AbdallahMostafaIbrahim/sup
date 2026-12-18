@@ -94,7 +94,9 @@ A silent uninstall keeps your data. Add `/REMOVEDATA` to delete it:
 & "$env:LOCALAPPDATA\Programs\Sup\unins000.exe" /VERYSILENT /SUPPRESSMSGBOXES /REMOVEDATA
 ```
 
-Uninstalling does not unlink Sup from WhatsApp. Remove it under Linked devices on your phone.
+Uninstalling does not unlink Sup from WhatsApp. Use "Unlink this PC" in the command menu first, or remove Sup under Linked devices on your phone.
+
+To test the installer on a PC that already has Sup, build it with `/DTestId`. It installs as "Sup test", with its own ID, folder, shortcuts and uninstall entry, and touches nothing of the real install. Set `SUP_DATA_DIR` to a temporary folder first: the test build deletes a data folder only when that variable names one. See [the release checklist](release-checklist.md#install-upgrade-and-uninstall).
 
 ## Data and logs
 
@@ -162,7 +164,7 @@ Findings from December 16, 2026, for 378 crates across both flavors:
 
 ## Release checklist
 
-Mirrors Weeks 7 and 8 in [the timeline](timeline.md#weeks-7-and-8-release). Record each result with the version and the hash of the installer tested.
+Mirrors Weeks 7 and 8 in [the timeline](timeline.md#weeks-7-and-8-release). Record each result with the version and the hash of the installer tested. The latest results are in [release-checklist.md](release-checklist.md).
 
 ### Week 7. Release candidate
 

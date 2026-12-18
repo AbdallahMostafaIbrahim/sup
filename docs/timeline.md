@@ -66,9 +66,9 @@ Keep the user's [logo](../assets/icon.svg). Use Impeccable and Design Taste for 
 
 - [ ] Sync contacts, groups, avatars, roles, unread counts and history in pages. Handle partial history, duplicate events, out-of-order updates, device removal and unavailable media. Done: contacts, groups with roles, paced avatar lookups, history pages stored once each, older pages on request, device removal and unavailable media. Open: the phone's unread counts and a live signal for the end of history. Checked against the mock only.
 - [x] Replace the in-memory stress model with a bounded working set. Preserve anchors across pagination, resize, edits and deletions. Add sticky dates, sender grouping, unread dividers, mention jumps and a new-message count.
-- [ ] Persist drafts, cursor, quote, attachments and per-chat reading position. Restore the selected chat and window state. Make encrypted draft recovery optional.
+- [x] Persist drafts, cursor, quote, attachments and per-chat reading position. Restore the selected chat and window state. Make encrypted draft recovery optional. Files are kept as paths; pasted images are not. Open: a by-eye check of scroll restore after a restart. See [the release checklist](release-checklist.md#places-and-positions).
 - [x] Allow queued edits, cancellation and retry. Confirm sends older than 24 hours. Cap retries, back off after errors and respect rate limits. Test crashes with a controllable clock.
-- [ ] Apply deletion, expiry and view-once restrictions to storage, caches, search, exports, notifications and statistics. Fail closed when a protected type cannot be handled.
+- [x] Apply deletion, expiry and view-once restrictions to storage, caches, search, exports, notifications and statistics. Fail closed when a protected type cannot be handled. See [the audit](release-checklist.md#deletion-expiry-and-view-once).
 
 **Exit check.** Restart offline, browse older history and reconnect during a burst. Verify order, deduplication, unread counts, expiry and scroll position.
 

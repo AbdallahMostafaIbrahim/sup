@@ -146,16 +146,38 @@ impl Model {
     }
 }
 
-/// Keep message content, phone numbers and addresses out of a log line.
-/// Runs of six or more digits become "#", and the user part of a
-/// WhatsApp address is dropped. Lines are cut at 400 characters.
-#[cfg_attr(not(feature = "live"), allow(dead_code))]
+/// The position of the quote that ends a string, skipping escaped ones as
+/// debug output writes them: `\"` and `\\`.
+fn closing_quote(chars: &[char]) -> Option<usize> {
+    let mut i = 0;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => i += 2,
+            '"' => return Some(i),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Keep message content, names, phone numbers and addresses out of a log
+/// line. Text in double quotes, where Rust's debug output puts every
+/// string, becomes "…". Runs of six or more digits become "#", and the
+/// user part of a WhatsApp address is dropped. Lines are cut at 400
+/// characters.
 pub fn scrub(line: &str) -> String {
     let mut out = String::with_capacity(line.len().min(400));
     let chars: Vec<char> = line.chars().collect();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+        if c == '"'
+            && let Some(end) = closing_quote(&chars[i + 1..])
+        {
+            out.push_str("\"…\"");
+            i += end + 2;
+            continue;
+        }
         if c.is_ascii_digit() {
             let start = i;
             while i < chars.len() && chars[i].is_ascii_digit() {
@@ -280,6 +302,15 @@ mod tests {
         ]);
         assert_eq!(m.saves, PathBuf::from(r"D:\Sup files"));
         assert_eq!(m.rules.videos, sup_engine::storage::Auto::WifiOnly);
+    }
+
+    #[test]
+    fn log_lines_lose_quoted_text_even_with_escapes() {
+        let line = r#"Message { text: "say \"SECRET\" ok", sender_name: "Zed \\ Planted" } done"#;
+        let s = scrub(line);
+        assert_eq!(s, r#"Message { text: "…", sender_name: "…" } done"#);
+        // An unmatched quote keeps the rest, scrubbed for numbers.
+        assert_eq!(scrub(r#"odd " 15550100142"#), r#"odd " #"#);
     }
 
     #[test]

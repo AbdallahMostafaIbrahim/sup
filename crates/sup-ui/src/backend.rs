@@ -116,84 +116,49 @@ pub fn qr_image(_code: &str) -> slint::Image {
     slint::Image::default()
 }
 
-/// A local diagnostics log for the live test: `<data>/live/sup.log`.
-/// Sup logs no message text. Every line passes through
-/// [`crate::storage::scrub`] first, which drops phone numbers, the user
-/// part of each WhatsApp address and anything past 400 characters, in case
-/// a library logs more than it should. Keys never reach the logger. The
-/// file restarts when it passes 5 MB.
-#[cfg(feature = "live")]
-mod diagnostics {
-    use std::{
-        fs::{File, OpenOptions},
-        io::Write,
-        path::Path,
-        sync::Mutex,
-    };
-
-    struct FileLog(Mutex<File>);
-
-    impl log::Log for FileLog {
-        fn enabled(&self, m: &log::Metadata) -> bool {
-            m.level() <= log::Level::Info
-        }
-        fn log(&self, r: &log::Record) {
-            if self.enabled(r.metadata()) {
-                let now = chrono::Local::now().format("%Y-%m-%d %H:%M:%S%.3f");
-                let text = crate::storage::scrub(&r.args().to_string());
-                if let Ok(mut f) = self.0.lock() {
-                    let _ = writeln!(f, "{now} {:<5} {} {text}", r.level(), r.target());
-                }
-            }
-        }
-        fn flush(&self) {
-            if let Ok(mut f) = self.0.lock() {
-                let _ = f.flush();
-            }
-        }
-    }
-
-    pub fn start(path: &Path) {
-        let big = std::fs::metadata(path).is_ok_and(|m| m.len() > 5 << 20);
-        let file = OpenOptions::new()
-            .create(true)
-            .append(!big)
-            .write(true)
-            .truncate(big)
-            .open(path);
-        if let Ok(file) = file
-            && log::set_boxed_logger(Box::new(FileLog(Mutex::new(file)))).is_ok()
-        {
-            log::set_max_level(log::LevelFilter::Info);
-            log::info!(target: "sup", "Live test started, Sup {}", env!("CARGO_PKG_VERSION"));
-        }
-    }
-}
+/// The protocol session files whatsapp-rust keeps in the account folder.
+/// They go after WhatsApp unlinks this PC. See [`sup_store::take_unlinked`].
+#[cfg_attr(not(feature = "live"), allow(dead_code))]
+pub const SESSION_FILES: [&str; 1] = ["whatsapp.db"];
 
 /// Link the owner's WhatsApp account through whatsapp-rust. Data lives in
 /// its own folder, apart from mock mode. Sends are paced a second apart.
+/// The diagnostics log is `<data>/live/sup.log`. See [`crate::diagnostics`].
 #[cfg(feature = "live")]
 pub fn start_live(app: &App, state: &Rc<RefCell<Inbox>>) {
     UI.with(|ui| *ui.borrow_mut() = Some((app.as_weak(), state.clone())));
     let root = sup_platform::data_dir().join("live");
     let dir = root.join("accounts").join("whatsapp");
+    let session = dir.join(SESSION_FILES[0]);
     let started = std::fs::create_dir_all(&dir)
         .map_err(sup_store::StoreError::from)
         .and_then(|_| {
-            sup_store::KeyFiles::new(&dir, &sup_store::WindowsUser).load_or_create("session")
+            crate::diagnostics::start(&root.join("sup.log"));
+            // After an unlink, link again from scratch. History stays.
+            if sup_store::take_unlinked(&dir, &SESSION_FILES)? {
+                log::info!(target: "sup", "Cleared the session WhatsApp unlinked");
+            }
+            // The same key protects Sup's session file and whatsapp-rust's.
+            sup_store::KeyFiles::new(&dir, &sup_store::WindowsUser)
+                .load_or_create_for("session", &[&session, &dir.join("session.db")])
         });
     let key = match started {
         Ok(key) => key,
         Err(e) => {
-            state
-                .borrow()
-                .notify(app, &format!("Could not open the account folder: {e}"));
+            let advice = e.advice().to_string();
+            state.borrow_mut().apply(
+                app,
+                Update::StoreFailed {
+                    reason: e.to_string(),
+                    advice,
+                    folder: dir,
+                },
+            );
             return;
         }
     };
-    diagnostics::start(&root.join("sup.log"));
     // whatsapp-rust keeps its own tables in a separate file under the same key.
-    let connector = sup_wa::WhatsApp::new(dir.join("whatsapp.db"), &key);
+    let connector = sup_wa::WhatsApp::new(session, &key);
     let mut config = Config::new(root, "whatsapp", Arc::new(sup_store::WindowsUser));
     config.send_gap = Duration::from_secs(1);
     // "Wi-Fi only" auto-download waits on metered connections.

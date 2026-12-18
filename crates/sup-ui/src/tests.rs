@@ -984,6 +984,7 @@ fn synced_history_merges_in_time_and_queue_actions_work() {
     apply(Update::Removed {
         chat: MIRA.into(),
         id: 1,
+        remote_id: String::new(),
     });
     assert_eq!(app.get_messages().row_count(), 2);
 

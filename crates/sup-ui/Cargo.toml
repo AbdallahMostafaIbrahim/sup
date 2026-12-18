@@ -6,7 +6,7 @@ publish.workspace = true
 
 [features]
 # The live WhatsApp test. Pulls in whatsapp-rust, so it is off by default.
-live = ["dep:sup-wa", "sup-wa/whatsapp", "dep:qrcode", "dep:log"]
+live = ["dep:sup-wa", "sup-wa/whatsapp", "dep:qrcode"]
 
 [dependencies]
 sup-core.workspace = true
@@ -18,7 +18,8 @@ slint.workspace = true
 tokio = { version = "1.54", features = ["rt", "time"] }
 sup-wa = { path = "../sup-wa", optional = true }
 qrcode = { version = "0.15", default-features = false, optional = true }
-log = { version = "0.4", features = ["std"], optional = true }
+# The diagnostics log. See src/diagnostics.rs.
+log = { version = "0.4", features = ["std"] }
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rfd = "0.17"

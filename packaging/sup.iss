@@ -34,13 +34,27 @@
   #define MainComment "Open the offline Sup demo"
 #endif
 
+; /DTestId builds a separate "Sup test" app for install tests: its own ID,
+; folder, shortcuts and uninstall entry, so it never touches a real Sup
+; install. It leaves Sup's registry values alone and deletes a data folder
+; only when SUP_DATA_DIR names one.
+#ifdef TestId
+  #define AppTitle "Sup test"
+  #define AppGuid "{{3B8C51D2-9A4E-4F07-8C61-2D7E0A9F5B13}"
+  #define FileSuffix "-test"
+#else
+  #define AppTitle "Sup"
+  #define AppGuid "{{D09635F6-43F8-4C79-A646-8FA875900C24}"
+  #define FileSuffix ""
+#endif
+
 [Setup]
 ; One AppId for both flavors. Installing either one upgrades the other in
 ; place and keeps the data folder.
-AppId={{D09635F6-43F8-4C79-A646-8FA875900C24}
-AppName=Sup
+AppId={#AppGuid}
+AppName={#AppTitle}
 AppVersion={#AppVersion}
-AppVerName=Sup {#AppVersion} ({#Flavor})
+AppVerName={#AppTitle} {#AppVersion} ({#Flavor})
 AppPublisher=Sup
 AppCopyright=Copyright 2026 the Sup authors
 VersionInfoVersion={#NumericVersion}
@@ -49,19 +63,19 @@ VersionInfoProductTextVersion={#AppVersion} {#Flavor}
 VersionInfoDescription=Sup {#Flavor} setup
 ; Per user, no administrator rights.
 PrivilegesRequired=lowest
-DefaultDirName={localappdata}\Programs\Sup
+DefaultDirName={localappdata}\Programs\{#AppTitle}
 DisableDirPage=auto
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
-OutputBaseFilename=Sup-{#AppVersion}-{#Flavor}-setup
+OutputBaseFilename=Sup-{#AppVersion}-{#Flavor}{#FileSuffix}-setup
 #ifdef IconFile
 SetupIconFile={#IconFile}
 #endif
 UninstallDisplayIcon={app}\sup.exe
-UninstallDisplayName=Sup
+UninstallDisplayName={#AppTitle}
 #if Flavor == "live"
 InfoBeforeFile=live-notice.txt
 #endif
@@ -85,10 +99,11 @@ Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Notices}"; DestDir: "{app}"; DestName: "THIRD_PARTY_NOTICES.html"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Sup"; Filename: "{app}\sup.exe"; Parameters: "{#MainArgs}"; WorkingDir: "{app}"; Comment: "{#MainComment}"
-Name: "{userprograms}\Sup (mock)"; Filename: "{app}\sup.exe"; Parameters: "--mock"; WorkingDir: "{app}"; Comment: "Open Sup against its built-in mock server"
-Name: "{userdesktop}\Sup"; Filename: "{app}\sup.exe"; Parameters: "{#MainArgs}"; WorkingDir: "{app}"; Comment: "{#MainComment}"; Tasks: desktopicon
+Name: "{userprograms}\{#AppTitle}"; Filename: "{app}\sup.exe"; Parameters: "{#MainArgs}"; WorkingDir: "{app}"; Comment: "{#MainComment}"
+Name: "{userprograms}\{#AppTitle} (mock)"; Filename: "{app}\sup.exe"; Parameters: "--mock"; WorkingDir: "{app}"; Comment: "Open Sup against its built-in mock server"
+Name: "{userdesktop}\{#AppTitle}"; Filename: "{app}\sup.exe"; Parameters: "{#MainArgs}"; WorkingDir: "{app}"; Comment: "{#MainComment}"; Tasks: desktopicon
 
+#ifndef TestId
 [Registry]
 ; Sup writes these at runtime. Uninstall removes them so nothing points at
 ; a missing program: the start-with-Windows entry and the toast app ID.
@@ -96,8 +111,9 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Classes\AppUserModelId\Sup.Desktop"; Flags: uninsdeletekey dontcreatekey
 
 [UninstallDelete]
-; The toast logo Sup renders for Windows notifications.
-Type: files; Name: "{localappdata}\Sup\sup-icon.png"
+; The toast logo Sup renders for Windows notifications, in the data folder.
+Type: files; Name: "{code:DataDirFor}\sup-icon.png"
+#endif
 
 [Run]
 Filename: "{app}\sup.exe"; Parameters: "{#MainArgs}"; Description: "Open Sup"; Flags: nowait postinstall skipifsilent
@@ -110,8 +126,16 @@ var
 function DataDir(): String;
 begin
   Result := GetEnv('SUP_DATA_DIR');
+#ifndef TestId
   if Result = '' then
     Result := ExpandConstant('{localappdata}\Sup');
+#endif
+end;
+
+{ DataDir for code constants, which pass a parameter. }
+function DataDirFor(Param: String): String;
+begin
+  Result := DataDir();
 end;
 
 function HasParam(const Name: String): Boolean;

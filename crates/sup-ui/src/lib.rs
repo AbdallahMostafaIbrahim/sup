@@ -13,6 +13,7 @@ mod backend;
 mod background;
 mod commands;
 mod compose;
+pub mod diagnostics;
 mod downloads;
 mod draft;
 mod edit;
@@ -28,6 +29,7 @@ pub mod measure;
 mod media;
 mod notify;
 mod pdf;
+mod place;
 mod privacy;
 mod rich;
 mod settings;
@@ -48,6 +50,8 @@ mod look_tests;
 mod media_tests;
 #[cfg(test)]
 mod power_tests;
+#[cfg(test)]
+mod release_tests;
 #[cfg(test)]
 mod rich_tests;
 #[cfg(test)]
@@ -724,6 +728,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Quit, not until the last window hides.
     slint::run_event_loop_until_quit()?;
     video::shutdown();
+    state.borrow_mut().save_window(&app);
     state.borrow_mut().save_open_draft(&app);
     // The engine finishes queued saves, then stops.
     state.borrow_mut().shutdown();

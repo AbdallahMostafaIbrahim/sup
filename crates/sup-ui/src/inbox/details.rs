@@ -11,7 +11,7 @@ use sup_store::StoredMessage;
 
 /// A photo, video or document the archive listed for the details panel.
 pub(super) struct SharedItem {
-    store_id: i64,
+    pub(super) store_id: i64,
     /// "photo", "video" or "file".
     kind: String,
     title: String,

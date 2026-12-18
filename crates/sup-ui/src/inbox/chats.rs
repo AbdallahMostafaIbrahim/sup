@@ -322,6 +322,11 @@ impl Inbox {
                 self.render(app);
                 return true;
             }
+            "confirm" if self.answer(app) => return true,
+            "confirm-cancel" => {
+                self.dismiss_ask(app);
+                return true;
+            }
             "confirm" => {
                 app.set_modal("".into());
                 let targets = std::mem::take(&mut self.confirm);
@@ -380,6 +385,7 @@ impl Inbox {
                         .into(),
                 );
                 app.set_confirm_label("Delete".into());
+                self.asking = None;
                 self.confirm = targets;
                 // The menu closed this frame; open the dialog after it.
                 app.set_modal("confirm".into());

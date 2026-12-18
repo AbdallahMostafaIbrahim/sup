@@ -1,4 +1,4 @@
-use crate::Result;
+use crate::{Result, StoreError};
 use std::{fs, io, path::Path};
 
 /// A 256-bit database key. It never appears in logs.
@@ -67,8 +67,22 @@ impl<'a> KeyFiles<'a> {
     }
 
     pub fn load_or_create(&self, purpose: &str) -> Result<Key> {
+        self.load_or_create_for(purpose, &[])
+    }
+
+    /// Load a key, or make one when none of the `databases` it protects
+    /// exists yet. A database without its key fails with
+    /// [`StoreError::MissingKey`] instead: a new key could never open it,
+    /// and writing one would hide the problem from the next start.
+    pub fn load_or_create_for(&self, purpose: &str, databases: &[&Path]) -> Result<Key> {
         let path = self.dir.join(format!("{purpose}.key"));
+        let exists = |p: &&Path| fs::metadata(p).is_ok_and(|m| m.len() > 0);
         match fs::read(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && databases.iter().any(exists) => {
+                Err(StoreError::MissingKey {
+                    purpose: purpose.into(),
+                })
+            }
             Ok(blob) => {
                 let bytes = self.protector.unprotect(&blob)?;
                 let bytes: [u8; 32] = bytes.try_into().map_err(|_| {
