@@ -47,6 +47,31 @@ type Handle = (slint::Weak<App>, Rc<RefCell<Inbox>>);
 
 thread_local! {
     static UI: RefCell<Option<Handle>> = const { RefCell::new(None) };
+    /// The mock server, for scripted bursts. See [`mock_burst`].
+    static MOCK: RefCell<Option<MockServer>> = const { RefCell::new(None) };
+}
+
+/// Whether mock mode runs in this window.
+pub fn mock_running() -> bool {
+    MOCK.with(|m| m.borrow().is_some())
+}
+
+/// Mira sends `count` messages within about a second, as after a long
+/// time offline. For `SUP_PERF`. Each text is unique.
+pub fn mock_burst(count: usize) {
+    let Some(server) = MOCK.with(|m| m.borrow().clone()) else {
+        return;
+    };
+    let _ = std::thread::Builder::new()
+        .name("sup-mock-burst".into())
+        .spawn(move || {
+            for i in 0..count {
+                server.send_as(MIRA, ME, &format!("Burst {i} · رسالة {i}"), None);
+                if i % 100 == 99 {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        });
 }
 
 /// Apply an engine update on the UI thread.
@@ -494,6 +519,7 @@ pub fn seed_people(server: &MockServer, base: i64) -> Vec<sup_protocol::Incoming
 pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
     UI.with(|ui| *ui.borrow_mut() = Some((app.as_weak(), state.clone())));
     let server = MockServer::new();
+    MOCK.with(|m| *m.borrow_mut() = Some(server.clone()));
     server.register(ME, "You");
     server.register(MIRA, "Mira (mock)");
     server.register(SAM, "Sam (mock)");

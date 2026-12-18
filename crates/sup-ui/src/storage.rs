@@ -234,6 +234,20 @@ pub fn memory() -> (u64, u64) {
     (0, 0)
 }
 
+/// Hand this process's resident pages back to Windows, as after closing
+/// to the tray. Pages fault back in when used again. Committed memory
+/// stays the same.
+#[cfg(windows)]
+pub fn trim_memory() {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+    // SAFETY: usize::MAX for both sizes asks Windows to trim the working
+    // set of the current process; the pseudo handle needs no closing.
+    unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+}
+
+#[cfg(not(windows))]
+pub fn trim_memory() {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

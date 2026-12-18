@@ -295,6 +295,8 @@ impl Inbox {
     /// A control in Settings → Storage or Diagnostics.
     pub fn storage_act(&mut self, app: &App, action: &str, value: &str) {
         match action {
+            // Diagnostics opened: CPU and frames until it closes.
+            "perf" => return crate::perf::panel_open(app, self.me.clone()),
             "refresh" => {
                 if !self.persists() || !self.enqueue(app, Request::StorageReport) {
                     self.render_storage(app);
@@ -717,6 +719,11 @@ impl Inbox {
                 "Not metered".into()
             },
         ));
+        lines.extend(
+            crate::perf::lines()
+                .into_iter()
+                .map(|(label, value)| line(label, value)),
+        );
         lines
     }
 

@@ -597,6 +597,15 @@ impl Background {
         self.visible.set(false);
         // A hidden window plays no video.
         crate::video::pause();
+        // Once the window is gone, give its pages back while Sup waits in
+        // the tray.
+        slint::Timer::single_shot(std::time::Duration::from_secs(1), || {
+            with(|bg| {
+                if !bg.visible.get() {
+                    crate::storage::trim_memory();
+                }
+            })
+        });
         if !self.settings.borrow().tray_hinted {
             if let Some(t) = &self.toaster {
                 t.show(&Notice {
