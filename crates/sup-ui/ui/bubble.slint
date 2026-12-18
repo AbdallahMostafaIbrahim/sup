@@ -359,7 +359,7 @@ export component Bubble inherits Rectangle {
             msg.kind == "document" ? 300px : 0px,
             msg.kind == "voice" || msg.kind == "audio" ? 330px : 0px,
             root.inline ? body-text.preferred-width + root.stamp-w + 28px : body-text.preferred-width + 20px,
-            name.preferred-width + 28px + (msg.unsaved ? unsaved-text.preferred-width + 16px : 0px),
+            name.preferred-width + 28px,
             quoted ? 245px : 0px));
         height: root.inline ? body.y + body.height + 5px : stamp.y + stamp.height + 5px;
         background: sticker ? transparent : root.msg.mine ? Theme.outgoing : Theme.incoming;
@@ -407,22 +407,13 @@ export component Bubble inherits Rectangle {
         // The sender's name opens their profile.
         name := Label {
             x: 12px; y: 5px; height: msg.show-sender ? Density.px(18px) : 0px;
-            width: min(self.preferred-width, parent.width - 24px - (msg.unsaved ? unsaved.width + 6px : 0px));
+            width: min(self.preferred-width, parent.width - 24px);
             visible: msg.show-sender;
             text: msg.sender; font-size: Density.px(13px); font-weight: 600; color: Theme.light ? msg.sender-color.darker(50%) : msg.sender-color;
             accessible-role: button; accessible-label: "Open profile of " + msg.sender;
             accessible-action-default => { root.action("avatar"); }
             TouchArea { mouse-cursor: pointer; clicked => { root.action("avatar"); } }
         }
-        unsaved := Rectangle {
-            visible: msg.show-sender && msg.unsaved;
-            x: name.x + name.width + 6px; y: name.y + 1px; height: 16px;
-            width: msg.unsaved ? unsaved-text.preferred-width + 10px : 0px;
-            border-radius: 5px; background: Theme.warn;
-            accessible-role: none;
-            unsaved-text := Text { text: "Not in contacts"; font-size: 10px; font-weight: 600; color: Theme.warn-ink; vertical-alignment: center; horizontal-alignment: center; }
-        }
-
         // "Forwarded" above the content.
         if msg.forward != "": HorizontalLayout {
             x: 12px; y: name.y + name.height + (msg.show-sender ? 1px : 3px); height: 18px;
