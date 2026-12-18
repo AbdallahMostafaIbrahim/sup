@@ -128,6 +128,7 @@ fn icon_bytes(name: &str) -> Option<&'static [u8]> {
         "timer" => svg!("timer"),
         "info" => svg!("info"),
         "map-pin" => svg!("map-pin"),
+        "chart-bar" => svg!("chart-bar"),
         "plus" => svg!("plus"),
         "copy-simple" => svg!("copy-simple"),
         "type" => svg!("type"),

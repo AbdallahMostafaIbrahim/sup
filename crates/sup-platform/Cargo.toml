@@ -24,6 +24,7 @@ windows-sys = { version = "0.61", features = [
 # WinRT toasts and Windows Hello. Microsoft's own bindings, MIT or Apache-2.0.
 windows = { version = "0.62", features = [
     "Data_Xml_Dom",
+    "Devices_Geolocation",
     "Foundation",
     "Foundation_Collections",
     "Networking_Connectivity",

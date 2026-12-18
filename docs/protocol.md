@@ -26,7 +26,7 @@ Each account lives in `%LOCALAPPDATA%\Sup\accounts\<id>\` with `history.db`, `se
 - The archive deduplicates messages by chat and message ID. Receipts only move a message forward.
 - Media details live on the message row: kind, MIME type, size, file name, length, dimensions, the inline thumbnail and the adapter's download handle. File names are searchable. A revoke clears them with the text. View-once media is never stored.
 - Structured content lives on the row too (step 9): `rich` holds it in a length-prefixed text form, `rich_thumb` its small image, `header` a status or channel header, and `flags` the forward labels and GIF and animated sticker marks. `media_pages` counts document pages and `pinned_at` marks a pin. Poll votes keep one row per voter in `poll_votes`; a newer vote replaces an older one. Place names, contact names, poll questions and card text are searchable. A revoke clears all of it.
-- Each poll's 32-byte secret and its author's address live in `poll_keys` (step 15), keyed by the poll's row. A key leaves with its poll: revoke, delete, clear and expiry remove it. Keys never reach the UI or a log; `PollKey`'s `Debug` prints only the secret's length.
+- Each poll's or event's 32-byte secret and its author's address live in `poll_keys` (step 15), keyed by the message's row. Our own polls and events store `me` as the author; the adapter names the address it sent from after the send. Event answers are one-option rows in `poll_votes` (`going`, `maybe` or `not-going`), so the newest answer per person wins. No schema change was needed. A key leaves with its poll: revoke, delete, clear and expiry remove it. Keys never reach the UI or a log; `PollKey`'s `Debug` prints only the secret's length.
 
 ### Media cache
 
@@ -84,7 +84,10 @@ The archive folds Arabic diacritics, tatweel, alef forms, ta marbuta (to ha), al
 26. A forward copies each eligible message (text, files, link previews) into each chosen chat, at most 5, in order, with the forward label. Copies queue and pace like any send. A file still on WhatsApp's servers goes again by its handle, without an upload; a file Sup sent goes from the cache. The answer reports each chat.
 27. Link previews load only on the user's setting, one at a time. The composer's link goes ahead of received links; at most 32 wait. Each URL loads once per session. Only `https` pages on public hosts load. A send with a preview stores it on the row, so a retry after a restart still carries it.
 28. A tap on a poll option applies our vote at once and sends it with the poll's key from the archive. A single-choice poll swaps the choice; others add or drop the option; tapping our choice withdraws it. A refused vote, or one lost with the connection, puts the earlier choice back and shows "Your vote didn't send. Try again". Of several taps on one poll, only the newest reverts. Votes need a connection and stop while sending is locked. A poll without a stored key cannot take a vote from Sup.
-29. Each new connection first gets the keys of the newest 2,000 polls (`Command::PollKeys`), so votes on polls from earlier sessions open. The engine's runtime runs one task at a time, so the keys are queued before the adapter starts and it reads them before any library event.
+29. Each new connection first gets the keys of the newest 2,000 polls and events (`Command::PollKeys`), so votes and answers on them from earlier sessions open. The engine's runtime runs one task at a time, so the keys are queued before the adapter starts and it reads them before any library event.
+30. A poll, an event, shared contacts or a static location the user creates (`Request::SendRich`) is stored as pending with a fresh 32-byte secret for a poll or an event, then sent like text: paced, held while sending is locked, retried with the same ID and the same secret. Our own poll shows at once and takes our vote. Events go to groups only.
+31. A tap on an event answer applies it at once and sends it with the event's key (`Request::Respond`). The same answer again sends nothing. A refusal or a lost connection puts the earlier answer back and shows "Your answer didn't send. Try again". Answers need a connection and stop while sending is locked.
+32. `Request::AddressBook` lists address book names with a phone number for the contact picker. An LID entry counts under its phone number when an alias names it.
 
 ## Presence and typing
 
@@ -168,6 +171,8 @@ State that syncs before a chat has messages is kept out of sight. The chat appea
 | Media sends wait for unlock and survive a restart | `media_sends_wait_for_unlock_and_survive_a_restart` |
 | Rich content, poll votes, pins and sync progress arrive, store once and survive a restart | `rich_messages_votes_pins_and_sync_progress_reach_the_ui` |
 | Votes apply at once, send with the stored key, swap, withdraw, revert on a refusal and work after a restart, whose connection gets the key first | `votes_apply_at_once_send_with_the_stored_key_and_revert_on_failure` |
+| Created polls and events go with a 32-byte secret and arrive with their keys; we vote in our own poll, others' votes and answers come back, a refused answer reverts, events stay in groups, contacts and places go without a secret, and our poll takes votes after a restart | `created_polls_events_contacts_and_locations_round_trip` |
+| The address book and a missed call reach the UI | `address_book_and_missed_calls_reach_the_ui` |
 | A cancelled download is dropped when it arrives and a new tap fetches it again | `a_cancelled_download_is_dropped_when_it_arrives` |
 | Deleted, revoked and expired files leave the cache | `deleted_revoked_and_expired_files_leave_the_cache` |
 
@@ -226,7 +231,7 @@ Known gaps:
 
 ### Structured messages
 
-Status on December 17, 2026. Offline unit tests on hand-built messages, store, engine and UI tests with synthetic data. None are live results.
+Status on December 18, 2026. Offline unit tests on hand-built messages, store, engine and UI tests with synthetic data. None are live results.
 
 | Type | Source | Shown as |
 | --- | --- | --- |
@@ -236,10 +241,14 @@ Status on December 17, 2026. Offline unit tests on hand-built messages, store, e
 | Poll votes | History `pollUpdates`; live `pollUpdateMessage` | History votes arrive decrypted. Live votes decrypt with the poll's secret, trying phone-number and LID pairs (`wacore::poll`). The adapter keeps 2,000 secrets in memory, filled from live polls, history and the archive. whatsapp-rust does not decrypt votes on its own |
 | Our vote | `pollUpdateMessage` with Sup's message ID | The chosen option names' SHA-256 hashes, encrypted with `wacore::poll::encrypt_poll_vote_with_secret`. The key derives from the poll's secret, its ID, its author and our address. We vote as our LID in a LID poll and as our phone number otherwise, or when our LID is unknown, as whatsapp-rust's `Polls::vote` does. The message key names the poll's chat and ID, the author as participant in groups, and `fromMe` for our own polls. An empty list withdraws. `our_votes_encrypt_and_open_with_the_poll_key` encrypts synthetic votes and opens them with the decrypt path Sup uses for live votes |
 | Link preview | `extendedTextMessage` with a title or description | A card above the text. Opens in the default browser, `http` and `https` only |
-| Event, order, product, buttons, list, template, interactive, group invite, payments | Their messages | Read-only cards with title, body, footer and button labels |
+| Event | `eventMessage` | A card with the name, description, start and end in local time, the place, a cancelled mark and Going, Maybe and Can't go with counts. A click, Enter or Space answers. The event's secret is kept like a poll's |
+| Event answers | Live `encEventResponseMessage`; history `eventResponses` | History answers arrive opened. Live answers open with `wacore::event::decrypt_event_response_with_secret`, trying phone-number and LID pairs of author and responder, as for votes |
+| Our answer | `encEventResponseMessage` with Sup's message ID | An `eventResponseMessage` (GOING, MAYBE or NOT_GOING with a time) encrypted with `wacore::event::encrypt_event_response_with_secret` under a key from the event's secret, its ID, its author and our address, as whatsapp-rust's `Events::respond` builds it. `event_answers_encrypt_and_open_with_the_event_key` checks it offline |
+| Created content | `pollCreationMessageV3` (one answer) or `pollCreationMessage` (several), `eventMessage`, `contactMessage` or `contactsArrayMessage`, `locationMessage` | Sent with Sup's message ID. A poll carries its options, `selectableOptionsCount` (1, or the number of options for several answers) and `pollContentType` TEXT, as whatsapp-rust's `Polls::create` builds it. An event carries its name, description, start and end in seconds and the place as a location name, with no call link. A poll or an event carries its secret in `messageContextInfo.messageSecret`. A contact goes as a vCard 3.0 with `waid` on its number. A place goes as static coordinates with an optional name and address; Sup never sends live locations. `created_content_builds_as_whatsapp_sends_it_and_reads_back` reads each one back through the receive path |
+| Order, product, buttons, list, template, interactive, group invite, payments | Their messages | Read-only cards with title, body, footer and button labels |
 | Other visible types | Invoice, scheduled call, sticker pack and others | "Open on your phone to see this message", naming the type |
 | Group and system events | History stubs; live `w:gp2` and picture notifications | Centered pills: created, added, removed, left, joined by link, name, description, icon, admins, number change, security code, encryption notice and disappearing-message changes |
-| Calls | `callLogMesssage`; missed-call stubs | Pills with an icon. Missed calls stand out |
+| Calls | `callLogMesssage`; missed-call stubs; live call signaling | Pills with an icon. Missed calls stand out and notify as "Missed voice call" or "Missed video call" under the chat's notification settings. Sup never answers: calling is off. A live offer is remembered; its `<terminate>` becomes a record (`accepted_elsewhere` answered, `rejected_elsewhere` declined, anything else missed), as do `MissedCall` and `CallEndedElsewhere`. The record's ID is `call-` and the call ID, so repeated signals store once |
 | Pins | `pinInChatMessage`; history `pinInChat` | A bar under the chat header. A click jumps to the message |
 | Forwards, status replies, channel forwards | `contextInfo` | "Forwarded" or "Forwarded many times" (score 5 or more), and a quote-style header |
 | Albums | Four or more photos and videos from one sender, at most 3 minutes apart | One grid; the fourth tile counts the rest |
@@ -252,7 +261,10 @@ Gaps:
 - Live votes on a poll older than the newest 2,000 stay uncounted after a restart. Votes from Sup on it still send: the engine passes the key with each vote.
 - Voting is unverified live. The mock checks the engine's path only; the encryption is checked offline against `wacore::poll`'s decrypt. Unknown until the live test: whether a direct chat first seen by its LID needs that LID as the vote's chat, and whether the phone shows our vote at once.
 - Live group notices and icon changes are built from library events that unit tests cannot construct. They need a live check.
-- Live missed calls without a call log message (`MissedCall` events) are not mapped.
+- Creating polls, events, contacts and locations, answering events and live call records are unverified live. The mock checks the engine's path; the wire messages and the encryption are checked offline against whatsapp-rust's own builders and decrypt paths. Unknown until the live test: whether WhatsApp Web accepts our poll and event fields as sent, whether the phone shows our answer at once, and whether a call record from history later repeats a live one under another ID.
+- A group's sender address for our own poll or event comes from the library's group routing cache (LID in a LID-addressed group). If that lookup fails, the phone number is assumed.
+- Sup creates events in groups only. Event editing and cancelling from Sup are not built.
+- "Use my current location" asks Windows' `Geolocator` and needs location on for desktop apps. Short map links such as `maps.app.goo.gl` hide their coordinates, so Sup does not read them.
 - The pinned bar covers loaded messages. A pin on an older message shows once that page loads.
 - Albums group by sender and time, not by WhatsApp's album key. Selecting an album selects its first item.
 - Download progress is a turning ring, not a percentage: the library returns a file in one piece.
@@ -275,6 +287,9 @@ New outbound requests and their triggers:
 | Message send with mentions | WhatsApp | The user sends a draft with picked mentions | The send queue, 150 ms apart |
 | Message send with the forward label | WhatsApp | The user forwards from the picker | The send queue, 150 ms apart |
 | Poll vote (`pollUpdateMessage`) | WhatsApp | The user taps a poll option | One per tap, no retry |
+| Poll, event, contacts or location | WhatsApp | The user sends one from its dialog | The send queue, 150 ms apart |
+| Event answer (`encEventResponseMessage`) | WhatsApp | The user taps an answer | One per tap, no retry |
+| Location lookup (`Geolocator`) | Windows | The user clicks "Use my current location" | Once per click, after Windows' permission check |
 | Link preview page and image (`GET`) | The linked site, `https` only | "Generate link previews" is on and the draft holds a link for 700 ms | One at a time, once per URL per session |
 | Link preview page and image (`GET`) | The linked site, `https` only | "Load previews for links I receive" is on and a received message in the open chat links without a preview | One at a time, behind the composer, once per URL per session |
 

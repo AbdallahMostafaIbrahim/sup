@@ -346,6 +346,25 @@ pub enum Request {
         id: i64,
         option: String,
     },
+    /// Send a poll, an event, shared contacts or a static location the
+    /// user created. See [`sup_core::create`]. A poll or an event gets a
+    /// fresh secret, stored with it before the send, so we can vote in it
+    /// or answer it and read the answers of others. The message queues
+    /// and retries like text.
+    SendRich {
+        chat: String,
+        rich: sup_core::Rich,
+        quote: Option<String>,
+    },
+    /// Answer event `id`. The answer applies at once and goes out with the
+    /// event's key; a refusal puts the earlier answer back.
+    Respond {
+        id: i64,
+        response: sup_core::Rsvp,
+    },
+    /// List the address book for the contact picker. Answers with
+    /// [`Update::AddressBook`].
+    AddressBook,
     /// Edit one of our sent messages within [`EDIT_WINDOW_MS`].
     Edit {
         id: i64,
@@ -539,6 +558,9 @@ pub enum Update {
     Renamed(Vec<Rename>),
     /// Starred messages, newest first, for [`Request::Starred`].
     Starred(Vec<StoredMessage>),
+    /// The address book, for [`Request::AddressBook`]: each person's
+    /// phone-number address and name, sorted by name.
+    AddressBook(Vec<(String, String)>),
     /// Stickers for the picker, for [`Request::Stickers`]. Favorites keep
     /// their order and skip messages that are gone.
     Stickers {
@@ -2103,8 +2125,9 @@ impl<P: Fn(Update)> Worker<P> {
             self.advance(&m.remote_id, Delivery::Failed);
             return;
         }
-        let command = match &m.media {
-            Some(media) => {
+        let created = m.extra.rich.clone().filter(polls::created);
+        let command = match (&m.media, created) {
+            (Some(media), _) => {
                 // A forwarded file still on WhatsApp's servers goes again
                 // by its handle, without an upload.
                 let bytes = if media.handle.is_empty() {
@@ -2131,7 +2154,23 @@ impl<P: Fn(Update)> Worker<P> {
                     forward: forward_score(m.extra.forward),
                 }
             }
-            None => Command::Send {
+            (None, Some(rich)) => {
+                // A poll's or an event's secret went in with it, so a retry
+                // sends the same one.
+                let secret = self
+                    .report(self.store.archive.poll_key(&m.chat, &m.remote_id))
+                    .flatten()
+                    .map(|k| k.secret)
+                    .unwrap_or_default();
+                Command::SendRich {
+                    id: m.remote_id.clone(),
+                    to: m.chat.clone(),
+                    rich,
+                    quote: m.quote.clone(),
+                    secret,
+                }
+            }
+            (None, None) => Command::Send {
                 id: m.remote_id.clone(),
                 to: m.chat.clone(),
                 text: m.text.clone(),
@@ -2572,6 +2611,22 @@ impl<P: Fn(Update)> Worker<P> {
                     (self.publish)(Update::Changed(m));
                 }
             }
+            Event::EventResponse {
+                chat,
+                id,
+                responder,
+                response,
+                ts,
+            } => {
+                let answer = [response.code().to_owned()];
+                if let Some(Some(m)) = self.report(
+                    self.store
+                        .archive
+                        .set_vote(&chat, &id, &responder, &answer, ts),
+                ) {
+                    (self.publish)(Update::Changed(m));
+                }
+            }
             Event::Pinned {
                 chat,
                 id,
@@ -2877,10 +2932,19 @@ impl<P: Fn(Update)> Worker<P> {
             | Request::SendMedia { .. }
             | Request::React { .. }
             | Request::Vote { .. }
+            | Request::SendRich { .. }
+            | Request::Respond { .. }
             | Request::Edit { .. }
             | Request::Delete { everyone: true, .. }
                 if self.refuse_locked() => {}
             Request::Vote { id, option } => self.vote(id, &option).await,
+            Request::Respond { id, response } => self.respond(id, response).await,
+            Request::SendRich { chat, rich, quote } => self.send_rich(chat, rich, quote).await,
+            Request::AddressBook => {
+                if let Some(book) = self.report(self.store.archive.address_book()) {
+                    (self.publish)(Update::AddressBook(book));
+                }
+            }
             Request::SendWithPreview {
                 chat,
                 text,

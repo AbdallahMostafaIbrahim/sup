@@ -25,11 +25,13 @@ import {ProfileSheet, ProfileView, CommonGroup} from "profile.slint";
 import {Spinner} from "cards.slint";
 import {ComposerCard, ComposerField, ContextBar, MentionPopup, Mention, Context, EmojiHintPopup, EmojiHint, LinkBar, LinkCard} from "composer.slint";
 import {ForwardPicker, ForwardChat, ForwardItem} from "forward.slint";
+import {Create, PollRow, Person, PollDialog, ContactsDialog, LocationDialog, EventDialog} from "create.slint";
 import {ToastStack, ToastItem} from "toast.slint";
 import {HomePage, HomeStats, HomeTally, HomeTop, HomeBar, HomeRow} from "home.slint";
 export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker, EmojiPane, AboutInfo }
 export { TabItem, Cap, Member, Shared, ChatWindow, Mention, Context }
 export { EditorView, EditOverlay, EditItem }
+export { Create, PollRow, Person }
 export { Theme, Density, Wall, ListChip, Bulk, FolderPick, Looks, Swatch, Clip }
 export { Player, ToastItem, HomeStats, HomeTally, HomeTop, HomeBar, HomeRow }
 export { Recording, NowPlaying, StickerPane, StickerCell, VoicePrefs }
@@ -1261,7 +1263,12 @@ export component App inherits Window {
                 context-menu(x, y, pointer) => { root.composer-menu(x, y, pointer); }
                 send-label: root.mode == "Offline demo" ? "Send locally" : "Send";
                 send => { root.send(); }
-                attach => { root.action("attach", 0); }
+                attach => {
+                    // The attach menu opens above the composer's attach button.
+                    root.menu-x = main.x + compose-box.x + 46px;
+                    root.menu-y = main.y + compose-box.y - 8px - 192px;
+                    root.action("attach-menu", 0);
+                }
                 emoji => { root.action("emoji", -1); }
                 recording: root.recording;
                 record(a) => { root.voice(a); }
@@ -1562,6 +1569,31 @@ export component App inherits Window {
             cancel-label: root.confirm-cancel-label; danger: root.confirm-danger; enter-cancels: root.confirm-enter-cancels;
             confirm => { root.action("confirm", 0); }
             cancel => { root.dismiss(); root.action("confirm-cancel", 0); }
+        }
+        // Polls, contacts, locations and events. See src/inbox/create.rs.
+        if root.modal == "poll": PollDialog {
+            x: (parent.width - self.width) / 2;
+            y: max(root.bar-h + 16px, (parent.height - self.height) / 2);
+            open: root.menu-open;
+            close => { root.dismiss(); }
+        }
+        if root.modal == "contacts": ContactsDialog {
+            x: (parent.width - self.width) / 2;
+            y: max(root.bar-h + 16px, (parent.height - self.height) / 2);
+            open: root.menu-open;
+            close => { root.dismiss(); }
+        }
+        if root.modal == "location": LocationDialog {
+            x: (parent.width - self.width) / 2;
+            y: max(root.bar-h + 16px, (parent.height - self.height) / 2);
+            open: root.menu-open;
+            close => { root.dismiss(); }
+        }
+        if root.modal == "event": EventDialog {
+            x: (parent.width - self.width) / 2;
+            y: max(root.bar-h + 16px, (parent.height - self.height) / 2);
+            open: root.menu-open;
+            close => { root.dismiss(); }
         }
     }
 

@@ -392,8 +392,10 @@ pub(crate) mod process {
 /// `sticker-menu`. Downloads and storage: `downloads`, `viewer-strip`,
 /// `viewer-zoom`, `viewer-menu`, `settings-storage`, `storage-chats`,
 /// `storage-chat`, `settings-diagnostics` and, with `--mock`,
-/// `video-poster`. `a+b`
-/// runs b two seconds after a.
+/// `video-poster`. Structured messages: `attach-menu`, `create-poll`,
+/// `create-contacts`, `create-location`, `create-event` and, with `--mock`,
+/// `created`, `created-answers` and `missed-call`. `a+b` runs b two
+/// seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
 /// Appearance overrides from the environment, for screenshots.
 pub fn look_from_env(
@@ -1229,6 +1231,8 @@ fn power_stage(app: &App, s: &mut Inbox, name: &str) -> bool {
         .height;
     match name {
         // Three photos, a PDF and two texts, forwarded to two chats.
+        "attach-menu" | "create-poll" | "create-contacts" | "create-location" | "create-event"
+        | "created" | "created-answers" | "missed-call" => s.stage_create(app, name),
         "forward" => {
             s.open(app, 4);
             let rows = app.get_messages();

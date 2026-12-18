@@ -142,6 +142,17 @@ Spelling suggestions are off by default. Turn on "Spelling suggestions" in Setti
 
 The composer card keeps one 20 px radius in every state: empty, several lines, reply, edit, link preview and files. Focus grows a crisp 2 px accent ring over the 1 px edge, with no glow, and blur shrinks it back. The reply, edit and link bars sit inside it with an 8 px inset and a 12 px radius.
 
+### Polls, contacts, locations and events
+
+The attach button opens a menu: Photos and files, Poll, Contact, Location and Event. Event is for groups. Each item opens a dialog that names the chat. Tab moves through its fields, Ctrl+Enter sends from any field and Esc closes. A problem shows on the dialog's last line and the dialog stays open. An open reply quotes the message.
+
+- **Poll.** A question and 2 to 12 different options. Enter in an option goes to the next empty one or adds one. Alt+Up and Alt+Down move an option; the arrow buttons do the same. "Allow multiple answers" lets a voter pick any number. Our poll shows at once and takes our vote.
+- **Contact.** Search the address book by name or number, then pick up to 10 people with a number. Space or Enter picks the highlighted one. Each goes as a contact card with its WhatsApp number.
+- **Location.** "Use my current location" asks Windows, which asks for permission first. A refusal says how to turn location on. Or type coordinates such as `30.0444, 31.2357`, with Arabic digits too, or paste a Google Maps link that shows them. The line under the field shows what Sup read. A name and an address are optional. Sup shares static locations only.
+- **Event.** A name, an optional description and place, a start date and time and an optional end. Dates read as 2026-12-31 or 31/12/2026, times as 19:30 or 7:30 pm. The line under the fields shows when it runs. The start cannot be in the past.
+
+An event card shows Going, Maybe and Can't go with counts. A click, Enter or Space answers; our answer is filled in. A cancelled event takes no answers.
+
 ### Link previews
 
 Two settings in General, both off by default, because loading a page tells its site the user's IP address. "Generate link previews" loads the first `https` link in the draft after a pause and shows a card above the text; the x sends without it. "Load previews for links I receive" does the same for received messages that came without a preview, for the newest 40 messages of the open chat. Previews that WhatsApp sent always show. Pages load only over `https` from public hosts, stop after 6 seconds, read at most 512 KB of the page and 1 MB of its image, and send no cookies. Each link loads once per session.

@@ -5,7 +5,7 @@
 use crate::{CardLine, Tile, assets::Photos, media::MediaStore};
 use slint::{Image, ModelRc, VecModel};
 use std::rc::Rc;
-use sup_core::rich::{CallOutcome, Card, LinkPreview, Location, Poll, tally};
+use sup_core::rich::{CallOutcome, Card, LinkPreview, Location, Poll, Rsvp, rsvp_tally, tally};
 use sup_core::{Chat, Media, Message, Rich};
 
 /// Photos and videos from one sender, this close together, form an album.
@@ -73,7 +73,7 @@ pub fn card(m: &Message, image: impl FnOnce(&[u8]) -> Image) -> Option<CardView>
         },
         Rich::Poll(p) => poll(p, m),
         Rich::Link(l) => link(l, image),
-        Rich::Card(c) => info(c),
+        Rich::Card(c) => info(c, m),
         Rich::Unsupported(kind) => CardView {
             card: "unsupported",
             kind: kind.clone(),
@@ -160,7 +160,25 @@ fn link(l: &LinkPreview, image: impl FnOnce(&[u8]) -> Image) -> CardView {
     }
 }
 
-fn info(c: &Card) -> CardView {
+/// When an event runs, in local time: "Fri, 19 Dec 2026 · 19:30", with
+/// "– 21:00" for an end the same day or the end's full date otherwise.
+pub fn event_time(start: i64, end: i64) -> Option<String> {
+    let local = |ms: i64| {
+        chrono::DateTime::from_timestamp_millis(ms).map(|t| t.with_timezone(&chrono::Local))
+    };
+    let from = local(start).filter(|_| start > 0)?;
+    let mut text = from.format("%a, %-d %b %Y · %H:%M").to_string();
+    if let Some(to) = local(end).filter(|_| end > start) {
+        if to.date_naive() == from.date_naive() {
+            text.push_str(&to.format(" – %H:%M").to_string());
+        } else {
+            text.push_str(&to.format(" – %a, %-d %b %Y · %H:%M").to_string());
+        }
+    }
+    Some(text)
+}
+
+fn info(c: &Card, m: &Message) -> CardView {
     let icon = match c.kind.as_str() {
         "Event" => "calendar",
         "Order" | "Product" => "shopping-bag",
@@ -169,19 +187,40 @@ fn info(c: &Card) -> CardView {
         "Payment" | "Payment request" => "smartphone",
         _ => "message-circle",
     };
-    let when = (c.time > 0)
-        .then(|| {
-            chrono::DateTime::from_timestamp_millis(c.time).map(|t| {
-                t.with_timezone(&chrono::Local)
-                    .format("%a, %-d %b %Y · %H:%M")
-                    .to_string()
-            })
-        })
-        .flatten();
+    let when = event_time(c.time, c.end);
     let footer = match (when, c.footer.is_empty()) {
         (Some(w), true) => w,
         (Some(w), false) => format!("{w}\n{}", c.footer),
         (None, _) => c.footer.clone(),
+    };
+    let cancelled = c.note == "Cancelled";
+    // An event takes answers until it is cancelled.
+    let lines = if c.is_event() && !cancelled {
+        let (counts, mine) = rsvp_tally(&m.votes);
+        Rsvp::ALL
+            .iter()
+            .zip(counts)
+            .map(|(answer, count)| CardLine {
+                label: answer.label().into(),
+                detail: match count {
+                    1 => "1 answer".into(),
+                    n => format!("{n} answers").into(),
+                },
+                count: count as i32,
+                mine: mine == Some(*answer),
+                action: "rsvp".into(),
+                ..Default::default()
+            })
+            .collect()
+    } else {
+        c.options
+            .iter()
+            .take(10)
+            .map(|o| CardLine {
+                label: o.as_str().into(),
+                ..Default::default()
+            })
+            .collect()
     };
     CardView {
         card: "card",
@@ -190,17 +229,9 @@ fn info(c: &Card) -> CardView {
         title: c.title.clone(),
         body: c.body.clone(),
         footer,
-        alert: c.note == "Cancelled",
+        alert: cancelled,
         note: c.note.clone(),
-        lines: c
-            .options
-            .iter()
-            .take(10)
-            .map(|o| CardLine {
-                label: o.as_str().into(),
-                ..Default::default()
-            })
-            .collect(),
+        lines,
         ..Default::default()
     }
 }

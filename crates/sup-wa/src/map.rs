@@ -642,20 +642,26 @@ fn poll_options(p: &wa::message::PollCreationMessage) -> Vec<String> {
         .collect()
 }
 
-/// The secret that encrypts a poll's votes, and the poll's options, so
-/// later votes can be read. Only the adapter's memory holds it.
+/// The secret that encrypts a poll's votes or an event's answers, and the
+/// poll's options, so later votes and answers can be read. An event has no
+/// options.
 pub(crate) fn poll_secret(
     message: &wa::Message,
     stored: Option<&[u8]>,
 ) -> Option<(Vec<u8>, Vec<String>)> {
-    let poll = poll_creation(message.get_base_message())?;
+    let base = message.get_base_message();
+    let options = match poll_creation(base) {
+        Some(poll) => poll_options(poll),
+        None if base.event_message.is_set() => vec![],
+        None => return None,
+    };
     let secret = message
         .message_context_info
         .as_option()
         .and_then(|c| c.message_secret.clone())
         .or_else(|| stored.map(<[u8]>::to_vec))
         .filter(|s| s.len() == 32)?;
-    Some((secret, poll_options(poll)))
+    Some((secret, options))
 }
 
 /// Option names for the hashes a vote carries. Unknown hashes drop.
@@ -753,6 +759,272 @@ pub(crate) fn encrypted_vote(message: &wa::Message) -> Option<EncryptedVote> {
     })
 }
 
+/// Created content as WhatsApp sends it. A poll goes as
+/// `pollCreationMessageV3` when it takes one answer and as
+/// `pollCreationMessage` otherwise, with `pollContentType` TEXT, as
+/// whatsapp-rust's `Polls::create` builds it. An event goes as
+/// `eventMessage` without a call link. A poll or an event carries its
+/// secret in `messageContextInfo.messageSecret`; WhatsApp Web refuses an
+/// event without one. One contact goes as `contactMessage`, several as
+/// `contactsArrayMessage`, each with a vCard. A place goes as a static
+/// `locationMessage`.
+pub(crate) fn outgoing_rich(
+    rich: &Rich,
+    secret: &[u8],
+    context: Option<wa::ContextInfo>,
+) -> Result<wa::Message, String> {
+    use whatsapp_rust::protobuf::MessageField;
+    let some = |s: &str| (!s.trim().is_empty()).then(|| s.trim().to_owned());
+    let context = || context.clone().map(MessageField::some).unwrap_or_default();
+    let mut msg = wa::Message::default();
+    let keyed = match rich {
+        Rich::Poll(p) => {
+            let mut poll = wa::message::PollCreationMessage::default();
+            poll.name = Some(p.question.clone());
+            poll.options = p
+                .options
+                .iter()
+                .map(|name| {
+                    let mut o = wa::message::poll_creation_message::Option::default();
+                    o.option_name = Some(name.clone());
+                    o
+                })
+                .collect();
+            poll.selectable_options_count = Some(p.selectable);
+            poll.poll_content_type = Some(wa::message::PollContentType::TEXT);
+            poll.context_info = context();
+            if p.selectable == 1 {
+                msg.poll_creation_message_v3 = MessageField::some(poll);
+            } else {
+                msg.poll_creation_message = MessageField::some(poll);
+            }
+            true
+        }
+        Rich::Card(c) if c.is_event() => {
+            let mut e = wa::message::EventMessage::default();
+            e.name = Some(c.title.clone());
+            e.description = some(&c.body);
+            e.start_time = Some(c.time / 1000);
+            e.end_time = (c.end > 0).then_some(c.end / 1000);
+            e.location = some(&c.footer)
+                .map(|name| {
+                    let mut l = wa::message::LocationMessage::default();
+                    l.name = Some(name);
+                    MessageField::some(l)
+                })
+                .unwrap_or_default();
+            e.context_info = context();
+            msg.event_message = MessageField::some(e);
+            true
+        }
+        Rich::Contacts(cards) => {
+            let one = |card: &ContactCard| {
+                let mut c = wa::message::ContactMessage::default();
+                c.display_name = Some(card.name.clone());
+                c.vcard = Some(sup_protocol::create::vcard(card));
+                c
+            };
+            match cards.as_slice() {
+                [] => return Err("No contact to share".into()),
+                [card] => {
+                    let mut c = one(card);
+                    c.context_info = context();
+                    msg.contact_message = MessageField::some(c);
+                }
+                many => {
+                    let mut a = wa::message::ContactsArrayMessage::default();
+                    a.display_name = Some(format!("{} contacts", many.len()));
+                    a.contacts = many.iter().map(one).collect();
+                    a.context_info = context();
+                    msg.contacts_array_message = MessageField::some(a);
+                }
+            }
+            false
+        }
+        Rich::Location(l) if !l.live => {
+            let mut m = wa::message::LocationMessage::default();
+            m.degrees_latitude = Some(l.lat);
+            m.degrees_longitude = Some(l.lon);
+            m.name = some(&l.name);
+            m.address = some(&l.address);
+            m.context_info = context();
+            msg.location_message = MessageField::some(m);
+            false
+        }
+        _ => return Err("Sup cannot send this kind of message".into()),
+    };
+    if keyed {
+        if secret.len() != 32 {
+            return Err("The message secret is missing".into());
+        }
+        let mut info = wa::MessageContextInfo::default();
+        info.message_secret = Some(secret.to_vec());
+        msg.message_context_info = MessageField::some(info);
+    }
+    Ok(msg)
+}
+
+/// Our answer to an event as WhatsApp sends it: an
+/// `encEventResponseMessage` naming the event, with an
+/// `eventResponseMessage` encrypted under a key derived from the event's
+/// secret, its ID, its author and our address. Mirrors whatsapp-rust's
+/// `Events::respond` at the pinned revision, so Sup can send it with its
+/// own message ID. We answer as our LID in a LID event and as our phone
+/// number otherwise, as for votes.
+pub(crate) fn response_message(
+    key: &PollKey,
+    chat: &str,
+    own: &Own,
+    response: sup_protocol::Rsvp,
+    ts: i64,
+) -> Result<wa::Message, String> {
+    use wa::message::event_response_message::EventResponseType as Type;
+    use whatsapp_rust::protobuf::MessageField;
+    let creator = bare(&key.creator);
+    let responder = voter_for(&creator, own).ok_or("Not logged in")?;
+    let mut answer = wa::message::EventResponseMessage::default();
+    answer.response = Some(match response {
+        sup_protocol::Rsvp::Going => Type::GOING,
+        sup_protocol::Rsvp::Maybe => Type::MAYBE,
+        sup_protocol::Rsvp::NotGoing => Type::NOT_GOING,
+    });
+    answer.timestamp_ms = Some(ts);
+    let (payload, iv) = wacore::event::encrypt_event_response_with_secret(
+        &answer,
+        &key.secret,
+        &key.id,
+        &creator,
+        &responder,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut target = wa::MessageKey::default();
+    target.remote_jid = Some(chat.to_owned());
+    target.from_me = Some(own.person(&creator) == sup_protocol::ME);
+    target.id = Some(key.id.clone());
+    target.participant = sup_protocol::is_group(chat).then(|| creator.clone());
+    let mut enc = wa::message::EncEventResponseMessage::default();
+    enc.event_creation_message_key = MessageField::some(target);
+    enc.enc_payload = Some(payload);
+    enc.enc_iv = Some(iv.to_vec());
+    let mut message = wa::Message::default();
+    message.enc_event_response_message = MessageField::some(enc);
+    Ok(message)
+}
+
+/// An encrypted event answer: the event's ID and the ciphertext with its
+/// IV.
+pub(crate) struct EncryptedAnswer {
+    pub event_id: String,
+    pub payload: Vec<u8>,
+    pub iv: Vec<u8>,
+}
+
+pub(crate) fn encrypted_answer(message: &wa::Message) -> Option<EncryptedAnswer> {
+    let enc = message
+        .get_base_message()
+        .enc_event_response_message
+        .as_option()?;
+    let event_id = enc
+        .event_creation_message_key
+        .as_option()?
+        .id
+        .clone()
+        .filter(|id| !id.is_empty())?;
+    Some(EncryptedAnswer {
+        event_id,
+        payload: enc.enc_payload.clone()?,
+        iv: enc.enc_iv.clone()?,
+    })
+}
+
+/// Sup's answer for WhatsApp's. "Unknown" carries no answer.
+pub(crate) fn rsvp(
+    kind: Option<wa::message::event_response_message::EventResponseType>,
+) -> Option<sup_protocol::Rsvp> {
+    use wa::message::event_response_message::EventResponseType as Type;
+    match kind? {
+        Type::GOING => Some(sup_protocol::Rsvp::Going),
+        Type::MAYBE => Some(sup_protocol::Rsvp::Maybe),
+        Type::NOT_GOING => Some(sup_protocol::Rsvp::NotGoing),
+        _ => None,
+    }
+}
+
+/// Opens an event answer with the event's secret, trying each pair of
+/// author and responder addresses: WhatsApp keys it with whichever forms
+/// the responder used. Returns the answer and its time.
+pub(crate) fn open_answer(
+    answer: &EncryptedAnswer,
+    secret: &[u8],
+    creators: &[String],
+    responders: &[String],
+) -> Option<(sup_protocol::Rsvp, Option<i64>)> {
+    for creator in creators {
+        for responder in responders {
+            if let Ok(opened) = wacore::event::decrypt_event_response_with_secret(
+                &answer.payload,
+                &answer.iv,
+                secret,
+                &answer.event_id,
+                creator,
+                responder,
+            ) {
+                return rsvp(opened.response).map(|r| (r, opened.timestamp_ms));
+            }
+        }
+    }
+    None
+}
+
+/// How a call that rang on this device ended, from the `<terminate>`
+/// reason: answered or declined on another of our devices, or missed. WA
+/// Web reads the reasons the same way.
+pub(crate) fn call_outcome(reason: Option<&str>) -> CallOutcome {
+    match reason {
+        Some("accepted_elsewhere") => CallOutcome::Answered,
+        Some("rejected_elsewhere") => CallOutcome::Declined,
+        _ => CallOutcome::Missed,
+    }
+}
+
+/// A call record for a call that rang while Sup ran. Sup never answers:
+/// calling is off. The record takes the call's ID, so a repeated signal
+/// stores once. A group call shows in its group.
+pub(crate) fn call_record(
+    call_id: &str,
+    caller: &str,
+    caller_pn: Option<&str>,
+    group: Option<&str>,
+    video: bool,
+    outcome: CallOutcome,
+    ts: i64,
+) -> Option<Incoming> {
+    if call_id.is_empty() {
+        return None;
+    }
+    let sender = prefer_pn(caller, caller_pn);
+    let chat = group.map(bare).unwrap_or_else(|| sender.clone());
+    if skipped_chat(&chat) {
+        return None;
+    }
+    Some(Incoming {
+        id: format!("call-{call_id}"),
+        chat,
+        sender,
+        ts,
+        extra: Extra {
+            rich: Some(Rich::Call(Call {
+                video,
+                outcome,
+                seconds: 0,
+                group: group.is_some(),
+            })),
+            ..Default::default()
+        },
+        ..Default::default()
+    })
+}
+
 fn card(kind: &str) -> Card {
     Card {
         kind: kind.into(),
@@ -839,6 +1111,7 @@ pub(crate) fn rich(message: &wa::Message) -> Option<(Rich, String)> {
                     String::new()
                 },
                 time: e.start_time.unwrap_or_default().max(0) * 1000,
+                end: e.end_time.unwrap_or_default().max(0) * 1000,
                 ..card("Event")
             }),
             none(),
@@ -1825,6 +2098,36 @@ pub(crate) fn history_with(sync: &wa::HistorySync, me: &Own) -> History {
                     voter,
                     options: vote_names(&hashes, &options),
                     ts: update.sender_timestamp_ms.unwrap_or(ts),
+                });
+            }
+            // History carries event answers already opened, like votes.
+            for answer in &info.event_responses {
+                let Some(answer_key) = answer.event_response_message_key.as_option() else {
+                    continue;
+                };
+                let Some(response) = answer
+                    .event_response_message
+                    .as_option()
+                    .and_then(|a| rsvp(a.response))
+                else {
+                    continue;
+                };
+                let responder = if answer_key.from_me == Some(true) {
+                    sup_protocol::ME.to_owned()
+                } else if group {
+                    match answer_key.participant.as_deref() {
+                        Some(p) => me.person(p),
+                        None => continue,
+                    }
+                } else {
+                    chat.clone()
+                };
+                out.events.push(Event::EventResponse {
+                    chat: chat.clone(),
+                    id: id.clone(),
+                    responder,
+                    response,
+                    ts: answer.timestamp_ms.unwrap_or(ts),
                 });
             }
             let creator = if from_me {
@@ -3654,5 +3957,269 @@ mod tests {
             Some(true)
         );
         assert!(forwarded("wa1|image|broken", 0).is_err());
+    }
+
+    #[test]
+    fn created_content_builds_as_whatsapp_sends_it_and_reads_back() {
+        use sup_protocol::create;
+        let secret = [0x42; 32];
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let read_back = |msg: &wa::Message| rich(msg).map(|(r, _)| r);
+
+        // One answer: v3, with the secret beside it.
+        let one = create::poll("Lunch? غداء؟", &names(&["Pizza", "كشري"]), false).unwrap();
+        let msg = outgoing_rich(&Rich::Poll(one.clone()), &secret, None).unwrap();
+        let p = msg.poll_creation_message_v3.as_option().unwrap();
+        assert_eq!(p.selectable_options_count, Some(1));
+        assert_eq!(
+            p.poll_content_type,
+            Some(wa::message::PollContentType::TEXT)
+        );
+        assert!(p.options.iter().all(|o| o.option_hash.is_none()));
+        assert!(msg.poll_creation_message.is_unset());
+        assert_eq!(
+            msg.message_context_info
+                .as_option()
+                .and_then(|c| c.message_secret.as_deref()),
+            Some(&secret[..])
+        );
+        assert_eq!(read_back(&msg), Some(Rich::Poll(one.clone())));
+        let key = PollSecret::of(&msg, None, ME).unwrap();
+        assert_eq!(key.options, one.options);
+        // Several answers: v1, counting every option.
+        let many = create::poll("Q", &names(&["A", "B", "C"]), true).unwrap();
+        let msg = outgoing_rich(&Rich::Poll(many.clone()), &secret, None).unwrap();
+        let p = msg.poll_creation_message.as_option().unwrap();
+        assert_eq!(p.selectable_options_count, Some(3));
+        assert_eq!(read_back(&msg), Some(Rich::Poll(many)));
+        assert!(outgoing_rich(&Rich::Poll(one), &[1; 31], None).is_err());
+
+        // An event: seconds on the wire, a place name, no call link.
+        let now = 1_800_000_000_000;
+        let event = create::event(
+            "Iftar",
+            "Bring dates",
+            now + 3_600_000,
+            now + 7_200_000,
+            "بيتنا",
+            now,
+        )
+        .unwrap();
+        let msg = outgoing_rich(&Rich::Card(event.clone()), &secret, None).unwrap();
+        let e = msg.event_message.as_option().unwrap();
+        assert_eq!(e.start_time, Some(1_800_003_600));
+        assert_eq!(e.end_time, Some(1_800_007_200));
+        assert_eq!(
+            e.location.as_option().and_then(|l| l.name.as_deref()),
+            Some("بيتنا")
+        );
+        assert!(e.join_link.is_none() && e.is_canceled.is_none());
+        assert_eq!(read_back(&msg), Some(Rich::Card(event.clone())));
+        let key = PollSecret::of(&msg, None, ME).unwrap();
+        assert!(key.options.is_empty());
+        assert_eq!(key.secret, secret);
+        assert!(outgoing_rich(&Rich::Card(event), &[], None).is_err());
+
+        // Contacts: one card, then an array, each with a vCard and waid.
+        let mona = create::contact("Mona منى", "201001234567@s.whatsapp.net").unwrap();
+        let omar = create::contact("Omar", "201007654321@s.whatsapp.net").unwrap();
+        let msg = outgoing_rich(&Rich::Contacts(vec![mona.clone()]), &[], None).unwrap();
+        let c = msg.contact_message.as_option().unwrap();
+        assert!(c.vcard.as_deref().unwrap().contains("waid=201001234567"));
+        assert!(
+            msg.message_context_info.is_unset(),
+            "no secret for contacts"
+        );
+        assert_eq!(read_back(&msg), Some(Rich::Contacts(vec![mona.clone()])));
+        let both = Rich::Contacts(vec![mona, omar]);
+        let msg = outgoing_rich(&both, &[], None).unwrap();
+        let a = msg.contacts_array_message.as_option().unwrap();
+        assert_eq!(a.display_name.as_deref(), Some("2 contacts"));
+        assert_eq!(read_back(&msg), Some(both));
+
+        // A place, with a quote's context.
+        let place =
+            Rich::Location(create::location(30.0459, 31.2243, "Cairo Tower", "Zamalek").unwrap());
+        let mut quote = wa::ContextInfo::default();
+        quote.stanza_id = Some("3EB0Q".into());
+        let msg = outgoing_rich(&place, &[], Some(quote)).unwrap();
+        let l = msg.location_message.as_option().unwrap();
+        assert_eq!(l.degrees_latitude, Some(30.0459));
+        assert!(l.context_info.is_set());
+        assert!(l.is_live.is_none());
+        assert_eq!(read_back(&msg), Some(place));
+        // Live locations and other content are not Sup's to send.
+        let live = Rich::Location(sup_protocol::rich::Location {
+            live: true,
+            ..Default::default()
+        });
+        assert!(outgoing_rich(&live, &[], None).is_err());
+        assert!(outgoing_rich(&Rich::Unsupported("x".into()), &[], None).is_err());
+    }
+
+    #[test]
+    fn event_answers_encrypt_and_open_with_the_event_key() {
+        use sup_protocol::Rsvp;
+        let key = PollKey {
+            chat: GROUP.into(),
+            id: "3EB0EVENT".into(),
+            creator: "15550001111:7@s.whatsapp.net".into(),
+            secret: vec![0x3c; 32],
+            options: vec![],
+        };
+        let own = Own::new("15550009999:3@s.whatsapp.net", "99990000@lid");
+        let msg = response_message(&key, GROUP, &own, Rsvp::Maybe, 1_700_000_000_000).unwrap();
+        let enc = msg.enc_event_response_message.as_option().unwrap();
+        let target = enc.event_creation_message_key.as_option().unwrap();
+        assert_eq!(target.remote_jid.as_deref(), Some(GROUP));
+        assert_eq!(target.participant.as_deref(), Some(ALICE));
+        assert_eq!(target.from_me, Some(false));
+        let answer = encrypted_answer(&msg).unwrap();
+        assert_eq!(answer.event_id, "3EB0EVENT");
+        // It opens with the author and our phone number, as the event is
+        // a phone-number one, and with nothing else.
+        let opened = open_answer(&answer, &key.secret, &[ALICE.into()], &[ME.into()]);
+        assert_eq!(opened, Some((Rsvp::Maybe, Some(1_700_000_000_000))));
+        assert_eq!(
+            open_answer(&answer, &key.secret, &[ALICE.into()], &[BOB.into()]),
+            None
+        );
+        assert_eq!(
+            open_answer(&answer, &[9; 32], &[ALICE.into()], &[ME.into()]),
+            None
+        );
+        // A LID event takes our LID, with the fallback pair tried too.
+        let lid_key = PollKey {
+            creator: "11110000@lid".into(),
+            ..key.clone()
+        };
+        let msg = response_message(&lid_key, GROUP, &own, Rsvp::Going, 5).unwrap();
+        let answer = encrypted_answer(&msg).unwrap();
+        assert_eq!(
+            open_answer(
+                &answer,
+                &key.secret,
+                &["11110000@lid".into()],
+                &[ME.into(), "99990000@lid".into()]
+            ),
+            Some((Rsvp::Going, Some(5)))
+        );
+        // Our own event in a direct chat names us as the author.
+        let mine = PollKey {
+            chat: ALICE.into(),
+            creator: ME.into(),
+            ..key.clone()
+        };
+        let msg = response_message(&mine, ALICE, &own, Rsvp::NotGoing, 1).unwrap();
+        let target = msg
+            .enc_event_response_message
+            .as_option()
+            .and_then(|e| e.event_creation_message_key.as_option())
+            .unwrap();
+        assert_eq!(target.from_me, Some(true));
+        assert!(target.participant.is_none());
+        // The answer never shows as a bubble.
+        assert_eq!(classify(origin(GROUP, BOB), &msg), None);
+        assert!(response_message(&key, GROUP, &Own::default(), Rsvp::Going, 1).is_err());
+    }
+
+    #[test]
+    fn history_carries_event_answers_and_event_keys() {
+        let now = 1_800_000_000_000;
+        let event = sup_protocol::create::event("Iftar", "", now + 3_600_000, 0, "", now).unwrap();
+        let body = outgoing_rich(&Rich::Card(event.clone()), &[0x11; 32], None).unwrap();
+        let mut item = web_message("3EB0EV", false, 1_700_000_000, body);
+        let info = item.message.as_option_mut().unwrap();
+        info.participant = Some(BOB.into());
+        let answer = |id: &str, from_me: bool, who: Option<&str>, kind, ts| {
+            use wa::message::event_response_message::EventResponseType;
+            let mut r = wa::EventResponse::default();
+            r.event_response_message_key = MessageField::some(key(id, Some(from_me), who));
+            let mut m = wa::message::EventResponseMessage::default();
+            m.response = Some::<EventResponseType>(kind);
+            r.event_response_message = MessageField::some(m);
+            r.timestamp_ms = Some(ts);
+            r
+        };
+        use wa::message::event_response_message::EventResponseType as Type;
+        info.event_responses = vec![
+            answer("r1", false, Some(ALICE), Type::GOING, 10),
+            answer("r2", true, None, Type::NOT_GOING, 11),
+            answer("r3", false, Some(BOB), Type::UNKNOWN, 12),
+        ];
+        let mut group = wa::Conversation::default();
+        group.id = GROUP.into();
+        group.messages.push(item);
+        let mut sync = wa::HistorySync::default();
+        sync.conversations.push(group);
+        let out = history(&sync, ME);
+        assert_eq!(out.messages.len(), 1);
+        assert_eq!(out.messages[0].extra.rich, Some(Rich::Card(event)));
+        let answers: Vec<(String, sup_protocol::Rsvp)> = out
+            .events
+            .iter()
+            .filter_map(|e| match e {
+                Event::EventResponse {
+                    responder,
+                    response,
+                    ..
+                } => Some((responder.clone(), *response)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            answers,
+            [
+                (ALICE.to_string(), sup_protocol::Rsvp::Going),
+                ("me".to_string(), sup_protocol::Rsvp::NotGoing)
+            ]
+        );
+        assert_eq!(out.polls.len(), 1, "the event's key comes with it");
+        assert_eq!(out.polls[0].creator, BOB);
+    }
+
+    #[test]
+    fn calls_that_ring_here_become_call_records() {
+        assert_eq!(call_outcome(None), CallOutcome::Missed);
+        assert_eq!(call_outcome(Some("timeout")), CallOutcome::Missed);
+        assert_eq!(
+            call_outcome(Some("accepted_elsewhere")),
+            CallOutcome::Answered
+        );
+        assert_eq!(
+            call_outcome(Some("rejected_elsewhere")),
+            CallOutcome::Declined
+        );
+        let m = call_record(
+            "CALL1",
+            "99887766@lid",
+            Some("15550001111:4@s.whatsapp.net"),
+            None,
+            true,
+            CallOutcome::Missed,
+            1_700_000_000_000,
+        )
+        .unwrap();
+        assert_eq!((m.chat.as_str(), m.sender.as_str()), (ALICE, ALICE));
+        assert_eq!(m.id, "call-CALL1");
+        assert!(!m.from_me);
+        let Some(Rich::Call(c)) = &m.extra.rich else {
+            panic!("expected a call");
+        };
+        assert!(c.video && c.missed(false) && !c.group);
+        assert_eq!(c.text(false), "Missed video call");
+        let g = call_record(
+            "CALL2",
+            BOB,
+            None,
+            Some(GROUP),
+            false,
+            CallOutcome::Missed,
+            1,
+        )
+        .unwrap();
+        assert_eq!((g.chat.as_str(), g.sender.as_str()), (GROUP, BOB));
+        assert!(matches!(&g.extra.rich, Some(Rich::Call(c)) if c.group));
+        assert!(call_record("", BOB, None, None, false, CallOutcome::Missed, 1).is_none());
     }
 }

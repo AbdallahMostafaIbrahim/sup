@@ -236,8 +236,10 @@ pub fn toggle_vote(poll: &Poll, current: &[String], option: &str) -> Vec<String>
         .collect()
 }
 
-/// What Sup needs to vote in a poll and read its votes: the poll's author
-/// as WhatsApp addressed them and the poll's 32-byte secret. Only the
+/// What Sup needs to vote in a poll or answer an event, and to read the
+/// votes and answers of others: the author as WhatsApp addressed them and
+/// the message's 32-byte secret. For our own polls and events `creator` is
+/// `me` until the adapter names the address it sent from. Only the
 /// encrypted archive and the protocol adapter hold it. It never reaches
 /// the UI, and `Debug` leaves the secret out of logs.
 #[derive(Clone, Default, PartialEq)]
@@ -300,6 +302,70 @@ pub struct Card {
     /// When an event starts, in Unix milliseconds. 0 when the card has no
     /// date. The UI shows it in local time.
     pub time: i64,
+    /// When an event ends, in Unix milliseconds. 0 when it names no end.
+    pub end: i64,
+}
+
+impl Card {
+    /// The kind name of a WhatsApp event card.
+    pub const EVENT: &'static str = "Event";
+
+    /// Whether this is an event, which takes answers from the chat.
+    pub fn is_event(&self) -> bool {
+        self.kind == Self::EVENT
+    }
+}
+
+/// An answer to an event. The archive keeps it as a one-option vote named
+/// by [`Rsvp::code`], so the newest answer per person replaces older ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rsvp {
+    Going,
+    Maybe,
+    NotGoing,
+}
+
+impl Rsvp {
+    /// In the order the event card shows them.
+    pub const ALL: [Rsvp; 3] = [Rsvp::Going, Rsvp::Maybe, Rsvp::NotGoing];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Rsvp::Going => "going",
+            Rsvp::Maybe => "maybe",
+            Rsvp::NotGoing => "not-going",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|r| r.code() == code)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Rsvp::Going => "Going",
+            Rsvp::Maybe => "Maybe",
+            Rsvp::NotGoing => "Can't go",
+        }
+    }
+}
+
+/// Answers per [`Rsvp::ALL`] entry, and our own answer.
+pub fn rsvp_tally(votes: &[Vote]) -> ([u32; 3], Option<Rsvp>) {
+    let mut counts = [0; 3];
+    let mut mine = None;
+    for v in votes {
+        let Some(answer) = v.options.first().and_then(|o| Rsvp::from_code(o)) else {
+            continue;
+        };
+        if let Some(i) = Rsvp::ALL.iter().position(|r| *r == answer) {
+            counts[i] += 1;
+        }
+        if v.voter == crate::ME {
+            mine = Some(answer);
+        }
+    }
+    (counts, mine)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -682,6 +748,7 @@ impl Rich {
                 w.text(&c.note);
                 w.list(&c.options);
                 w.text(&c.time.to_string());
+                w.text(&c.end.to_string());
             }
             Rich::Notice(n) => {
                 w.text("notice");
@@ -764,6 +831,8 @@ impl Rich {
                 note: r.text()?,
                 options: r.list()?,
                 time: r.text()?.parse().ok()?,
+                // Rows stored before events had an end time stop here.
+                end: r.text().and_then(|t| t.parse().ok()).unwrap_or(0),
             }),
             "notice" => Rich::Notice(Notice {
                 kind: NoticeKind::from_code(r.number()?),
@@ -911,6 +980,7 @@ mod tests {
                 options: vec!["Yes".into(), "No".into()],
                 note: "Cancelled".into(),
                 time: -1_700_000_000_000,
+                end: 1_700_003_600_000,
             }),
             Rich::Notice(Notice {
                 kind: NoticeKind::Added,
@@ -1094,6 +1164,46 @@ mod tests {
         assert!(
             !format!("{key:?}").contains("9, 9"),
             "the secret stays out of logs"
+        );
+    }
+
+    #[test]
+    fn event_answers_count_once_per_person_and_name_ours() {
+        let answer = |voter: &str, code: &str| Vote {
+            voter: voter.into(),
+            options: vec![code.into()],
+        };
+        let votes = [
+            answer("a", "going"),
+            answer("b", "going"),
+            answer(crate::ME, "maybe"),
+            answer("c", "not-going"),
+            answer("d", "unknown"),
+        ];
+        assert_eq!(rsvp_tally(&votes), ([2, 1, 1], Some(Rsvp::Maybe)));
+        assert_eq!(rsvp_tally(&[]), ([0, 0, 0], None));
+        for r in Rsvp::ALL {
+            assert_eq!(Rsvp::from_code(r.code()), Some(r));
+        }
+    }
+
+    #[test]
+    fn event_cards_stored_before_end_times_still_read() {
+        let card = Card {
+            kind: Card::EVENT.into(),
+            title: "Iftar".into(),
+            time: 1_800_000_000_000,
+            end: 1_800_003_600_000,
+            ..Default::default()
+        };
+        let encoded = Rich::Card(card.clone()).encode();
+        assert_eq!(Rich::decode(&encoded), Some(Rich::Card(card.clone())));
+        // The older form ends after the start time.
+        let old = encoded.trim_end_matches("13:1800003600000").to_owned();
+        assert_ne!(old, encoded);
+        assert_eq!(
+            Rich::decode(&old),
+            Some(Rich::Card(Card { end: 0, ..card }))
         );
     }
 
