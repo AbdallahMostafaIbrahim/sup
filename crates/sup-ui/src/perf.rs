@@ -551,6 +551,8 @@ struct Run {
     out: RefCell<String>,
     hz: Cell<Option<f64>>,
     samples: RefCell<(Vec<f64>, Vec<f64>)>,
+    /// When each page waited for arrived, in milliseconds after the switch.
+    ready: RefCell<Vec<f64>>,
     /// Whether the renderer reports frames. Without them, interactions
     /// are timed with a full software snapshot instead.
     frames: Cell<bool>,
@@ -578,6 +580,10 @@ impl Run {
     }
 
     fn put_ms(&self, key: &str, v: Vec<f64>) {
+        if v.len() <= 20 {
+            let all: Vec<String> = v.iter().map(|x| format!("{x:.0}")).collect();
+            self.put(&format!("{key}_all"), all.join(" "));
+        }
         let v = sorted(v);
         self.put(&format!("{key}_n"), v.len());
         self.put(&format!("{key}_p50"), format!("{:.2}", pick(&v, 0.5)));
@@ -664,6 +670,7 @@ fn timed_until(
             if !ready() && t.elapsed() < Duration::from_secs(2) {
                 return later(1, move || wait(run, t, handled, ready, then));
             }
+            run.ready.borrow_mut().push(ms(t.elapsed()));
             let seq = last_seq();
             run.app().window().request_redraw();
             if !run.frames.get() {
@@ -721,6 +728,7 @@ pub fn schedule(app: &App, state: Rc<RefCell<Inbox>>, start: Instant) {
         out: RefCell::default(),
         hz: Cell::new(None),
         samples: RefCell::default(),
+        ready: RefCell::default(),
         frames: Cell::new(true),
     });
     run.put("frames_reported", INSTALLED.get() == Some(true));
@@ -813,11 +821,14 @@ fn switch(run: Rc<Run>, i: usize) {
         let (a, b) = std::mem::take(&mut *run.samples.borrow_mut());
         run.put_ms("switch_handler", a);
         run.put_ms("switch_frame", b);
+        run.ready.borrow_mut().clear();
     }
     if i == SWITCHES + COLD {
         let (a, b) = std::mem::take(&mut *run.samples.borrow_mut());
         run.put_ms("switch_cold_handler", a);
         run.put_ms("switch_cold_frame", b);
+        let ready = std::mem::take(&mut *run.ready.borrow_mut());
+        run.put_ms("switch_cold_loaded", ready);
         return type_keys(run, 0);
     }
     let app = run.app();
