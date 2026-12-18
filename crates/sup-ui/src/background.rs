@@ -625,6 +625,9 @@ impl Background {
         slint::Timer::single_shot(std::time::Duration::from_secs(1), || {
             with(|bg| {
                 if !bg.visible.get() {
+                    if let Ok(mut inbox) = bg.inbox.try_borrow_mut() {
+                        inbox.release_memory();
+                    }
                     crate::storage::trim_memory();
                 }
             })

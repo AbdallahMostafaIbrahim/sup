@@ -51,6 +51,34 @@ thread_local! {
     static POWER: RefCell<PowerWatch> = RefCell::default();
 }
 
+/// Startup steps and when each finished, for a scripted run. Any thread
+/// may add one.
+static MARKS: std::sync::Mutex<Vec<(&'static str, Instant)>> = std::sync::Mutex::new(vec![]);
+
+/// Note that a startup step finished. A scripted run reports each one as
+/// `startup_<step>_ms`, counted from process creation.
+pub fn mark(step: &'static str) {
+    if std::env::var_os("SUP_PERF").is_some() {
+        MARKS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((step, Instant::now()));
+    }
+}
+
+/// Like [`mark`], once per session.
+pub fn mark_once(step: &'static str) {
+    static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(vec![]);
+    if std::env::var_os("SUP_PERF").is_none() {
+        return;
+    }
+    let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    if !seen.contains(&step) {
+        seen.push(step);
+        mark(step);
+    }
+}
+
 fn notify(state: RenderingState, _: &GraphicsAPI) {
     let hook = REC.with(|r| {
         let mut r = r.borrow_mut();
@@ -540,6 +568,15 @@ impl Run {
         let _ = std::fs::write(&self.file, self.out.borrow().as_bytes());
     }
 
+    /// Startup steps noted since the last call.
+    fn put_marks(&self) {
+        let marks = std::mem::take(&mut *MARKS.lock().unwrap_or_else(|e| e.into_inner()));
+        for (step, at) in marks {
+            let age = self.age_at_start + at.saturating_duration_since(self.start);
+            self.put(&format!("startup_{step}_ms"), format!("{:.1}", ms(age)));
+        }
+    }
+
     fn put_ms(&self, key: &str, v: Vec<f64>) {
         let v = sorted(v);
         self.put(&format!("{key}_n"), v.len());
@@ -601,10 +638,46 @@ fn wait_frame(seq: u64, then: impl FnOnce(Option<Instant>) + 'static) {
 /// a full software snapshot when the renderer reports none. Calls `then`
 /// with the handler time and the time to the frame.
 fn timed(run: &Rc<Run>, action: impl FnOnce(), then: impl FnOnce(f64, Option<f64>) + 'static) {
+    timed_until(run, action, || true, then);
+}
+
+/// Like [`timed`], but the frame counts only once `ready` holds, as when
+/// a chat's page loads after the switch.
+fn timed_until(
+    run: &Rc<Run>,
+    action: impl FnOnce(),
+    ready: impl Fn() -> bool + 'static,
+    then: impl FnOnce(f64, Option<f64>) + 'static,
+) {
     let seq = last_seq();
     let t = Instant::now();
     action();
     let handled = ms(t.elapsed());
+    if !ready() {
+        fn wait(
+            run: Rc<Run>,
+            t: Instant,
+            handled: f64,
+            ready: Box<dyn Fn() -> bool>,
+            then: Box<dyn FnOnce(f64, Option<f64>)>,
+        ) {
+            if !ready() && t.elapsed() < Duration::from_secs(2) {
+                return later(1, move || wait(run, t, handled, ready, then));
+            }
+            let seq = last_seq();
+            run.app().window().request_redraw();
+            if !run.frames.get() {
+                let _ = run.app().window().take_snapshot();
+                let shown = ms(t.elapsed());
+                return then(handled, Some(shown));
+            }
+            wait_frame(seq, move |done| then(handled, done.map(|d| ms(d - t))));
+        }
+        let run = run.clone();
+        return later(0, move || {
+            wait(run, t, handled, Box::new(ready), Box::new(then))
+        });
+    }
     if !run.frames.get() {
         let _ = run.app().window().take_snapshot();
         let shown = ms(t.elapsed());
@@ -651,6 +724,7 @@ pub fn schedule(app: &App, state: Rc<RefCell<Inbox>>, start: Instant) {
         frames: Cell::new(true),
     });
     run.put("frames_reported", INSTALLED.get() == Some(true));
+    run.put_marks();
     let wanted = env_num("SUP_PERF_CHATS", 1) as usize;
     let first = run.clone();
     later(0, move || {
@@ -664,7 +738,7 @@ fn wait_ready(run: Rc<Run>, wanted: usize) {
     let ready = run
         .state
         .try_borrow()
-        .is_ok_and(|s| s.chats.len() >= wanted);
+        .is_ok_and(|s| s.listed && s.chats.len() >= wanted);
     if !ready {
         if run.start.elapsed() > Duration::from_secs(60) {
             run.put("error", "the cached inbox did not load in 60 s");
@@ -683,6 +757,7 @@ fn wait_ready(run: Rc<Run>, wanted: usize) {
         let done = done.unwrap_or(loaded);
         let launch = run.age_at_start + (done - run.start);
         run.put("launch_ms", format!("{:.1}", ms(launch)));
+        run.put_marks();
         run.put("process_to_main_ms", format!("{:.1}", ms(run.age_at_start)));
         if let Some(first) = REC.with(|r| r.borrow().frames.front().map(|f| f.done)) {
             run.put(
@@ -702,6 +777,12 @@ fn wait_ready(run: Rc<Run>, wanted: usize) {
             run.put("chats", s.chats.len());
             run.put("messages_in_memory", loaded);
         }
+        let settled = run.clone();
+        later(2000, move || {
+            let s = settled.state.borrow();
+            let loaded: usize = s.chats.iter().map(|c| c.borrow().len()).sum();
+            settled.put("messages_in_memory_settled", loaded);
+        });
         run.put("power", power_text(sup_platform::power(), saving()));
         // Let startup work settle, then sample idle use.
         later(3000, move || idle(run));
@@ -723,23 +804,37 @@ fn idle(run: Rc<Run>) {
     });
 }
 
-/// Switch between cached chats and wait for each frame.
+/// Switch between chats near the top of the list, then to chats far
+/// down it whose pages load on the switch, and wait for each frame.
 fn switch(run: Rc<Run>, i: usize) {
     const SWITCHES: usize = 60;
+    const COLD: usize = 20;
     if i == SWITCHES {
         let (a, b) = std::mem::take(&mut *run.samples.borrow_mut());
         run.put_ms("switch_handler", a);
         run.put_ms("switch_frame", b);
+    }
+    if i == SWITCHES + COLD {
+        let (a, b) = std::mem::take(&mut *run.samples.borrow_mut());
+        run.put_ms("switch_cold_handler", a);
+        run.put_ms("switch_cold_frame", b);
         return type_keys(run, 0);
     }
     let app = run.app();
-    let n = run.state.borrow().chats.len().clamp(2, 20);
-    let target = (i * 7 + 1) % n;
+    let count = run.state.borrow().chats.len();
+    let n = count.clamp(2, 20);
+    let target = if i < SWITCHES {
+        (i * 7 + 1) % n
+    } else {
+        count.saturating_sub(1 + (i - SWITCHES) * 3) % count.max(1)
+    };
     let state = run.state.clone();
+    let loaded = run.state.clone();
     let next = run.clone();
-    timed(
+    timed_until(
         &run,
         move || state.borrow_mut().open(&app, target),
+        move || loaded.try_borrow().is_ok_and(|s| !s.page_pending(target)),
         move |handled, shown| {
             if let Some(shown) = shown {
                 let mut s = next.samples.borrow_mut();
@@ -932,6 +1027,11 @@ fn tray(run: Rc<Run>) {
             run.put("tray_cpu_one_core_pct", format!("{one:.2}"));
             run.put("tray_frames", last_seq() - seq);
             run.put_memory("tray");
+            {
+                let s = run.state.borrow();
+                let loaded: usize = s.chats.iter().map(|c| c.borrow().len()).sum();
+                run.put("messages_in_memory_tray", loaded);
+            }
             restore(run);
         });
     });

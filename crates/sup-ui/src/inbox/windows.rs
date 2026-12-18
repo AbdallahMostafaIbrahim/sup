@@ -64,6 +64,7 @@ impl Inbox {
             self.media.clone(),
         );
         window.set_messages(ModelRc::from(view.clone()));
+        self.want_page(app, chat);
         self.views.borrow_mut().push(Rc::downgrade(&view));
         window.set_draft(self.chats[chat].borrow().draft.as_str().into());
         let me = self.me.clone();

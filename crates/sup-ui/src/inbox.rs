@@ -232,6 +232,16 @@ pub struct Inbox {
     pending_tabs: Option<String>,
     /// What the confirm dialog asks, when it is not about chats.
     asking: Option<Ask>,
+    /// Chats that hold only their newest message, from
+    /// [`Update::Previews`], and whether their page was asked for.
+    unpaged: HashMap<usize, bool>,
+    /// The open chat's unread count while its page loads, for the divider.
+    unread_wait: Option<(usize, usize)>,
+    /// The archive's chat list arrived at least once.
+    pub listed: bool,
+    /// Updates apply in a batch: the side list renders once at its end.
+    batching: bool,
+    dirty: bool,
 }
 
 /// A question in the confirm dialog besides deleting chats.
@@ -483,6 +493,11 @@ impl Inbox {
             restoring: HashMap::new(),
             window_size: None,
             pending_selected: None,
+            unpaged: HashMap::new(),
+            unread_wait: None,
+            listed: false,
+            batching: false,
+            dirty: false,
             pending_tabs: None,
             asking: None,
         }
@@ -722,6 +737,121 @@ impl Inbox {
         }
     }
 
+    /// Hold side list renders until [`Self::end_batch`].
+    pub fn begin_batch(&mut self) {
+        self.batching = true;
+    }
+
+    /// Render what the batch changed.
+    pub fn end_batch(&mut self, app: &App) {
+        self.batching = false;
+        if std::mem::take(&mut self.dirty) {
+            self.render(app);
+        }
+    }
+
+    /// Ask for chat `i`'s newest page if only its preview is here.
+    fn want_page(&mut self, app: &App, i: usize) {
+        let Some(asked) = self.unpaged.get_mut(&i).filter(|a| !**a) else {
+            return;
+        };
+        *asked = true;
+        let jid = self.chats[i].borrow().jid.clone();
+        if !self.enqueue(app, Request::LoadPage(jid)) {
+            self.unpaged.insert(i, false);
+        }
+    }
+
+    /// Sup went to the tray. Chats out of sight keep only their newest
+    /// message, decoded pictures go and the engine hands back cached
+    /// pages. A chat's page loads again when it opens, and its reading
+    /// position comes back with it.
+    pub fn release_memory(&mut self) {
+        self.media.release_decoded();
+        let shown: Vec<usize> = [Some(self.current), self.split_chat()]
+            .into_iter()
+            .flatten()
+            .chain(self.windows.iter().map(|w| w.chat))
+            .chain(self.pending_jump.map(|j| j.0))
+            .collect();
+        for i in 0..self.chats.len() {
+            if shown.contains(&i) || !self.synced(i) || self.unpaged.contains_key(&i) {
+                continue;
+            }
+            let (jid, anchor) = {
+                let c = self.chats[i].borrow();
+                if c.len() <= 1
+                    || !c.selected.is_empty()
+                    || c.reply.is_some()
+                    || c.editing.is_some()
+                {
+                    continue;
+                }
+                let anchor = self.positions.get(&i).map(|a| {
+                    let at = c.position(a.id).unwrap_or(0);
+                    let store_id = c.messages().get(at).and_then(|m| m.store_id);
+                    // Deep in older pages, the place would not come back
+                    // with the newest page; such a chat stays loaded.
+                    (
+                        store_id.filter(|_| at + sup_engine::PAGE >= c.len()),
+                        a.offset,
+                    )
+                });
+                (c.jid.clone(), anchor)
+            };
+            match anchor {
+                Some((None, _)) => continue,
+                Some((Some(store_id), offset)) => {
+                    let saved = self.places.entry(jid).or_default();
+                    if saved.position.is_none() {
+                        saved.position = Some(crate::place::Position { store_id, offset });
+                    }
+                    self.positions.remove(&i);
+                }
+                None => {}
+            }
+            self.chats[i].borrow_mut().keep_newest(1);
+            self.unpaged.insert(i, false);
+        }
+        if let Some(backend) = &self.backend {
+            backend.request(Request::ReleaseMemory);
+        }
+    }
+
+    /// Chat `i` waits for its newest page.
+    pub fn page_pending(&self, i: usize) -> bool {
+        self.unpaged.contains_key(&i)
+    }
+
+    /// The newest message of chats whose page did not load at startup.
+    fn previews(&mut self, app: &App, messages: Vec<StoredMessage>) {
+        for m in messages {
+            let i = self.chat_index(&m.chat, "", sup_protocol::is_group(&m.chat));
+            let thread = self.chats[i].clone();
+            if !thread.borrow().is_empty() {
+                continue;
+            }
+            self.register_media(std::slice::from_ref(&m));
+            if m.pinned_at > 0 {
+                self.update_pin(i, &m);
+            }
+            {
+                let mut c = thread.borrow_mut();
+                let quote = Self::quote_for(&c, &m);
+                c.insert_by_time(m.ts, |id| Self::to_message(id, &m, quote));
+            }
+            self.unpaged.insert(i, false);
+            self.mirror(i, |h| h.show(thread.clone()));
+            if i == self.current {
+                self.history.show(thread.clone());
+                scroll_bottom(app);
+            }
+            if self.open_chat() == Some(i) || self.split_chat() == Some(i) {
+                self.want_page(app, i);
+            }
+        }
+    }
+
     fn apply_update(&mut self, app: &App, update: Update) {
         // Filters store positions. A prepend, edit or deletion can change
         // which message a position refers to before the next keypress.
@@ -737,7 +867,15 @@ impl Inbox {
             Update::Typing { .. } | Update::Presence { .. } => {
                 return self.apply_activity(app, update);
             }
+            Update::Previews(messages) => {
+                crate::perf::mark("previews");
+                self.previews(app, messages);
+            }
             Update::Chats(list) => {
+                if !self.listed {
+                    crate::perf::mark("chats");
+                }
+                self.listed = true;
                 let mut rank = std::collections::HashMap::new();
                 for (n, c) in list.iter().enumerate() {
                     let i = self.chat_index(&c.jid, &c.name, c.is_group);
@@ -790,6 +928,8 @@ impl Inbox {
                 if older && i == self.current {
                     self.older_loaded(app);
                 }
+                // A chat that held only its preview gets its newest page.
+                let first_page = !older && self.unpaged.remove(&i).is_some();
                 let thread = self.chats[i].clone();
                 let fresh: Vec<_> = messages
                     .iter()
@@ -808,6 +948,11 @@ impl Inbox {
                 self.register_media(&snapshot);
                 // Rows may arrive above the reader. They keep their place.
                 let held = (i == self.current).then(|| self.hold_place(app)).flatten();
+                // The reader saw only the preview at the bottom: show the
+                // page from the bottom, as a first load.
+                let reset = first_page
+                    && (i != self.current || (self.pending_jump.is_none() && app.get_following()));
+                let held = held.filter(|_| !reset);
                 let mut c = thread.borrow_mut();
                 if older {
                     // Older pages arrive before the messages they quote, so
@@ -824,7 +969,7 @@ impl Inbox {
                 } else {
                     // History may arrive out of order, so each message
                     // goes to its place in time.
-                    let first_load = c.is_empty();
+                    let first_load = c.is_empty() || reset;
                     let mut positions = vec![];
                     for m in &snapshot {
                         let quote = Self::quote_for(&c, m);
@@ -849,6 +994,12 @@ impl Inbox {
                     if i == self.current {
                         if first_load {
                             self.history.show(thread.clone());
+                            if let Some((_, unread)) = self.unread_wait.take_if(|w| w.0 == i) {
+                                let c = thread.borrow();
+                                let first = c.len().checked_sub(unread).map(|k| c.messages()[k].id);
+                                drop(c);
+                                self.history.set_unread_from(first);
+                            }
                             scroll_bottom(app);
                         } else {
                             for p in positions {
@@ -1056,6 +1207,7 @@ impl Inbox {
                 }
             }
             Update::State(values) => {
+                crate::perf::mark("state");
                 self.load_keys(&values);
                 self.load_storage_states(app, &values);
                 self.load_looks(app, &values);
@@ -1243,6 +1395,8 @@ impl Inbox {
         }
         if refilter {
             self.refresh(app);
+        } else if self.batching {
+            self.dirty = true;
         } else {
             self.render(app);
         }
@@ -1810,6 +1964,10 @@ impl Inbox {
             let c = self.chat();
             (c.unread > 0 && c.unread <= c.len()).then(|| c.messages()[c.len() - c.unread].id)
         };
+        // The divider moves to its place once the page arrives.
+        let unread = self.chat().unread;
+        self.unread_wait = (unread > 0 && self.unpaged.contains_key(&id)).then_some((id, unread));
+        self.want_page(app, id);
         self.chat().unread = 0;
         self.chat().marked_unread = false;
         app.set_new_count(0);

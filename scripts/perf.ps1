@@ -153,10 +153,11 @@ foreach ($row in $rows) {
 $md += ""
 $md += "| Detail | Typical | Slow |"
 $md += "| --- | --- | --- |"
-foreach ($k in "process_to_main_ms", "event_loop_ms", "first_frame_ms", "switch_handler_p50", "key_handler_p50", "scroll_typical_ms", "scroll_draw_p50", "restore_ms") {
+$startup = @($first.Keys | Where-Object { $_ -like "startup_*_ms" } | Sort-Object { [double]$first[$_] })
+foreach ($k in @("process_to_main_ms") + $startup + @("event_loop_ms", "first_frame_ms", "switch_handler_p50", "switch_cold_frame_p50", "switch_cold_frame_p95", "key_handler_p50", "scroll_typical_ms", "scroll_draw_p50", "restore_ms")) {
     $md += "| $k | $(Format-Ms (Get-Median $k)) | $(Format-Ms (Get-Max $k)) |"
 }
-foreach ($k in "idle_frames", "scroll_missed", "scroll_cpu_one_core_pct", "tray_cpu_pct", "peak_private_mb") {
+foreach ($k in "messages_in_memory", "messages_in_memory_settled", "idle_frames", "scroll_missed", "scroll_cpu_one_core_pct", "tray_cpu_pct", "peak_private_mb") {
     $md += "| $k | $(Get-Median $k) | $(Get-Max $k) |"
 }
 if ($last.burst_messages) {

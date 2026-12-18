@@ -1828,19 +1828,7 @@ impl MediaStore {
             out
         };
         for old in old {
-            if let Some(e) = self.entries.borrow_mut().get_mut(&old) {
-                // The next time its row shows, the kept still comes back.
-                e.poster = false;
-                e.asked = false;
-                if matches!(e.state, State::Ready) {
-                    e.state = State::Remote;
-                }
-            }
-            match self.thumbs.borrow().get(&old).cloned() {
-                Some(t) => self.photos.insert(key(old), t),
-                None => self.photos.remove(&key(old)),
-            }
-            self.repaint(old);
+            self.drop_poster(old);
         }
         // The viewer shows this video's poster until it plays.
         if self.viewing.get() == Some(id)
@@ -1851,6 +1839,49 @@ impl MediaStore {
             app.set_shown(shown);
         }
         self.repaint(id);
+    }
+
+    /// Show video `id`'s thumbnail in place of its still.
+    fn drop_poster(&self, id: i64) {
+        if let Some(e) = self.entries.borrow_mut().get_mut(&id) {
+            // The next time its row shows, the kept still comes back.
+            e.poster = false;
+            e.asked = false;
+            if matches!(e.state, State::Ready) {
+                e.state = State::Remote;
+            }
+        }
+        match self.thumbs.borrow().get(&id).cloned() {
+            Some(t) => self.photos.insert(key(id), t),
+            None => self.photos.remove(&key(id)),
+        }
+        self.repaint(id);
+    }
+
+    /// Drop decoded photos, video stills and sticker frames, as when Sup
+    /// goes to the tray. Thumbnails stay, and rows decode again from the
+    /// encrypted cache when they show. The viewer keeps its item.
+    pub fn release_decoded(&self) {
+        let viewing = self.viewing.get();
+        let photos: Vec<i64> = self.decoded.borrow_mut().drain(..).collect();
+        for id in photos {
+            if Some(id) == viewing {
+                self.decoded.borrow_mut().push_back(id);
+            } else {
+                self.release(id);
+            }
+        }
+        let posters: Vec<i64> = self.posters.borrow_mut().drain(..).collect();
+        for id in posters {
+            if Some(id) == viewing {
+                self.posters.borrow_mut().push_back(id);
+            } else {
+                self.drop_poster(id);
+            }
+        }
+        self.frames
+            .borrow_mut()
+            .retain(|(id, _)| Some(*id) == viewing);
     }
 
     /// Whether video or document `id` shows a sharp still.

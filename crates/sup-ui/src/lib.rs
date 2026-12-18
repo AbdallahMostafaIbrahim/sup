@@ -78,6 +78,7 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     let state = Rc::new(RefCell::new(inbox));
     state.borrow_mut().me = Rc::downgrade(&state);
     state.borrow().attach(app);
+    perf::mark("attached");
     {
         // Screenshots restyle before the first frame, so colors that
         // animate start in place.
@@ -89,6 +90,7 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
         }
         s.apply_look(app);
     }
+    perf::mark("styled");
 
     macro_rules! on {
         ($setter:ident, |$s:ident, $app:ident $(, $arg:ident)*| $body:expr) => {{
@@ -688,8 +690,6 @@ fn choose_renderer() {
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let start = std::time::Instant::now();
-    choose_renderer();
-    media::clean_open_dir();
     let stress = std::env::args().any(|s| s == "--stress");
     let mock = std::env::args().any(|s| s == "--mock");
     let live = std::env::args().any(|s| s == "--live");
@@ -713,12 +713,19 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    // The engine opens the archive while the window and system fonts load.
+    let engine = (mock && !live).then(backend::launch_mock);
+    choose_renderer();
+    perf::mark("renderer");
+    media::clean_open_dir();
     // `--tray` starts hidden, as Start with Windows does.
     let hidden = resident && std::env::args().any(|s| s == "--tray");
     let app = App::new()?;
+    perf::mark("window");
     perf::prepare(&app);
     // The platform exists now. Text lays out at the first render.
     fonts::install();
+    perf::mark("fonts");
     let state = if live {
         // The owner's real account. Nothing connects until they accept the
         // warning screen.
@@ -728,15 +735,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         state.borrow_mut().set_live(&app);
         app.set_onboarding("welcome".into());
         state
-    } else if mock {
+    } else if let Some(engine) = engine {
         app.set_mode("Mock server".into());
         app.set_connection("Mock server · starting".into());
         let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
-        backend::start_mock(&app, &state);
+        backend::start_mock(&app, &state, engine);
         state
     } else {
         bind(&app, Inbox::new(stress))
     };
+    perf::mark("inbox");
     perf::watch_power(&app);
     let gestures = gesture::Gestures::new(&app);
     {
@@ -755,12 +763,14 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     background::start(&app, state.clone(), resident, &instance, mode, hidden);
+    perf::mark("background");
     idle::install(&app, hidden);
     app.set_custom_frame(frame::custom());
     if !hidden {
         app.show()?;
     }
     frame::install(&app);
+    perf::mark("shown");
     // SUP_OPEN=<chat index> opens a chat at launch, for screenshots.
     if let Some(chat) = std::env::var("SUP_OPEN").ok().and_then(|v| v.parse().ok()) {
         state.borrow_mut().open(&app, chat);

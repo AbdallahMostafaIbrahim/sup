@@ -236,19 +236,80 @@ pub fn mock_missed_call(video: bool) {
     }
 }
 
-/// Apply an engine update on the UI thread.
+/// The mock server for the engine. A connection waits while the seed
+/// thread holds a clone of `seeding`; it lets go when done or if it fails.
+struct Seeded {
+    server: MockServer,
+    seeding: Arc<()>,
+}
+
+impl sup_protocol::Connector for Seeded {
+    fn connect(&self, token: Option<String>) -> sup_protocol::Link {
+        while Arc::strong_count(&self.seeding) > 1 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        sup_protocol::Connector::connect(&self.server, token)
+    }
+}
+
+/// Updates from the engine waiting for the UI thread, oldest first.
+static INCOMING: std::sync::Mutex<Vec<Update>> = std::sync::Mutex::new(Vec::new());
+/// A drain is queued on the event loop.
+static DRAINING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+thread_local! {
+    /// Updates taken from [`INCOMING`] that did not fit the last slice.
+    static TAKEN: RefCell<std::collections::VecDeque<Update>> = RefCell::default();
+}
+
+/// UI time one drain may take before input and frames get a turn.
+const SLICE: Duration = Duration::from_millis(12);
+
+/// Queue an engine update for the UI thread. Updates that arrive close
+/// together apply as one batch, so the side list renders once per batch
+/// instead of once per update.
 fn deliver(update: Update) {
-    let _ = slint::invoke_from_event_loop(move || {
-        UI.with(|ui| {
-            if let Some((weak, state)) = &*ui.borrow()
-                && let Some(app) = weak.upgrade()
-            {
-                let seen = crate::background::Seen::of(&update);
-                state.borrow_mut().apply(&app, update);
-                crate::background::observe(seen);
-            }
-        });
-    });
+    if matches!(update, Update::State(_)) {
+        crate::perf::mark("engine_state");
+    }
+    INCOMING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(update);
+    // Before the window exists there is no event loop to wake; the first
+    // drain after it starts takes what waited.
+    if !DRAINING.swap(true, std::sync::atomic::Ordering::AcqRel)
+        && slint::invoke_from_event_loop(drain).is_err()
+    {
+        DRAINING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Apply queued updates in order for up to [`SLICE`], then render. The
+/// rest go on after pending input and frames.
+fn drain() {
+    DRAINING.store(false, std::sync::atomic::Ordering::Release);
+    crate::perf::mark_once("first_drain");
+    let fresh = std::mem::take(&mut *INCOMING.lock().unwrap_or_else(|e| e.into_inner()));
+    TAKEN.with(|t| t.borrow_mut().extend(fresh));
+    let Some((weak, state)) = UI.with(|ui| ui.borrow().clone()) else {
+        return;
+    };
+    let Some(app) = weak.upgrade() else { return };
+    let start = std::time::Instant::now();
+    state.borrow_mut().begin_batch();
+    while start.elapsed() < SLICE {
+        let Some(update) = TAKEN.with(|t| t.borrow_mut().pop_front()) else {
+            break;
+        };
+        let seen = crate::background::Seen::of(&update);
+        state.borrow_mut().apply(&app, update);
+        crate::background::observe(seen);
+    }
+    state.borrow_mut().end_batch(&app);
+    if TAKEN.with(|t| !t.borrow().is_empty()) {
+        slint::Timer::single_shot(Duration::ZERO, drain);
+    }
 }
 
 /// A local chat that explains the live test. It never syncs.
@@ -779,8 +840,10 @@ pub fn mock_big_files() {
     }
 }
 
-pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
-    UI.with(|ui| *ui.borrow_mut() = Some((app.as_weak(), state.clone())));
+/// Start the mock server and the engine against it. Runs before the
+/// window exists; updates wait in a queue until [`start_mock`] connects
+/// the UI.
+pub fn launch_mock() -> Engine {
     let server = MockServer::new();
     MOCK.with(|m| *m.borrow_mut() = Some(server.clone()));
     server.register(ME, "You");
@@ -792,7 +855,23 @@ pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
     server.register_stranger(OMAR, "Omar");
     server.group(GROUP, "Mock group", &[ME, MIRA, SAM, LAYLA, KARIM, OMAR]);
     server.set_auto_pair(Some(ME));
-    seed_media(&server);
+    // Synthetic photos, videos and voice notes take a few hundred
+    // milliseconds to encode. They are made off the UI thread, and the
+    // engine's first connection waits for them.
+    let seeded = Seeded {
+        server: server.clone(),
+        seeding: Arc::new(()),
+    };
+    {
+        let (server, seeding) = (server.clone(), seeded.seeding.clone());
+        std::thread::Builder::new()
+            .name("sup-mock-seed".into())
+            .spawn(move || {
+                seed_media(&server);
+                drop(seeding);
+            })
+            .expect("mock seed thread");
+    }
     let bots = server.clone();
     std::thread::Builder::new()
         .name("sup-mock-contacts".into())
@@ -821,7 +900,8 @@ pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
     let root = sup_platform::data_dir().join("mock");
     let mut config = Config::new(root, "mock-you", Arc::new(sup_store::WindowsUser));
     config.metered = Arc::new(sup_platform::metered);
-    let engine = Engine::start(config, Arc::new(server), deliver);
+    let engine = Engine::start(config, Arc::new(seeded), deliver);
+    crate::perf::mark("engine");
     engine.request(Request::OpenChat {
         jid: MIRA.into(),
         name: "Mira (mock)".into(),
@@ -832,5 +912,13 @@ pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>) {
         name: "Mock group".into(),
         group: true,
     });
+    engine
+}
+
+/// Connect the UI to the engine from [`launch_mock`]. Updates that came
+/// before the event loop apply once it runs.
+pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>, engine: Engine) {
+    UI.with(|ui| *ui.borrow_mut() = Some((app.as_weak(), state.clone())));
     state.borrow_mut().set_backend(Box::new(engine));
+    slint::Timer::single_shot(Duration::ZERO, drain);
 }

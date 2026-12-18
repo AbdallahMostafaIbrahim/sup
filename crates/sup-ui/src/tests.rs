@@ -3820,3 +3820,87 @@ fn settings_can_turn_off_each_reply_gesture() {
     assert_eq!(app.get_context().kind, "");
     gesture::set_reply_gestures(true, true);
 }
+
+#[test]
+fn a_preview_loads_its_page_when_the_chat_opens_and_the_tray_drops_it() {
+    use backend::{GROUP, MIRA};
+    use sup_core::Delivery;
+    use sup_engine::{Request, Update};
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    let log = Rc::new(RefCell::new(vec![]));
+    state
+        .borrow_mut()
+        .set_backend(Box::new(Recorder(log.clone())));
+    app.show().unwrap();
+    let apply = |u: Update| state.borrow_mut().apply(&app, u);
+    let asked = || {
+        log.borrow()
+            .iter()
+            .filter(|r| **r == Request::LoadPage(GROUP.into()))
+            .count()
+    };
+    let page: Vec<_> = (1..=5)
+        .map(|i| {
+            let text = format!("Group {i} · مجموعة");
+            stored(
+                i,
+                GROUP,
+                &format!("g{i}"),
+                false,
+                &text,
+                Delivery::None,
+                None,
+            )
+        })
+        .collect();
+    apply(Update::History {
+        chat: MIRA.into(),
+        messages: vec![stored(10, MIRA, "m1", false, "Hi", Delivery::None, None)],
+        older: false,
+    });
+    apply(Update::Previews(vec![page[4].clone()]));
+    let group = 1;
+    assert_eq!(state.borrow().chats[group].borrow().len(), 1);
+    assert!(state.borrow().page_pending(group));
+    assert_eq!(asked(), 0, "nothing loads before the chat opens");
+
+    state.borrow_mut().open(&app, group);
+    assert_eq!(asked(), 1);
+    assert_eq!(
+        app.get_messages().row_count(),
+        1,
+        "the preview shows at once"
+    );
+    state.borrow_mut().open(&app, 0);
+    state.borrow_mut().open(&app, group);
+    assert_eq!(asked(), 1, "asked once");
+    apply(Update::History {
+        chat: GROUP.into(),
+        messages: page.clone(),
+        older: false,
+    });
+    assert!(!state.borrow().page_pending(group));
+    assert_eq!(app.get_messages().row_count(), 5);
+    assert_eq!(row(&app, 4).body, "Group 5 · مجموعة");
+
+    // In the tray, a chat out of sight keeps its newest message.
+    state.borrow_mut().open(&app, 0);
+    state.borrow_mut().release_memory();
+    assert!(log.borrow().contains(&Request::ReleaseMemory));
+    {
+        let s = state.borrow();
+        let chat = s.chats[group].borrow();
+        assert_eq!(chat.len(), 1);
+        assert_eq!(chat.last().unwrap().text, "Group 5 · مجموعة");
+    }
+    state.borrow_mut().open(&app, group);
+    assert_eq!(asked(), 2, "the page loads again");
+    apply(Update::History {
+        chat: GROUP.into(),
+        messages: page,
+        older: false,
+    });
+    assert_eq!(app.get_messages().row_count(), 5);
+}

@@ -122,6 +122,7 @@ impl Inbox {
         let changed = !Rc::ptr_eq(&self.split.chat(), &self.chats[chat]) || !app.get_split_open();
         if changed {
             self.split.show(self.chats[chat].clone());
+            self.want_page(app, chat);
         }
         app.set_split_open(true);
         self.render_split(app);
