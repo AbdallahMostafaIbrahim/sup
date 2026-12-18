@@ -612,3 +612,39 @@ fn the_phone_sets_unread_counts_and_ends_history() {
         "the phone is not asked again"
     );
 }
+
+/// WhatsApp sends an HD photo twice. The HD copy upgrades the standard
+/// one in place; without it, the HD copy is an ordinary message.
+#[test]
+fn an_hd_copy_upgrades_its_standard_photo() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = start(dir.path());
+    let photo = |id: &str, width: u32, handle: &str| {
+        let mut m = incoming(id, MIRA, MIRA, "", 1_000);
+        m.text = "unemployed".into();
+        m.media = Some(sup_core::MediaInfo {
+            kind: sup_core::MediaKind::Photo,
+            width,
+            handle: handle.into(),
+            ..Default::default()
+        });
+        m
+    };
+    a.net.play(Event::Message(photo("std", 1280, "small")));
+    a.message("std");
+    a.net.play(Event::HdCopy {
+        of: "std".into(),
+        message: photo("hd", 3664, "large"),
+    });
+    let upgraded = a.wait("upgrade", |u| match u {
+        Update::Changed(m) if m.remote_id == "std" => Some(m.clone()),
+        _ => None,
+    });
+    assert_eq!(upgraded.media.as_ref().map(|m| m.width), Some(3664));
+    // An HD copy of a message Sup never saw stands on its own.
+    a.net.play(Event::HdCopy {
+        of: "missing".into(),
+        message: photo("lone", 3664, "large"),
+    });
+    a.message("lone");
+}

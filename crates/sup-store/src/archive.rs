@@ -2760,6 +2760,16 @@ impl Archive {
         )? > 0)
     }
 
+    /// Put an HD copy's file on the message it upgrades. The row, its
+    /// caption, reactions and replies stay.
+    pub fn upgrade_media(&self, id: i64, media: &MediaInfo) -> Result<Option<StoredMessage>> {
+        {
+            let conn = self.write();
+            set_media(&conn, id, Some(media))?;
+        }
+        self.get(id)
+    }
+
     /// Raise a chat's unread count to `count`, never lowering it.
     pub fn raise_unread(&self, jid: &str, count: u32) -> Result<bool> {
         let changed = self.write().execute(

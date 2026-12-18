@@ -2441,6 +2441,26 @@ impl<P: Fn(Update)> Worker<P> {
                     });
                 }
             }
+            Event::HdCopy { of, message } => {
+                let chat = self
+                    .report(self.store.archive.existing_chat(&message.chat))
+                    .unwrap_or_else(|| message.chat.clone());
+                let standard = self.report(self.store.archive.find(&chat, &of)).flatten();
+                match (standard, message.media.as_ref()) {
+                    (Some(m), Some(media)) if !m.deleted => {
+                        // The standard file goes, so the HD one is fetched
+                        // under the same rules.
+                        self.forget_media(&chat, &m.remote_id);
+                        if let Some(Some(upgraded)) =
+                            self.report(self.store.archive.upgrade_media(m.id, media))
+                        {
+                            (self.publish)(Update::Changed(upgraded));
+                        }
+                    }
+                    (Some(_), _) => {}
+                    (None, _) => Box::pin(self.event(Event::Message(message))).await,
+                }
+            }
             Event::HistoryComplete { chat } => {
                 let Some(chat) = self.report(self.store.archive.existing_chat(&chat)) else {
                     return;

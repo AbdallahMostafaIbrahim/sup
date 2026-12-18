@@ -337,6 +337,13 @@ pub enum Event {
     NoOlderMessages {
         chat: Jid,
     },
+    /// The HD copy of message `of`. WhatsApp sends an HD photo or video
+    /// twice, a standard copy and then this one, and shows them as one.
+    /// When `of` is not stored, `message` stands on its own.
+    HdCopy {
+        of: String,
+        message: Incoming,
+    },
     /// The phone sent all it holds for `chat`. Scrolling past the archive
     /// then ends at the start of the chat without asking the phone.
     HistoryComplete {

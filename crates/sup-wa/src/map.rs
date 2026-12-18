@@ -1508,7 +1508,7 @@ pub(crate) fn classify(origin: Origin, message: &wa::Message) -> Option<Event> {
     } else {
         readable(message)?
     };
-    Some(Event::Message(Incoming {
+    let incoming = Incoming {
         id: origin.id,
         chat: origin.chat,
         chat_name: origin.chat_name,
@@ -1522,7 +1522,37 @@ pub(crate) fn classify(origin: Origin, message: &wa::Message) -> Option<Event> {
         view_once,
         media,
         extra,
-    }))
+    };
+    Some(match hd_parent(message) {
+        Some(of) if incoming.media.is_some() => Event::HdCopy {
+            of,
+            message: incoming,
+        },
+        _ => Event::Message(incoming),
+    })
+}
+
+/// The standard copy an HD photo or video upgrades. WhatsApp links the
+/// HD copy to it through the message's association.
+pub(crate) fn hd_parent(message: &wa::Message) -> Option<String> {
+    use wa::message_association::AssociationType as Kind;
+    [message, message.get_base_message()]
+        .into_iter()
+        .filter_map(|m| m.message_context_info.as_option())
+        .filter_map(|c| c.message_association.as_option())
+        .find(|a| {
+            matches!(
+                a.association_type,
+                Some(
+                    Kind::HD_IMAGE_DUAL_UPLOAD
+                        | Kind::HD_VIDEO_DUAL_UPLOAD
+                        | Kind::HEVC_VIDEO_DUAL_UPLOAD
+                )
+            )
+        })
+        .and_then(|a| a.parent_message_key.as_option())
+        .and_then(|k| k.id.clone())
+        .filter(|id| !id.is_empty())
 }
 
 /// What the adapter keeps in memory to read later votes on a poll.
@@ -1740,7 +1770,10 @@ pub(crate) fn history_with(sync: &wa::HistorySync, me: &Own) -> History {
             };
             match classify(origin, message) {
                 Some(Event::Message(m)) => out.messages.push(m),
-                Some(pin @ Event::Pinned { .. }) => out.events.push(pin),
+                // After the pages, so the standard copy is stored first.
+                Some(event @ (Event::Pinned { .. } | Event::HdCopy { .. })) => {
+                    out.events.push(event)
+                }
                 _ => {}
             }
         }
@@ -2595,6 +2628,41 @@ mod tests {
         let mut item = wa::HistorySyncMsg::default();
         item.message = MessageField::some(info);
         item
+    }
+
+    #[test]
+    fn an_hd_copy_names_the_standard_copy_it_upgrades() {
+        use wa::message_association::AssociationType as Kind;
+        let photo = |kind: Kind| {
+            let mut m = wa::Message::default();
+            m.image_message = MessageField::some(wa::message::ImageMessage::default());
+            let mut association = wa::MessageAssociation::default();
+            association.association_type = Some(kind);
+            association.parent_message_key = MessageField::some(key("3EBSTD", Some(false), None));
+            let mut ctx = wa::MessageContextInfo::default();
+            ctx.message_association = MessageField::some(association);
+            m.message_context_info = MessageField::some(ctx);
+            m
+        };
+        assert_eq!(
+            hd_parent(&photo(Kind::HD_IMAGE_DUAL_UPLOAD)).as_deref(),
+            Some("3EBSTD")
+        );
+        assert_eq!(
+            hd_parent(&photo(Kind::HD_VIDEO_DUAL_UPLOAD)).as_deref(),
+            Some("3EBSTD")
+        );
+        assert_eq!(
+            hd_parent(&photo(Kind::MEDIA_ALBUM)),
+            None,
+            "albums keep every photo"
+        );
+        // Wrapped as WhatsApp sends it.
+        let mut wrapped = wa::Message::default();
+        let mut child = wa::message::FutureProofMessage::default();
+        child.message = MessageField::some(photo(Kind::HD_IMAGE_DUAL_UPLOAD));
+        wrapped.associated_child_message = MessageField::some(child);
+        assert_eq!(hd_parent(&wrapped).as_deref(), Some("3EBSTD"));
     }
 
     #[test]
