@@ -1,4 +1,6 @@
 use crate::names::Names;
+
+mod stickers;
 use crate::{Key, Result, Upgrade, migrate_with, open_keyed};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::{
@@ -8,6 +10,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
+pub use stickers::{LibrarySticker, NewSticker, PackInfo, file_hash, pack_exif, pack_info};
 use sup_core::{
     BusinessProfile, Delivery, Extra, Forward, GroupInfo, Header, MediaInfo, MediaKind, PollKey,
     ProfileInfo, Rich, Vote,
@@ -237,6 +240,25 @@ pub const STEPS: &[&str] = &[
         message INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
         creator TEXT NOT NULL,
         secret BLOB NOT NULL
+    ) STRICT;",
+    // The sticker library: favorites and stickers added on this PC, by the
+    // SHA-256 of the file, which WhatsApp calls the file hash. `bytes`
+    // stays empty until a favorite synced from the phone downloads.
+    // `favorite_ts` orders conflicting changes from this PC and the phone.
+    // `synced` is 0 while the phone has not heard of the latest change.
+    // See src/archive/stickers.rs.
+    "CREATE TABLE stickers (
+        hash TEXT PRIMARY KEY,
+        bytes BLOB,
+        handle TEXT NOT NULL DEFAULT '',
+        width INTEGER NOT NULL DEFAULT 0,
+        height INTEGER NOT NULL DEFAULT 0,
+        animated INTEGER NOT NULL DEFAULT 0,
+        mine INTEGER NOT NULL DEFAULT 0,
+        added INTEGER NOT NULL DEFAULT 0,
+        favorite INTEGER NOT NULL DEFAULT 0,
+        favorite_ts INTEGER NOT NULL DEFAULT 0,
+        synced INTEGER NOT NULL DEFAULT 1
      ) STRICT;",
 ];
 

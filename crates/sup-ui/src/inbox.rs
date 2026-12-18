@@ -94,7 +94,7 @@ pub struct Inbox {
     /// Thumbnails, downloads, playback and saving for synced media.
     pub media: Rc<MediaStore>,
     /// Files waiting in the composer, per chat.
-    staged: HashMap<usize, Vec<Staged>>,
+    pub(crate) staged: HashMap<usize, Vec<Staged>>,
     /// Archive IDs of day-old queued messages waiting for the user.
     held: std::collections::HashSet<i64>,
     /// "Mock server" or "WhatsApp", for status text.
@@ -255,7 +255,7 @@ mod place;
 mod presence;
 mod profile;
 mod rich;
-mod stickers;
+pub mod stickers;
 mod tabbar;
 pub mod transfers;
 mod voice;
@@ -453,10 +453,7 @@ impl Inbox {
             me: std::rc::Weak::new(),
             editor: editor::Editor::new(),
             voice: Default::default(),
-            stickers: stickers::Stickers {
-                models: sticker_models,
-                ..Default::default()
-            },
+            stickers: stickers::Stickers::new(sticker_models),
             power: Default::default(),
             forward: None,
             look: Default::default(),
@@ -1047,6 +1044,13 @@ impl Inbox {
                 if let Some((_, recent)) = values.iter().find(|(k, _)| k == "emoji.recent") {
                     self.emoji.load(recent);
                 }
+                if let Some((_, tone)) = values.iter().find(|(k, _)| k == "emoji.tone") {
+                    self.emoji.load_tone(tone);
+                }
+                if let Some((_, tones)) = values.iter().find(|(k, _)| k == "emoji.tones") {
+                    self.emoji.load_tones(tones);
+                }
+                self.show_quick_reactions(app);
                 if let Some((_, mic)) = values.iter().find(|(k, _)| k == voice::MIC_KEY) {
                     self.voice.mic = Some(mic.clone()).filter(|m| !m.is_empty());
                 }
@@ -1150,10 +1154,18 @@ impl Inbox {
             } => self.search_results(app, filter, before, messages),
             Update::Renamed(renames) => self.renamed(renames),
             Update::Starred(list) => self.set_starred(list),
-            Update::Stickers { recent, favorites } => self.stickers_arrived(app, recent, favorites),
+            Update::Stickers {
+                recent,
+                packs,
+                hashes,
+            } => self.stickers_arrived(app, recent, packs, hashes),
+            Update::StickerLibrary(list) => self.library_arrived(app, list),
             Update::Cleared { chat } => self.cleared(app, &chat, false),
             Update::ChatRemoved { chat } => self.cleared(app, &chat, true),
-            Update::Downloaded { id, bytes, .. } => self.media.downloaded(id, bytes),
+            Update::Downloaded { id, bytes, .. } => {
+                self.media.downloaded(id, bytes);
+                self.sticker_file_arrived(app, id);
+            }
             Update::UploadProgress { id, sent, total } => {
                 self.media.upload_progress(id, sent, total)
             }
@@ -1933,11 +1945,46 @@ impl Inbox {
     }
 
     /// The picker's search or tab changed.
-    pub fn emoji_changed(&self, app: &App) {
+    pub fn emoji_changed(&mut self, app: &App) {
         self.emoji.show(app);
         if app.global::<crate::EmojiPane>().get_tab() == stickers::TAB {
             self.load_stickers(app);
         }
+    }
+
+    /// Open the tone strip for an emoji in the picker, or for the default
+    /// tone with -1.
+    pub fn emoji_tones(&mut self, app: &App, index: i32) {
+        self.emoji.open_tones(app, index);
+    }
+
+    /// The user chose a default skin tone. The picker stays open and shows
+    /// it.
+    pub fn set_emoji_tone(&mut self, app: &App, tone: i32) {
+        self.emoji.set_tone(tone.clamp(0, 5) as u8);
+        self.save_state("emoji.tone", Some(self.emoji.tone().to_string()));
+        self.save_state("emoji.tones", None);
+        self.show_quick_reactions(app);
+        let pane = app.global::<crate::EmojiPane>();
+        let index = pane.get_index();
+        self.emoji.show(app);
+        pane.set_index(index.clamp(0, (pane.get_count() - 1).max(0)));
+    }
+
+    /// How an emoji shows with the tones chosen, for tests.
+    #[cfg(test)]
+    pub fn emoji_display(&self, emoji: &str) -> String {
+        self.emoji.display(emoji)
+    }
+
+    /// The reaction strip shows hands in the default tone.
+    pub fn show_quick_reactions(&self, app: &App) {
+        let list: Vec<slint::SharedString> = ["👍", "❤️", "😂", "😮", "😢", "🙏"]
+            .iter()
+            .map(|e| self.emoji.display(e).into())
+            .collect();
+        app.global::<crate::Quick>()
+            .set_reactions(slint::ModelRc::new(slint::VecModel::from(list)));
     }
 
     pub fn pick_emoji(&mut self, app: &App, emoji: &str) {
@@ -1952,6 +1999,8 @@ impl Inbox {
                     value: Some(saved),
                 },
             );
+            let tones = self.emoji.saved_tones();
+            self.save_state("emoji.tones", (!tones.is_empty()).then_some(tones));
         }
         match self.picker {
             Picker::Composer => {
@@ -2733,13 +2782,9 @@ impl Inbox {
                 return;
             }
             "sticker-favorite" | "sticker-unfavorite" => {
-                let key = id.and_then(|id| {
-                    let c = self.chat();
-                    let m = c.get(id)?;
-                    Some((c.jid.clone(), m.remote_id.clone()?))
-                });
-                if let Some((jid, remote)) = key.filter(|(j, _)| !j.is_empty()) {
-                    self.favorite_sticker(app, &jid, &remote);
+                let store_id = id.and_then(|id| self.chat().get(id).and_then(|m| m.store_id));
+                if let Some(store_id) = store_id {
+                    self.favorite_message_sticker(app, store_id);
                 }
                 return;
             }

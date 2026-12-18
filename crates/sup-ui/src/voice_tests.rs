@@ -290,55 +290,174 @@ fn the_next_voice_note_in_a_row_plays_after_one_ends() {
     assert!(!s.app.get_now_playing().show);
 }
 
+fn library(bytes: Vec<u8>, favorite: bool, mine: bool) -> sup_store::LibrarySticker {
+    sup_store::LibrarySticker {
+        hash: sup_store::file_hash(&bytes),
+        bytes,
+        width: 512,
+        height: 512,
+        favorite,
+        mine,
+        favorite_ts: 1,
+        added: 1,
+        synced: true,
+        ..Default::default()
+    }
+}
+
+/// Section titles and the keys of each section's stickers.
+fn sticker_sections(s: &Setup) -> Vec<(String, Vec<String>)> {
+    let rows = s.app.global::<StickerPane>().get_rows();
+    let mut out: Vec<(String, Vec<String>)> = vec![];
+    for r in (0..rows.row_count()).filter_map(|i| rows.row_data(i)) {
+        if !r.title.is_empty() {
+            out.push((r.title.to_string(), vec![]));
+        } else if let Some(last) = out.last_mut() {
+            last.1.extend(
+                (0..r.cells.row_count())
+                    .filter_map(|c| r.cells.row_data(c))
+                    .map(|c| c.key.to_string()),
+            );
+        }
+    }
+    out
+}
+
+fn sticker_cell(s: &Setup, key: &str) -> crate::StickerCell {
+    let rows = s.app.global::<StickerPane>().get_rows();
+    (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .flat_map(|r| {
+            (0..r.cells.row_count())
+                .filter_map(|c| r.cells.row_data(c))
+                .collect::<Vec<_>>()
+        })
+        .find(|c| c.key == key)
+        .unwrap()
+}
+
 #[test]
-fn the_sticker_tab_lists_favorites_and_sends_a_picked_sticker() {
+fn the_sticker_tab_lists_sections_and_sends_a_picked_sticker() {
     let s = setup();
+    // A favorite saved before the library moves into it once.
+    s.state.borrow_mut().apply(
+        &s.app,
+        Update::State(vec![(
+            "stickers.favorites".into(),
+            "mock-mira@s.whatsapp.net\tr3".into(),
+        )]),
+    );
     s.app.invoke_action("emoji".into(), -1);
     let pane = s.app.global::<EmojiPane>();
     pane.set_tab(10);
     s.requests();
-    s.state.borrow().emoji_changed(&s.app);
-    assert!(matches!(
-        s.requests().as_slice(),
-        [Request::Stickers { recent: 32, favorites }] if favorites.is_empty()
-    ));
+    s.state.borrow_mut().emoji_changed(&s.app);
+    let asked = s.requests();
+    assert!(asked.iter().any(|r| matches!(r,
+        Request::Stickers { recent: 32, legacy } if legacy == &[("mock-mira@s.whatsapp.net".to_string(), "r3".to_string())])));
+    assert!(asked.iter().any(|r| matches!(r,
+        Request::SaveState { key, value: None } if key == "stickers.favorites")));
     let stickers = s.app.global::<StickerPane>();
     assert!(stickers.get_loading());
+    let pack = sup_store::PackInfo {
+        id: "p1".into(),
+        name: "Cats".into(),
+        publisher: "Mock".into(),
+    };
     s.apply(Update::Stickers {
         recent: vec![
             stored(7, sticker_info(false)),
             stored(8, sticker_info(true)),
         ],
-        favorites: vec![],
+        packs: vec![sup_engine::StickerPack {
+            info: pack,
+            stickers: vec![stored(8, sticker_info(true))],
+        }],
+        hashes: vec![],
     });
+    let favorite = library(attach::sample_webp(96), true, false);
+    let mine = sup_store::LibrarySticker {
+        animated: true,
+        ..library(attach::sample_animated_webp(96, 4), false, true)
+    };
+    s.apply(Update::StickerLibrary(vec![favorite.clone(), mine.clone()]));
     assert!(!stickers.get_loading());
-    assert_eq!(stickers.get_recent().row_count(), 2);
-    assert!(stickers.get_recent().row_data(1).unwrap().animated);
-    // The image arrives through the prefetch, like a row's.
+    let fav_key = format!("s:{}", favorite.hash);
+    let mine_key = format!("s:{}", mine.hash);
+    assert_eq!(
+        sticker_sections(&s),
+        [
+            ("Favorites".to_string(), vec![fav_key.clone()]),
+            (
+                "Recent".to_string(),
+                vec!["m:7".to_string(), "m:8".to_string()]
+            ),
+            ("My stickers".to_string(), vec![mine_key.clone()]),
+            ("Cats · Mock".to_string(), vec!["m:8".to_string()]),
+        ]
+    );
+    assert_eq!(stickers.get_count(), 5);
+    assert!(sticker_cell(&s, "m:8").animated);
+    // Library stickers decode for their tiles; animated ones play.
+    assert_eq!(sticker_cell(&s, &fav_key).image.size().width, 96);
+    assert!(sticker_cell(&s, &fav_key).favorite);
+    assert_eq!(sticker_cell(&s, &mine_key).frames.row_count(), 4);
+    assert!(sticker_cell(&s, &mine_key).mine);
+    // A message sticker's image arrives through the prefetch, like a row's.
     s.apply(Update::Downloaded {
         chat: backend::MIRA.into(),
         id: 7,
         bytes: attach::sample_webp(128),
     });
-    assert_eq!(
-        stickers
-            .get_recent()
-            .row_data(0)
-            .unwrap()
-            .image
-            .size()
-            .width,
-        128
-    );
-    // Starring moves it to favorites and saves the list.
+    assert_eq!(sticker_cell(&s, "m:7").image.size().width, 128);
+    // Arrows move by column; rows of headers are skipped.
+    assert_eq!(stickers.invoke_step(0, 0, 1), 1);
+    assert_eq!(stickers.invoke_step(1, 1, 0), 2);
+    assert_eq!(stickers.invoke_step(2, 0, 1), 3);
+    assert_eq!(stickers.invoke_row_of(3), 5);
+    // Starring a message sticker takes its file into the library.
     s.requests();
-    stickers.invoke_favorite(7);
-    let saved = s.requests();
-    assert!(saved.iter().any(|r| matches!(r,
-        Request::SaveState { key, value: Some(v) } if key == "stickers.favorites" && v == "mock-mira@s.whatsapp.net\tr7")));
-    // Picking sends it as a WebP sticker.
-    stickers.invoke_pick(7);
+    stickers.invoke_favorite("m:7".into());
+    assert_eq!(s.app.get_notice(), "Added to favorites");
+    s.apply(Update::Downloaded {
+        chat: backend::MIRA.into(),
+        id: 7,
+        bytes: attach::sample_webp(128),
+    });
+    let file = s
+        .requests()
+        .into_iter()
+        .find_map(|r| match r {
+            Request::FavoriteStickerFile { file, message } => Some((file, message)),
+            _ => None,
+        })
+        .expect("the file goes to the library");
+    assert!(file.0.bytes.starts_with(b"RIFF"));
+    assert_eq!(file.1, Some(7), "the engine adds the handle");
+    // Shift+Enter on the favorite takes it out; Delete removes My stickers.
+    stickers.invoke_act(0, "favorite".into());
+    stickers.invoke_act(3, "remove".into());
+    stickers.invoke_act(1, "remove".into());
+    let asked = s.requests();
+    assert!(asked.iter().any(|r| matches!(r,
+        Request::FavoriteSticker { hash, favorite: false } if *hash == favorite.hash)));
+    assert_eq!(
+        asked
+            .iter()
+            .filter(|r| matches!(r, Request::RemoveSticker(_)))
+            .count(),
+        1,
+        "only My stickers can be removed"
+    );
+    // Picking a library sticker sends its file at once.
+    stickers.invoke_pick(fav_key.as_str().into());
     assert_eq!(s.app.get_modal(), "");
+    let sent = s.sent_media();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0.kind, MediaKind::Sticker);
+    assert_eq!(sent[0].1, favorite.bytes);
+    // Picking a message sticker sends its cached file.
+    stickers.invoke_pick("m:7".into());
     s.apply(Update::Downloaded {
         chat: backend::MIRA.into(),
         id: 7,
@@ -346,9 +465,78 @@ fn the_sticker_tab_lists_favorites_and_sends_a_picked_sticker() {
     });
     let sent = s.sent_media();
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0.kind, MediaKind::Sticker);
     assert_eq!(sent[0].0.mime, "image/webp");
     assert!(sent[0].1.starts_with(b"RIFF"));
+}
+
+#[test]
+fn imported_files_become_my_stickers() {
+    let s = setup();
+    let dir = std::env::temp_dir().join(format!("sup-sticker-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("wide.png");
+    std::fs::write(&png, attach::sample_png(900, 500, 20)).unwrap();
+    let bad = dir.join("notes.png");
+    std::fs::write(&bad, b"not a picture").unwrap();
+    s.requests();
+    s.state.borrow_mut().make_stickers(
+        &s.app,
+        vec![("wide.png".into(), png), ("notes.png".into(), bad)],
+    );
+    let files = s
+        .requests()
+        .into_iter()
+        .find_map(|r| match r {
+            Request::AddStickers(f) => Some(f),
+            _ => None,
+        })
+        .expect("stickers go to the library");
+    assert_eq!(files.len(), 1);
+    assert!(files[0].bytes.len() <= crate::sticker::STATIC_LIMIT);
+    assert_eq!((files[0].width, files[0].height), (512, 512));
+    assert!(s.app.get_notice().contains("could not be used"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_editor_makes_a_square_sticker_and_gives_the_tray_back() {
+    let s = setup();
+    let tray = attach::from_bytes("tray.png", attach::sample_png(300, 200, 5)).unwrap();
+    {
+        let mut st = s.state.borrow_mut();
+        let current = st.current;
+        st.staged.insert(current, vec![tray]);
+    }
+    let picture = attach::from_bytes("Picture.png", attach::sample_png(1200, 800, 60)).unwrap();
+    s.state.borrow_mut().open_sticker_editor(&s.app, picture);
+    assert_eq!(s.app.get_modal(), "editor");
+    let view = s.app.global::<crate::EditorView>();
+    assert!(view.get_making_sticker());
+    assert_eq!(view.get_aspect(), "square");
+    assert!((view.get_crop_w() * 1200.0 - view.get_crop_h() * 800.0).abs() < 2.0);
+    // Tray actions do nothing while making a sticker.
+    view.invoke_act("hd".into());
+    assert!(!view.get_hd());
+    view.invoke_act("aspect:free".into());
+    assert_eq!(view.get_aspect(), "square");
+    s.requests();
+    view.invoke_act("send".into());
+    assert_eq!(s.app.get_modal(), "");
+    let files = s
+        .requests()
+        .into_iter()
+        .find_map(|r| match r {
+            Request::AddStickers(f) => Some(f),
+            _ => None,
+        })
+        .expect("the sticker goes to My stickers");
+    let image = image::load_from_memory(&files[0].bytes).unwrap();
+    assert_eq!((image.width(), image.height()), (512, 512));
+    // The chat's own tray is back, untouched.
+    let st = s.state.borrow();
+    let back = st.staged.get(&st.current).unwrap();
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].media.width, 300);
 }
 
 #[test]
@@ -362,16 +550,33 @@ fn sticker_messages_offer_favorites_and_animated_ones_get_frames() {
     };
     let entries = s.state.borrow().menu_entries_for(id);
     assert!(entries.iter().any(|a| a == "sticker-favorite"));
+    s.requests();
     s.app.invoke_action("sticker-favorite".into(), id.ui());
     assert_eq!(s.app.get_notice(), "Added to favorites");
-    let entries = s.state.borrow().menu_entries_for(id);
-    assert!(entries.iter().any(|a| a == "sticker-unfavorite"));
 
+    let file = attach::sample_animated_webp(96, 6);
     s.apply(Update::Downloaded {
         chat: backend::MIRA.into(),
         id: 5,
-        bytes: attach::sample_animated_webp(96, 6),
+        bytes: file.clone(),
     });
+    assert!(
+        s.requests()
+            .iter()
+            .any(|r| matches!(r, Request::FavoriteStickerFile { file: f, .. } if f.bytes == file))
+    );
+    // The engine answers with the library; the menu follows it.
+    s.apply(Update::StickerLibrary(vec![library(
+        file.clone(),
+        true,
+        false,
+    )]));
+    let entries = s.state.borrow().menu_entries_for(id);
+    assert!(entries.iter().any(|a| a == "sticker-unfavorite"));
+    s.app.invoke_action("sticker-unfavorite".into(), id.ui());
+    assert!(s.requests().iter().any(|r| matches!(r,
+        Request::FavoriteSticker { favorite: false, hash } if *hash == sup_store::file_hash(&file))));
+
     let rows = s.app.get_messages();
     let row = (0..rows.row_count())
         .filter_map(|i| rows.row_data(i))

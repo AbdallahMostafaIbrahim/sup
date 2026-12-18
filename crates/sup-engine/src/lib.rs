@@ -33,6 +33,8 @@
 //! - Presence subscriptions, our own typing and our own online state follow
 //!   the user and the saved switches, paced. Read receipts obey their
 //!   switch. See [`presence`].
+//! - Favorite sticker changes go to the phone only when the user makes
+//!   them, one at a time and paced. See [`stickers`].
 
 mod polls;
 mod presence;
@@ -41,6 +43,8 @@ mod profiles;
 pub use presence::keys;
 pub mod storage;
 pub use profiles::ProfileCard;
+mod stickers;
+pub use stickers::{MAX_FAVORITES, MAX_MINE, StickerFile, StickerPack};
 pub use sup_protocol::Activity;
 
 use std::{
@@ -198,6 +202,8 @@ pub struct Config {
     pub typing_renew: Duration,
     /// Minimum gap between our own online and offline announcements.
     pub online_gap: Duration,
+    /// Minimum gap between favorite sticker changes sent to WhatsApp.
+    pub sticker_gap: Duration,
     /// Builds link previews when the user turns them on. Tests replace it.
     pub preview: preview::Fetcher,
     /// An archive upgrade reports progress once it has run this long.
@@ -238,6 +244,7 @@ impl Config {
             typing_gap: Duration::from_secs(1),
             typing_renew: Duration::from_secs(10),
             online_gap: Duration::from_secs(5),
+            sticker_gap: Duration::from_secs(2),
             preview: Arc::new(preview::fetch),
             upgrade_quiet: UPGRADE_QUIET,
         }
@@ -412,12 +419,31 @@ pub enum Request {
     Starred {
         limit: usize,
     },
-    /// The sticker picker: recent stickers across chats and the favorites,
-    /// each named by chat and message ID. Favorites stay in the cache.
-    /// The answer is [`Update::Stickers`].
+    /// The sticker picker: recent stickers across chats, the packs they
+    /// name and the library. `legacy` names favorites saved before the
+    /// library, by chat and message ID; they join it once. The answers are
+    /// [`Update::Stickers`] and [`Update::StickerLibrary`].
     Stickers {
         recent: usize,
-        favorites: Vec<(String, String)>,
+        legacy: Vec<(String, String)>,
+    },
+    /// Add imported or new stickers to My stickers. The answer is
+    /// [`Update::StickerLibrary`].
+    AddStickers(Vec<StickerFile>),
+    /// Take a sticker out of My stickers, by file hash.
+    RemoveSticker(String),
+    /// Favorite or unfavorite a library sticker by file hash. The change
+    /// syncs with the phone when the sticker has a download handle.
+    FavoriteSticker {
+        hash: String,
+        favorite: bool,
+    },
+    /// Favorite a sticker file. From a message, `message` names it by
+    /// archive ID and the engine adds its download handle, which never
+    /// leaves the engine.
+    FavoriteStickerFile {
+        file: StickerFile,
+        message: Option<i64>,
     },
     /// Load a chat from message `from` up to `before`, the oldest message
     /// the UI holds, so a jump far back keeps the history continuous. A
@@ -565,12 +591,16 @@ pub enum Update {
     Renamed(Vec<Rename>),
     /// Starred messages, newest first, for [`Request::Starred`].
     Starred(Vec<StoredMessage>),
-    /// Stickers for the picker, for [`Request::Stickers`]. Favorites keep
-    /// their order and skip messages that are gone.
+    /// Stickers for the picker, for [`Request::Stickers`]: recent ones,
+    /// the packs their files name, and the file hash of each cached one
+    /// by archive ID.
     Stickers {
         recent: Vec<StoredMessage>,
-        favorites: Vec<StoredMessage>,
+        packs: Vec<StickerPack>,
+        hashes: Vec<(i64, String)>,
     },
+    /// Favorites and My stickers, after any change to them.
+    StickerLibrary(Vec<sup_store::LibrarySticker>),
     /// A chat's messages left the archive. Remaining ones follow in a
     /// `History` update.
     Cleared {
@@ -939,6 +969,8 @@ struct Worker<P> {
     mover: Option<Mover>,
     /// Our votes on their way, so a failure can take them back.
     votes: polls::Votes,
+    /// Favorite sticker sync pacing and downloads.
+    stickers: stickers::Sync,
 }
 
 /// A media cache copy running on a blocking thread.
@@ -1070,6 +1102,7 @@ impl<P: Fn(Update)> Worker<P> {
             transfer_due: None,
             mover: None,
             votes: Default::default(),
+            stickers: Default::default(),
         }
     }
 
@@ -1737,6 +1770,8 @@ impl<P: Fn(Update)> Worker<P> {
         self.load_switches();
         self.merge_twins(false);
         self.publish_cache();
+        // Message menus need the favorites before the sticker tab opens.
+        self.publish_library();
         let mut sweep = tokio::time::interval(self.config.sweep);
         sweep.tick().await;
         loop {
@@ -1777,6 +1812,7 @@ impl<P: Fn(Update)> Worker<P> {
                 _ = wait_until(self.presence.typing_due), if self.typing_wait() => self.pump_typing().await,
                 _ = wait_until(self.presence.online_due), if self.online_wait() => self.pump_online().await,
                 _ = wait_until(self.transfer_due), if self.transfer_due.is_some() => self.check_transfers().await,
+                _ = wait_until(self.stickers.due), if self.sticker_wait() => self.pump_stickers().await,
                 msg = next_move(&mut self.mover) => self.moved(msg).await,
                 Some((id, result)) = self.copies.1.recv() => self.copied(id, result).await,
                 _ = sweep.tick() => self.sweep(),
@@ -2468,6 +2504,7 @@ impl<P: Fn(Update)> Worker<P> {
                 self.pump_pictures().await;
                 self.pump_lookups().await;
                 self.presence_connected().await;
+                self.stickers_online();
             }
             Event::Blocked { reason } => {
                 // Never retry on our own: repeated reconnects after a ban or
@@ -2659,6 +2696,25 @@ impl<P: Fn(Update)> Worker<P> {
                     (self.publish)(Update::Changed(m));
                 }
             }
+            Event::Downloaded { chat, id, bytes }
+                if stickers::sticker_download(&chat, &id).is_some() =>
+            {
+                let hash = stickers::sticker_download(&chat, &id).unwrap_or_default();
+                self.sticker_file(hash, Some(bytes)).await;
+            }
+            Event::DownloadFailed { chat, id, .. }
+                if stickers::sticker_download(&chat, &id).is_some() =>
+            {
+                let hash = stickers::sticker_download(&chat, &id).unwrap_or_default();
+                self.sticker_file(hash, None).await;
+            }
+            Event::StickerFavorite {
+                hash,
+                media,
+                favorite,
+                ts,
+            } => self.sticker_event(hash, media, favorite, ts).await,
+            Event::StickerFavoriteSent { hash, ok } => self.sticker_sent(hash, ok).await,
             Event::Downloaded { chat, id, .. } | Event::DownloadFailed { chat, id, .. }
                 if self.cancelled.remove(&(chat.clone(), id.clone())) =>
             {
@@ -3565,25 +3621,14 @@ impl<P: Fn(Update)> Worker<P> {
                     (self.publish)(Update::Starred(list));
                 }
             }
-            Request::Stickers { recent, favorites } => {
-                let recent = self
-                    .report(self.store.archive.recent_stickers(recent))
-                    .unwrap_or_default();
-                let favorites = favorites
-                    .iter()
-                    .filter_map(|(chat, id)| {
-                        self.report(self.store.archive.find(chat, id)).flatten()
-                    })
-                    .filter(|m| {
-                        m.media
-                            .as_ref()
-                            .is_some_and(|i| i.kind == MediaKind::Sticker)
-                    })
-                    .collect::<Vec<_>>();
-                for m in &favorites {
-                    self.report(self.store.media.keep(&m.chat, &m.remote_id));
-                }
-                (self.publish)(Update::Stickers { recent, favorites });
+            Request::Stickers { recent, legacy } => self.sticker_lists(recent, legacy),
+            Request::AddStickers(files) => self.add_stickers(files),
+            Request::RemoveSticker(hash) => self.remove_sticker(&hash),
+            Request::FavoriteSticker { hash, favorite } => {
+                self.favorite_hash(&hash, favorite).await
+            }
+            Request::FavoriteStickerFile { file, message } => {
+                self.favorite_file(file, message).await
             }
             Request::SharedMedia(chat) => {
                 if let Some(messages) =

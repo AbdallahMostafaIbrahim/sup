@@ -14,8 +14,9 @@ pub mod stats;
 #[doc(hidden)]
 pub use archive::STEPS as ARCHIVE_STEPS;
 pub use archive::{
-    Archive, ChatRecord, Inserted, MAX_PINNED, MAX_STILL, ME, Member, Mention, NewMessage,
-    QuotedPreview, StoredMessage, StoredPicture, StoredProfile, StoredReaction, VIEW_ONCE_TEXT,
+    Archive, ChatRecord, Inserted, LibrarySticker, MAX_PINNED, MAX_STILL, ME, Member, Mention,
+    NewMessage, NewSticker, PackInfo, QuotedPreview, StoredMessage, StoredPicture, StoredProfile,
+    StoredReaction, VIEW_ONCE_TEXT, file_hash, pack_exif, pack_info,
 };
 pub use keys::{Key, KeyFiles, Protector, Unprotected, WindowsUser};
 pub use media::{CacheReader, MediaCache};

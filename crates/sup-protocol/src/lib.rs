@@ -344,6 +344,16 @@ pub enum Command {
     Presence {
         online: bool,
     },
+    /// Add a sticker to the favorites on every linked device, or remove
+    /// it, as WhatsApp's `favoriteSticker` app state action does. `hash`
+    /// is the file's SHA-256 in lowercase hex. `media` carries the
+    /// download handle, so the phone can fetch the file. Only on the
+    /// user's explicit request. The answer is [`Event::StickerFavoriteSent`].
+    FavoriteSticker {
+        hash: String,
+        media: MediaInfo,
+        favorite: bool,
+    },
     Logout,
 }
 
@@ -572,6 +582,21 @@ pub enum Event {
         chat: Jid,
         sender: Jid,
         activity: Activity,
+    },
+    /// Another device added a sticker to the favorites or removed it.
+    /// `hash` is the file's SHA-256 in lowercase hex. `media` carries the
+    /// download handle and size. `ts` is when, in Unix milliseconds.
+    StickerFavorite {
+        hash: String,
+        media: MediaInfo,
+        favorite: bool,
+        ts: i64,
+    },
+    /// The answer to [`Command::FavoriteSticker`]. `ok` is false when
+    /// WhatsApp refused the change or the connection dropped.
+    StickerFavoriteSent {
+        hash: String,
+        ok: bool,
     },
 }
 

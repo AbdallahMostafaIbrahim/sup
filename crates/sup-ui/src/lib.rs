@@ -35,6 +35,7 @@ mod place;
 mod privacy;
 mod rich;
 mod settings;
+mod sticker;
 mod storage;
 mod tabs;
 mod text;
@@ -317,7 +318,7 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
         let weak = app.as_weak();
         let data = state.clone();
         app.global::<EmojiPane>().on_changed(move || {
-            if let (Some(app), Ok(s)) = (weak.upgrade(), data.try_borrow()) {
+            if let (Some(app), Ok(mut s)) = (weak.upgrade(), data.try_borrow_mut()) {
                 s.emoji_changed(&app);
             }
         });
@@ -404,10 +405,39 @@ fn voice_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
     }
     hook!(VoicePrefs, on_refresh, |s, app| s.render_mics(&app));
     hook!(VoicePrefs, on_pick, |s, app, i| s.pick_mic(&app, i));
-    hook!(StickerPane, on_pick, |s, app, id| s
-        .send_sticker(&app, id as i64));
-    hook!(StickerPane, on_favorite, |s, app, id| s
-        .favorite_cell(&app, id as i64));
+    hook!(StickerPane, on_pick, |s, app, key| s
+        .pick_sticker(&app, &key));
+    hook!(StickerPane, on_favorite, |s, app, key| s
+        .favorite_cell(&app, &key));
+    hook!(StickerPane, on_remove, |s, app, key| s
+        .remove_sticker(&app, &key));
+    hook!(StickerPane, on_act, |s, app, index, action| s
+        .sticker_act(&app, index, &action));
+    hook!(StickerPane, on_add, |s, app| s.add_sticker_files(&app));
+    hook!(StickerPane, on_create, |s, app| s.create_sticker(&app));
+    hook!(EmojiPane, on_tones, |s, app, index| s
+        .emoji_tones(&app, index));
+    hook!(EmojiPane, on_set_tone, |s, app, tone| s
+        .set_emoji_tone(&app, tone));
+    {
+        let data = state.clone();
+        app.global::<StickerPane>().on_step(move |from, dx, dy| {
+            data.try_borrow()
+                .map_or(from, |s| s.sticker_step(from, dx, dy))
+        });
+        let data = state.clone();
+        app.global::<StickerPane>()
+            .on_row_of(move |index| data.try_borrow().map_or(0, |s| s.sticker_row(index)));
+    }
+    let weak = app.as_weak();
+    let data = state.clone();
+    inbox::stickers::DONE.with(|f| {
+        *f.borrow_mut() = Some(Box::new(move |done| {
+            if let (Some(app), Ok(mut s)) = (weak.upgrade(), data.try_borrow_mut()) {
+                s.sticker_done(&app, done);
+            }
+        }));
+    });
 }
 
 /// "Offline demo build" or "Live test build", for the About screen.

@@ -639,3 +639,66 @@ fn a_full_queue_keeps_the_reply_and_text_for_retry() {
         1
     );
 }
+
+fn emoji_rows(app: &App) -> Vec<crate::EmojiCell> {
+    let rows = app.global::<EmojiPane>().get_rows();
+    (0..rows.row_count())
+        .filter_map(|r| rows.row_data(r))
+        .flat_map(|r| {
+            (0..r.cells.row_count())
+                .filter_map(|c| r.cells.row_data(c))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn skin_tones_follow_the_default_and_each_emoji_s_choice() {
+    let (app, state) = window();
+    app.invoke_action("emoji".into(), -1);
+    let pane = app.global::<EmojiPane>();
+    pane.set_tab(2);
+    pane.invoke_changed();
+    // The tone strip for the first emoji with tones.
+    let first = emoji_rows(&app).into_iter().find(|c| c.tones).unwrap();
+    pane.invoke_tones(first.index);
+    assert_eq!(pane.get_tone_for(), first.index);
+    let cells = pane.get_tone_cells();
+    assert_eq!(cells.row_count(), 6);
+    let dark = cells.row_data(5).unwrap().emoji.to_string();
+    assert_ne!(dark, first.emoji.to_string());
+    // Picking a variant inserts it and makes it that emoji's tone.
+    app.invoke_pick_emoji(dark.as_str().into());
+    assert!(app.get_draft().ends_with(dark.as_str()));
+    app.invoke_action("emoji".into(), -1);
+    pane.set_tab(2);
+    pane.invoke_changed();
+    let shown = emoji_rows(&app)[first.index as usize].emoji.to_string();
+    assert_eq!(shown, dark, "the choice stays");
+    // Recent leads with the exact variant.
+    pane.set_tab(0);
+    pane.invoke_changed();
+    assert_eq!(emoji_rows(&app)[0].emoji.to_string(), dark);
+    // A default tone: hands, the reaction strip and suggestions follow.
+    pane.invoke_tones(-1);
+    assert_eq!(pane.get_tone_for(), -1);
+    pane.invoke_set_tone(3);
+    assert_eq!(pane.get_tone(), 3);
+    assert_eq!(pane.get_tone_hand(), "✋🏽");
+    let quick = app.global::<crate::Quick>().get_reactions();
+    assert_eq!(quick.row_data(0).unwrap(), "👍🏽");
+    assert_eq!(quick.row_data(1).unwrap(), "❤️");
+    assert_eq!(
+        state.borrow().emoji_display(&first.emoji),
+        crate::emoji::toned(&first.emoji, 3),
+        "choices give way to a new default"
+    );
+    app.set_modal("".into());
+    app.set_draft("".into());
+    app.invoke_type_here();
+    key(&app, "ok :thumbsup");
+    let hints = app.get_emoji_hints();
+    assert!(hints.row_count() > 0);
+    assert_eq!(hints.row_data(0).unwrap().emoji, "👍🏽");
+    assert_eq!(hints.row_data(0).unwrap().code, ":+1:");
+}

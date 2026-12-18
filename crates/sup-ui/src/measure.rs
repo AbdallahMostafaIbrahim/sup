@@ -389,7 +389,8 @@ pub(crate) mod process {
 /// and stickers, with synthetic audio: `voice`, `voice-playing`,
 /// `voice-mine`, `voice-recording`, `voice-hold`,
 /// `voice-preview`, `voice-settings`, `now-playing`, `stickers` and
-/// `sticker-menu`. Downloads and storage: `downloads`, `viewer-strip`,
+/// `sticker-menu`. Skin tones and the sticker library: `emoji-tones`,
+/// `emoji-tone`, `emoji-toned`, `stickers-mine` and `sticker-editor`. Downloads and storage: `downloads`, `viewer-strip`,
 /// `viewer-zoom`, `viewer-menu`, `settings-storage`, `storage-chats`,
 /// `storage-chat`, `settings-diagnostics` and, with `--mock`,
 /// `video-poster`. The tray, uploads and the viewer: `attach-many`,
@@ -599,6 +600,79 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         "sticker-menu" => {
             let target = mira_media(app, &mut s, "sticker");
             s.open_menu(app, id(target), 560.0, 260.0, false);
+        }
+        // The tone strip over the first hand in the People tab, the
+        // default tone strip, and the People tab in a dark default tone.
+        "emoji-tones" | "emoji-tone" | "emoji-toned" => {
+            if name == "emoji-toned" {
+                s.set_emoji_tone(app, 4);
+            }
+            s.act(app, "emoji", -1);
+            let pane = app.global::<crate::EmojiPane>();
+            pane.set_tab(2);
+            s.emoji_changed(app);
+            let rows = pane.get_rows();
+            let first = (0..rows.row_count())
+                .filter_map(|r| rows.row_data(r))
+                .flat_map(|r| {
+                    (0..r.cells.row_count())
+                        .filter_map(|c| r.cells.row_data(c))
+                        .collect::<Vec<_>>()
+                })
+                .find(|c| c.tones)
+                .map_or(0, |c| c.index);
+            match name {
+                "emoji-tones" => {
+                    pane.set_index(first);
+                    s.emoji_tones(app, first);
+                }
+                "emoji-tone" => s.emoji_tones(app, -1),
+                _ => {}
+            }
+        }
+        // My stickers with a favorite and an animated one, then the tab.
+        // Synthetic files.
+        "stickers-mine" => {
+            mira_media(app, &mut s, "sticker");
+            let made: Vec<(Vec<u8>, bool)> = vec![
+                (crate::attach::sample_webp(512), false),
+                (
+                    crate::attach::sample_pack_sticker(512, [167, 139, 250], &Default::default()),
+                    false,
+                ),
+                (crate::attach::sample_animated_webp(512, 12), true),
+            ];
+            let favorite = sup_store::file_hash(&made[1].0);
+            let files = made
+                .into_iter()
+                .map(|(bytes, animated)| sup_engine::StickerFile {
+                    bytes,
+                    handle: String::new(),
+                    width: 512,
+                    height: 512,
+                    animated,
+                })
+                .collect();
+            s.ask(app, sup_engine::Request::AddStickers(files));
+            s.ask(
+                app,
+                sup_engine::Request::FavoriteSticker {
+                    hash: favorite,
+                    favorite: true,
+                },
+            );
+            s.act(app, "emoji", -1);
+            let pane = app.global::<crate::EmojiPane>();
+            pane.set_tab(10);
+            s.emoji_changed(app);
+        }
+        // The editor making a sticker from a synthetic picture.
+        "sticker-editor" => {
+            if let Ok(file) =
+                crate::attach::from_bytes("Picture.png", crate::attach::sample_png(1200, 800, 60))
+            {
+                s.open_sticker_editor(app, file);
+            }
         }
         // The downloads panel with a running, a slow, a finished and a
         // failed file. Synthetic entries; nothing downloads.

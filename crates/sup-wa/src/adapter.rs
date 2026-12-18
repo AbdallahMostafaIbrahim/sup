@@ -233,6 +233,7 @@ const KINDS: &[EventKind] = &[
     EventKind::DeleteMessageForMeUpdate,
     EventKind::Presence,
     EventKind::ChatPresence,
+    EventKind::FavoriteStickerUpdate,
 ];
 
 impl EventHandler for Forwarder {
@@ -624,6 +625,14 @@ impl Adapter {
             }
             WaEvent::DeleteMessageForMeUpdate(u) => {
                 let event = map::deleted_for_me(&u.chat_jid.to_string(), &u.message_id);
+                self.emit_some(event).await;
+            }
+            WaEvent::FavoriteStickerUpdate(u) => {
+                let event = map::favorite_sticker(
+                    &u.filehash,
+                    &u.action,
+                    state_ts(u.action_timestamp, u.timestamp),
+                );
                 self.emit_some(event).await;
             }
             WaEvent::HistorySync(sync) => self.history(sync.clone()).await,
@@ -1114,6 +1123,11 @@ impl Adapter {
             Command::Profile { jid } => self.profile(jid),
             Command::InviteLink { group } => self.invite_link(group),
             Command::Block { jid, block } => self.block(jid, block),
+            Command::FavoriteSticker {
+                hash,
+                media,
+                favorite,
+            } => self.favorite_sticker(hash, media, favorite),
             Command::Read { chat, ids } => self.read(&chat, ids).await,
             Command::React {
                 chat,
@@ -1389,6 +1403,30 @@ impl Adapter {
                 },
             };
             let _ = tx.send(Internal::Emit(vec![Event::InviteLink { group, link }]));
+        });
+    }
+
+    /// Adds a sticker to the favorites on every device, or removes it, on
+    /// the user's explicit request. The engine paces these.
+    fn favorite_sticker(&self, hash: String, media: sup_protocol::MediaInfo, favorite: bool) {
+        let client = self.client.clone();
+        let tx = self.internal.0.clone();
+        tokio::spawn(async move {
+            let ok = match map::sticker_action(&hash, &media, favorite, sup_protocol::now_ms()) {
+                Ok((filehash, value)) => client
+                    .send_app_state_action(
+                        &whatsapp_rust::schemas::FAVORITE_STICKER,
+                        &[filehash.as_str()],
+                        &value,
+                    )
+                    .await
+                    .is_ok(),
+                Err(_) => false,
+            };
+            let _ = tx.send(Internal::Emit(vec![Event::StickerFavoriteSent {
+                hash,
+                ok,
+            }]));
         });
     }
 
