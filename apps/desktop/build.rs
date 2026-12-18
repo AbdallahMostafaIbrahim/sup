@@ -3,14 +3,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     use resvg::{tiny_skia, usvg};
     use std::{env, fs, path::PathBuf};
     const ICON: &str = "../../assets/icon.svg";
+    // The same mark without fine detail, for 16 to 24 px.
+    const SMALL: &str = "../../assets/icon-small.svg";
     println!("cargo:rerun-if-changed={ICON}");
-    let svg = usvg::Tree::from_data(&fs::read(ICON)?, &usvg::Options::default())?;
+    println!("cargo:rerun-if-changed={SMALL}");
+    let options = usvg::Options::default();
+    let large = usvg::Tree::from_data(&fs::read(ICON)?, &options)?;
+    let small = usvg::Tree::from_data(&fs::read(SMALL)?, &options)?;
     let mut directory = ico::IconDir::new(ico::ResourceType::Icon);
     for size in [16, 20, 24, 32, 40, 48, 64, 128, 256] {
+        let svg = if size <= 24 { &small } else { &large };
         let mut bitmap = tiny_skia::Pixmap::new(size, size).unwrap();
         let scale = size as f32 / svg.size().width();
         resvg::render(
-            &svg,
+            svg,
             tiny_skia::Transform::from_scale(scale, scale),
             &mut bitmap.as_mut(),
         );
