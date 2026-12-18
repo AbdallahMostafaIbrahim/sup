@@ -28,9 +28,8 @@ png = "0.18"
 # links this crate; the features add WebP decoding and JPEG encoding.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 # Voice notes and audio. rodio plays through WASAPI via cpal. WhatsApp voice
-# notes are Ogg Opus; opus-decoder is a pure Rust decoder, so no C build.
+# notes are Ogg Opus, decoded by libopus through the `opus` crate below.
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "mp3", "vorbis", "mp4"] }
-opus-decoder = "0.1"
 # Recording voice notes. cpal is the version rodio already links. The
 # `opus` crate builds libopus (BSD-3-Clause) from source with the MSVC
 # compiler; the bindings are MIT or Apache-2.0.

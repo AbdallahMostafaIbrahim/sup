@@ -1,5 +1,5 @@
 //! Voice notes and audio files. WhatsApp voice notes are Opus in an Ogg
-//! container: a small Ogg reader feeds the pure Rust `opus-decoder`. Other
+//! container: a small Ogg reader feeds libopus. Other
 //! formats (WAV, MP3, Vorbis) go through rodio's decoders. Decoding runs on
 //! a worker thread; playback runs through rodio on the default output.
 //! [`Stretch`] changes speed without changing pitch.
@@ -85,16 +85,35 @@ fn decode_opus(packets: &[Vec<u8>]) -> Result<Pcm, String> {
     let channels = head[9].clamp(1, 2) as usize;
     let pre_skip = u16::from_le_bytes([head[10], head[11]]) as usize;
     let gain = i16::from_le_bytes([head[16], head[17]]);
-    let mut decoder = opus_decoder::OpusDecoder::new(48_000, channels).map_err(|_| bad())?;
+    // libopus, the reference decoder, also encodes Sup's own voice notes.
+    let layout = if channels == 2 {
+        opus::Channels::Stereo
+    } else {
+        opus::Channels::Mono
+    };
+    let mut decoder = opus::Decoder::new(48_000, layout).map_err(|_| bad())?;
     // The longest Opus packet is 120 ms: 5760 samples per channel at 48 kHz.
     let mut frame = vec![0f32; 5760 * channels];
     let mut samples = Vec::new();
+    let (mut decoded, mut lost) = (0usize, 0usize);
     // The second packet holds tags. Audio starts with the third.
     for packet in packets.iter().skip(2) {
-        let n = decoder
-            .decode_float(packet, &mut frame, false)
-            .map_err(|_| bad())?;
+        let n = match decoder.decode_float(packet, &mut frame, false) {
+            Ok(n) => {
+                decoded += 1;
+                n
+            }
+            // A packet that does not decode is treated as lost, as phones
+            // do: libopus fills the gap instead of failing the whole note.
+            Err(_) => {
+                lost += 1;
+                decoder.decode_float(&[], &mut frame, false).unwrap_or(0)
+            }
+        };
         samples.extend_from_slice(&frame[..n * channels]);
+    }
+    if decoded == 0 && lost > 0 {
+        return Err(bad());
     }
     samples.drain(..(pre_skip * channels).min(samples.len()));
     if gain != 0 {

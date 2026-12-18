@@ -29,7 +29,7 @@ Evaluate CPAL and Rodio for audio, Opus for voice notes, Symphonia for decoding 
 | Need | Choice | License | Notes |
 | --- | --- | --- | --- |
 | Output | rodio 0.23 over cpal 0.18 (WASAPI) | MIT or Apache-2.0 | Opens the default device on first play. Speed changes pitch; a pitch-preserving stretch is a later step. |
-| Voice notes | opus-decoder 0.1, pure Rust, with Sup's own Ogg reader | MIT or Apache-2.0 | No C build and no unsafe code. Passes the RFC 8251 vectors per its authors. Tested here with synthetic Ogg streams only. The libopus bindings (`opus`, `audiopus`) need CMake or a prebuilt library on Windows. |
+| Voice notes | libopus through the `opus` crate, with Sup's own Ogg reader | BSD-3-Clause (libopus), MIT or Apache-2.0 (bindings) | The reference decoder, already built for recording. A packet that does not decode is concealed as lost instead of failing the note. Replaced opus-decoder 0.1, which rejected 2 of 112 real voice notes on a one-byte final packet. |
 | Other audio | rodio's Symphonia 0.5 decoders: WAV, MP3, Vorbis, AAC in MP4 | MPL-2.0 | MPL-2.0 is file-level copyleft: Sup may link it unchanged in a closed or open binary, with its source offered. |
 | Photos and stickers | image 0.25 with PNG, JPEG and WebP | MIT or Apache-2.0 | Slint already links it; Sup adds WebP decoding and JPEG thumbnails. Animated stickers show their first frame. |
 | Video | Not decoded | | Videos open in their default app from a temporary copy. |

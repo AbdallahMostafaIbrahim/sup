@@ -3980,15 +3980,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "opus-decoder"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15ae32c275dabb0cd2c863460bf349e9abc3568ba2abf0f9eb7b7d2edeeed07e"
-dependencies = [
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "opusic-sys"
 version = "0.7.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5597,7 +5588,6 @@ dependencies = [
  "image",
  "log",
  "opus",
- "opus-decoder",
  "parley",
  "png 0.18.1",
  "qrcode",
