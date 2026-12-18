@@ -112,7 +112,7 @@ These need Windows itself and were not run automatically:
 ## Gaps
 
 - Clicking a toast after Sup quit opens Action Center only. A COM activator would relaunch Sup.
-- Uninstall removes the `Run` value, the `AppUserModelId` key and `sup-icon.png` (see `packaging/sup.iss`).
+- Uninstall removes the `Run` value, the `AppUserModelId` key, `sup-icon.png` and `%TEMP%\Sup\open` (see `packaging/sup.iss`).
 - Mentions do not override mute or quiet hours yet.
 - Mentions are found from `@<number>` in the text. In groups that address members by LID, mentions carry the LID number, which Sup does not match yet; replies still count.
 - Sup does not send "recording audio…" yet: the voice note recorder lives in another branch.

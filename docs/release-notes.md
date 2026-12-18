@@ -1,0 +1,218 @@
+# Sup 0.1.0 alpha
+
+A private build for the owner and people who accept the account risk. Draft of December 18, 2026. The version is 0.1.0 and the archive schema is 13.
+
+## Before you install
+
+- **Account risk.** Sup is an unofficial WhatsApp client. [WhatsApp warns](https://faq.whatsapp.com/378279804439436/?locale=en_US) that linking one can lead to a temporary or permanent ban, even with light use. Read [the live test guide](live-test.md) first.
+- **Two installers.** `Sup-0.1.0-offline-setup.exe` opens a demo with synthetic chats and never connects. `Sup-0.1.0-live-setup.exe` links your account after a warning screen. Both add "Sup (mock)", which runs against a built-in mock server. Installing one replaces the other and keeps your data.
+- **Unsigned.** Windows shows "Windows protected your PC". Check the installer against `Sup-0.1.0-SHA256SUMS.txt` first, then choose **More info** and **Run anyway**. See [owner decisions](owner-decisions.md#code-signing).
+- **No updates.** Sup never checks for a new version. Run a newer installer over this one; your data stays.
+
+## How to read the labels
+
+Every feature below carries one label. Nothing in automated testing touched a real WhatsApp account.
+
+| Label | Meaning |
+| --- | --- |
+| **Tested** | Automated tests with synthetic data, the mock server or a scripted connection |
+| **Unit-tested adapter** | The whatsapp-rust adapter maps hand-built messages correctly in offline tests. It has never exchanged a message with a WhatsApp server in a test |
+| **Unverified live** | Expected to work against WhatsApp, not checked. The owner linked an earlier build once on December 16, 2026 and sent feedback. That run was not a systematic check |
+| **Needs a desktop check** | Works in the testing backend; needs a person on a visible Windows desktop |
+
+## What works
+
+### Install and start
+
+- Per-user installers with no administrator rights, Start menu shortcuts, an optional desktop shortcut and an uninstall entry. **Tested** with a silent install, upgrade and uninstall of a test build. See [the release checklist](release-checklist.md#install-upgrade-and-uninstall).
+- Uninstall asks whether to delete your messages, keys and logs. The box starts unchecked. **Needs a desktop check** for the dialog itself.
+- The cached inbox shows before the network connects. **Tested** against the mock.
+
+### Link and sync (live installer)
+
+- A full-screen welcome explains the risk. Nothing connects until you choose **Link my phone**. Linking uses a QR code. **Unverified live.**
+- History arrives in pages and is stored once, in time order. Contacts, groups, roles, push names and LID aliases resolve to names. Older messages load from the phone on request. **Tested** against the mock and a scripted connection; **unit-tested adapter**; **unverified live**.
+- Sends go out at least a second apart. Bans, rate limits, replaced sessions and outdated clients stop the connection with no retry. **Tested** against the mock; **unverified live**.
+
+### Read and move around
+
+- Sticky dates, sender grouping, unread dividers, mention jumps and a new-message count. The reading place holds while history loads. **Tested.**
+- Each chat keeps its draft, cursor, quoted reply, waiting files and reading position across chat switches and restarts. Open tabs and the window size come back. **Tested**, except the scroll restore after a restart, which **needs a desktop check**.
+- Tabs, split view and separate chat windows. Back and forward with Alt+Left and Alt+Right across chats, profiles and searches. **Tested.**
+- Command menu (Ctrl+K), shortcut guide (Ctrl+/) and right-click menus share one action list with rebinding. **Tested.**
+
+### Write and send
+
+- Direct and group text with pending, sent, delivered, read and failed states. Offline sends queue and go out after a reconnect or restart with no duplicates. Sends queued for more than a day wait for your confirmation. **Tested** against the mock; **unverified live**.
+- Formatting, mentions in groups, emoji shortcodes, undo and redo per chat, plain-text paste and optional Windows spelling suggestions. Mixed Arabic and English editing. **Tested.** Input method composition **needs a desktop check**.
+- Photos, videos, audio and documents from the paperclip, a paste or a drop, up to 100 MB each. A photo editor with crop, rotate, flip, pen, text, emoji and pixelate. Standard or HD quality; location metadata is dropped. **Tested**; sending media **unverified live**.
+- Voice notes: hold or click to record, pause, preview, delete and microphone choice. Sup sends Ogg Opus with a waveform. **Tested** with synthetic audio. A real microphone and a live send **need the owner**.
+- Stickers from recent ones and favorites kept on this PC. **Tested**; **unverified live**.
+- Link previews, off by default, for links you send and links you receive. **Tested.**
+
+### Act on messages
+
+- Reply, react, edit within 15 minutes and delete for me or for everyone. **Tested** both ways against the mock; **unit-tested adapter**; **unverified live**.
+- Forward to up to 5 chats, in order, with the forward label and a result per chat. **Tested**; **unverified live**.
+- Select by drag, Ctrl+click, Shift+click or a 450 ms press. Copy text, a transcript or links. Save files one by one or as a ZIP. Filter and invert the selection. **Tested.** A real mouse **needs a desktop check**.
+- Stars and pins. Stars stay on this PC. **Tested.**
+
+### Media
+
+- Photos, stickers and voice notes load as they scroll into view, two downloads at a time. Videos and documents wait for a click. Files expired on WhatsApp's servers are requested again from the phone. **Tested** against the mock; **unverified live**.
+- One viewer for photos and videos with a filmstrip, zoom, pan, rotate, copy, save and forward. Videos play inside Sup through Windows Media Foundation. PDFs show their first page. **Tested.**
+- Voice notes and audio with waveforms, seeking, speed that keeps pitch, and playback that continues across chats. **Tested.**
+- An encrypted media cache with a 5 GB default budget. Saved, opened and sent files are never evicted. **Tested.**
+- Downloads panel (Ctrl+J) with cancel, retry, open, show in folder and go to message. **Tested.**
+
+### Incoming message types
+
+- Text, quotes, photos, albums, videos, round videos, GIFs, voice notes, audio, documents, static and animated stickers. **Unit-tested adapter**; **unverified live**.
+- Locations and live locations as a static card, contacts, polls with counts, events, buttons, lists, templates, business messages, group and system events and call records. Anything else shows "Open on your phone to see this message" in its place. **Unit-tested adapter**; **unverified live**.
+- Deleted, expired and view-once messages leave the archive, the search index, the cache, notifications, quotes and exports. View-once content is never stored. **Tested.** See [the deletion audit](release-checklist.md#deletion-expiry-and-view-once).
+
+### Search
+
+- One search for all chats or one chat, across message text, file names, links, captions and structured content. Filters for sender, chat, type, date and starred, and query syntax such as `from:` and `has:image`. **Tested.**
+- Arabic letter variants, diacritics and Arabic-Indic digits fold for matching; results show the original text. **Tested** and measured at one million messages. See [the search benchmark](search-benchmark.md).
+
+### Chats
+
+- Filter chips, favorites, custom folders and bulk archive, pin, mute, read and delete. Archived chats sit behind an Archived row. **Tested.** These changes stay on this PC; see the limitations.
+- Profiles and group details with members, roles, descriptions and shared photos, files and links. A sender filter shows one member's messages. **Tested**; profile lookups **unverified live**.
+
+### Notifications, tray and privacy
+
+- Windows notifications grouped by chat, with reply and mark as read. Per-chat levels, Do not disturb, quiet hours and caps on catch-up bursts. A taskbar badge. **Tested**; **needs a desktop check**.
+- Closing the window keeps Sup in the tray; Quit disconnects. Optional start with Windows. **Needs a desktop check.**
+- Read receipts only for messages on screen in a focused, unlocked window. Switches for receipts, presence and typing. Typing and online stay hidden by default. **Tested**; presence **unverified live**.
+- Privacy mode hides previews. An app lock with a passcode or Windows Hello, an idle timeout and lock on Windows lock. **Tested**; Windows Hello and session lock **need a desktop check**.
+
+### Storage and appearance
+
+- Storage by chat, cleanup by kind and size, duplicate removal, auto-download rules per kind and moving the cache to another folder. **Tested.**
+- Dark, light and Follow Windows themes, six accents, wallpapers, three densities, text from 90% to 130% and theme import and export. Reduced motion turns animation off. **Tested** for contrast; a screen reader pass **needs a desktop check**.
+- A home page with local statistics that skips deleted messages. **Tested.**
+
+## Known limitations
+
+### Operations Sup does not support
+
+- Creating polls, voting, creating events, RSVP, sharing contacts and sharing locations. Polls show counts only.
+- Calls, Status, Channels, group administration and community management. These are outside V1.
+- Archive, pin, mute, mark unread, star and delete chat made in Sup stay on this PC. Your phone and other devices do not see them. Marking a chat read sends read receipts.
+- Reordering staged files, pausing and resuming transfers, byte-level progress and files over 100 MB.
+- Full screen for photos and dragging a photo out to Explorer.
+- Skin tones, sticker packs, importing or creating stickers and syncing sticker favorites with the phone.
+- Configurable reply gestures and bulk actions inside the details sidebar.
+- Power modes and in-app CPU or frame measurements.
+- Signing in to more than one account.
+
+### Protocol coverage that is missing or unchecked
+
+See [the protocol notes](protocol.md) for detail.
+
+- The adapter has never run against a WhatsApp server in a test. The library's test server image needs credentials Sup does not have. The owner's manual run is the only live evidence.
+- The mock cannot exercise encryption, real pairing, multi-device fan-out, app state sync, server rate limits, ban signals, media encryption or the real wire format of edits, reactions and deletes.
+- Edits and deletes report no failure.
+- Votes on polls created before the session and missing from history stay uncounted.
+- Live missed calls without a call log message are not shown. Live group notices and icon changes are built from events the tests cannot construct.
+- A quote of a message older than the newest 4,000 in memory carries only its ID.
+- Unread counts from the phone and a live end-of-history signal are not synced.
+- A direct chat first seen by its anonymous LID stays separate from the same contact's phone-number chat.
+- Whether WhatsApp sends presence and typing to a companion that never announces itself online is unknown. **Appear online while Sup is focused** is the fallback.
+- Blocks made on the phone do not show.
+- Downloads and uploads hold the whole file in memory.
+
+### Performance
+
+> **Placeholder. Another agent is measuring the release build against [the performance targets](engineering.md#performance-targets) now. Its numbers replace this section. Until then, treat every target as unmeasured for the packaged build.**
+>
+> | Target | Goal | Measured | Met |
+> | --- | --- | --- | --- |
+> | Cold launch to usable cached inbox | Under 500 ms | Pending | Pending |
+> | Switch to a cached chat | Under 50 ms | Pending | Pending |
+> | Input to visible change | Under 16 ms | Pending | Pending |
+> | Scrolling on a 120 Hz display | 120 frames per second | Pending | Pending |
+> | Idle memory with the window open | Under 100 MB | Pending | Pending |
+> | Tray memory with the window closed | Under 30 MB | Pending | Pending |
+> | Idle CPU use | Under 0.5% | Pending | Pending |
+>
+> Record the hardware, refresh rate, power mode, dataset, typical and slow timings and missed frames.
+
+Earlier results from the prototype, not the packaged build, are in [the prototype notes](prototype.md#day-1-measurements). A full software frame then took 14 to 18 ms, which misses 120 frames per second.
+
+### Other gaps
+
+- The interactive uninstall dialog, the live installer's notice page and an upgrade over an existing real install were not run.
+- Windows notifications, the tray, Windows Hello, session lock and the taskbar badge were not checked on a visible desktop. See [background](background.md#check-on-a-real-desktop).
+- An archive written by a released build on another machine was never opened.
+- A crash writes only its file, line and thread to the live log. Offline and mock modes write no log.
+
+## Recovery
+
+### Where your data lives
+
+| What | Where |
+| --- | --- |
+| App | `%LOCALAPPDATA%\Programs\Sup` |
+| Live account: archive, session, media cache and keys | `%LOCALAPPDATA%\Sup\live\accounts\whatsapp` |
+| Mock account | `%LOCALAPPDATA%\Sup\mock\accounts\mock-you` |
+| Live diagnostics log | `%LOCALAPPDATA%\Sup\live\sup.log` |
+| Copies of files opened in other apps | `%TEMP%\Sup\open`, emptied at each start |
+| Saved files | `Downloads\Sup`, unless you chose another folder |
+| A moved media cache | The folder you chose in Settings → Storage |
+
+`SUP_DATA_DIR` replaces `%LOCALAPPDATA%\Sup`. The archive, session and cache are SQLCipher databases. Each has a key file (`history.key`, `session.key`, `media.key`) protected by your Windows account with DPAPI. Another Windows user or another PC cannot open them. Copy the whole account folder to keep a backup; a backup opens only under the same Windows account.
+
+### A key file is missing
+
+Sup stops before it connects and says which key is missing. It writes no new key, so it never overwrites anything. Put the key file back from a backup and start Sup again. Without the key the archive cannot be opened. To start over, unlink, move the account folder aside and link again; history syncs from your phone.
+
+If an administrator reset your Windows password, DPAPI may no longer unlock the keys. The fix is the same: start over and let history sync again.
+
+### The archive is damaged or in use
+
+Sup says what happened, names the folder and offers **Open folder**. It changes no file. "In use" means another Sup is running; quit it from the tray. For a damaged archive, keep a copy of the folder, then start over as above.
+
+### Unlink
+
+Choose **Unlink this PC** in the command menu, or remove Sup under Linked devices on your phone. Sup then asks whether to keep or delete the history. **Keep history** is the default. Delete removes the account folder with the archive, session, keys and media cache, plus a moved cache. The next live start links from scratch. **Tested** against the mock; a real unlink is **unverified live**.
+
+### Reinstall, upgrade or uninstall
+
+- Upgrade: run the newer installer. It closes Sup and keeps your data.
+- Downgrade: not blocked, but an older build may not open an archive a newer one upgraded. Keep the newer installer.
+- Uninstall keeps your data unless you tick the box, or pass `/REMOVEDATA` to a silent uninstall. It always removes the app, shortcuts, the start-with-Windows entry, the notification registration and leftover copies in `%TEMP%\Sup\open`.
+- Uninstall does not unlink Sup from WhatsApp. Unlink first.
+- A moved media cache stays after uninstall. Its key is deleted with the data folder, so it can no longer be read. Delete it yourself.
+- Words you added to the dictionary stay in Windows' own dictionary.
+
+## Test evidence
+
+Counted on December 18, 2026, with `cargo nextest list --release --workspace --locked` on this commit.
+
+| Crate | Tests | What they cover |
+| --- | --- | --- |
+| sup-ui | 318 | The interface in Slint's testing backend: chats, composer, selection, media, search, notifications, lock, places, deletion and the log scan |
+| sup-engine | 81 | The engine against the mock server and a scripted connection: 7 unit tests and 74 in `alpha`, `chats`, `forward`, `media`, `pictures`, `presence`, `profiles`, `release`, `rich` and `storage` |
+| sup-store | 69 | SQLCipher archive, keys, migrations, recovery, search and the media cache |
+| sup-core | 28 | Message types and the query syntax |
+| sup-platform | 6 | DPAPI key protection, free space, the startup command, the taskbar badge and notification XML |
+| sup-protocol | 5 | The mock server |
+| **Workspace** | **507** | `cargo nextest run --release --workspace --locked -j 4`: 507 passed in 34.8 s |
+| sup-wa, with `--features whatsapp` | 46 | The adapter's mapping of hand-built WhatsApp messages: 46 passed. The workspace run and the push workflow leave these out; `scripts/package.ps1 -Flavor live` now runs them |
+
+Also passed on this commit: `cargo fmt --all`, Clippy for the workspace and for the live build with `-D warnings`, and `cargo deny --locked check licenses`.
+
+Documents with measured results:
+
+| Document | What it measured |
+| --- | --- |
+| [release-checklist.md](release-checklist.md) | Drafts and places, the deletion audit, migration, recovery, logout, install and uninstall, licenses and the log scan |
+| [search-benchmark.md](search-benchmark.md) | Search, indexing and disk at one million messages |
+| [prototype.md](prototype.md) | Prototype startup, frames, idle CPU and memory, and the renderer decision |
+| [release.md](release.md#test-evidence) | The packaging run of December 16, 2026 |
+| [licenses.md](licenses.md) | Notices, license counts and the cargo-deny check |
+| [protocol.md](protocol.md) | Mock and scripted-connection checks, by test name |
+| [background.md](background.md) | Notification, tray and privacy tests |
