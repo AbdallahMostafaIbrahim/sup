@@ -2092,3 +2092,80 @@ fn stills_survive_restarts_and_leave_with_their_message() {
     s.archive.clear_chat("c1", None).unwrap();
     assert_eq!(s.archive.still(id).unwrap(), None);
 }
+
+#[test]
+fn poll_keys_survive_a_reopen_and_leave_with_their_poll() {
+    use sup_core::rich::Poll;
+    use sup_core::{Extra, PollKey, Rich};
+    const SECRET: [u8; 32] = *b"POLL-SECRET-0123456789-abcdefghi";
+    let root = tempfile::tempdir().unwrap();
+    let poll = Extra {
+        rich: Some(Rich::Poll(Poll {
+            question: "Lunch?".into(),
+            options: vec!["Pizza".into(), "كشري".into()],
+            selectable: 1,
+        })),
+        ..Default::default()
+    };
+    let key = |id: &str, secret: &[u8]| PollKey {
+        chat: "c1".into(),
+        id: id.into(),
+        creator: "15550001111@s.whatsapp.net".into(),
+        secret: secret.to_vec(),
+        options: vec![],
+    };
+    {
+        let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+        s.archive.upsert_chat("c1", "Synthetic chat", true).unwrap();
+        for (id, ts) in [("poll-1", 1_000), ("poll-2", 2_000)] {
+            s.archive
+                .insert(&NewMessage {
+                    extra: Some(&poll),
+                    ts,
+                    ..note("c1", id, "")
+                })
+                .unwrap();
+        }
+        s.archive.insert(&note("c1", "text-1", "hi")).unwrap();
+        let kept = s
+            .archive
+            .set_poll_keys(&[
+                key("poll-1", &SECRET),
+                key("poll-2", &SECRET),
+                key("text-1", &SECRET),
+                key("missing", &SECRET),
+                key("poll-1", &[1; 31]),
+            ])
+            .unwrap();
+        assert_eq!(kept, 2, "only stored polls with whole secrets keep a key");
+        // The secret never reaches the files in plain form.
+        assert_eq!(
+            files_containing(&s.dir, b"POLL-SECRET"),
+            Vec::<String>::new()
+        );
+    }
+    let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let found = s.archive.poll_key("c1", "poll-1").unwrap().unwrap();
+    assert_eq!(found.secret, SECRET);
+    assert_eq!(found.creator, "15550001111@s.whatsapp.net");
+    assert_eq!(found.options, ["Pizza", "كشري"]);
+    let recent: Vec<String> = s
+        .archive
+        .recent_poll_keys(10)
+        .unwrap()
+        .into_iter()
+        .map(|k| k.id)
+        .collect();
+    assert_eq!(recent, ["poll-2", "poll-1"], "newest first");
+    assert_eq!(s.archive.recent_poll_keys(1).unwrap().len(), 1);
+    // A revoke and a clear take the key with the poll.
+    s.archive.revoke("c1", "poll-2").unwrap();
+    assert_eq!(s.archive.poll_key("c1", "poll-2").unwrap(), None);
+    s.archive.clear_chat("c1", None).unwrap();
+    assert!(s.archive.recent_poll_keys(10).unwrap().is_empty());
+    let rows: i64 = s
+        .archive
+        .read(|c| c.query_row("SELECT count(*) FROM poll_keys", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(rows, 0);
+}

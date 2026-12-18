@@ -8,7 +8,7 @@ use tokio::sync::mpsc;
 
 pub use sup_core::rich::LinkPreview;
 pub use sup_core::{
-    BusinessProfile, Extra, GroupInfo, ME, MediaInfo, MediaKind, ProfileInfo, Rich, rich,
+    BusinessProfile, Extra, GroupInfo, ME, MediaInfo, MediaKind, PollKey, ProfileInfo, Rich, rich,
 };
 
 /// A WhatsApp address, such as `name@s.whatsapp.net` or `id@g.us`.
@@ -168,6 +168,22 @@ pub enum Command {
         author: Jid,
         emoji: String,
     },
+    /// Vote in poll `poll` written by `author` (`me` for our own). The
+    /// vote replaces our earlier one; an empty `options` withdraws it.
+    /// `options` are option names: WhatsApp sends their SHA-256 hashes,
+    /// encrypted with a key derived from the poll's secret. `id` names
+    /// this vote: [`Event::Ack`] or [`Event::SendFailed`] answer with it.
+    Vote {
+        id: String,
+        chat: Jid,
+        poll: String,
+        author: Jid,
+        options: Vec<String>,
+        key: PollKey,
+    },
+    /// Polls Sup knows from earlier sessions, sent first on each
+    /// connection, so votes on them can be read.
+    PollKeys(Vec<PollKey>),
     /// Replace the text of one of our messages.
     Edit {
         chat: Jid,
@@ -455,6 +471,9 @@ pub enum Event {
         options: Vec<String>,
         ts: i64,
     },
+    /// Secrets of polls that arrived, so Sup can vote in them and read
+    /// their votes after a restart. They follow the messages they name.
+    PollKeys(Vec<PollKey>),
     /// Someone pinned or unpinned message `id` for everyone in the chat.
     Pinned {
         chat: Jid,

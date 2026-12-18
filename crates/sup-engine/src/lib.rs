@@ -34,6 +34,7 @@
 //!   the user and the saved switches, paced. Read receipts obey their
 //!   switch. See [`presence`].
 
+mod polls;
 mod presence;
 pub mod preview;
 mod profiles;
@@ -337,6 +338,13 @@ pub enum Request {
     React {
         id: i64,
         emoji: String,
+    },
+    /// Tap `option` in poll `id`. A single-choice poll swaps our choice;
+    /// others add or drop the option. Tapping our choice withdraws it.
+    /// See [`sup_core::rich::toggle_vote`].
+    Vote {
+        id: i64,
+        option: String,
     },
     /// Edit one of our sent messages within [`EDIT_WINDOW_MS`].
     Edit {
@@ -879,6 +887,8 @@ struct Worker<P> {
     transfer_due: Option<Instant>,
     /// A cache move in progress.
     mover: Option<Mover>,
+    /// Our votes on their way, so a failure can take them back.
+    votes: polls::Votes,
 }
 
 /// A media cache copy running on a blocking thread.
@@ -999,6 +1009,7 @@ impl<P: Fn(Update)> Worker<P> {
             metered_at: None,
             transfer_due: None,
             mover: None,
+            votes: Default::default(),
         }
     }
 
@@ -1677,6 +1688,7 @@ impl<P: Fn(Update)> Worker<P> {
                     .and_then(|t| String::from_utf8(t).ok());
                 (self.publish)(Update::Status(Status::Connecting));
                 self.link = Some(self.connector.connect(token));
+                self.prime_polls();
             }
             tokio::select! {
                 request = rx.recv() => match request {
@@ -1744,6 +1756,7 @@ impl<P: Fn(Update)> Worker<P> {
     fn dropped(&mut self) {
         self.link = None;
         self.online = false;
+        self.votes_lost();
         // Downloads in flight start again after the next connect.
         for mut job in self.active.drain(..).rev() {
             job.started = None;
@@ -2687,6 +2700,11 @@ impl<P: Fn(Update)> Worker<P> {
                     (self.publish)(Update::Changed(m));
                 }
             }
+            Event::Ack { id } if self.vote_sent(&id) => {}
+            Event::SendFailed { id, .. } if self.vote_failed(&id) => {}
+            Event::PollKeys(keys) => {
+                self.report(self.store.archive.set_poll_keys(&keys));
+            }
             Event::Ack { id } => self.advance(&id, Delivery::Sent),
             Event::Receipt { id, status } => self.advance(
                 &id,
@@ -2858,9 +2876,11 @@ impl<P: Fn(Update)> Worker<P> {
             | Request::Forward { .. }
             | Request::SendMedia { .. }
             | Request::React { .. }
+            | Request::Vote { .. }
             | Request::Edit { .. }
             | Request::Delete { everyone: true, .. }
                 if self.refuse_locked() => {}
+            Request::Vote { id, option } => self.vote(id, &option).await,
             Request::SendWithPreview {
                 chat,
                 text,

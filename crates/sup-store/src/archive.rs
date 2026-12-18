@@ -9,7 +9,7 @@ use std::{
     },
 };
 use sup_core::{
-    BusinessProfile, Delivery, Extra, Forward, GroupInfo, Header, MediaInfo, MediaKind,
+    BusinessProfile, Delivery, Extra, Forward, GroupInfo, Header, MediaInfo, MediaKind, PollKey,
     ProfileInfo, Rich, Vote,
     query::{Fields, Kind, SearchFilter, means_me},
     rich::flags,
@@ -231,6 +231,13 @@ pub const STEPS: &[&str] = &[
         // for the old one.
         "INSERT INTO messages_tri (messages_tri, rank) VALUES ('secure-delete', 1);"
     ),
+    // Each poll's secret and its author's address, so Sup can vote and
+    // read votes after a restart. A poll's key leaves with its message.
+    "CREATE TABLE poll_keys (
+        message INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        creator TEXT NOT NULL,
+        secret BLOB NOT NULL
+     ) STRICT;",
 ];
 
 /// The archive version that refolds rows and rebuilds the search index.
@@ -1418,6 +1425,78 @@ impl Archive {
         self.get(m.id)
     }
 
+    /// Keep the secrets of polls already stored. Keys for unknown,
+    /// deleted or non-poll messages drop. Returns how many were kept.
+    pub fn set_poll_keys(&self, keys: &[PollKey]) -> Result<usize> {
+        let mut conn = self.write();
+        let tx = conn.transaction()?;
+        let mut kept = 0;
+        {
+            let mut find = tx.prepare_cached(
+                "SELECT id, rich FROM messages WHERE chat = ?1 AND remote_id = ?2 AND deleted = 0",
+            )?;
+            let mut put = tx.prepare_cached(
+                "INSERT INTO poll_keys (message, creator, secret) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (message) DO UPDATE SET creator = excluded.creator, secret = excluded.secret",
+            )?;
+            for key in keys.iter().filter(|k| k.secret.len() == 32) {
+                let row: Option<(i64, Option<String>)> = find
+                    .query_row(params![key.chat, key.id], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .optional()?;
+                let Some((id, Some(rich))) = row else {
+                    continue;
+                };
+                if matches!(Rich::decode(&rich), Some(Rich::Poll(_))) {
+                    put.execute(params![id, key.creator, key.secret])?;
+                    kept += 1;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(kept)
+    }
+
+    /// The key of poll `remote_id`, with its options.
+    pub fn poll_key(&self, chat: &str, remote_id: &str) -> Result<Option<PollKey>> {
+        Ok(self
+            .poll_keys_where("m.chat = ?1 AND m.remote_id = ?2", params![chat, remote_id])?
+            .pop())
+    }
+
+    /// The keys of the newest `limit` polls, newest first.
+    pub fn recent_poll_keys(&self, limit: usize) -> Result<Vec<PollKey>> {
+        self.poll_keys_where(
+            "1 ORDER BY m.ts DESC, m.id DESC LIMIT ?1",
+            params![limit as i64],
+        )
+    }
+
+    fn poll_keys_where(&self, filter: &str, args: impl rusqlite::Params) -> Result<Vec<PollKey>> {
+        let sql = format!(
+            "SELECT m.chat, m.remote_id, k.creator, k.secret, m.rich
+             FROM poll_keys k JOIN messages m ON m.id = k.message
+             WHERE m.deleted = 0 AND {filter}"
+        );
+        self.read(|c| {
+            c.prepare_cached(&sql)?
+                .query_map(args, |r| {
+                    let rich: Option<String> = r.get(4)?;
+                    let options = match rich.as_deref().and_then(Rich::decode) {
+                        Some(Rich::Poll(p)) => p.options,
+                        _ => vec![],
+                    };
+                    Ok(PollKey {
+                        chat: r.get(0)?,
+                        id: r.get(1)?,
+                        creator: r.get(2)?,
+                        secret: r.get(3)?,
+                        options,
+                    })
+                })?
+                .collect()
+        })
+    }
+
     /// Pin or unpin a message for the chat. Returns it when it changed.
     pub fn pin_message(
         &self,
@@ -2602,6 +2681,11 @@ impl Archive {
         )?;
         conn.execute(
             "DELETE FROM stills WHERE message IN
+                 (SELECT id FROM messages WHERE chat = ?1 AND remote_id = ?2)",
+            params![chat, remote_id],
+        )?;
+        conn.execute(
+            "DELETE FROM poll_keys WHERE message IN
                  (SELECT id FROM messages WHERE chat = ?1 AND remote_id = ?2)",
             params![chat, remote_id],
         )?;

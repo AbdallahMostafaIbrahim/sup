@@ -7,7 +7,9 @@ use sup_protocol::rich::{
     Call, CallOutcome, Card, ContactCard, Forward, Header, LinkPreview, Location, Notice,
     NoticeKind, Poll,
 };
-use sup_protocol::{ChatChange, Contact, Event, Extra, Incoming, MediaInfo, MediaKind, Rich};
+use sup_protocol::{
+    ChatChange, Contact, Event, Extra, Incoming, MediaInfo, MediaKind, PollKey, Rich,
+};
 use wacore::proto_helpers::MessageExt;
 use wacore::types::events::{ConnectFailureReason, Event as WaEvent};
 use whatsapp_rust::download::{DownloadParams, Downloadable, MediaType};
@@ -666,6 +668,64 @@ pub(crate) fn vote_names(hashes: &[Vec<u8>], options: &[String]) -> Vec<String> 
         })
         .cloned()
         .collect()
+}
+
+/// The address we vote as. A vote's key mixes in the poll author's and
+/// the voter's addresses, so ours follows the author's namespace: our LID
+/// in a LID poll, our phone number otherwise, or when our LID is unknown.
+/// whatsapp-rust and WhatsApp Web choose the same way.
+pub(crate) fn voter_for(creator: &str, own: &Own) -> Option<String> {
+    if sup_protocol::is_lid(creator) && !own.lid.is_empty() {
+        Some(own.lid.clone())
+    } else if own.pn.is_empty() {
+        None
+    } else {
+        Some(own.pn.clone())
+    }
+}
+
+/// Our vote as WhatsApp sends it: a `pollUpdateMessage` naming the poll,
+/// with the SHA-256 hashes of the chosen option names encrypted under a
+/// key derived from the poll's secret, its ID, its author and our address.
+/// No options withdraws the vote. Mirrors `Polls::vote` in whatsapp-rust
+/// at the pinned revision, so Sup can send it with its own message ID.
+pub(crate) fn vote_message(
+    key: &PollKey,
+    chat: &str,
+    own: &Own,
+    options: &[String],
+    ts: i64,
+) -> Result<wa::Message, String> {
+    use whatsapp_rust::protobuf::MessageField;
+    let creator = bare(&key.creator);
+    let voter = voter_for(&creator, own).ok_or("Not logged in")?;
+    let hashes: Vec<Vec<u8>> = options
+        .iter()
+        .map(|o| wacore::poll::compute_option_hash(o).to_vec())
+        .collect();
+    let (payload, iv) = wacore::poll::encrypt_poll_vote_with_secret(
+        &hashes,
+        &key.secret,
+        &key.id,
+        &creator,
+        &voter,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut target = wa::MessageKey::default();
+    target.remote_jid = Some(chat.to_owned());
+    target.from_me = Some(own.person(&creator) == sup_protocol::ME);
+    target.id = Some(key.id.clone());
+    target.participant = sup_protocol::is_group(chat).then(|| creator.clone());
+    let mut vote = wa::message::PollEncValue::default();
+    vote.enc_payload = Some(payload);
+    vote.enc_iv = Some(iv.to_vec());
+    let mut update = wa::message::PollUpdateMessage::default();
+    update.poll_creation_message_key = MessageField::some(target);
+    update.vote = MessageField::some(vote);
+    update.sender_timestamp_ms = Some(ts);
+    let mut message = wa::Message::default();
+    message.poll_update_message = MessageField::some(update);
+    Ok(message)
 }
 
 /// An encrypted vote: the poll's ID and the ciphertext with its IV.
@@ -1555,8 +1615,9 @@ pub(crate) fn hd_parent(message: &wa::Message) -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
-/// What the adapter keeps in memory to read later votes on a poll.
-#[derive(Clone, Debug, Default)]
+/// What the adapter keeps in memory to read later votes on a poll. The
+/// engine keeps the same as a [`PollKey`] in the encrypted archive.
+#[derive(Clone, Default)]
 pub(crate) struct PollSecret {
     /// The poll's author as WhatsApp addressed them.
     pub creator: String,
@@ -1573,6 +1634,27 @@ impl PollSecret {
             options,
         })
     }
+
+    /// The archive's form, for poll `id` in Sup's chat `chat`.
+    pub fn key(&self, chat: &str, id: &str) -> PollKey {
+        PollKey {
+            chat: chat.to_owned(),
+            id: id.to_owned(),
+            creator: self.creator.clone(),
+            secret: self.secret.clone(),
+            options: self.options.clone(),
+        }
+    }
+}
+
+impl From<PollKey> for PollSecret {
+    fn from(key: PollKey) -> Self {
+        Self {
+            creator: bare(&key.creator),
+            secret: key.secret,
+            options: key.options,
+        }
+    }
 }
 
 /// What a history sync chunk carries for Sup.
@@ -1584,8 +1666,8 @@ pub(crate) struct History {
     pub aliases: Vec<(String, String)>,
     /// Poll votes and pins. They follow the messages they name.
     pub events: Vec<Event>,
-    /// Poll secrets by poll ID, so live votes on these polls can be read.
-    pub polls: Vec<(String, PollSecret)>,
+    /// Poll keys, so votes on these polls can be read and cast.
+    pub polls: Vec<PollKey>,
     /// Conversations in the chunk, for sync progress.
     pub chats: usize,
     /// The phone's unread count for each chat that has unread messages.
@@ -1752,7 +1834,7 @@ pub(crate) fn history_with(sync: &wa::HistorySync, me: &Own) -> History {
             };
             if let Some(secret) = PollSecret::of(message, info.message_secret.as_deref(), &creator)
             {
-                out.polls.push((id.clone(), secret));
+                out.polls.push(secret.key(&chat, &id));
             }
             let expiration = message
                 .get_ephemeral_expiration()
@@ -3175,6 +3257,105 @@ mod tests {
         assert!(matches!(rich, Rich::Call(c) if c.video && c.outcome == CallOutcome::Missed));
     }
 
+    /// Decrypts a vote the way the adapter reads live votes.
+    fn open_vote(msg: &wa::Message, key: &PollKey, creator: &str, voter: &str) -> Vec<String> {
+        let vote = encrypted_vote(msg).expect("a poll update");
+        assert_eq!(vote.poll_id, key.id);
+        let hashes = wacore::poll::decrypt_poll_vote_with_secret(
+            wacore::poll::PollVoteCiphertext {
+                enc_payload: &vote.payload,
+                enc_iv: &vote.iv,
+            },
+            &key.secret,
+            &vote.poll_id,
+            creator,
+            voter,
+        )
+        .expect("the vote opens");
+        vote_names(&hashes, &key.options)
+    }
+
+    #[test]
+    fn our_votes_encrypt_and_open_with_the_poll_key() {
+        let key = PollKey {
+            chat: GROUP.into(),
+            id: "3EB0POLL".into(),
+            creator: "15550001111:7@s.whatsapp.net".into(),
+            secret: vec![0x5a; 32],
+            options: vec!["Pizza".into(), "كشري".into(), "Salad".into()],
+        };
+        let own = Own::new("15550009999:3@s.whatsapp.net", "99990000@lid");
+        let picked = vec!["كشري".to_string(), "Salad".to_string()];
+        let msg = vote_message(&key, GROUP, &own, &picked, 1_700_000_000_000).unwrap();
+        // A phone-number poll takes our phone number, in a homogeneous pair.
+        assert_eq!(open_vote(&msg, &key, ALICE, ME), picked);
+        let update = msg.poll_update_message.as_option().unwrap();
+        let target = update.poll_creation_message_key.as_option().unwrap();
+        assert_eq!(target.remote_jid.as_deref(), Some(GROUP));
+        assert_eq!(target.participant.as_deref(), Some(ALICE));
+        assert_eq!(target.from_me, Some(false));
+        assert_eq!(update.sender_timestamp_ms, Some(1_700_000_000_000));
+        assert!(update.metadata.is_unset(), "WhatsApp Web sends no metadata");
+        // The wrong voter or secret never opens it.
+        let vote = encrypted_vote(&msg).unwrap();
+        let ciphertext = wacore::poll::PollVoteCiphertext {
+            enc_payload: &vote.payload,
+            enc_iv: &vote.iv,
+        };
+        assert!(
+            wacore::poll::decrypt_poll_vote_with_secret(
+                ciphertext,
+                &key.secret,
+                &key.id,
+                ALICE,
+                BOB
+            )
+            .is_err()
+        );
+        assert!(
+            wacore::poll::decrypt_poll_vote_with_secret(ciphertext, &[1; 32], &key.id, ALICE, ME)
+                .is_err()
+        );
+
+        // A LID poll takes our LID. An empty vote withdraws.
+        let lid_key = PollKey {
+            creator: "11110000@lid".into(),
+            ..key.clone()
+        };
+        let msg = vote_message(&lid_key, GROUP, &own, &[], 1).unwrap();
+        assert!(open_vote(&msg, &lid_key, "11110000@lid", "99990000@lid").is_empty());
+        // Without our LID, the phone number stands in, as in whatsapp-rust.
+        let pn_only = Own::new(ME, "");
+        assert_eq!(voter_for("11110000@lid", &pn_only).as_deref(), Some(ME));
+        assert_eq!(voter_for(ALICE, &Own::new("", "")), None);
+        assert!(vote_message(&key, GROUP, &Own::new("", ""), &picked, 1).is_err());
+
+        // Our own poll in a direct chat: from_me and no participant.
+        let mine = PollKey {
+            chat: ALICE.into(),
+            creator: ME.into(),
+            ..key.clone()
+        };
+        let msg = vote_message(&mine, ALICE, &own, &picked[..1], 1).unwrap();
+        let target = msg
+            .poll_update_message
+            .as_option()
+            .unwrap()
+            .poll_creation_message_key
+            .as_option()
+            .unwrap()
+            .clone();
+        assert_eq!(target.from_me, Some(true));
+        assert_eq!(target.participant, None);
+        assert_eq!(open_vote(&msg, &mine, ME, ME), ["كشري"]);
+        // A bad secret fails before anything is built.
+        let broken = PollKey {
+            secret: vec![1; 8],
+            ..key
+        };
+        assert!(vote_message(&broken, GROUP, &own, &picked, 1).is_err());
+    }
+
     #[test]
     fn protocol_traffic_never_shows_as_a_bubble() {
         let mut update = wa::message::PollUpdateMessage::default();
@@ -3404,8 +3585,9 @@ mod tests {
         assert!(
             matches!(&out.events[2], Event::PollVote { voter, options, .. } if voter == "me" && options.is_empty())
         );
-        assert_eq!(out.polls[0].0, "3EB0POLL");
-        assert_eq!(out.polls[0].1.creator, ALICE);
+        assert_eq!(out.polls[0].id, "3EB0POLL");
+        assert_eq!(out.polls[0].chat, GROUP);
+        assert_eq!(out.polls[0].creator, ALICE);
 
         let item = &mut sync.conversations[0].messages[0];
         item.message.as_option_mut().unwrap().message = Default::default();

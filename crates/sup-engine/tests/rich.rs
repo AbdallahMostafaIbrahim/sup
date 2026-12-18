@@ -332,3 +332,151 @@ fn a_cancelled_download_is_dropped_when_it_arrives() {
     assert_eq!(got, 500);
     assert_eq!(s.downloads(), 2);
 }
+
+/// Wait until the server accepted `n` votes.
+fn wait_votes(s: &MockServer, n: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while s.votes().len() < n {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {n} votes"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Our vote in a poll: what the poll shows for `me`, if anything.
+fn my_vote(m: &sup_store::StoredMessage) -> Option<Vec<String>> {
+    m.votes
+        .iter()
+        .find(|v| v.voter == sup_core::ME)
+        .map(|v| v.options.clone())
+}
+
+#[test]
+fn votes_apply_at_once_send_with_the_stored_key_and_revert_on_failure() {
+    let s = server();
+    let db = tempfile::tempdir().unwrap();
+    let mut b = start(db.path(), "b", &s);
+    b.pair(&s, B);
+
+    let poll = Rich::Poll(Poll {
+        question: "Lunch?".into(),
+        options: vec!["Pizza".into(), "كشري".into()],
+        selectable: 1,
+    });
+    s.push(B, incoming("poll-v", poll));
+    let id = b.wait("the poll", |u| match u {
+        Update::Message(m) if m.remote_id == "poll-v" => Some(m.id),
+        _ => None,
+    });
+    let vote = |option: &str| Request::Vote {
+        id,
+        option: option.into(),
+    };
+
+    // Without the poll's key, Sup cannot vote.
+    b.request(vote("Pizza"));
+    b.wait("no key", |u| {
+        matches!(u, Update::Error(e) if e.contains("no key")).then_some(())
+    });
+
+    // The key follows the poll, as the adapter sends it. A vote from Ada
+    // after it shows the key is stored.
+    s.push(
+        B,
+        Event::PollKeys(vec![sup_core::PollKey {
+            chat: A.into(),
+            id: "poll-v".into(),
+            creator: A.into(),
+            secret: vec![0x5a; 32],
+            options: vec![],
+        }]),
+    );
+    s.push(
+        B,
+        Event::PollVote {
+            chat: A.into(),
+            id: "poll-v".into(),
+            voter: A.into(),
+            options: vec!["Pizza".into()],
+            ts: 10,
+        },
+    );
+    b.wait("Ada's vote", |u| match u {
+        Update::Changed(m) if m.remote_id == "poll-v" && !m.votes.is_empty() => Some(()),
+        _ => None,
+    });
+
+    // A tap applies at once and the vote reaches the server.
+    b.request(vote("كشري"));
+    b.wait("our vote", |u| match u {
+        Update::Changed(m) if my_vote(m).as_deref() == Some(&["كشري".to_string()][..]) => {
+            Some(())
+        }
+        _ => None,
+    });
+    wait_votes(&s, 1);
+    assert_eq!(
+        s.votes(),
+        [sup_protocol::mock::CastVote {
+            voter: B.into(),
+            chat: A.into(),
+            poll: "poll-v".into(),
+            author: A.into(),
+            options: vec!["كشري".into()],
+        }]
+    );
+
+    // A single-choice poll swaps the choice.
+    b.request(vote("Pizza"));
+    b.wait("the swap", |u| match u {
+        Update::Changed(m) if my_vote(m).as_deref() == Some(&["Pizza".to_string()][..]) => Some(()),
+        _ => None,
+    });
+    // Tapping our choice again withdraws it.
+    b.request(vote("Pizza"));
+    b.wait("the withdrawal", |u| match u {
+        Update::Changed(m) if m.remote_id == "poll-v" && my_vote(m).is_none() => Some(()),
+        _ => None,
+    });
+
+    // A refused vote goes back to the earlier choice and says so. The
+    // fault waits until the withdrawal reached the server.
+    wait_votes(&s, 3);
+    s.inject(sup_protocol::mock::Fault::FailNextSend);
+    b.request(vote("Pizza"));
+    let mut seen = vec![];
+    b.wait("the revert", |u| {
+        match u {
+            Update::Changed(m) if m.remote_id == "poll-v" => seen.push(my_vote(m)),
+            Update::Error(e) if e.contains("vote didn't send") => return Some(()),
+            _ => {}
+        }
+        None
+    });
+    assert_eq!(seen, [Some(vec!["Pizza".to_string()]), None]);
+    let sent: Vec<Vec<String>> = s.votes().into_iter().map(|v| v.options).collect();
+    assert_eq!(
+        sent,
+        [vec!["كشري".to_string()], vec!["Pizza".to_string()], vec![]],
+        "the refused vote never counted"
+    );
+
+    // After a restart the key comes from the archive: the new connection
+    // gets it first, and voting still works.
+    b.stop();
+    let b = start(db.path(), "b", &s);
+    b.online();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !s.primed_polls().contains(&"poll-v".to_string()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the new connection never got the poll key"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    b.request(vote("كشري"));
+    wait_votes(&s, 4);
+    assert_eq!(s.votes().last().unwrap().options, ["كشري"]);
+}

@@ -217,6 +217,53 @@ pub fn tally(poll: &Poll, votes: &[Vote]) -> Vec<(u32, bool)> {
         .collect()
 }
 
+/// Our choice after a tap on `option`, given our current choice. A
+/// single-choice poll swaps the choice; others add or drop the option.
+/// Tapping a chosen option withdraws it, as on WhatsApp. The result keeps
+/// the poll's order and drops names the poll does not have.
+pub fn toggle_vote(poll: &Poll, current: &[String], option: &str) -> Vec<String> {
+    let chosen = current.iter().any(|o| o == option);
+    poll.options
+        .iter()
+        .filter(|o| {
+            if o.as_str() == option {
+                !chosen
+            } else {
+                poll.selectable != 1 && current.contains(o)
+            }
+        })
+        .cloned()
+        .collect()
+}
+
+/// What Sup needs to vote in a poll and read its votes: the poll's author
+/// as WhatsApp addressed them and the poll's 32-byte secret. Only the
+/// encrypted archive and the protocol adapter hold it. It never reaches
+/// the UI, and `Debug` leaves the secret out of logs.
+#[derive(Clone, Default, PartialEq)]
+pub struct PollKey {
+    pub chat: String,
+    /// The poll message's ID.
+    pub id: String,
+    /// The author's address, phone number or LID, as WhatsApp used it.
+    pub creator: String,
+    pub secret: Vec<u8>,
+    /// The poll's options, to name the hashes a vote carries.
+    pub options: Vec<String>,
+}
+
+impl std::fmt::Debug for PollKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PollKey")
+            .field("chat", &self.chat)
+            .field("id", &self.id)
+            .field("creator", &self.creator)
+            .field("secret", &format_args!("<{} bytes>", self.secret.len()))
+            .field("options", &self.options.len())
+            .finish()
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LinkPreview {
     pub url: String,
@@ -1017,6 +1064,37 @@ mod tests {
             },
         ];
         assert_eq!(tally(&poll, &votes), [(1, false), (2, true), (0, false)]);
+    }
+
+    #[test]
+    fn a_tap_swaps_adds_or_withdraws_our_vote() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut poll = Poll {
+            question: "Q".into(),
+            options: names(&["A", "B", "كشري"]),
+            selectable: 1,
+        };
+        assert_eq!(toggle_vote(&poll, &[], "B"), names(&["B"]));
+        assert_eq!(toggle_vote(&poll, &names(&["B"]), "كشري"), names(&["كشري"]));
+        assert!(toggle_vote(&poll, &names(&["B"]), "B").is_empty());
+        poll.selectable = 0;
+        assert_eq!(
+            toggle_vote(&poll, &names(&["كشري"]), "A"),
+            names(&["A", "كشري"])
+        );
+        assert_eq!(
+            toggle_vote(&poll, &names(&["A", "كشري"]), "A"),
+            names(&["كشري"])
+        );
+        assert_eq!(toggle_vote(&poll, &names(&["gone"]), "Z"), names(&[]));
+        let key = PollKey {
+            secret: vec![9; 32],
+            ..Default::default()
+        };
+        assert!(
+            !format!("{key:?}").contains("9, 9"),
+            "the secret stays out of logs"
+        );
     }
 
     #[test]
