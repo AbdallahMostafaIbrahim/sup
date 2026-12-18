@@ -1742,7 +1742,7 @@ fn version_nine_archive_migrates_to_rich_content() {
             thumbnail: vec![1, 2, 3],
             ..Default::default()
         })),
-        forward: Forward::Many,
+        forward: Forward::MANY,
         header: None,
     };
     let again = NewMessage {
@@ -1853,7 +1853,7 @@ fn version_nine_archive_migrates_to_rich_content() {
     a.insert(&NewMessage {
         media: Some(&gif),
         extra: Some(&Extra {
-            forward: Forward::Once,
+            forward: Forward::ONCE,
             ..Default::default()
         }),
         ..note(GROUP, "gif-1", "")
@@ -1866,7 +1866,7 @@ fn version_nine_archive_migrates_to_rich_content() {
     .unwrap();
     let gif = a.find(GROUP, "gif-1").unwrap().unwrap();
     assert!(gif.media.unwrap().gif);
-    assert_eq!(gif.extra.forward, Forward::Once);
+    assert_eq!(gif.extra.forward, Forward::ONCE);
     assert_eq!(
         a.find(GROUP, "doc-1")
             .unwrap()
@@ -2416,7 +2416,11 @@ fn voice_notes_stored_before_receipts_count_as_played() {
     let root = tempfile::tempdir().unwrap();
     let key = Key::random().unwrap();
     let path = root.path().join("before.db");
-    let steps = archive::STEPS.len() - 1;
+    // The version before the receipts step.
+    let steps = archive::STEPS
+        .iter()
+        .position(|s| s.contains("CREATE TABLE receipts"))
+        .unwrap();
     {
         let mut conn = open_keyed(&path, &key).unwrap();
         migrate(&mut conn, &archive::STEPS[..steps]).unwrap();
@@ -2538,4 +2542,104 @@ fn the_address_book_lists_numbers_by_name() {
     let names: Vec<&str> = book.iter().map(|(_, n)| n.as_str()).collect();
     assert_eq!(names, ["Bassem", "Zeina", "أحمد"]);
     assert_eq!(book[0].0, "201000000003@s.whatsapp.net");
+}
+
+#[test]
+fn chat_timers_keep_the_newest_setting_and_time_our_messages() {
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &store.archive;
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    assert_eq!(a.timer("c1").unwrap(), 0);
+    assert!(!a.set_timer("missing", 60, 1).unwrap(), "no chat, no timer");
+    assert!(a.set_timer("c1", 604_800, 5_000).unwrap());
+    assert_eq!(a.chats().unwrap()[0].timer, 604_800);
+    // An older setting, such as an old history chunk, changes nothing.
+    assert!(!a.set_timer("c1", 0, 4_000).unwrap());
+    assert_eq!(a.timer("c1").unwrap(), 604_800);
+    let ours = |id: &'static str, ts: i64| NewMessage {
+        from_me: true,
+        sender: "",
+        delivery: Delivery::Pending,
+        ts,
+        ..note("c1", id, "ours")
+    };
+    let Inserted::New(sent) = a.insert(&ours("o1", 6_000)).unwrap() else {
+        panic!("stored")
+    };
+    assert_eq!(sent.expires_at, Some(6_000 + 604_800_000));
+    // Incoming rows keep what they carried.
+    let Inserted::New(got) = a.insert(&note("c1", "i1", "theirs")).unwrap() else {
+        panic!("stored")
+    };
+    assert_eq!(got.expires_at, None);
+    // Off: our next message stays.
+    assert!(a.set_timer("c1", 0, 7_000).unwrap());
+    let Inserted::New(kept) = a.insert(&ours("o2", 8_000)).unwrap() else {
+        panic!("stored")
+    };
+    assert_eq!(kept.expires_at, None);
+    // The timed row goes with the existing expiry, file and all.
+    let gone = a.expire(6_000 + 604_800_000).unwrap();
+    assert_eq!(
+        gone.iter()
+            .map(|m| m.remote_id.as_str())
+            .collect::<Vec<_>>(),
+        ["o1"]
+    );
+    assert!(a.search("ours", 10).unwrap().len() == 1, "only o2 is left");
+}
+
+#[test]
+fn forward_scores_and_round_videos_survive_the_archive() {
+    use sup_core::rich::Forward;
+    use sup_core::{Extra, MediaInfo, MediaKind};
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &store.archive;
+    a.upsert_chat("c1", "Chat", false).unwrap();
+    let round = MediaInfo {
+        kind: MediaKind::Video,
+        round: true,
+        ..Default::default()
+    };
+    for (id, forward) in [("f3", Forward(3)), ("f128", Forward(128))] {
+        a.insert(&NewMessage {
+            media: Some(&round),
+            extra: Some(&Extra {
+                forward,
+                ..Default::default()
+            }),
+            ..note("c1", id, "")
+        })
+        .unwrap();
+        let m = a.find("c1", id).unwrap().unwrap();
+        assert_eq!(m.extra.forward, forward);
+        assert!(m.media.unwrap().round);
+    }
+    assert!(
+        a.find("c1", "f128")
+            .unwrap()
+            .unwrap()
+            .extra
+            .forward
+            .is_many()
+    );
+    // Rows from builds that kept only the labels read as the lowest score
+    // each label stands for.
+    a.read(|c| {
+        c.execute_batch(
+            "UPDATE messages SET flags = 1 WHERE remote_id = 'f3';
+             UPDATE messages SET flags = 3 WHERE remote_id = 'f128';",
+        )
+    })
+    .unwrap();
+    assert_eq!(
+        a.find("c1", "f3").unwrap().unwrap().extra.forward,
+        Forward::ONCE
+    );
+    assert_eq!(
+        a.find("c1", "f128").unwrap().unwrap().extra.forward,
+        Forward::MANY
+    );
 }

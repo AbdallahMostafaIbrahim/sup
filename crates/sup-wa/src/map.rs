@@ -283,6 +283,8 @@ pub(crate) fn media(message: &wa::Message) -> Option<MediaInfo> {
             ..Default::default()
         });
     }
+    // A round video (`ptvMessage`) is a video message in its own field.
+    let round = base.video_message.is_unset() && base.ptv_message.is_set();
     if let Some(m) = base
         .video_message
         .as_option()
@@ -298,6 +300,7 @@ pub(crate) fn media(message: &wa::Message) -> Option<MediaInfo> {
             thumbnail: thumb(&m.jpeg_thumbnail),
             handle: handle("video", m),
             gif: m.gif_playback == Some(true),
+            round,
             ..Default::default()
         });
     }
@@ -386,21 +389,74 @@ pub(crate) fn forwarded(handle: &str, now_secs: i64) -> Result<Uploaded, String>
     })
 }
 
-/// The context of a send: the quote, if any, plus mentions and the
-/// forward label. None when there is nothing to say.
+/// The download handle of a file Sup uploaded, as [`handle`] writes one
+/// for a received file, so [`forwarded`] reads it back.
+pub(crate) fn uploaded_handle(kind: MediaKind, up: &Uploaded) -> String {
+    let tag = match kind {
+        MediaKind::Photo => "image",
+        MediaKind::Video => "video",
+        MediaKind::Audio | MediaKind::Voice => "audio",
+        MediaKind::Document => "document",
+        MediaKind::Sticker => "sticker",
+    };
+    let path = if up.direct_path.contains('|') {
+        ""
+    } else {
+        up.direct_path.as_str()
+    };
+    format!(
+        "{HANDLE_V1}|{tag}|{path}|{}|{}|{}|{}",
+        hex(&up.media_key),
+        hex(&up.file_sha256),
+        hex(&up.file_enc_sha256),
+        up.file_length
+    )
+}
+
+/// The new content of an edit, as WhatsApp Web sends it in a
+/// `MESSAGE_EDIT` protocol message: whole and of the original's kind. A
+/// caption edit sends the media message again with the new caption, as
+/// whatsapp-rust's `media_with_caption` does, naming the file by `file`
+/// when known. Without it the message carries the file's details but no
+/// server reference. A text edit keeps its mentions and link preview.
+pub(crate) fn edited(
+    text: String,
+    media: Option<&MediaInfo>,
+    file: Option<Uploaded>,
+    mentions: &[String],
+    preview: Option<&sup_protocol::LinkPreview>,
+) -> wa::Message {
+    let context = send_context(None, mentions, 0, 0);
+    match media {
+        Some(media) => outgoing(media, file.unwrap_or_default(), &text, context),
+        None => outgoing_text(text, context, preview),
+    }
+}
+
+/// The context of a send: the quote, if any, plus mentions, the forward
+/// label and the chat's disappearing-message timer. `forward` is
+/// [`Forward`]'s value: the score WhatsApp sends plus one, 0 for a new
+/// message. `expiration` is the timer in seconds, 0 for none; WhatsApp
+/// Web sends it in `contextInfo.expiration`, as whatsapp-rust's
+/// `SendOptions::ephemeral_expiration` sets it. None when there is
+/// nothing to say.
 pub(crate) fn send_context(
     quote: Option<wa::ContextInfo>,
     mentions: &[String],
     forward: u32,
+    expiration: u32,
 ) -> Option<wa::ContextInfo> {
-    if quote.is_none() && mentions.is_empty() && forward == 0 {
+    if quote.is_none() && mentions.is_empty() && forward == 0 && expiration == 0 {
         return None;
     }
     let mut context = quote.unwrap_or_default();
     context.mentioned_jid = mentions.to_vec();
-    if forward > 0 {
+    if let Some(score) = Forward(forward).score() {
         context.is_forwarded = Some(true);
-        context.forwarding_score = Some(forward);
+        context.forwarding_score = Some(score);
+    }
+    if expiration > 0 {
+        context.expiration = Some(expiration);
     }
     Some(context)
 }
@@ -453,17 +509,20 @@ pub(crate) fn outgoing(
     let thumb = (!media.thumbnail.is_empty()).then(|| media.thumbnail.clone());
     let dims = |n: u32| (n > 0).then_some(n);
     let context = context.map(MessageField::some).unwrap_or_default();
+    // A caption edit of a file Sup cannot name sends no empty server fields.
+    let text = |s: String| (!s.is_empty()).then_some(s);
+    let bytes = |b: Vec<u8>| (!b.is_empty()).then_some(b);
     let mut msg = wa::Message::default();
     match media.kind {
         MediaKind::Photo => {
             let mut m = wa::message::ImageMessage::default();
-            m.url = Some(up.url);
-            m.direct_path = Some(up.direct_path);
-            m.media_key = Some(up.media_key);
-            m.file_sha256 = Some(up.file_sha256);
-            m.file_enc_sha256 = Some(up.file_enc_sha256);
-            m.file_length = Some(up.file_length);
-            m.media_key_timestamp = Some(up.media_key_timestamp);
+            m.url = text(up.url);
+            m.direct_path = text(up.direct_path);
+            m.media_key = bytes(up.media_key);
+            m.file_sha256 = bytes(up.file_sha256);
+            m.file_enc_sha256 = bytes(up.file_enc_sha256);
+            m.file_length = (up.file_length > 0).then_some(up.file_length);
+            m.media_key_timestamp = (up.media_key_timestamp > 0).then_some(up.media_key_timestamp);
             m.mimetype = mime("image/jpeg");
             m.caption = caption;
             m.jpeg_thumbnail = thumb;
@@ -474,13 +533,13 @@ pub(crate) fn outgoing(
         }
         MediaKind::Video => {
             let mut m = wa::message::VideoMessage::default();
-            m.url = Some(up.url);
-            m.direct_path = Some(up.direct_path);
-            m.media_key = Some(up.media_key);
-            m.file_sha256 = Some(up.file_sha256);
-            m.file_enc_sha256 = Some(up.file_enc_sha256);
-            m.file_length = Some(up.file_length);
-            m.media_key_timestamp = Some(up.media_key_timestamp);
+            m.url = text(up.url);
+            m.direct_path = text(up.direct_path);
+            m.media_key = bytes(up.media_key);
+            m.file_sha256 = bytes(up.file_sha256);
+            m.file_enc_sha256 = bytes(up.file_enc_sha256);
+            m.file_length = (up.file_length > 0).then_some(up.file_length);
+            m.media_key_timestamp = (up.media_key_timestamp > 0).then_some(up.media_key_timestamp);
             m.streaming_sidecar = up.streaming_sidecar;
             m.mimetype = mime("video/mp4");
             m.caption = caption;
@@ -488,18 +547,25 @@ pub(crate) fn outgoing(
             m.seconds = dims(media.duration);
             m.width = dims(media.width);
             m.height = dims(media.height);
+            // A GIF loops muted and a round video plays in a circle, as
+            // WhatsApp Web sends them.
+            m.gif_playback = media.gif.then_some(true);
             m.context_info = context;
-            msg.video_message = MessageField::some(m);
+            if media.round {
+                msg.ptv_message = MessageField::some(m);
+            } else {
+                msg.video_message = MessageField::some(m);
+            }
         }
         MediaKind::Audio | MediaKind::Voice => {
             let mut m = wa::message::AudioMessage::default();
-            m.url = Some(up.url);
-            m.direct_path = Some(up.direct_path);
-            m.media_key = Some(up.media_key);
-            m.file_sha256 = Some(up.file_sha256);
-            m.file_enc_sha256 = Some(up.file_enc_sha256);
-            m.file_length = Some(up.file_length);
-            m.media_key_timestamp = Some(up.media_key_timestamp);
+            m.url = text(up.url);
+            m.direct_path = text(up.direct_path);
+            m.media_key = bytes(up.media_key);
+            m.file_sha256 = bytes(up.file_sha256);
+            m.file_enc_sha256 = bytes(up.file_enc_sha256);
+            m.file_length = (up.file_length > 0).then_some(up.file_length);
+            m.media_key_timestamp = (up.media_key_timestamp > 0).then_some(up.media_key_timestamp);
             m.streaming_sidecar = up.streaming_sidecar;
             m.mimetype = mime("audio/ogg; codecs=opus");
             m.seconds = dims(media.duration);
@@ -510,13 +576,13 @@ pub(crate) fn outgoing(
         }
         MediaKind::Document => {
             let mut m = wa::message::DocumentMessage::default();
-            m.url = Some(up.url);
-            m.direct_path = Some(up.direct_path);
-            m.media_key = Some(up.media_key);
-            m.file_sha256 = Some(up.file_sha256);
-            m.file_enc_sha256 = Some(up.file_enc_sha256);
-            m.file_length = Some(up.file_length);
-            m.media_key_timestamp = Some(up.media_key_timestamp);
+            m.url = text(up.url);
+            m.direct_path = text(up.direct_path);
+            m.media_key = bytes(up.media_key);
+            m.file_sha256 = bytes(up.file_sha256);
+            m.file_enc_sha256 = bytes(up.file_enc_sha256);
+            m.file_length = (up.file_length > 0).then_some(up.file_length);
+            m.media_key_timestamp = (up.media_key_timestamp > 0).then_some(up.media_key_timestamp);
             m.mimetype = mime("application/octet-stream");
             let name = (!media.file_name.is_empty()).then(|| media.file_name.clone());
             m.title = name.clone();
@@ -528,13 +594,13 @@ pub(crate) fn outgoing(
         }
         MediaKind::Sticker => {
             let mut m = wa::message::StickerMessage::default();
-            m.url = Some(up.url);
-            m.direct_path = Some(up.direct_path);
-            m.media_key = Some(up.media_key);
-            m.file_sha256 = Some(up.file_sha256);
-            m.file_enc_sha256 = Some(up.file_enc_sha256);
-            m.file_length = Some(up.file_length);
-            m.media_key_timestamp = Some(up.media_key_timestamp);
+            m.url = text(up.url);
+            m.direct_path = text(up.direct_path);
+            m.media_key = bytes(up.media_key);
+            m.file_sha256 = bytes(up.file_sha256);
+            m.file_enc_sha256 = bytes(up.file_enc_sha256);
+            m.file_length = (up.file_length > 0).then_some(up.file_length);
+            m.media_key_timestamp = (up.media_key_timestamp > 0).then_some(up.media_key_timestamp);
             m.mimetype = mime("image/webp");
             m.width = dims(media.width);
             m.height = dims(media.height);
@@ -1374,14 +1440,10 @@ pub(crate) fn extra(message: &wa::Message) -> Extra {
     let Some(ctx) = message.context_info() else {
         return Extra::default();
     };
-    let score = ctx.forwarding_score.unwrap_or_default();
-    let forward = if score >= 5 {
-        Forward::Many
-    } else if ctx.is_forwarded == Some(true) || score > 0 {
-        Forward::Once
-    } else {
-        Forward::None
-    };
+    let forward = Forward::from_wire(
+        ctx.is_forwarded == Some(true),
+        ctx.forwarding_score.unwrap_or_default(),
+    );
     let header = if ctx.remote_jid.as_deref() == Some("status@broadcast") {
         let text = ctx
             .quoted_message
@@ -1798,7 +1860,18 @@ pub(crate) fn classify(origin: Origin, message: &wa::Message) -> Option<Event> {
                 })
             }
             Some(Type::MESSAGE_EDIT) if sender_wrote(key, &origin, group) => {
-                let text = readable(protocol.edited_message.as_option()?)?;
+                // A caption edit sends the media message again; its new
+                // text is the caption.
+                let edited = protocol.edited_message.as_option()?;
+                let text = if media(edited).is_some() {
+                    edited
+                        .get_caption()
+                        .map(str::trim)
+                        .unwrap_or_default()
+                        .to_owned()
+                } else {
+                    readable(edited)?
+                };
                 Some(Event::Edited {
                     chat: origin.chat,
                     id,
@@ -1974,6 +2047,20 @@ pub(crate) fn history_with(sync: &wa::HistorySync, me: &Own) -> History {
         out.chats += 1;
         if let Some(count) = conversation.unread_count.filter(|&n| n > 0) {
             out.unread.push((chat.clone(), count));
+        }
+        // The chat's timer as the phone keeps it. A conversation that names
+        // neither the timer nor when it was set says nothing.
+        if conversation.ephemeral_expiration.is_some()
+            || conversation.ephemeral_setting_timestamp.is_some()
+        {
+            out.events.push(Event::Timer {
+                chat: chat.clone(),
+                seconds: conversation.ephemeral_expiration.unwrap_or(0),
+                ts: conversation
+                    .ephemeral_setting_timestamp
+                    .unwrap_or(0)
+                    .saturating_mul(1000),
+            });
         }
         if conversation.marked_as_unread == Some(true) {
             out.events.push(Event::ChatState {
@@ -4157,7 +4244,9 @@ mod tests {
             origin(ALICE, ALICE),
             &wa::Message::text_with_context("fwd", ctx),
         ));
-        assert_eq!(m.extra.forward, Forward::Many);
+        // The score plus one, so a further forward counts on from it.
+        assert_eq!(m.extra.forward, Forward(8));
+        assert!(m.extra.forward.is_many());
 
         let mut ctx = wa::ContextInfo::default();
         ctx.is_forwarded = Some(true);
@@ -4168,7 +4257,7 @@ mod tests {
             origin(ALICE, ALICE),
             &wa::Message::text_with_context("story", ctx),
         ));
-        assert_eq!(m.extra.forward, Forward::Once);
+        assert_eq!(m.extra.forward, Forward::ONCE);
         assert_eq!(
             m.extra.header,
             Some(Header {
@@ -4341,7 +4430,7 @@ mod tests {
     fn mentions_forwards_and_previews_build_extended_text() {
         let plain = outgoing_text("hi".into(), None, None);
         assert_eq!(plain.conversation.as_deref(), Some("hi"));
-        let context = send_context(None, &["201000000001@s.whatsapp.net".into()], 0);
+        let context = send_context(None, &["201000000001@s.whatsapp.net".into()], 0, 0);
         let mention = outgoing_text("@201000000001 hi".into(), context, None);
         let x = mention.extended_text_message.as_option().unwrap();
         let ctx = x.context_info.as_option().unwrap();
@@ -4349,13 +4438,14 @@ mod tests {
         assert_eq!(ctx.is_forwarded, None);
         let mut quote = wa::ContextInfo::default();
         quote.stanza_id = Some("Q1".into());
-        let ctx = send_context(Some(quote), &[], 2).unwrap();
+        // A second hop: WhatsApp's score 1.
+        let ctx = send_context(Some(quote), &[], 2, 0).unwrap();
         assert_eq!(ctx.stanza_id.as_deref(), Some("Q1"));
         assert_eq!(
             (ctx.is_forwarded, ctx.forwarding_score),
-            (Some(true), Some(2))
+            (Some(true), Some(1))
         );
-        assert!(send_context(None, &[], 0).is_none());
+        assert!(send_context(None, &[], 0, 0).is_none());
         let preview = sup_protocol::LinkPreview {
             url: "https://example.com/trail".into(),
             title: "Coastal trail".into(),
@@ -4367,8 +4457,12 @@ mod tests {
         let (rich, text) = rich_of(&sent);
         assert_eq!(rich, Rich::Link(preview));
         assert_eq!(text, "see https://example.com/trail");
-        let forwarded = outgoing_text("hey".into(), send_context(None, &[], 5), None);
-        assert_eq!(extra(&forwarded).forward, Forward::Many);
+        let forwarded = outgoing_text(
+            "hey".into(),
+            send_context(None, &[], Forward::MANY.0, 0),
+            None,
+        );
+        assert_eq!(extra(&forwarded).forward, Forward::MANY);
     }
 
     #[test]
@@ -4389,7 +4483,7 @@ mod tests {
             up.url,
             format!("https://mmg.whatsapp.net{}", up.direct_path)
         );
-        let again = outgoing(&info, up, "caption", send_context(None, &[], 1));
+        let again = outgoing(&info, up, "caption", send_context(None, &[], 1, 0));
         let image = again.image_message.as_option().unwrap();
         assert_eq!(image.caption.as_deref(), Some("caption"));
         assert_eq!(
@@ -4661,5 +4755,272 @@ mod tests {
         assert_eq!((g.chat.as_str(), g.sender.as_str()), (GROUP, BOB));
         assert!(matches!(&g.extra.rich, Some(Rich::Call(c)) if c.group));
         assert!(call_record("", BOB, None, None, false, CallOutcome::Missed, 1).is_none());
+    }
+
+    /// Read a message we built as a recipient's adapter does: the timer
+    /// from `contextInfo.expiration`, as whatsapp-rust's dispatch reads it.
+    fn received(msg: &wa::Message) -> Incoming {
+        let o = Origin {
+            expiration: msg.get_ephemeral_expiration(),
+            ..origin(ALICE, ALICE)
+        };
+        message(classify(o, msg))
+    }
+
+    #[test]
+    fn disappearing_sends_carry_the_timer_and_read_back() {
+        const WEEK: u32 = 604_800;
+        let ts = origin(ALICE, ALICE).ts;
+        let text = outgoing_text("gone soon".into(), send_context(None, &[], 0, WEEK), None);
+        assert_eq!(text.get_ephemeral_expiration(), Some(WEEK));
+        let got = received(&text);
+        assert_eq!(got.text, "gone soon");
+        assert_eq!(got.expires_at, Some(ts + i64::from(WEEK) * 1000));
+        // Without a timer the text stays a plain conversation.
+        let plain = outgoing_text("stays".into(), send_context(None, &[], 0, 0), None);
+        assert_eq!(plain.conversation.as_deref(), Some("stays"));
+        assert_eq!(received(&plain).expires_at, None);
+
+        let photo = MediaInfo {
+            kind: MediaKind::Photo,
+            mime: "image/jpeg".into(),
+            ..Default::default()
+        };
+        let up = Uploaded {
+            direct_path: "/v/t62/p".into(),
+            media_key: vec![1; 32],
+            file_sha256: vec![2; 32],
+            file_enc_sha256: vec![3; 32],
+            file_length: 9,
+            ..Default::default()
+        };
+        let file = outgoing(&photo, up, "timed", send_context(None, &[], 1, WEEK));
+        let got = received(&file);
+        assert_eq!(got.text, "timed");
+        assert!(got.expires_at.is_some());
+        assert!(
+            got.extra.forward.is_forwarded(),
+            "the label stays beside it"
+        );
+
+        let place = Rich::Location(Location {
+            lat: 30.0,
+            lon: 31.0,
+            ..Default::default()
+        });
+        let card = outgoing_rich(&place, &[], send_context(None, &[], 0, WEEK)).unwrap();
+        assert_eq!(card.get_ephemeral_expiration(), Some(WEEK));
+        assert!(received(&card).expires_at.is_some());
+    }
+
+    #[test]
+    fn history_names_each_chats_timer() {
+        let mut timed = wa::Conversation::default();
+        timed.id = ALICE.into();
+        timed.ephemeral_expiration = Some(86_400);
+        timed.ephemeral_setting_timestamp = Some(1_700_000_000);
+        let mut off = wa::Conversation::default();
+        off.id = BOB.into();
+        off.ephemeral_setting_timestamp = Some(1_700_000_500);
+        let mut silent = wa::Conversation::default();
+        silent.id = GROUP.into();
+        let mut sync = wa::HistorySync::default();
+        sync.conversations = vec![timed, off, silent];
+        let timers: Vec<(String, u32, i64)> = history(&sync, ME)
+            .events
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Timer { chat, seconds, ts } => Some((chat, seconds, ts)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            timers,
+            [
+                (ALICE.to_owned(), 86_400, 1_700_000_000_000),
+                (BOB.to_owned(), 0, 1_700_000_500_000),
+            ],
+            "a chat that names neither says nothing"
+        );
+    }
+
+    #[test]
+    fn gifs_and_round_videos_send_as_themselves() {
+        let clip = |gif: bool, round: bool| MediaInfo {
+            kind: MediaKind::Video,
+            mime: "video/mp4".into(),
+            duration: 3,
+            gif,
+            round,
+            ..Default::default()
+        };
+        let gif = outgoing(&clip(true, false), Uploaded::default(), "", None);
+        assert_eq!(
+            gif.video_message.as_option().unwrap().gif_playback,
+            Some(true)
+        );
+        let back = media(&gif).unwrap();
+        assert!(back.gif && !back.round);
+
+        let round = outgoing(&clip(false, true), Uploaded::default(), "", None);
+        assert!(
+            round.video_message.is_unset(),
+            "a round video has its own field"
+        );
+        let ptv = round.ptv_message.as_option().unwrap();
+        assert_eq!(ptv.gif_playback, None);
+        let back = media(&round).unwrap();
+        assert!(back.round && !back.gif);
+        assert_eq!(back.kind, MediaKind::Video);
+
+        let plain = outgoing(&clip(false, false), Uploaded::default(), "", None);
+        let back = media(&plain).unwrap();
+        assert!(!back.round && !back.gif);
+        assert_eq!(plain.video_message.as_option().unwrap().gif_playback, None);
+    }
+
+    #[test]
+    fn forward_scores_go_on_the_wire_as_whatsapp_counts() {
+        let mut hop = Forward::NONE;
+        let mut wire = vec![];
+        for _ in 0..6 {
+            hop = hop.next();
+            let sent = outgoing_text("pass it on".into(), send_context(None, &[], hop.0, 0), None);
+            let ctx = sent.context_info().unwrap();
+            assert_eq!(ctx.is_forwarded, Some(true));
+            wire.push(ctx.forwarding_score.unwrap());
+            // The recipient reads back the same value.
+            assert_eq!(extra(&sent).forward, hop);
+        }
+        assert_eq!(wire, [0, 1, 2, 3, 4, 127]);
+        assert!(hop.is_many());
+    }
+
+    fn edit_of(content: wa::Message) -> Option<Event> {
+        let mut key = wa::MessageKey::default();
+        key.id = Some("3EB0EDIT".into());
+        // The editor's own key: it wrote the message.
+        key.from_me = Some(true);
+        key.remote_jid = Some(ALICE.into());
+        let mut protocol = wa::message::ProtocolMessage::default();
+        protocol.r#type = Some(wa::message::protocol_message::Type::MESSAGE_EDIT);
+        protocol.key = MessageField::some(key);
+        protocol.edited_message = MessageField::some(content);
+        let mut msg = wa::Message::default();
+        msg.protocol_message = MessageField::some(protocol);
+        classify(origin(ALICE, ALICE), &msg)
+    }
+
+    #[test]
+    fn edits_keep_their_kind_mentions_and_previews() {
+        let up = Uploaded {
+            url: "https://mmg.whatsapp.net/v/t62/p".into(),
+            direct_path: "/v/t62/p".into(),
+            media_key: vec![1; 32],
+            file_sha256: vec![2; 32],
+            file_enc_sha256: vec![3; 32],
+            file_length: 9,
+            media_key_timestamp: 1_700_000_000,
+            ..Default::default()
+        };
+        // The handle Sup keeps for its own upload reads back the same file.
+        let handle = uploaded_handle(MediaKind::Photo, &up);
+        let again = forwarded(&handle, 0).unwrap();
+        assert_eq!(
+            (
+                again.direct_path.as_str(),
+                again.media_key.clone(),
+                again.file_length
+            ),
+            ("/v/t62/p", vec![1; 32], 9)
+        );
+        let photo = MediaInfo {
+            kind: MediaKind::Photo,
+            mime: "image/jpeg".into(),
+            width: 640,
+            height: 480,
+            ..Default::default()
+        };
+        // A caption edit sends the photo again with the new caption.
+        let edit = edited(
+            "نص جديد new caption".into(),
+            Some(&photo),
+            Some(again),
+            &[],
+            None,
+        );
+        let image = edit.image_message.as_option().unwrap();
+        assert_eq!(image.caption.as_deref(), Some("نص جديد new caption"));
+        assert_eq!(image.direct_path.as_deref(), Some("/v/t62/p"));
+        assert!(edit.conversation.is_none());
+        let Some(Event::Edited { text, .. }) = edit_of(edit) else {
+            panic!("an edit")
+        };
+        assert_eq!(text, "نص جديد new caption");
+        // Unknown file: the details go, no empty server fields.
+        let blind = edited("caption".into(), Some(&photo), None, &[], None);
+        let image = blind.image_message.as_option().unwrap();
+        assert_eq!(image.caption.as_deref(), Some("caption"));
+        assert_eq!((image.url.clone(), image.direct_path.clone()), (None, None));
+        assert_eq!(image.media_key, None);
+        // A video caption stays a video, a GIF stays a GIF.
+        let clip = MediaInfo {
+            kind: MediaKind::Video,
+            gif: true,
+            ..Default::default()
+        };
+        let edit = edited("loop".into(), Some(&clip), None, &[], None);
+        let v = edit.video_message.as_option().unwrap();
+        assert_eq!(
+            (v.caption.as_deref(), v.gif_playback),
+            (Some("loop"), Some(true))
+        );
+        // A document caption stays a document.
+        let doc = MediaInfo {
+            kind: MediaKind::Document,
+            file_name: "plan.pdf".into(),
+            ..Default::default()
+        };
+        let edit = edited("v2".into(), Some(&doc), None, &[], None);
+        let d = edit.document_message.as_option().unwrap();
+        assert_eq!(
+            (d.caption.as_deref(), d.file_name.as_deref()),
+            (Some("v2"), Some("plan.pdf"))
+        );
+        // Mentions stay listed.
+        let nadia = "201000000001@s.whatsapp.net".to_string();
+        let edit = edited(
+            "@201000000001 hi".into(),
+            None,
+            None,
+            std::slice::from_ref(&nadia),
+            None,
+        );
+        let ctx = edit.context_info().unwrap();
+        assert_eq!(ctx.mentioned_jid, vec![nadia]);
+        let Some(Event::Edited { text, .. }) = edit_of(edit) else {
+            panic!("an edit")
+        };
+        assert_eq!(text, "@201000000001 hi");
+        // A link keeps its preview, which reads back as the same card.
+        let preview = sup_protocol::LinkPreview {
+            url: "https://example.com/trail".into(),
+            title: "Coastal trail".into(),
+            description: "Day 2".into(),
+            thumbnail: vec![0xFF, 0xD8],
+        };
+        let edit = edited(
+            "see https://example.com/trail".into(),
+            None,
+            None,
+            &[],
+            Some(&preview),
+        );
+        let (rich, text) = rich_of(&edit);
+        assert_eq!(rich, Rich::Link(preview));
+        assert_eq!(text, "see https://example.com/trail");
+        // Plain text stays plain.
+        let plain = edited("just words".into(), None, None, &[], None);
+        assert_eq!(plain.conversation.as_deref(), Some("just words"));
     }
 }

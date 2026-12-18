@@ -131,6 +131,7 @@ impl Inbox {
             }
             .into(),
         );
+        app.set_details_timer(chat.timer_label().into());
         let now = sup_protocol::now_ms();
         app.set_details_muted(chat.muted(now));
         app.set_details_pinned(chat.pinned_at > 0);

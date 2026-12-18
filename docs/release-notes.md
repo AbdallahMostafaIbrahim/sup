@@ -1,6 +1,6 @@
 # Sup 0.1.0 alpha
 
-A private build for the owner and people who accept the account risk. Draft of December 18, 2026. The version is 0.1.0 and the archive schema is 13.
+A private build for the owner and people who accept the account risk. Draft of December 18, 2026. The version is 0.1.0 and the archive schema is 18.
 
 ## Before you install
 
@@ -48,13 +48,15 @@ Every feature below carries one label. Nothing in automated testing touched a re
 - Photos, videos, audio and documents from the paperclip, a paste or a drop, up to 100 MB each. A photo editor with crop, rotate, flip, pen, text, emoji and pixelate. Standard or HD quality; location metadata is dropped. **Tested**; sending media **unverified live**.
 - Voice notes: hold or click to record, pause, preview, delete and microphone choice. Sup sends Ogg Opus with a waveform. **Tested** with synthetic audio. A real microphone and a live send **need the owner**.
 - Stickers from recent ones and favorites kept on this PC. **Tested**; **unverified live**.
+- GIFs: an animated `.gif` goes as a looping video, as WhatsApp sends GIFs. **Tested** with a synthetic GIF; **unverified live**.
+- In a chat with disappearing messages, your messages carry the chat's timer and disappear from Sup when it runs out. The header and Chat details show the timer. Sup cannot change it. **Tested** against the mock; **unit-tested adapter**; **unverified live**. See [disappearing messages](protocol.md#disappearing-messages).
 - Link previews, off by default, for links you send and links you receive. **Tested.**
 
 ### Act on messages
 
-- Reply, react, edit within 15 minutes and delete for me or for everyone. **Tested** both ways against the mock; **unit-tested adapter**; **unverified live**.
-- Forward to up to 5 chats, in order, with the forward label and a result per chat. **Tested**; **unverified live**.
-- Select by drag, Ctrl+click, Shift+click or a 450 ms press. Copy text, a transcript or links. Save files one by one or as a ZIP. Filter and invert the selection. **Tested.** A real mouse **needs a desktop check**.
+- Reply, react, edit within 15 minutes and delete for me or for everyone. Caption edits keep the file, and edits keep mentions and link previews. **Tested** both ways against the mock; **unit-tested adapter**; **unverified live**.
+- Forward to up to 5 chats, in order, with the forward label and a result per chat. Contact cards, static locations, GIFs, round videos and whole albums forward too, and each hop counts toward "Forwarded many times". **Tested**; **unverified live**.
+- Select by drag, Ctrl+click, Shift+click or a 450 ms press. Copy text, a transcript or links. Save files, stickers included, one by one or as a ZIP. An album saves every item. Filter and invert the selection. **Tested.** A real mouse **needs a desktop check**.
 - Stars and pins. Stars stay on this PC. **Tested.**
 
 ### Media

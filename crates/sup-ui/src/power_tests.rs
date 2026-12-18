@@ -473,7 +473,7 @@ fn forwarding_in_the_demo_copies_with_the_label() {
         let s = state.borrow();
         let chat = s.chats[*c].borrow();
         assert_eq!(chat.len(), n + 2);
-        assert_eq!(chat.messages()[n].extra.forward, sup_core::Forward::Once);
+        assert_eq!(chat.messages()[n].extra.forward, sup_core::Forward::ONCE);
     }
 }
 

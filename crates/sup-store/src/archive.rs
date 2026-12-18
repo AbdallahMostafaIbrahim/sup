@@ -281,6 +281,12 @@ pub const STEPS: &[&str] = &[
      ) STRICT, WITHOUT ROWID;
      ALTER TABLE messages ADD COLUMN played INTEGER NOT NULL DEFAULT 0;
      UPDATE messages SET played = 1 WHERE from_me = 0;",
+    // Each chat's disappearing-message timer in seconds, 0 when off, and
+    // when it was set in Unix milliseconds. A newer setting replaces an
+    // older one, whatever order they arrive in. Messages Sup sends in the
+    // chat expire with the timer.
+    "ALTER TABLE chats ADD COLUMN timer INTEGER NOT NULL DEFAULT 0;
+     ALTER TABLE chats ADD COLUMN timer_at INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// The archive version that refolds rows and rebuilds the search index.
@@ -324,6 +330,8 @@ pub struct ChatRecord {
     /// milliseconds.
     pub muted_until: i64,
     pub marked_unread: bool,
+    /// The disappearing-message timer in seconds. 0 when off.
+    pub timer: u32,
 }
 
 impl ChatRecord {
@@ -632,6 +640,7 @@ fn media(r: &Row) -> rusqlite::Result<Option<MediaInfo>> {
         thumbnail: r.get::<_, Option<Vec<u8>>>(23)?.unwrap_or_default(),
         handle: r.get::<_, Option<String>>(24)?.unwrap_or_default(),
         animated: bits & flags::ANIMATED != 0,
+        round: bits & flags::ROUND != 0,
         pages: number(29)?.clamp(0, u32::MAX as i64) as u32,
         waveform: Vec::new(),
     })
@@ -666,12 +675,10 @@ fn extra(r: &Row) -> rusqlite::Result<Extra> {
     let bits: i64 = r.get(28)?;
     Ok(Extra {
         rich,
-        forward: if bits & flags::FORWARDED_MANY != 0 {
-            Forward::Many
-        } else if bits & flags::FORWARDED != 0 {
-            Forward::Once
-        } else {
-            Forward::None
+        forward: match (bits & flags::FORWARD_MASK) >> flags::FORWARD_SHIFT {
+            0 if bits & flags::FORWARDED_MANY != 0 => Forward::MANY,
+            0 if bits & flags::FORWARDED != 0 => Forward::ONCE,
+            n => Forward(n as u32),
         },
         header: r
             .get::<_, Option<String>>(27)?
@@ -708,8 +715,7 @@ fn message(r: &Row) -> rusqlite::Result<StoredMessage> {
     })
 }
 
-const CHAT_COLUMNS: &str =
-    "jid, name, is_group, unread, updated_at, archived, pinned_at, muted_until, marked_unread";
+const CHAT_COLUMNS: &str = "jid, name, is_group, unread, updated_at, archived, pinned_at, muted_until, marked_unread, timer";
 
 fn chat_record(r: &Row) -> rusqlite::Result<ChatRecord> {
     Ok(ChatRecord {
@@ -722,6 +728,7 @@ fn chat_record(r: &Row) -> rusqlite::Result<ChatRecord> {
         pinned_at: r.get(6)?,
         muted_until: r.get(7)?,
         marked_unread: r.get(8)?,
+        timer: r.get::<_, i64>(9)?.clamp(0, u32::MAX as i64) as u32,
     })
 }
 
@@ -730,10 +737,17 @@ fn set_extra(conn: &Connection, id: i64, extra: Option<&Extra>) -> rusqlite::Res
     let Some(e) = extra.filter(|e| !e.is_empty()) else {
         return Ok(());
     };
-    let forward = match e.forward {
-        Forward::None => 0,
-        Forward::Once => flags::FORWARDED,
-        Forward::Many => flags::FORWARDED | flags::FORWARDED_MANY,
+    // The labels stay for older builds; the value holds the score.
+    let forward = if e.forward.is_forwarded() {
+        flags::FORWARDED
+            | if e.forward.is_many() {
+                flags::FORWARDED_MANY
+            } else {
+                0
+            }
+            | (i64::from(e.forward.0.min(255)) << flags::FORWARD_SHIFT)
+    } else {
+        0
     };
     let thumb = e
         .rich
@@ -750,7 +764,7 @@ fn set_extra(conn: &Connection, id: i64, extra: Option<&Extra>) -> rusqlite::Res
             thumb,
             e.header.as_ref().map(Header::encode),
             forward,
-            flags::FORWARDED | flags::FORWARDED_MANY
+            flags::FORWARDED | flags::FORWARDED_MANY | flags::FORWARD_MASK
         ],
     )?;
     Ok(())
@@ -758,7 +772,9 @@ fn set_extra(conn: &Connection, id: i64, extra: Option<&Extra>) -> rusqlite::Res
 
 fn set_media(conn: &Connection, id: i64, media: Option<&MediaInfo>) -> rusqlite::Result<()> {
     let Some(m) = media else { return Ok(()) };
-    let bits = if m.gif { flags::GIF } else { 0 } | if m.animated { flags::ANIMATED } else { 0 };
+    let bits = if m.gif { flags::GIF } else { 0 }
+        | if m.animated { flags::ANIMATED } else { 0 }
+        | if m.round { flags::ROUND } else { 0 };
     conn.execute(
         "UPDATE messages SET media_kind = ?2, media_mime = ?3, media_size = ?4, media_name = ?5,
              media_seconds = ?6, media_width = ?7, media_height = ?8, media_thumb = ?9,
@@ -777,7 +793,7 @@ fn set_media(conn: &Connection, id: i64, media: Option<&MediaInfo>) -> rusqlite:
             m.handle,
             (m.pages > 0).then_some(m.pages),
             bits,
-            flags::GIF | flags::ANIMATED
+            flags::GIF | flags::ANIMATED | flags::ROUND
         ],
     )?;
     Ok(())
@@ -1173,6 +1189,41 @@ impl Archive {
         }))
     }
 
+    /// Record a chat's disappearing-message timer, `seconds` or 0 for off,
+    /// as set at `ts` in Unix milliseconds. An older setting than the one
+    /// stored changes nothing. Returns whether the timer changed.
+    pub fn set_timer(&self, chat: &str, seconds: u32, ts: i64) -> Result<bool> {
+        let conn = self.write();
+        let before: Option<i64> = conn
+            .query_row("SELECT timer FROM chats WHERE jid = ?1", [chat], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        let Some(before) = before else {
+            return Ok(false);
+        };
+        conn.execute(
+            "UPDATE chats SET timer = ?2, timer_at = ?3 WHERE jid = ?1 AND timer_at <= ?3",
+            params![chat, seconds, ts],
+        )?;
+        let after: i64 = conn.query_row("SELECT timer FROM chats WHERE jid = ?1", [chat], |r| {
+            r.get(0)
+        })?;
+        Ok(before != after)
+    }
+
+    /// A chat's disappearing-message timer in seconds. 0 when off or
+    /// unknown.
+    pub fn timer(&self, chat: &str) -> Result<u32> {
+        let timer: Option<i64> = self.read(|c| {
+            c.query_row("SELECT timer FROM chats WHERE jid = ?1", [chat], |r| {
+                r.get(0)
+            })
+            .optional()
+        })?;
+        Ok(timer.unwrap_or(0).clamp(0, u32::MAX as i64) as u32)
+    }
+
     /// Store a message once. The chat must exist.
     pub fn insert(&self, m: &NewMessage) -> Result<Inserted> {
         let mut conn = self.write();
@@ -1187,6 +1238,20 @@ impl Archive {
         if let Some(id) = existing {
             return Ok(Inserted::Duplicate(id));
         }
+        // A message we queue in a chat with a timer disappears with it, on
+        // this PC and, through the timer it carries, everywhere else.
+        let expires_at = match m.expires_at {
+            None if m.from_me && m.delivery == Delivery::Pending => {
+                let timer: i64 = tx
+                    .query_row("SELECT timer FROM chats WHERE jid = ?1", [m.chat], |r| {
+                        r.get(0)
+                    })
+                    .optional()?
+                    .unwrap_or(0);
+                (timer > 0).then(|| m.ts + timer * 1000)
+            }
+            given => given,
+        };
         let f = if m.view_once {
             Fields::default()
         } else {
@@ -1206,7 +1271,7 @@ impl Archive {
                 rank(m.delivery),
                 m.quote,
                 m.sender_name,
-                m.expires_at,
+                expires_at,
                 m.view_once,
                 f.file,
                 f.link
@@ -1678,6 +1743,52 @@ impl Archive {
         if changed == 0 {
             return Ok(None);
         }
+        self.find(chat, remote_id)
+    }
+
+    /// Replace or remove the link preview of a text message, as an edit
+    /// does. Other structured content stays. Returns the changed row.
+    pub fn set_link(
+        &self,
+        chat: &str,
+        remote_id: &str,
+        preview: Option<&sup_core::rich::LinkPreview>,
+    ) -> Result<Option<StoredMessage>> {
+        let conn = self.write();
+        let row: Option<(i64, String, String, Option<String>)> = conn
+            .query_row(
+                "SELECT id, text, coalesce(media_name, ''), rich FROM messages
+                 WHERE chat = ?1 AND remote_id = ?2 AND deleted = 0 AND view_once = 0",
+                params![chat, remote_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        let Some((id, text, name, rich)) = row else {
+            return Ok(None);
+        };
+        if !matches!(
+            rich.and_then(|t| Rich::decode(&t)),
+            None | Some(Rich::Link(_))
+        ) {
+            return Ok(None);
+        }
+        let rich = preview.map(|p| Rich::Link(p.clone()));
+        let f = fields(&text, &name, rich.as_ref());
+        let thumb = rich.as_ref().map(Rich::thumbnail).filter(|t| !t.is_empty());
+        conn.execute(
+            "UPDATE messages SET rich = ?2, rich_thumb = ?3, search = ?4, search_file = ?5,
+                 search_link = ?6
+             WHERE id = ?1",
+            params![
+                id,
+                rich.as_ref().map(Rich::encode),
+                thumb,
+                f.body,
+                f.file,
+                f.link
+            ],
+        )?;
+        drop(conn);
         self.find(chat, remote_id)
     }
 

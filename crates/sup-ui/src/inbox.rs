@@ -688,6 +688,7 @@ impl Inbox {
         }
         if let Some(info) = m.media.as_ref().filter(|_| !m.deleted) {
             message.gif = info.gif;
+            message.round = info.round;
             message.pages = info.pages;
             if info.width > 0 && info.height > 0 {
                 message.aspect = info.width as f32 / info.height as f32;
@@ -749,6 +750,7 @@ impl Inbox {
                     chat.pinned_at = c.pinned_at;
                     chat.muted_until = c.muted_until;
                     chat.marked_unread = c.marked_unread && !open;
+                    chat.timer = c.timer;
                     drop(chat);
                     rank.insert(i, n);
                 }
@@ -1420,6 +1422,7 @@ impl Inbox {
         self.render_bulk(app);
         self.render_wall(app);
         app.set_person(self.entry(self.current));
+        app.set_chat_timer(self.chats[self.current].borrow().timer_label().into());
         self.render_tabs(app);
         self.render_split(app);
         self.render_windows();
@@ -1929,6 +1932,25 @@ impl Inbox {
     fn set_selection(&self, change: impl FnOnce(&mut Chat)) {
         let before = self.chat().selected.clone();
         change(&mut self.chat());
+        // An album selects as one: its items follow the first, which
+        // draws the grid. Forward, save and delete then take every item.
+        {
+            let mut chat = self.chat();
+            let changed: Vec<MessageId> = before
+                .symmetric_difference(&chat.selected)
+                .copied()
+                .collect();
+            for id in changed {
+                let on = chat.selected.contains(&id);
+                for member in album_members(&chat, id) {
+                    if on {
+                        chat.selected.insert(member);
+                    } else {
+                        chat.selected.remove(&member);
+                    }
+                }
+            }
+        }
         let after = self.chat().selected.clone();
         self.history.changed_many(
             before
@@ -2779,6 +2801,17 @@ impl Inbox {
             // Explorer; a file saved before shows again. Save as asks where.
             "save" if synced_media.is_some() => {
                 let sid = synced_media.expect("synced media");
+                // An album saves every item into the Sup folder.
+                let album = id.map(|id| self.album_saves(id)).unwrap_or_default();
+                if album.len() > 1 {
+                    let folder = self.media.save_folder();
+                    if let Err(e) = std::fs::create_dir_all(&folder) {
+                        self.notify(app, &format!("Could not save the album: {e}"));
+                        return;
+                    }
+                    self.media.save_batch(&folder, album);
+                    return;
+                }
                 self.media.fetch(sid, true, Some(After::Reveal));
                 return;
             }
@@ -2794,6 +2827,15 @@ impl Inbox {
             }
             "save-as" if synced_media.is_some() => {
                 let sid = synced_media.expect("synced media");
+                let album = id.map(|id| self.album_saves(id)).unwrap_or_default();
+                if album.len() > 1 {
+                    let Some(folder) = rfd::FileDialog::new().pick_folder() else {
+                        return;
+                    };
+                    self.media.save_batch(&folder, album);
+                    self.refocus(app);
+                    return;
+                }
                 let name = self
                     .media
                     .info(sid)
@@ -3085,8 +3127,22 @@ impl Inbox {
     /// Files in the current selection that save to disk, with names.
     fn selected_files(&self) -> Vec<(i64, String)> {
         let chat = self.chat();
-        chat.selection()
-            .into_iter()
+        self.named_files(chat.selection())
+    }
+
+    /// The files of message `id` with names: every item of the album it
+    /// starts, or its own file.
+    fn album_saves(&self, id: MessageId) -> Vec<(i64, String)> {
+        let chat = self.chat();
+        let rows: Vec<&sup_core::Message> = std::iter::once(id)
+            .chain(album_members(&chat, id))
+            .filter_map(|id| chat.get(id))
+            .collect();
+        self.named_files(rows)
+    }
+
+    fn named_files(&self, rows: Vec<&sup_core::Message>) -> Vec<(i64, String)> {
+        rows.into_iter()
             .filter(|m| m.media.as_ref().is_some_and(Media::is_file))
             .filter_map(|m| {
                 let sid = m.store_id?;
@@ -3277,12 +3333,27 @@ fn tray_width(s: &Staged) -> f32 {
 
 /// Save message files into `folder` and describe the result, naming any
 /// file that failed.
+/// The later items of the album message `id` starts, which it draws.
+/// Empty when it starts none.
+pub(crate) fn album_members(chat: &Chat, id: MessageId) -> Vec<MessageId> {
+    let Some(position) = chat.position(id) else {
+        return vec![];
+    };
+    match crate::rich::album(chat, position) {
+        crate::rich::Album::Lead(start, end) => chat.messages()[start + 1..end]
+            .iter()
+            .map(|m| m.id)
+            .collect(),
+        _ => vec![],
+    }
+}
+
 pub fn save_files(folder: &Path, rows: &[sup_core::Message], photos: &Photos) -> String {
     let mut saved = 0;
     let mut failed = vec![];
     for m in rows {
         let result = match &m.media {
-            Some(Media::Photo { key }) => {
+            Some(Media::Photo { key } | Media::Sticker { key }) => {
                 save_photo(folder, m.id.0 as usize, &photos.get(key)).map_err(|e| e.to_string())
             }
             Some(media) => Err(format!("{} is not downloaded", media.label())),

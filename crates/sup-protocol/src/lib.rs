@@ -217,6 +217,10 @@ pub enum Command {
         forward: u32,
         /// A link preview Sup built on this PC. See [`LinkPreview`].
         preview: Option<LinkPreview>,
+        /// The chat's disappearing-message timer in seconds, 0 for none.
+        /// WhatsApp carries it in `contextInfo.expiration`, and every
+        /// device deletes the message when it runs out.
+        expiration: u32,
     },
     /// Report messages as read. Each entry is a message ID and its sender.
     Read {
@@ -253,8 +257,8 @@ pub enum Command {
     /// Polls and events Sup knows from earlier sessions, sent first on
     /// each connection, so votes and answers on them can be read.
     PollKeys(Vec<PollKey>),
-    /// Send structured content the user created: a poll, an event, shared
-    /// contacts or a static location. A poll or an event carries `secret`,
+    /// Send structured content the user created or forwarded: a poll, an
+    /// event, shared contacts or a static location. A poll or an event carries `secret`,
     /// the 32-byte secret that encrypts its votes or answers; the engine
     /// makes it and keeps it, so a retry with the same `id` sends the same
     /// secret. Other content sends an empty one. Acks and failures arrive
@@ -266,6 +270,10 @@ pub enum Command {
         rich: Rich,
         quote: Option<String>,
         secret: Vec<u8>,
+        /// As for [`Command::Send`]. A forward copies contact cards and
+        /// static locations; polls and events never forward.
+        forward: u32,
+        expiration: u32,
     },
     /// Answer event `event` written by `author` (`me` for our own). The
     /// answer replaces our earlier one. It travels encrypted with a key
@@ -279,11 +287,21 @@ pub enum Command {
         response: Rsvp,
         key: PollKey,
     },
-    /// Replace the text of one of our messages.
+    /// Replace the text of one of our messages. WhatsApp sends the new
+    /// content whole, as its kind: a caption edit names the file again, a
+    /// text with mentions lists them, and a text with a link carries its
+    /// preview.
     Edit {
         chat: Jid,
         id: String,
         text: String,
+        /// The file whose caption `text` is. Its handle, when known, names
+        /// the file on WhatsApp's servers.
+        media: Option<MediaInfo>,
+        /// As for [`Command::Send`].
+        mentions: Vec<Jid>,
+        /// The link preview the new text keeps or gets.
+        preview: Option<LinkPreview>,
     },
     /// Delete one of our messages for everyone.
     Revoke {
@@ -325,6 +343,7 @@ pub enum Command {
         /// As for [`Command::Send`].
         mentions: Vec<Jid>,
         forward: u32,
+        expiration: u32,
     },
     /// Stop uploading the file of message `id`. A later
     /// [`Command::SendMedia`] with the same ID goes on from where the
@@ -626,6 +645,15 @@ pub enum Event {
         id: String,
         responder: Jid,
         response: Rsvp,
+        ts: i64,
+    },
+    /// A chat's disappearing-message timer is `seconds`, 0 for off, as set
+    /// at `ts` in Unix milliseconds, or 0 when unknown. History sync sends
+    /// it for each chat. Timer notices and timed messages arrive as
+    /// [`Event::Message`]; the engine reads the timer from them too.
+    Timer {
+        chat: Jid,
+        seconds: u32,
         ts: i64,
     },
     /// Someone pinned or unpinned message `id` for everyone in the chat.

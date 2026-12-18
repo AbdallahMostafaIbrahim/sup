@@ -190,6 +190,8 @@ export component Details inherits Rectangle {
     // link for admins. `invite-state` is "", "loading" or "failed".
     in property <string> description;
     in property <string> created;
+    // "Disappearing messages: 7 days", or "" when the chat has no timer.
+    in property <string> timer;
     in property <bool> admin;
     in property <string> invite;
     in property <string> invite-state;
@@ -260,7 +262,8 @@ export component Details inherits Rectangle {
     property <bool> desc-open;
     property <length> desc-h: root.description == "" ? 0px : min(desc.preferred-height, root.desc-open ? 160px : 54px) + 10px;
     property <length> meta-h: root.created == "" ? 0px : 22px;
-    property <length> extra: root.group ? root.desc-h + root.meta-h : 0px;
+    property <length> timer-h: root.timer == "" ? 0px : 24px;
+    property <length> extra: (root.group ? root.desc-h + root.meta-h : 0px) + root.timer-h;
     desc := Text {
         visible: root.group && root.description != "";
         x: 24px; y: 234px; width: parent.width - 48px; height: max(0px, root.desc-h - 10px);
@@ -278,6 +281,17 @@ export component Details inherits Rectangle {
         x: 20px; y: 230px + root.desc-h; width: parent.width - 40px; height: 18px;
         text: root.created; font-size: 12px; color: Theme.muted;
         horizontal-alignment: center; vertical-alignment: center; overflow: elide;
+    }
+
+    if root.timer != "": Rectangle {
+        x: 20px; y: 232px + (root.group ? root.desc-h + root.meta-h : 0px); width: parent.width - 40px; height: 20px;
+        accessible-role: text; accessible-label: root.timer;
+        property <length> w: 20px + timer-label.preferred-width;
+        Image { x: (parent.width - parent.w) / 2; width: 14px; height: 14px; source: @image-url("../../../assets/icons/timer.svg"); colorize: Theme.mint; }
+        timer-label := Label {
+            x: (parent.width - parent.w) / 2 + 20px; width: min(self.preferred-width, parent.width - 20px);
+            text: root.timer; font-size: 12px; color: Theme.text-soft;
+        }
     }
 
     HorizontalLayout {

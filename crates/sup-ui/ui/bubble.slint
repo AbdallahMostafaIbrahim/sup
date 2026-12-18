@@ -39,6 +39,8 @@ export struct Row {
     // Width over height of a photo or video, so its place is reserved
     // before the file arrives. 0 when unknown.
     aspect:float, gif:bool, pinned:bool,
+    // A round video, WhatsApp's video note: a circle.
+    round:bool,
     // "Forwarded" or "Forwarded many times".
     forward:string,
     // A status reply or a channel forward shows a quote-style header.
@@ -155,8 +157,9 @@ export component Bubble inherits Rectangle {
     private property <bool> sticker: msg.kind == "sticker";
     private property <bool> quoted: msg.quote-id >= 0;
     // Photos keep their shape: wide ones fill the bubble, tall ones narrow it.
-    private property <float> ratio: msg.aspect > 0 ? clamp(msg.aspect, 0.5, 2.2) : 1.6;
-    private property <length> photo-w: ratio >= 1 ? 344px : max(220px, 380px * ratio);
+    private property <bool> round: msg.round && photo-kind;
+    private property <float> ratio: root.round ? 1 : msg.aspect > 0 ? clamp(msg.aspect, 0.5, 2.2) : 1.6;
+    private property <length> photo-w: root.round ? 240px : ratio >= 1 ? 344px : max(220px, 380px * ratio);
     private property <bool> doc-preview: msg.kind == "document" && msg.picture.width > 0;
     // The first-page preview is a wide crop from the top of the page.
     private property <length> page-h: 150px;
@@ -551,9 +554,10 @@ export component Bubble inherits Rectangle {
         }
 
         media := Rectangle {
-            x: sticker ? 0px : 5px;
+            // A round video stays a circle, centered when a caption widens the bubble.
+            x: sticker ? 0px : root.round ? (parent.width - self.width) / 2 : 5px;
             y: name.y + name.height + (msg.show-sender ? 2px : 0px) + root.fwd-h + root.head-h + (quoted ? 50px : 0px) - (sticker ? 5px : 0px);
-            width: parent.width - self.x * 2;
+            width: root.round ? min(parent.width - 10px, root.photo-w - 10px) : parent.width - (sticker ? 0px : 10px);
             height: photo-kind ? min(self.width / root.ratio, 400px)
                 : album ? (msg.tiles.length > 2 ? self.width : (self.width - 3px) / 2)
                 : carded ? root.card-h
@@ -562,7 +566,7 @@ export component Bubble inherits Rectangle {
                 : msg.kind == "voice" ? 56px
                 : msg.kind == "audio" ? 64px : 0px;
             clip: true;
-            border-radius: 10px;
+            border-radius: root.round ? self.width / 2 : 10px;
 
             // No preview yet: a shimmer at the photo's own shape.
             if photo-kind && msg.picture.width == 0: Shimmer {
@@ -602,7 +606,7 @@ export component Bubble inherits Rectangle {
             // A video plays in the viewer. A GIF loops there, muted.
             if photo-kind && msg.kind == "video" && msg.media-state == "": Rectangle {
                 width: 48px; height: 48px; border-radius: 24px; background: #0b0e10b0;
-                accessible-role: button; accessible-label: "Play video";
+                accessible-role: button; accessible-label: msg.round ? "Play round video" : "Play video";
                 Image { x: 17px; width: 18px; height: 18px; source: @image-url("../../../assets/icons/play.svg"); colorize: Theme.text; }
             }
             if photo-kind && msg.kind == "gif" && msg.media-state == "": Rectangle {

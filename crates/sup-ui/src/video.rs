@@ -1283,6 +1283,117 @@ pub fn sample_poster(width: u32, height: u32) -> Vec<u8> {
     out.into_inner()
 }
 
+/// An animated GIF as WhatsApp sends one: a silent H.264 MP4 that the
+/// recipient loops muted, with `gifPlayback` set on the message.
+pub struct GifVideo {
+    pub bytes: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    /// The length, rounded up to whole seconds.
+    pub seconds: u32,
+    /// The first frame, for the thumbnail and the tray.
+    pub first: image::RgbaImage,
+}
+
+/// The long edge of a GIF sent as video.
+const GIF_EDGE: u32 = 640;
+/// Frames per second of a GIF sent as video.
+const GIF_FPS: u32 = 25;
+/// The longest GIF Sup turns into a video. Longer ones go as files.
+const GIF_MAX_SECONDS: f32 = 120.0;
+
+/// Turn GIF frames, each with its delay in milliseconds, into an MP4.
+/// Delays under 20 ms play as 100 ms, as browsers play them. The frames
+/// are fitted within [`GIF_EDGE`] with even sides, as H.264 needs, and
+/// drawn over white. The MP4 sink needs a file, so the video passes
+/// through `%TEMP%\Sup\synthetic` and is deleted once read.
+#[cfg(windows)]
+pub fn gif_to_mp4(frames: &[(image::RgbaImage, u32)]) -> Result<GifVideo, String> {
+    let (first, _) = frames.first().ok_or("The GIF has no frames")?;
+    let (fw, fh) = first.dimensions();
+    if fw == 0 || fh == 0 {
+        return Err("The GIF has no picture".into());
+    }
+    let scale = (GIF_EDGE as f32 / fw.max(fh) as f32).min(1.0);
+    let even = |n: u32| (((n as f32 * scale).round() as u32).max(16) + 1) & !1;
+    let (width, height) = (even(fw), even(fh));
+    let delays: Vec<u32> = frames
+        .iter()
+        .map(|(_, d)| if *d < 20 { 100 } else { *d })
+        .collect();
+    let total: u32 = delays.iter().sum();
+    let seconds = total as f32 / 1000.0;
+    if seconds > GIF_MAX_SECONDS {
+        return Err("The GIF is too long to send as a video".into());
+    }
+    // When each frame starts, in milliseconds.
+    let starts: Vec<u32> = delays
+        .iter()
+        .scan(0, |at, d| {
+            let start = *at;
+            *at += d;
+            Some(start)
+        })
+        .collect();
+    let fitted = |i: usize, out: &mut [u8]| {
+        let (frame, _) = &frames[i];
+        let image = if frame.dimensions() == (width, height) {
+            std::borrow::Cow::Borrowed(frame)
+        } else {
+            std::borrow::Cow::Owned(image::imageops::resize(
+                frame,
+                width,
+                height,
+                image::imageops::FilterType::Triangle,
+            ))
+        };
+        for (px, bgrx) in image.pixels().zip(out.as_chunks_mut::<4>().0) {
+            let [r, g, b, a] = px.0;
+            let over = |c: u8| ((c as u32 * a as u32 + 255 * (255 - a as u32)) / 255) as u8;
+            *bgrx = [over(b), over(g), over(r), 255];
+        }
+    };
+    let mut shown = None;
+    let bytes = std::thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                mf::write_mp4(
+                    &mf::Synthetic {
+                        width,
+                        height,
+                        fps: GIF_FPS,
+                        seconds: seconds.max(1.0 / GIF_FPS as f32),
+                        sound: false,
+                    },
+                    // The writer keeps the last picture, so a frame that
+                    // lasts draws once.
+                    |n, out| {
+                        let at = n * 1000 / GIF_FPS;
+                        let i = starts.partition_point(|&s| s <= at).saturating_sub(1);
+                        if shown != Some(i) {
+                            fitted(i, out);
+                            shown = Some(i);
+                        }
+                    },
+                )
+            })
+            .join()
+            .unwrap_or_else(|_| Err("The GIF could not be turned into a video".into()))
+    })?;
+    Ok(GifVideo {
+        bytes,
+        width,
+        height,
+        seconds: seconds.ceil().max(1.0) as u32,
+        first: first.clone(),
+    })
+}
+
+#[cfg(not(windows))]
+pub fn gif_to_mp4(_: &[(image::RgbaImage, u32)]) -> Result<GifVideo, String> {
+    Err("Sending GIFs as videos needs Windows Media Foundation".into())
+}
+
 /// A synthetic MP4 with H.264 video and, when `sound` is set, AAC sound.
 #[cfg(windows)]
 pub fn sample_mp4(width: u32, height: u32, seconds: f32, sound: bool) -> Result<Vec<u8>, String> {

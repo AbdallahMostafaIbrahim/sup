@@ -174,6 +174,7 @@ struct State {
     sticker_favorites: Vec<(Jid, String, bool)>,
     /// Polls, events, contacts and locations sent, in order.
     created: Vec<Created>,
+    edits: Vec<RoutedEdit>,
     /// Event answers sent, in order.
     responses: Vec<CastResponse>,
 }
@@ -186,6 +187,17 @@ pub struct Created {
     pub to: Jid,
     pub rich: crate::Rich,
     pub secret: usize,
+}
+
+/// An edit the server routed: what it carried besides the text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoutedEdit {
+    pub id: String,
+    pub text: String,
+    /// The kind of the file whose caption changed.
+    pub media: Option<crate::MediaKind>,
+    pub mentions: Vec<Jid>,
+    pub preview: Option<crate::LinkPreview>,
 }
 
 /// An event answer the server accepted.
@@ -447,6 +459,11 @@ impl MockServer {
         self.state().created.clone()
     }
 
+    /// Edits the server routed, in order.
+    pub fn edits(&self) -> Vec<RoutedEdit> {
+        self.state().edits.clone()
+    }
+
     /// Event answers the server accepted, in order.
     pub fn responses(&self) -> Vec<CastResponse> {
         self.state().responses.clone()
@@ -483,6 +500,41 @@ impl MockServer {
                 ..Default::default()
             }),
         );
+        id
+    }
+
+    /// `by` sets the disappearing-message timer of `chat`, as seen by
+    /// `by`, to `seconds`, 0 for off. Everyone else in the chat gets the
+    /// timer notice, as WhatsApp's ephemeral setting message delivers it.
+    /// Returns the notice's ID.
+    pub fn set_timer(&self, by: &str, chat: &str, seconds: u32) -> String {
+        let id = crate::new_message_id();
+        let mut s = self.state();
+        let name = s
+            .accounts
+            .get(by)
+            .map(|a| a.name.clone())
+            .unwrap_or_default();
+        for (recipient, seen_as) in s.audience(by, chat) {
+            let notice = Incoming {
+                id: id.clone(),
+                chat: seen_as,
+                sender: by.to_string(),
+                sender_name: name.clone(),
+                ts: now_ms(),
+                extra: crate::Extra {
+                    rich: Some(crate::Rich::Notice(crate::rich::Notice {
+                        kind: crate::rich::NoticeKind::Ephemeral,
+                        actor: by.to_string(),
+                        targets: vec![],
+                        value: seconds.to_string(),
+                    })),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            s.deliver(&recipient, Event::Message(notice));
+        }
         id
     }
 
@@ -1090,6 +1142,7 @@ impl State {
             self.media.insert(info.handle.clone(), bytes);
             info
         });
+        let ts = now_ms();
         let incoming = Incoming {
             id: id.clone(),
             chat,
@@ -1098,16 +1151,14 @@ impl State {
             sender_name: me_name,
             from_me: false,
             text,
-            ts: now_ms(),
+            ts,
             quote,
+            // As each device does with `contextInfo.expiration`.
+            expires_at: (extras.expiration > 0).then(|| ts + i64::from(extras.expiration) * 1000),
             media,
             extra: crate::Extra {
                 rich: extras.rich.clone(),
-                forward: match extras.forward {
-                    0 => crate::rich::Forward::None,
-                    1..5 => crate::rich::Forward::Once,
-                    _ => crate::rich::Forward::Many,
-                },
+                forward: crate::rich::Forward(extras.forward),
                 header: None,
             },
             ..Default::default()
@@ -1228,6 +1279,7 @@ impl State {
                 quote,
                 forward,
                 preview,
+                expiration,
                 ..
             } => self.route(
                 Some(client),
@@ -1241,6 +1293,7 @@ impl State {
                     forward,
                     rich: preview.map(crate::Rich::Link),
                     secret: vec![],
+                    expiration,
                 },
             ),
             Command::SendMedia {
@@ -1252,6 +1305,7 @@ impl State {
                 caption,
                 quote,
                 forward,
+                expiration,
                 ..
             } => {
                 // The mock keeps whole files; a source is read at once.
@@ -1292,6 +1346,7 @@ impl State {
                         forward,
                         rich: None,
                         secret: vec![],
+                        expiration,
                     },
                 )
             }
@@ -1301,6 +1356,8 @@ impl State {
                 rich,
                 quote,
                 secret,
+                forward,
+                expiration,
             } => {
                 // A poll or an event needs its whole secret, or nobody
                 // could vote or answer.
@@ -1331,9 +1388,10 @@ impl State {
                     quote,
                     None,
                     Extras {
-                        forward: 0,
+                        forward,
                         rich: Some(rich),
                         secret,
+                        expiration,
                     },
                 );
             }
@@ -1573,12 +1631,26 @@ impl State {
                     );
                 }
             }
-            Command::Edit { chat, id, text } => {
+            Command::Edit {
+                chat,
+                id,
+                text,
+                media,
+                mentions,
+                preview,
+            } => {
                 if self
                     .authors
                     .get(&id)
                     .is_some_and(|(author, _)| *author == me)
                 {
+                    self.edits.push(RoutedEdit {
+                        id: id.clone(),
+                        text: text.clone(),
+                        media: media.map(|m| m.kind),
+                        mentions,
+                        preview,
+                    });
                     for (recipient, seen_as) in self.audience(&me, &chat) {
                         self.deliver(
                             &recipient,
@@ -1852,6 +1924,7 @@ pub fn spawn_bot(
                     mentions: vec![],
                     forward: 0,
                     preview: None,
+                    expiration: 0,
                 })
                 .await;
         }
@@ -1866,6 +1939,8 @@ struct Extras {
     rich: Option<crate::Rich>,
     /// A poll's or an event's secret. Recipients get its key.
     secret: Vec<u8>,
+    /// The disappearing-message timer the send carried, in seconds.
+    expiration: u32,
 }
 
 #[cfg(test)]
@@ -1994,6 +2069,7 @@ mod tests {
             mentions: vec![],
             forward: 0,
             preview: None,
+            expiration: 0,
         };
         a.commands.send(send("m1")).await.unwrap();
         assert_eq!(next(&mut a).await, Event::Ack { id: "m1".into() });
@@ -2081,6 +2157,7 @@ mod tests {
                 quote: None,
                 mentions: vec![],
                 forward: 0,
+                expiration: 0,
             })
             .await
             .unwrap();
@@ -2297,6 +2374,7 @@ mod tests {
                 mentions: vec![],
                 forward: 0,
                 preview: None,
+                expiration: 0,
             })
             .await
             .unwrap();
@@ -2358,6 +2436,7 @@ mod tests {
                 mentions: vec![],
                 forward: 0,
                 preview: None,
+                expiration: 0,
             })
             .await
             .unwrap();
@@ -2373,6 +2452,7 @@ mod tests {
                 mentions: vec![],
                 forward: 0,
                 preview: None,
+                expiration: 0,
             })
             .await
             .unwrap();

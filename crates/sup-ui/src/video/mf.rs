@@ -1,5 +1,6 @@
-//! Windows Media Foundation: read video and audio from memory and write
-//! synthetic MP4 files for tests and the mock server.
+//! Windows Media Foundation: read video and audio from memory, and write
+//! MP4 files: synthetic ones for tests and the mock server, and GIFs the
+//! user sends.
 //!
 //! `mfplat.dll` and `mfreadwrite.dll` load at run time. Windows N editions
 //! ship without them until the Media Feature Pack is installed, and a
@@ -443,12 +444,13 @@ pub struct Synthetic {
     pub sound: bool,
 }
 
-/// Write a synthetic H.264 and AAC MP4. `draw` paints frame `n` as BGRX
-/// rows, top to bottom.
+/// Write an H.264 and AAC MP4. `draw` paints frame `n` as BGRX rows, top
+/// to bottom, into the buffer that still holds the frame before.
 ///
 /// The MP4 sink rejects in-memory byte streams in `BeginWriting`, so the
 /// file goes through `%TEMP%\Sup\synthetic` and is deleted after reading.
-/// Only generated test media takes this path; received videos never do.
+/// Generated test media and GIFs the user sends take this path; received
+/// videos never do.
 pub fn write_mp4(spec: &Synthetic, draw: impl FnMut(u32, &mut [u8])) -> Result<Vec<u8>, String> {
     use std::sync::atomic::{AtomicU32, Ordering};
     static NEXT: AtomicU32 = AtomicU32::new(0);

@@ -69,6 +69,37 @@ struct Shared {
     synced_chats: AtomicUsize,
     /// File uploads running or paused. See src/upload.rs.
     uploads: crate::upload::Uploads,
+    /// Download handles of files sent from Sup this session, by message
+    /// ID, so a caption edit names the file again. Memory only.
+    sent_files: Mutex<SentFiles>,
+}
+
+/// Files Sup sent, oldest first, at most [`SENT_FILES`].
+#[derive(Default)]
+struct SentFiles {
+    map: HashMap<String, String>,
+    order: VecDeque<String>,
+}
+
+/// Files whose handles the adapter remembers. Captions can change for
+/// 15 minutes, far fewer files than this.
+const SENT_FILES: usize = 500;
+
+impl SentFiles {
+    fn insert(&mut self, id: String, handle: String) {
+        if self.map.insert(id.clone(), handle).is_none() {
+            self.order.push_back(id);
+        }
+        while self.order.len() > SENT_FILES {
+            if let Some(old) = self.order.pop_front() {
+                self.map.remove(&old);
+            }
+        }
+    }
+
+    fn get(&self, id: &str) -> Option<&String> {
+        self.map.get(id)
+    }
 }
 
 #[derive(Default)]
@@ -121,6 +152,7 @@ struct Extras {
     quote: Option<String>,
     mentions: Vec<String>,
     forward: u32,
+    expiration: u32,
 }
 
 /// A recent message as WhatsApp addressed it: its original chat and author
@@ -1237,12 +1269,14 @@ impl Adapter {
                 mentions,
                 forward,
                 preview,
+                expiration,
             } => {
                 self.pending_acks.insert(id.clone());
                 let extras = Extras {
                     quote,
                     mentions,
                     forward,
+                    expiration,
                 };
                 if let Err(reason) = self.send(&id, &to, text, extras, preview.as_ref()).await {
                     self.pending_acks.remove(&id);
@@ -1259,12 +1293,14 @@ impl Adapter {
                 quote,
                 mentions,
                 forward,
+                expiration,
             } => {
                 self.pending_acks.insert(id.clone());
                 let extras = Extras {
                     quote,
                     mentions,
                     forward,
+                    expiration,
                 };
                 let file = match source {
                     Some(source) => crate::upload::Plain::Source(source),
@@ -1333,9 +1369,17 @@ impl Adapter {
                 rich,
                 quote,
                 secret,
+                forward,
+                expiration,
             } => {
                 self.pending_acks.insert(id.clone());
-                if let Err(reason) = self.send_rich(&id, &to, &rich, quote, &secret).await {
+                let extras = Extras {
+                    quote,
+                    mentions: vec![],
+                    forward,
+                    expiration,
+                };
+                if let Err(reason) = self.send_rich(&id, &to, &rich, extras, &secret).await {
                     self.pending_acks.remove(&id);
                     self.emit(Event::SendFailed { id, reason }).await;
                 }
@@ -1361,8 +1405,17 @@ impl Adapter {
                     }
                 }
             }
-            Command::Edit { chat, id, text } => {
-                let _ = self.edit(&chat, &id, text).await;
+            Command::Edit {
+                chat,
+                id,
+                text,
+                media,
+                mentions,
+                preview,
+            } => {
+                let _ = self
+                    .edit(&chat, &id, text, media, &mentions, preview.as_ref())
+                    .await;
             }
             Command::Revoke { chat, id } => {
                 let _ = self.revoke(&chat, &id).await;
@@ -1445,7 +1498,7 @@ impl Adapter {
         let jid: Jid = to.parse().map_err(|e| format!("{e}"))?;
         let message_id = MessageId::new(id).map_err(|e| format!("{e}"))?;
         let quote = extras.quote.map(|q| self.quote_context(&jid, q));
-        let context = map::send_context(quote, &extras.mentions, extras.forward);
+        let context = map::send_context(quote, &extras.mentions, extras.forward, extras.expiration);
         let message = map::outgoing_text(text, context, preview);
         let own = self.client.pn().map(|j| j.to_non_ad_string());
         let copy = message.text_content().unwrap_or_default().to_owned();
@@ -1482,7 +1535,7 @@ impl Adapter {
         let jid: Jid = to.parse().map_err(|e| format!("{e}"))?;
         let message_id = MessageId::new(&id).map_err(|e| format!("{e}"))?;
         let quote = extras.quote.map(|q| self.quote_context(&jid, q));
-        let context = map::send_context(quote, &extras.mentions, extras.forward);
+        let context = map::send_context(quote, &extras.mentions, extras.forward, extras.expiration);
         // A forward of a file still on WhatsApp's servers skips the upload.
         let empty = matches!(&file, crate::upload::Plain::Bytes(b) if b.is_empty());
         let reuse = if empty && !media.handle.is_empty() {
@@ -1516,10 +1569,14 @@ impl Adapter {
                         }
                     }
                 };
+                let handle = map::uploaded_handle(media.kind, &uploaded);
                 let message = map::outgoing(&media, uploaded, &caption, context);
                 let request = SendRequest::new(&jid, message)
                     .with_options(SendOptions::default().with_message_id(message_id));
                 client.send(request).await.map_err(|e| format!("{e}"))?;
+                if let Ok(mut files) = shared.sent_files.lock() {
+                    files.insert(id.clone(), handle);
+                }
                 Ok::<_, String>(())
             }
             .await;
@@ -1889,13 +1946,13 @@ impl Adapter {
         id: &str,
         to: &str,
         rich: &sup_protocol::Rich,
-        quote: Option<String>,
+        extras: Extras,
         secret: &[u8],
     ) -> Result<(), String> {
         let jid: Jid = to.parse().map_err(|e| format!("{e}"))?;
         let message_id = MessageId::new(id).map_err(|e| format!("{e}"))?;
-        let quote = quote.map(|q| self.quote_context(&jid, q));
-        let context = map::send_context(quote, &[], 0);
+        let quote = extras.quote.map(|q| self.quote_context(&jid, q));
+        let context = map::send_context(quote, &[], extras.forward, extras.expiration);
         let message = map::outgoing_rich(rich, secret, context)?;
         let request = SendRequest::new(&jid, message)
             .with_options(SendOptions::default().with_message_id(message_id));
@@ -1947,12 +2004,35 @@ impl Adapter {
             .map_err(|e| format!("{e}"))
     }
 
-    async fn edit(&self, chat: &str, id: &str, text: String) -> Result<(), String> {
-        let chat: Jid = chat.parse().map_err(|e| format!("{e}"))?;
+    /// Sends the new content whole, as its kind. See [`map::edited`]. A
+    /// file sent from Sup this session is named by the upload the adapter
+    /// remembers; one from another device by its stored handle.
+    async fn edit(
+        &self,
+        chat: &str,
+        id: &str,
+        text: String,
+        media: Option<sup_protocol::MediaInfo>,
+        mentions: &[String],
+        preview: Option<&sup_protocol::LinkPreview>,
+    ) -> Result<(), String> {
+        let target_chat: Jid = chat.parse().map_err(|e| format!("{e}"))?;
         let message_id = MessageId::new(id).map_err(|e| format!("{e}"))?;
-        let target = MessageRef::new(&chat, message_id, None, true).map_err(|e| format!("{e}"))?;
+        let target =
+            MessageRef::new(&target_chat, message_id, None, true).map_err(|e| format!("{e}"))?;
+        let file = media.as_ref().and_then(|m| {
+            let remembered = self
+                .shared
+                .sent_files
+                .lock()
+                .ok()
+                .and_then(|f| f.get(id).cloned());
+            let handle = remembered.unwrap_or_else(|| m.handle.clone());
+            map::forwarded(&handle, 0).ok()
+        });
+        let content = map::edited(text, media.as_ref(), file, mentions, preview);
         self.client
-            .edit_message(EditRequest::new(target, wa::Message::text(text)))
+            .edit_message(EditRequest::new(target, content))
             .await
             .map(drop)
             .map_err(|e| format!("{e}"))
