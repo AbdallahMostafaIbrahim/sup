@@ -1515,21 +1515,27 @@ impl MediaStore {
         Some(crate::privacy::picture(&key(id), || image))
     }
 
-    /// A details grid tile for message `id`: the photo or poster when
-    /// decoded, else its thumbnail, decoded now and kept.
+    /// A details grid tile or file row icon for message `id`: the photo,
+    /// poster or document page when decoded, else its thumbnail, decoded
+    /// now and kept. A page decodes as sharp as the bubble shows it.
     pub fn tile(&self, id: i64) -> Image {
-        let bytes = {
+        let job = {
             let mut entries = self.entries.borrow_mut();
             let Some(e) = entries.get_mut(&id) else {
                 return Image::default();
             };
             let fresh = !e.full && !e.poster && !self.thumbs.borrow().contains_key(&id);
             e.thumb_done |= fresh;
-            fresh.then(|| e.info.thumbnail.clone())
+            fresh.then(|| {
+                (
+                    e.info.thumbnail.clone(),
+                    thumb_edge(e.info.kind).max(TILE_EDGE),
+                )
+            })
         };
-        if let Some(p) = bytes
-            .filter(|b| !b.is_empty())
-            .and_then(|b| pixels(&b, TILE_EDGE))
+        if let Some(p) = job
+            .filter(|(b, _)| !b.is_empty())
+            .and_then(|(b, edge)| pixels(&b, edge))
         {
             self.set_thumb(id, p, false);
         }

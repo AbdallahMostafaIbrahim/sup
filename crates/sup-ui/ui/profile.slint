@@ -1,7 +1,7 @@
 // A person's profile. It slides over the chat details panel when the user
 // opens a sender, a member or the header of a direct chat. Tab and
 // Shift+Tab move through its controls, Enter runs one, Esc goes back.
-import {Label, Avatar, Theme, Motion, Ease, IconBtn, Copyable, CopyButton} from "controls.slint";
+import {Label, Avatar, Theme, Motion, Ease, IconBtn, Copyable} from "controls.slint";
 
 export struct ProfileView {
     name: string,
@@ -82,19 +82,20 @@ component Tile inherits Rectangle {
     in property <bool> focused;
     callback fired();
     callback reveal(length, length);
-    height: 62px; border-radius: 12px;
+    height: 60px; border-radius: 12px;
     background: area.pressed ? Theme.menu-press : root.on ? Theme.mint-deep : area.has-hover ? Theme.hover : Theme.surface;
-    animate background { duration: Motion.hover; }
+    border-width: 1px; border-color: root.on ? Theme.mint.transparentize(70%) : transparent;
+    animate background, border-color { duration: Motion.hover; }
     accessible-role: button; accessible-label: root.label;
     accessible-action-default => { root.fired(); }
     changed focused => { if self.focused { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); } }
     Image {
-        y: 12px; width: 19px; height: 19px; source: root.icon;
+        y: 11px; width: 18px; height: 18px; source: root.icon;
         colorize: root.on ? Theme.mint : Theme.text-soft;
-        transform-scale: area.pressed ? 0.86 : 1;
+        transform-scale: area.pressed && !Motion.reduce ? 0.86 : 1;
         animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
     }
-    Label { y: 37px; height: 16px; width: parent.width - 6px; horizontal-alignment: center; text: root.label; font-size: 11.5px; color: root.on ? Theme.mint : Theme.text-soft; }
+    Label { y: 35px; height: 16px; width: parent.width - 8px; horizontal-alignment: center; text: root.label; font-size: 12px; color: root.on ? Theme.mint : Theme.text-soft; }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
     Ring { on: root.focused; }
 }
@@ -150,8 +151,8 @@ component Card inherits Rectangle {
         padding: 6px; padding-top: root.title != "" ? 12px : 6px; spacing: 2px;
         if root.title != "": HorizontalLayout {
             padding-left: 12px; padding-right: 12px; padding-bottom: 4px;
-            Text { text: root.title; font-size: 12.5px; font-weight: 600; color: Theme.muted; }
-            Text { text: root.trailing; font-size: 12.5px; color: Theme.muted; horizontal-alignment: right; }
+            Text { text: root.title; font-size: 12px; font-weight: 600; color: Theme.muted; }
+            Text { text: root.trailing; font-size: 12px; color: Theme.muted; horizontal-alignment: right; }
         }
         @children
     }

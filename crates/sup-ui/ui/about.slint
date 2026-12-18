@@ -1,7 +1,7 @@
 // About Sup: version, build flavor, third-party notices and Slint's
 // attribution. Slint's royalty-free license asks for AboutSlint here.
 import { AboutSlint, Palette as StdPalette } from "std-widgets.slint";
-import { Label, Theme, IconBtn, MenuItem } from "controls.slint";
+import { Theme, IconBtn, MenuItem } from "controls.slint";
 
 export global AboutInfo {
     in property <string> version;
@@ -14,11 +14,13 @@ export component AboutPanel inherits Rectangle {
     callback close();
     width: 400px;
     height: layout.preferred-height;
-    border-radius: 16px; background: Theme.surface;
+    border-radius: 16px; background: Theme.dialog; border-width: 1px; border-color: Theme.edge-soft;
     drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
     accessible-role: groupbox; accessible-label: "About Sup";
-    // Sup is dark, so Slint's logo and text use the dark variant.
-    init => { StdPalette.color-scheme = ColorScheme.dark; keys.focus(); }
+    // Slint's logo and text follow Sup's theme, not the Windows one.
+    private property <bool> light: Theme.light;
+    changed light => { StdPalette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; }
+    init => { StdPalette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; keys.focus(); }
     TouchArea {}
     keys := FocusScope {
         key-pressed(e) => {

@@ -1,7 +1,9 @@
 //! Pointer gestures over the message history: press and hold to select a
 //! message, a double-click beside it to reply, a triple-click to select all
 //! its text, middle-button autoscroll, and right-clicks that open a
-//! message's menu, text included, or replace an open menu.
+//! message's menu, text included, or replace an open menu. In split view
+//! the second pane takes the same clicks: the first press makes it the
+//! working pane, whose history then sits under the pointer.
 //!
 //! Message text takes ordinary presses for text selection, so Slint items
 //! never see a press that lands on it. These gestures watch the window's raw
@@ -32,6 +34,9 @@ pub const MAX_SPEED: f32 = 9000.0;
 /// scrolling until the next click. A longer press stops on release.
 const TAP: Duration = Duration::from_millis(350);
 const FRAME: Duration = Duration::from_millis(16);
+/// How long the history takes to lay out the second pane's chat after a
+/// right-click there makes it the working pane.
+const SETTLE: Duration = Duration::from_millis(60);
 
 /// The longest gap between the two clicks of a double-click: Windows'
 /// setting, 500 ms by default.
@@ -146,6 +151,14 @@ impl Gestures {
                     s.last_click = Some((now, x, y, clicks));
                     clicks
                 };
+                // The second pane becomes the working pane on the first
+                // press. Further clicks land on its messages in the main
+                // history, so double- and triple-clicks work as there.
+                if app.invoke_split_target(x, y) {
+                    app.invoke_split_activate();
+                    self.state.borrow_mut().swallow = Some(Button::Left);
+                    return true;
+                }
                 if clicks > 1 && app.invoke_hold_target(x, y) && app.get_counts().total == 0 {
                     if clicks == 2 {
                         // Beside the bubble this replies. On the text the
@@ -193,6 +206,21 @@ impl Gestures {
                 // and a selection in the text stays for Copy.
                 if app.invoke_hold_target(x, y) {
                     app.invoke_menu_at(x, y);
+                    self.state.borrow_mut().swallow = Some(Button::Right);
+                    return true;
+                }
+                // Over the second pane, its chat becomes the working one,
+                // then the message under the pointer opens its menu.
+                if app.invoke_split_target(x, y) {
+                    app.invoke_split_activate();
+                    let weak = self.app.clone();
+                    Timer::single_shot(SETTLE, move || {
+                        if let Some(app) = weak.upgrade()
+                            && app.invoke_hold_target(x, y)
+                        {
+                            app.invoke_menu_at(x, y);
+                        }
+                    });
                     self.state.borrow_mut().swallow = Some(Button::Right);
                     return true;
                 }

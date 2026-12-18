@@ -12,7 +12,7 @@ component LevelRow inherits Rectangle {
     in property <bool> focused;
     callback picked();
     height: 56px; border-radius: 10px;
-    background: area.pressed ? #ffffff14 : area.has-hover ? Theme.wash : transparent;
+    background: area.pressed ? Theme.wash-strong : area.has-hover ? Theme.wash : transparent;
     animate background { duration: Motion.quick; }
     border-width: root.focused ? 2px : 0px; border-color: Theme.mint;
     accessible-role: checkbox;
@@ -24,7 +24,7 @@ component LevelRow inherits Rectangle {
     // The radio dot.
     Rectangle {
         x: 14px; width: 18px; height: 18px; border-radius: 9px;
-        border-width: 2px; border-color: root.current ? Theme.mint : #7d8a92;
+        border-width: 2px; border-color: root.current ? Theme.mint : Theme.badge-muted;
         animate border-color { duration: Motion.quick; }
         Rectangle {
             width: root.current ? 8px : 0px; height: self.width; border-radius: self.width / 2; background: Theme.mint;
@@ -47,9 +47,9 @@ export component ChatNotifyDialog inherits Rectangle {
     init => { root.shown = true; keys.focus(); }
     width: 440px;
     height: col.preferred-height;
-    border-radius: 16px; background: Theme.surface; clip: true;
-    border-width: 1px; border-color: #ffffff12;
-    drop-shadow-blur: 32px; drop-shadow-offset-y: 10px; drop-shadow-color: #000000aa;
+    border-radius: 16px; background: Theme.dialog; clip: true;
+    border-width: 1px; border-color: Theme.edge-soft;
+    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
     opacity: root.shown ? 1 : 0;
     transform-scale: root.shown || Motion.reduce ? 1 : 0.96;
     transform-origin: { x: self.width / 2, y: self.height / 2 };

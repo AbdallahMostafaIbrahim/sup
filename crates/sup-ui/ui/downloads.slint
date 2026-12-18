@@ -32,7 +32,7 @@ component KindTile inherits Rectangle {
     in property <string> kind;
     in property <bool> dim;
     width: 40px; height: 40px; border-radius: 10px;
-    background: root.dim ? #ffffff0a : Theme.mint-deep;
+    background: root.dim ? Theme.wash : Theme.mint-deep;
     Image {
         width: 20px; height: 20px;
         colorize: root.dim ? Theme.muted : Theme.mint;
@@ -112,8 +112,8 @@ export component DownloadsPanel inherits Rectangle {
         if top < -list.content-y { list.content-y = -top; }
         if top + 66px > -list.content-y + list.visible-height { list.content-y = -(top + 66px - list.visible-height); }
     }
-    border-radius: 18px; background: Theme.surface; clip: true;
-    border-width: 1px; border-color: Theme.line;
+    border-radius: 18px; background: Theme.dialog; clip: true;
+    border-width: 1px; border-color: Theme.edge-soft;
     drop-shadow-blur: 40px; drop-shadow-offset-y: 14px; drop-shadow-color: Theme.shadow;
     opacity: root.shown ? 1 : 0;
     transform-scale: root.shown || Motion.reduce ? 1 : 0.96;

@@ -47,19 +47,22 @@ export global Storage {
     callback act(string, string);
 }
 
-component Heading inherits Rectangle {
+// Settings sections share these. Headings line up with the row labels.
+export component Heading inherits Rectangle {
     in property <string> text;
     height: 38px;
     Label { x: 12px; width: parent.width - 24px; height: parent.height - 6px; text: root.text; font-size: 12px; font-weight: 700; color: Theme.mint; vertical-alignment: bottom; }
 }
 
-component Group inherits Rectangle {
-    border-radius: 12px; background: Theme.well; border-width: 1px; border-color: Theme.line;
+// A group of rows on a raised plate.
+export component Group inherits Rectangle {
+    border-radius: 12px; background: Theme.surface; border-width: 1px; border-color: Theme.edge-soft;
     height: inner.preferred-height;
     inner := VerticalLayout { padding: 4px; spacing: 2px; @children }
 }
 
-component Note inherits Rectangle {
+// A line of explanation under a group.
+export component Note inherits Rectangle {
     in property <string> text;
     height: note.preferred-height + 10px;
     note := Text { x: 12px; y: 6px; width: parent.width - 24px; text: root.text; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
@@ -176,14 +179,14 @@ component BudgetSlider inherits FocusScope {
         Rectangle { x: 0; width: parent.width * root.f; border-radius: 3px; background: Theme.mint; animate width { duration: Motion.menu; } }
         for i in Storage.budget-steps: Rectangle {
             x: parent.width * i / max(1, Storage.budget-steps - 1) - 1px; y: 1px; width: 2px; height: 4px;
-            background: #ffffff30;
+            background: Theme.edge;
         }
     }
     Rectangle {
         x: track.width * root.f - self.width / 2; y: (parent.height - self.height) / 2;
         width: 18px; height: 18px; border-radius: 9px; background: Theme.text;
         border-width: root.has-focus ? 3px : 0; border-color: Theme.mint;
-        drop-shadow-blur: 4px; drop-shadow-color: #00000066;
+        drop-shadow-blur: 4px; drop-shadow-color: Theme.shadow-soft;
         animate x { duration: Motion.menu; easing: Ease.settle; }
     }
     TouchArea {
@@ -227,7 +230,7 @@ export component StoragePane inherits VerticalLayout {
             if !Storage.offline-demo: Rectangle {
                 x: 12px; y: 70px; width: parent.width - 24px; height: 8px; border-radius: 4px; background: Theme.base; clip: true;
                 Rectangle { x: 0; width: parent.width * min(1, Storage.cache-share); background: Theme.mint; animate width { duration: Motion.slide; easing: Ease.settle; } }
-                Rectangle { x: 0; width: parent.width * min(1, Storage.kept-share); background: #3fae8d; animate width { duration: Motion.slide; easing: Ease.settle; } }
+                Rectangle { x: 0; width: parent.width * min(1, Storage.kept-share); background: Theme.mint.darker(30%); animate width { duration: Motion.slide; easing: Ease.settle; } }
             }
             if !Storage.offline-demo: Label { x: 12px; y: 84px; height: 18px; width: parent.width - 24px; text: Storage.summary; font-size: 12px; color: Theme.muted; }
         }

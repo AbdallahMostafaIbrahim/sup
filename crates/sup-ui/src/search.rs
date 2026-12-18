@@ -244,7 +244,7 @@ impl Inbox {
     fn demo_hits(&self, f: &SearchFilter) -> Vec<Hit> {
         let mut out = vec![];
         if f.starred {
-            // Starring is not stored yet.
+            // The demo search does not cover stars.
             return out;
         }
         let chat_name = f.chat_name.as_deref().map(|n| search_key(n.trim()));
@@ -373,10 +373,10 @@ impl Inbox {
         let shown = self.search.hits.len();
         let status = if q.is_empty() {
             "Search messages in every chat. Narrow it with from:name, in:\"chat\", has:image or after:2026-01-01."
-        } else if q.starred {
-            "Starred messages are not available yet."
         } else if self.search.loading && shown == 0 {
             "Searching…"
+        } else if shown == 0 && q.starred {
+            "No starred messages found."
         } else if shown == 0 {
             "No messages found."
         } else {

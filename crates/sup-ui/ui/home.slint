@@ -72,7 +72,7 @@ component Pill inherits Rectangle {
     in property <image> icon;
     callback fired();
     height: 36px;
-    width: row.preferred-width + 28px;
+    width: row.preferred-width;
     border-radius: 10px;
     background: root.primary
         ? (area.pressed ? Theme.mint-hover : area.has-hover ? Theme.mint-hover : Theme.mint)
@@ -87,9 +87,13 @@ component Pill inherits Rectangle {
     accessible-label: root.label;
     accessible-action-default => { root.fired(); }
     row := HorizontalLayout {
-        x: 14px; width: self.preferred-width;
+        padding-left: 14px; padding-right: 14px;
         spacing: 8px;
-        Image { y: (parent.height - self.height) / 2; width: 16px; height: 16px; source: root.icon; colorize: root.primary ? Theme.on-accent : Theme.text-soft; accessible-role: none; }
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            Image { width: 16px; height: 16px; source: root.icon; colorize: root.primary ? Theme.on-accent : Theme.text-soft; accessible-role: none; }
+        }
         Text { text: root.label; color: root.primary ? Theme.on-accent : Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
         if root.keys != "": Text { text: root.keys; color: root.primary ? Theme.on-accent.transparentize(35%) : Theme.muted; font-size: 12px; vertical-alignment: center; }
     }

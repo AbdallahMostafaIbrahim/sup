@@ -530,6 +530,18 @@ export component App inherits Window {
     public pure function hold-target(x: length, y: length) -> bool {
         return root.modal == "" && !root.dragging && !Locker.locked && in-history(x, y);
     }
+    // True when the window point (x, y) is over the second pane's history,
+    // below its header and pinned bar and above its composer, with no menu
+    // or drag open.
+    public pure function split-target(x: length, y: length) -> bool {
+        return root.modal == "" && !root.dragging && split-pane.visible
+            && x >= split-pane.x && x < split-pane.x + split-pane.width
+            && y >= split-pane.y + (root.split-pin-count > 0 ? 124px : 68px)
+            && y < split-pane.y + split-pane.height - 80px;
+    }
+    // Make the second pane the working one. Its chat moves to the main
+    // history, which takes its place, so rows stay under the pointer.
+    public function split-activate() { root.bar("split-focus", 0); }
     // Select the message under (x, y). Each row checks the point.
     public function hold-at(x: length, y: length) {
         hold-x = x; hold-y = y; hold-request += 1;
@@ -1187,7 +1199,6 @@ export component App inherits Window {
             y: parent.height - self.height - 16px;
             height: field.height + ctx.room + link.room + (root.attachments.length > 0 ? 72px : 0px);
             focused: field.focused && root.counts.total == 0;
-            tall: field.tall || ctx.room > 0 || link.room > 0 || root.attachments.length > 0;
             ctx := ContextBar {
                 x: 0; y: 0; width: parent.width;
                 context: root.context;
@@ -1401,7 +1412,8 @@ export component App inherits Window {
             if e.text == Key.Escape { root.dismiss(); return accept; }
             return reject;
         }
-        Rectangle { background: root.modal == "shortcuts" || root.modal == "palette" || root.modal == "settings" || root.modal == "about" || root.modal == "chat-notify" || root.modal == "forward" || root.modal == "downloads" || root.modal == "folder" ? Theme.scrim : transparent; }
+        // Dialogs dim the window. Menus and the emoji picker float over it.
+        Rectangle { background: root.modal == "menu" || root.modal == "emoji" ? transparent : Theme.scrim; }
         TouchArea { clicked => { root.dismiss(); } }
         if root.modal == "menu": ContextMenu {
             width: root.editing-menu ? 304px : 236px;
