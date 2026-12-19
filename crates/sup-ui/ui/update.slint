@@ -1,0 +1,72 @@
+// Updates: the state Rust shows in Settings, About, and the card at the
+// bottom of the chat list. See src/update.rs and crates/sup-update.
+import { Label, Theme, Motion, Ease, IconBtn } from "controls.slint";
+import { Btn } from "storage.slint";
+
+export global Updater {
+    // A release key is built in. Without one Sup makes no update requests.
+    in property <bool> configured;
+    // 0 Automatic, 1 Notify only, 2 Off.
+    in property <int> mode;
+    in property <bool> prereleases: true;
+    // idle, checking, available, downloading, ready, manual or installing.
+    in property <string> phase: "idle";
+    // The line under the version in Settings, About.
+    in property <string> status;
+    // The card in the chat list: "", ready, available, manual or failed.
+    in property <string> card;
+    in property <string> card-title;
+    in property <string> card-note;
+    // The offered version has a release page.
+    in property <bool> has-notes;
+    // "check", "download", "restart", "notes", "dismiss", "mode" with 0 to
+    // 2, or "prereleases" with on or off.
+    callback act(string, string);
+}
+
+// A calm card above the chat list's footer. It never covers the lock
+// screen: the side panel hides while Sup is locked.
+export component UpdateCard inherits Rectangle {
+    height: col.preferred-height;
+    border-radius: 12px; background: Theme.surface; border-width: 1px; border-color: Theme.edge-soft;
+    // Fades in when a card arrives. Instant with reduced motion.
+    opacity: Updater.card != "" ? 1 : 0;
+    animate opacity { duration: Motion.base; easing: ease-out; }
+    accessible-role: groupbox;
+    accessible-label: Updater.card-title;
+    accessible-description: Updater.card-note;
+    col := VerticalLayout {
+        padding: 12px; padding-right: 40px; spacing: 8px;
+        HorizontalLayout {
+            spacing: 10px;
+            Rectangle {
+                width: 28px; height: 28px; border-radius: 14px;
+                background: Updater.card == "failed" ? Theme.raised : Theme.mint-deep;
+                Image {
+                    width: 16px; height: 16px; colorize: Updater.card == "failed" ? Theme.muted : Theme.mint;
+                    source: Updater.card == "failed" ? @image-url("../../../assets/icons/circle-alert.svg") : @image-url("../../../assets/icons/cloud-download.svg");
+                    accessible-role: none;
+                }
+            }
+            VerticalLayout {
+                spacing: 2px; alignment: center;
+                Text { text: Updater.card-title; font-size: 13px; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+                Text { text: Updater.card-note; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px; alignment: start;
+            if Updater.card == "ready": Btn { label: "Restart to update"; primary: true; fired => { Updater.act("restart", ""); } }
+            if Updater.card == "available": Btn { label: "Download"; primary: true; fired => { Updater.act("download", ""); } }
+            if Updater.card == "manual": Btn { label: "Open release page"; primary: true; fired => { Updater.act("notes", ""); } }
+            if Updater.card != "manual" && Updater.has-notes: Btn { label: "Release notes"; fired => { Updater.act("notes", ""); } }
+        }
+    }
+    IconBtn {
+        x: parent.width - self.width - 4px; y: 4px; width: 30px; height: 30px; glyph: 16px;
+        tip-above: true; tip-end: true;
+        icon: @image-url("../../../assets/icons/x.svg");
+        label: "Hide";
+        fired => { Updater.act("dismiss", ""); }
+    }
+}

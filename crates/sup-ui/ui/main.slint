@@ -28,6 +28,7 @@ import {ComposerCard, ComposerField, ContextBar, MentionPopup, Mention, Context,
 import {ForwardPicker, ForwardChat, ForwardItem} from "forward.slint";
 import {Create, PollRow, Person, PollDialog, ContactsDialog, LocationDialog, EventDialog} from "create.slint";
 import {ToastStack, ToastItem} from "toast.slint";
+import {Updater, UpdateCard} from "update.slint";
 import {HomePage, HomeStats, HomeTally, HomeTop, HomeBar, HomeRow} from "home.slint";
 export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker, EmojiPane, AboutInfo }
 export { TabItem, Cap, Member, Shared, ChatWindow, Mention, Context }
@@ -36,7 +37,7 @@ export { Create, PollRow, Person }
 export { Theme, Density, Wall, ListChip, Bulk, FolderPick, Looks, Swatch, Clip }
 export { Player, ToastItem, HomeStats, HomeTally, HomeTop, HomeBar, HomeRow }
 export { Recording, NowPlaying, StickerPane, StickerCell, StickerRow, Quick, VoicePrefs }
-export { Thumb, Transfers, TransferRow, Storage, ChatUse, KindUse, DiagLine }
+export { Thumb, Transfers, TransferRow, Storage, ChatUse, KindUse, DiagLine, Updater }
 export struct Counts { total:int, files:int, text:int, forward:int }
 
 export component App inherits Window {
@@ -840,6 +841,8 @@ export component App inherits Window {
         property <length> head-h: slim ? 110px : filters-y + 42px;
         property <length> sync-h: root.syncing && root.side-view == "" && !slim ? 42px : 0px;
         property <length> list-top: head-h + sync-h + (archived-row || (root.side-view != "" && !slim) ? 52px : 0px);
+        // An update card sits above the footer; the lists end above it.
+        property <length> card-h: update-card.visible ? update-card.height + 12px : slim && Updater.card == "ready" ? 48px : 0px;
         if root.syncing && root.side-view == "" && !slim: Rectangle {
             x: 16px; y: head-h - 2px; width: parent.width - 32px; height: 36px;
             border-radius: 10px; background: Theme.mint-deep;
@@ -875,7 +878,7 @@ export component App inherits Window {
         // The list runs to the panel edge. Rows stop 14px short, so the
         // overlay scrollbar has its own gutter and never covers a badge.
         chat-list := ListView {
-            x: slim ? 4px : 8px; y: list-top; width: parent.width - (slim ? 5px : 9px); height: parent.height - list-top - 50px;
+            x: slim ? 4px : 8px; y: list-top; width: parent.width - (slim ? 5px : 9px); height: parent.height - list-top - 50px - card-h;
             visible: root.side-view != "starred";
             horizontal-scrollbar-policy: always-off;
             changed content-y => {
@@ -897,7 +900,7 @@ export component App inherits Window {
             }
         }
         starred-list := ListView {
-            x: 8px; y: list-top; width: parent.width - 9px; height: parent.height - list-top - 50px;
+            x: 8px; y: list-top; width: parent.width - 9px; height: parent.height - list-top - 50px - card-h;
             visible: root.side-view == "starred";
             horizontal-scrollbar-policy: always-off;
             for s in root.starred: ChatRow {
@@ -946,6 +949,17 @@ export component App inherits Window {
             icon: @image-url("../../../assets/icons/star.svg");
             title: "No starred messages";
             note: "Star a message with S, or from its menu, to keep it here.";
+        }
+        update-card := UpdateCard {
+            x: 12px; width: parent.width - 24px; y: parent.height - 48px - self.height - 10px;
+            visible: Updater.card != "" && !slim;
+        }
+        if slim && Updater.card == "ready": IconBtn {
+            x: (parent.width - self.width) / 2; y: parent.height - 48px - self.height - 6px;
+            primary: true; tip-above: true;
+            icon: @image-url("../../../assets/icons/cloud-download.svg");
+            label: Updater.card-title + ". Restart to update";
+            fired => { Updater.act("restart", ""); }
         }
         Rectangle {
             y: parent.height - 48px; height: 48px; width: parent.width;

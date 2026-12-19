@@ -40,6 +40,7 @@ mod storage;
 mod tabs;
 mod text;
 mod toast;
+mod update;
 mod video;
 mod voice;
 
@@ -69,6 +70,8 @@ mod shell_tests;
 mod tests;
 #[cfg(test)]
 mod transfers_tests;
+#[cfg(test)]
+mod update_tests;
 #[cfg(test)]
 mod voice_tests;
 
@@ -338,6 +341,7 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
         });
     }
     about(app, &state);
+    update::bind(app);
     app.on_emoji_backspace(|text, cursor| {
         text::emoji_cluster_start(&text, cursor.max(0) as usize).map_or(-1, |s| s as i32)
     });
@@ -755,6 +759,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     background::start(&app, state.clone(), resident, &instance, mode, hidden);
+    // Deferred: the first check runs two minutes in. See src/update.rs.
+    update::start(resident, mode);
     idle::install(&app, hidden);
     app.set_custom_frame(frame::custom());
     if !hidden {
@@ -831,5 +837,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The engine finishes queued saves, then stops.
     state.borrow_mut().shutdown();
     background::stop();
+    // A ready update installs now: Restart asked for it, or Sup is quitting.
+    update::finish();
     Ok(())
 }

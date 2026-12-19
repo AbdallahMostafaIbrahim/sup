@@ -58,6 +58,7 @@ const PRIVACY: u32 = 2;
 const LOCK: u32 = 3;
 const QUIT: u32 = 4;
 const DND: u32 = 5;
+const UPDATE: u32 = 6;
 /// Do not disturb steps: hours, then until 08:00, then until turned off.
 const DND_HOURS: [i64; 3] = [1, 3, 8];
 const DND_STEPS: usize = DND_HOURS.len() + 2;
@@ -231,6 +232,11 @@ fn dnd_until(step: usize, now: i64, minute: u16) -> i64 {
         }
         _ => -1,
     }
+}
+
+/// Rebuild the tray menu, such as when an update becomes ready.
+pub fn refresh_tray() {
+    with(|bg| bg.refresh_tray());
 }
 
 /// Remove the tray icon and toasts. Call after the event loop ends.
@@ -577,6 +583,7 @@ impl Background {
                 self.set("dnd", if on { "off" } else { "1h" });
             }
             TrayEvent::Command(QUIT) => self.quit(),
+            TrayEvent::Command(UPDATE) => crate::update::restart(),
             TrayEvent::SessionLocked if self.settings.borrow().lock_with_windows => {
                 self.lock_now();
             }
@@ -587,26 +594,33 @@ impl Background {
     fn refresh_tray(&self) {
         let s = self.settings.borrow();
         if let Some(tray) = &*self.tray.borrow() {
-            tray.set_menu(vec![
-                MenuItem {
-                    default: true,
-                    ..MenuItem::new(OPEN, "Open Sup")
-                },
-                MenuItem {
-                    checked: s.privacy,
-                    ..MenuItem::new(PRIVACY, "Privacy mode")
-                },
-                MenuItem {
-                    checked: s.dnd(self.system.now_ms()),
-                    ..MenuItem::new(DND, "Do not disturb for 1 hour")
-                },
-                MenuItem {
-                    enabled: s.lock_enabled() && !self.locked(),
-                    ..MenuItem::new(LOCK, "Lock Sup")
-                },
-                MenuItem::separator(),
-                MenuItem::new(QUIT, "Quit Sup"),
-            ]);
+            let update = crate::update::ready_version()
+                .map(|v| MenuItem::new(UPDATE, &format!("Restart to update to Sup {v}")));
+            tray.set_menu(
+                vec![
+                    MenuItem {
+                        default: true,
+                        ..MenuItem::new(OPEN, "Open Sup")
+                    },
+                    MenuItem {
+                        checked: s.privacy,
+                        ..MenuItem::new(PRIVACY, "Privacy mode")
+                    },
+                    MenuItem {
+                        checked: s.dnd(self.system.now_ms()),
+                        ..MenuItem::new(DND, "Do not disturb for 1 hour")
+                    },
+                    MenuItem {
+                        enabled: s.lock_enabled() && !self.locked(),
+                        ..MenuItem::new(LOCK, "Lock Sup")
+                    },
+                    MenuItem::separator(),
+                ]
+                .into_iter()
+                .chain(update)
+                .chain([MenuItem::new(QUIT, "Quit Sup")])
+                .collect(),
+            );
         }
     }
 
