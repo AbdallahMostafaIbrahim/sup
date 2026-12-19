@@ -12,7 +12,10 @@ use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 /// PLACEHOLDER: all zeros means "not set up". A build with this value makes
 /// no update requests and says so in Settings, About. Generate the real key
 /// with `scripts/update-key.ps1` and paste the line it prints here.
-pub const RELEASE_KEY: [u8; 32] = [0; 32];
+pub const RELEASE_KEY: [u8; 32] = [
+    0xc8, 0x51, 0xe5, 0xa1, 0x0e, 0xfd, 0x34, 0x35, 0xdf, 0xfd, 0x13, 0x88, 0xa5, 0x9c, 0xe6, 0x22,
+    0x5e, 0x8f, 0xf8, 0x08, 0x5b, 0x73, 0x7e, 0xe2, 0x4d, 0xd1, 0xd4, 0x99, 0x17, 0x86, 0xd1, 0xe8,
+];
 
 /// The built-in public key, or `None` while it is the placeholder.
 pub fn release_key() -> Option<[u8; 32]> {

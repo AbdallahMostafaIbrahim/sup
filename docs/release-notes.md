@@ -1,4 +1,16 @@
-# Sup 0.1.0 alpha
+# Sup 0.1.1
+
+Released December 19, 2026. Windows 10 and 11, 64-bit. Install it over 0.1.0 by hand once; from here on Sup updates itself.
+
+## What's new
+
+- **Automatic updates.** Sup checks this project's GitHub Releases about two minutes after it starts, then every six hours. It downloads a newer installer in the background, checks it against a manifest signed with the project's Ed25519 key, and shows "Restart to update". If you ignore it, the update installs the next time you quit Sup. Your data stays. Settings, About has a "Check for updates" button and a choice of Automatic, Notify only or Off. The check is the only request Sup makes to a host other than WhatsApp, and it carries no account details. See [release.md](release.md).
+- **Faster start, less memory.** On 200,000 synthetic messages, startup to a usable inbox went from 2.2 s to 0.76 s and idle memory from 109 MB to 30 MB. Sup loads a chat's messages when you open it and frees memory when it goes to the tray. See [performance measurements](performance.md).
+- **Marking a big chat read is instant.** A new index replaces a scan of the whole chat. Building it takes a moment once, on the first start.
+
+Everything in 0.1.0 below still applies.
+
+## Sup 0.1.0 alpha
 
 The first release, for the owner and people who accept the account risk. Released December 18, 2026. Version 0.1.0, archive schema 18. Windows 10 and 11, 64-bit. Free software under [AGPL-3.0-or-later](../LICENSE).
 
