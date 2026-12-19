@@ -7,7 +7,7 @@ Decisions only the owner can make before sharing Sup more widely. Each one says 
 | [A license for Sup](#a-license-for-sup) | Any public release or public source | **Decided: AGPL-3.0-or-later** (December 18, 2026) | Done |
 | [wacore-libsignal provenance](#wacore-libsignal-provenance) | A public release | **Settled by AGPL-3.0** | Asking the maintainers is still good practice, no longer a blocker |
 | [Code signing](#code-signing) | Sharing beyond a few trusted people | Unsigned, with SHA-256 hashes | Stay unsigned for the private alpha. Sign with Microsoft's Trusted Signing before a public release |
-| [Updates](#updates) | A second release to other people | Manual: run the newer installer | No updater in 0.1.0. Later, an opt-in check, off by default, for signed installers only |
+| [Updates](#updates) | A second release to other people | **Decided: automatic updates from GitHub Releases** (December 19, 2026) | Generate the release key and set the `SUP_UPDATE_KEY` secret before the next tag |
 
 ## A license for Sup
 
@@ -57,14 +57,21 @@ Recommendation: stay unsigned while the build goes only to people who can check 
 
 ## Updates
 
-Today: Sup has no update check and makes no request to any host but WhatsApp and, when the user turns previews on, linked sites. Upgrading means running the newer installer, which keeps the data folder. That path is tested; see [the release checklist](release-checklist.md#install-upgrade-and-uninstall).
+**Decided December 19, 2026:** updates come from the public repository's [GitHub Releases](https://github.com/AbdallahMostafaIbrahim/sup/releases). Sup installs them the way Chrome and VS Code do: it downloads in the background, checks the download, shows "Restart to update" and installs on the next quit if the user ignores it. Pre-releases count while Sup is in alpha. [release.md](release.md#updates) describes how it works and how to cut a release.
 
-Options:
+What the decision settles:
 
-1. Manual only. Share each installer with its hash.
-2. An opt-in check, off by default: Sup fetches a small version file from a public release page and offers a link. Sup never downloads or runs the installer on its own.
-3. Automatic download and install. Needs signing, a public host and rollback. Out of scope for V1.
+- **Host.** The repository is public, so its releases are the feed. No other server.
+- **Trust.** Each release carries `sup-update.json` with each installer's size and SHA-256, and an Ed25519 signature over it. Sup trusts only the public key built into it. The installers stay unsigned for Windows; the update signature is separate from code signing.
+- **Default.** Automatic. Settings, About offers Automatic, Notify only and Off, and a switch for pre-releases.
+- **Privacy.** The check and the download are the only requests Sup makes to a host other than WhatsApp and, when previews are on, linked sites. They go to `api.github.com` and GitHub's download hosts and carry a `Sup/<version>` user agent and nothing about the user or the account.
+- **Rollback.** None automatic. A failed install leaves the old version in place, and Sup says so once at the next start. Downgrades stay manual.
 
-Constraints: the product brief promises no hosted backend and no telemetry. A check is a request to a host other than WhatsApp, so it must stay opt-in and send nothing but the request itself. The repository is private, so a release page would need a public mirror.
+Owner actions before the next tag:
 
-Recommendation: 1 for 0.1.0. Consider 2 only after signing is in place, so the check never points at an unsigned file.
+1. Run `scripts/update-key.ps1` on a PC you trust. It writes the private key to `%USERPROFILE%\.sup-release\update-key` and prints the public key.
+2. Paste the printed `RELEASE_KEY` line into `crates/sup-update/src/key.rs` and commit it.
+3. Add the repository secret `SUP_UPDATE_KEY`: the base64 of the private key file, as the script prints.
+4. Back up the private key offline. Losing it means installed copies can no longer update on their own.
+
+Before this decision, the options were manual installs only, an opt-in check that links to the release page, or automatic download and install. The brief's promise of no hosted backend and no telemetry holds: GitHub serves static files, and the check sends nothing but the request.
