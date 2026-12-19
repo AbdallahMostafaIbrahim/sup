@@ -1,6 +1,8 @@
 name: Release
-# Builds both installers on a version tag or by hand. The push workflow in
-# windows.yml stays fast and never builds the live flavor.
+# Builds both installers on a version tag or by hand. On a v* tag it also
+# writes the update manifest, signs it with the SUP_UPDATE_KEY secret and
+# publishes the GitHub release that installed copies update from. The push
+# workflow in windows.yml stays fast and never builds the live flavor.
 on:
   push:
     tags: ['v*']
@@ -59,3 +61,81 @@ jobs:
           name: third-party-notices
           path: THIRD_PARTY_NOTICES.html
           if-no-files-found: error
+
+  # Runs only for v* tags. Collects both installers, writes sup-update.json
+  # for them, signs it when the SUP_UPDATE_KEY secret is set (the private
+  # key file, base64), and creates or updates the release. Tags with a
+  # hyphen, such as v0.2.0-alpha.1, become pre-releases.
+  publish:
+    name: Publish the release
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-release
+          save-if: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect installers and hashes
+        shell: pwsh
+        run: |
+          $version = '${{ github.ref_name }}'.TrimStart('v')
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Get-ChildItem artifacts -Recurse -Filter "Sup-$version-*-setup.exe" | Copy-Item -Destination dist
+          $lines = Get-ChildItem artifacts -Recurse -Filter "Sup-$version-SHA256SUMS.txt" | Get-Content
+          $lines | Sort-Object { ($_ -split '\s+', 2)[1] } -Unique | Set-Content -Encoding ascii "dist/Sup-$version-SHA256SUMS.txt"
+          Get-ChildItem dist
+      - name: Write and sign the update manifest
+        shell: pwsh
+        env:
+          SUP_UPDATE_KEY: ${{ secrets.SUP_UPDATE_KEY }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $version = $tag.TrimStart('v')
+          $repo = $env:GITHUB_REPOSITORY
+          cargo run --release --locked -q -p sup-update --bin sup-release -- manifest `
+            --version $version --dist dist `
+            --base-url "https://github.com/$repo/releases/download/$tag" `
+            --notes "https://github.com/$repo/releases/tag/$tag"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not $env:SUP_UPDATE_KEY) {
+            Write-Output '::warning::SUP_UPDATE_KEY is not set. The manifest is unsigned, so installed copies will not offer this release.'
+            exit 0
+          }
+          $key = Join-Path $env:RUNNER_TEMP 'update-key'
+          try {
+            [IO.File]::WriteAllBytes($key, [Convert]::FromBase64String($env:SUP_UPDATE_KEY))
+            cargo run --release --locked -q -p sup-update --bin sup-release -- sign --key $key dist/sup-update.json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            cargo run --release --locked -q -p sup-update --bin sup-release -- verify dist/sup-update.json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item $key -Force -ErrorAction SilentlyContinue
+          }
+      - name: Create or update the GitHub release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = '${{ github.ref_name }}'
+          $version = $tag.TrimStart('v')
+          $repo = $env:GITHUB_REPOSITORY
+          $files = @(Get-ChildItem dist -File | Where-Object { $_.Name -like 'Sup-*' -or $_.Name -like 'sup-update.json*' } | ForEach-Object FullName)
+          $notes = "Sup $version for Windows 10 and 11, 64-bit. Check each installer against Sup-$version-SHA256SUMS.txt before you run it. Release notes: https://github.com/$repo/blob/$tag/docs/release-notes.md"
+          gh release view $tag --repo $repo *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag @files --repo $repo --clobber
+          } else {
+            $pre = @()
+            if ($version.Contains('-')) { $pre = @('--prerelease') }
+            gh release create $tag @files --repo $repo --verify-tag --title "Sup $version" --notes $notes @pre
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
