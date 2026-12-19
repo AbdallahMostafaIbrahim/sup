@@ -15,6 +15,7 @@ sup-engine.workspace = true
 sup-platform.workspace = true
 sup-protocol.workspace = true
 sup-store.workspace = true
+sup-update.workspace = true
 slint.workspace = true
 tokio = { version = "1.54", features = ["rt", "time"] }
 sup-wa = { path = "../sup-wa", optional = true }
