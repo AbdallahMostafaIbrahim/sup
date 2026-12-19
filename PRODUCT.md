@@ -40,7 +40,7 @@ Calls, Status, Channels, group administration, community management and sharing 
 
 The user already uses ZapFast. Compare Sup with ZapFast and WhatsApp Desktop on the same Windows machine. Favor fast input and chat switching when a smaller cache would cause visible delays. Track the memory cost of that choice.
 
-Sup connects directly to WhatsApp. It needs no Sup account, hosted backend or telemetry. The user has one WhatsApp number. Never use it for automated tests.
+Sup connects directly to WhatsApp. It needs no Sup account, hosted backend or telemetry. Besides link previews the user turns on, its only other request is the update check: it reads the public release list on `api.github.com` and downloads installers from GitHub, sending nothing about the user or the account. Settings can turn it off. The user has one WhatsApp number. Never use it for automated tests.
 
 ## Design principles
 

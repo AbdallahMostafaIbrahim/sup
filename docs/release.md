@@ -48,12 +48,13 @@ The script:
 3. Builds each flavor and copies its `sup.exe` to `dist\stage\<flavor>`.
 4. Compiles [packaging/sup.iss](../packaging/sup.iss) into `dist\Sup-<version>-<flavor>-setup.exe`.
 5. Prints SHA-256 hashes and writes them to `dist\Sup-<version>-SHA256SUMS.txt`.
+6. Writes `dist\sup-update.json`, the [update manifest](#updates) for every installer of this version in `dist`. With `-UpdateKey <file>`, or `SUP_UPDATE_KEY` naming the key file, it signs it into `dist\sup-update.json.sig`. The key must sit outside the repository.
 
 If the notices change, commit the new file.
 
 ### CI
 
-[release.yml](../.github/workflows/release.yml) runs the script for both flavors on a `v*` tag or a manual run. It uploads each installer with its hash file and the notices as workflow artifacts. The push workflow, [windows.yml](../.github/workflows/windows.yml), stays fast and never builds the live flavor.
+[release.yml](../.github/workflows/release.yml) runs the script for both flavors on a `v*` tag or a manual run. It uploads each installer with its hash file and the notices as workflow artifacts. On a `v*` tag, a last job collects both installers, writes `sup-update.json`, signs it with the `SUP_UPDATE_KEY` secret and creates or updates the GitHub release with the installers, `Sup-<version>-SHA256SUMS.txt`, `sup-update.json` and `sup-update.json.sig`. A tag with a hyphen, such as `v0.2.0-alpha.1`, becomes a pre-release. Without the secret the manifest stays unsigned and the job warns; installed copies then ignore the release. The push workflow, [windows.yml](../.github/workflows/windows.yml), stays fast and never builds the live flavor.
 
 ## Install
 
@@ -77,7 +78,7 @@ Add `/DIR="<folder>"` to install somewhere else and `/TASKS=desktopicon` for the
 
 ## Upgrade
 
-Run the newer installer. It finds the existing folder, closes Sup if it is running and replaces `sup.exe`. Your data folder is not touched.
+Sup updates itself from GitHub Releases; see [Updates](#updates). To upgrade by hand, run the newer installer. It finds the existing folder, closes Sup if it is running and replaces `sup.exe`. Your data folder is not touched.
 
 This also works over a manual copy at `%LOCALAPPDATA%\Programs\Sup`. Existing shortcuts that point at that `sup.exe` keep working.
 
@@ -107,8 +108,77 @@ To test the installer on a PC that already has Sup, build it with `/DTestId`. It
 | Live archive and keys | `%LOCALAPPDATA%\Sup\live` |
 | Live diagnostics log | `%LOCALAPPDATA%\Sup\live\sup.log` |
 | Installer log | `%TEMP%\Setup Log <date> #<n>.txt` |
+| Updates: downloads, `update.txt` and the last update's `install.log` | `%LOCALAPPDATA%\Sup\updates` |
 
 The archives are SQLCipher databases. Their keys are protected with your Windows account through DPAPI, so the data cannot be opened by another Windows user or on another computer. The uninstaller's data option honors `SUP_DATA_DIR` the same way the app does.
+
+## Updates
+
+Decided December 19, 2026. See [owner decisions](owner-decisions.md#updates).
+
+### What Sup does
+
+1. **Check.** About two minutes after it starts, and every six hours while it runs, Sup asks `https://api.github.com/repos/AbdallahMostafaIbrahim/sup/releases` for the release list. It skips drafts and anything not newer than the running version. Version order follows Semantic Versioning, so `0.2.0-alpha.2` comes after `0.2.0-alpha.1` and before `0.2.0`. Sup never offers an older or equal version. Pre-releases count unless the user turns off **Include pre-releases**.
+2. **Verify the manifest.** The newest candidate must carry `sup-update.json` and `sup-update.json.sig`. Sup checks the Ed25519 signature over the manifest's exact bytes with the public key built into it, `RELEASE_KEY` in [key.rs](../crates/sup-update/src/key.rs). An unsigned, tampered or differently signed manifest is rejected. So is a manifest whose version differs from its tag.
+3. **Download.** Sup downloads the installer for its own flavor, offline or live, to `%LOCALAPPDATA%\Sup\updates\`. A dropped connection keeps the partial file and the next attempt resumes it. The finished file must match the manifest's size and SHA-256. A mismatch or an HTTP error deletes the partial file.
+4. **Offer.** A card at the bottom of the chat list says "Sup 0.2.0 is ready" with **Restart to update** and **Release notes**. The tray menu gains "Restart to update to Sup 0.2.0". The card hides while Sup is locked, like the rest of the window.
+5. **Install.** **Restart to update** quits through the usual path, which saves drafts, tabs and the window, then runs the installer with `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG=<updates>\install.log /RELAUNCH=<mode>`. `/RELAUNCH` makes [sup.iss](../packaging/sup.iss) start Sup again in the mode it ran in: demo, mock or live. If the user ignores the card, quitting Sup from the tray or the window runs the same install without `/RELAUNCH`. Closing the window to the tray does not. Sup checks the file's hash once more before it runs it.
+6. **Confirm.** Before it runs the installer, Sup notes the version in `updates\update.txt`. At the next start, if Sup still runs the old version three minutes after that note, the card says "Sup 0.2.0 did not install" once. The old version keeps working. After two failed installs of one version, Sup stops installing it on quit and waits for a click. A successful install deletes the downloaded installers.
+
+A failed check or download waits 10 minutes, then 30, then 2 hours, then the usual 6 hours. A failed check keeps a ready update ready.
+
+Settings, About shows the state and offers **Check for updates**, **Install updates** (Automatic, Notify only or Off) and **Include pre-releases**. Notify only shows a card with **Download** instead of downloading. Off makes no request unless the user clicks **Check for updates**. The choice lives in `updates\update.txt`, outside the encrypted archives, because it applies to every mode.
+
+Requests carry `User-Agent: Sup/<version>` and the `Accept` header, nothing else. They go to `api.github.com` and the download hosts GitHub redirects to. They use https only, through the same rustls and ring as the rest of Sup. The code is in [crates/sup-update](../crates/sup-update) and [src/update.rs](../crates/sup-ui/src/update.rs).
+
+The installer's Restart Manager closes every running Sup, including one in another mode. Quitting the demo while live Sup waits in the tray closes the live one too.
+
+A build whose `RELEASE_KEY` is still the all-zero placeholder makes no update requests and says "Updates are not set up in this build." Screenshots, measurements and tests start no update worker. `SUP_UPDATE_FEED` points the check at another release list, such as a test repository's; the manifest must still be signed with the built-in key.
+
+### The release key
+
+The release key is an Ed25519 key pair. The public half is compiled into Sup. The private half signs each release's manifest and never enters the repository.
+
+Generate it once, on a PC you trust:
+
+```powershell
+.\scripts\update-key.ps1                          # writes %USERPROFILE%\.sup-release\update-key
+.\scripts\update-key.ps1 -Path D:\keys\sup-update  # or another place outside the repository
+```
+
+The script refuses to overwrite a key or to write inside the repository, restricts the file to your Windows account and prints:
+
+- the `RELEASE_KEY` line to paste into `crates/sup-update/src/key.rs`, and
+- the command that prints the value for the `SUP_UPDATE_KEY` repository secret: the base64 of the key file.
+
+Then:
+
+1. Paste the line, commit and push.
+2. In the GitHub repository, open Settings, Secrets and variables, Actions, and add `SUP_UPDATE_KEY` with that base64 value.
+3. Back the key file up offline, for example on an encrypted USB drive.
+
+Copies built before the real key was pasted make no update checks. Install the first release with the real key by hand.
+
+### Cut a release
+
+1. Change the workspace version in [Cargo.toml](../Cargo.toml), for example to `0.2.0-alpha.1`. Update [the release notes](release-notes.md).
+2. Commit, then tag and push: `git tag v0.2.0-alpha.1` and `git push origin v0.2.0-alpha.1`.
+3. The release workflow builds both installers, signs the manifest and publishes the release. Check that it lists both installers, the hash file, `sup-update.json` and `sup-update.json.sig`.
+4. Installed copies find it within six hours, or at once with **Check for updates**.
+
+To build and sign on your own PC instead, run `.\scripts\package.ps1 -Flavor both -UpdateKey "$env:USERPROFILE\.sup-release\update-key"`, then upload everything in `dist` that starts with `Sup-<version>` or `sup-update.json` to a release for the tag. `cargo run -p sup-update --bin sup-release -- verify dist\sup-update.json` checks the signature against the built-in key.
+
+`sup-update.json` can name a `minimum_version`. Copies older than it offer the release page instead of installing on their own. The release tool leaves it out; pass `--minimum <version>` to `sup-release manifest` when a release needs it.
+
+### Rotate the key
+
+Sup trusts one key at a time, so a rotation takes one release signed with the old key:
+
+1. Generate a new key to a new path.
+2. Paste the new public key into `key.rs`, bump the version and release it signed with the old key. Installed copies verify it with the key they have, install it and from then on trust only the new key.
+3. Replace the `SUP_UPDATE_KEY` secret with the new key and sign every later release with it. Keep the old key until no copy older than step 2 is in use, then destroy it.
+
+If the private key leaks, anyone can sign an update that installed copies accept. Rotate at once as above, but the leaked key still works against copies that have not updated yet. Tell users to install the new release by hand. If the key is lost, installed copies can no longer update on their own: paste a new key, release, and ask users to install that release by hand.
 
 ## Code signing
 

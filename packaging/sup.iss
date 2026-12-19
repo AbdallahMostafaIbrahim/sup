@@ -4,6 +4,14 @@
 ;   iscc /DAppVersion=0.1.0 /DNumericVersion=0.1.0.0 /DFlavor=live
 ;        /DSourceExe=..\dist\stage\live\sup.exe /DIconFile=..\dist\stage\sup.ico
 ;        /DNotices=..\THIRD_PARTY_NOTICES.html /O..\dist packaging\sup.iss
+;
+; Sup installs its own updates with
+;
+;   /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG=<file>
+;
+; and adds /RELAUNCH=<mode> after "Restart to update", so Sup starts again
+; in the mode it ran in: demo, mock or live. A bare /RELAUNCH uses the main
+; shortcut's mode. See crates/sup-update/src/install.rs.
 
 #ifndef AppVersion
   #error Pass /DAppVersion, for example /DAppVersion=0.1.0
@@ -120,6 +128,8 @@ Type: filesandordirs; Name: "{%TEMP}\Sup\open"
 
 [Run]
 Filename: "{app}\sup.exe"; Parameters: "{#MainArgs}"; Description: "Open Sup"; Flags: nowait postinstall skipifsilent
+; After "Restart to update": start Sup again, even though the install is silent.
+Filename: "{app}\sup.exe"; Parameters: "{code:RelaunchArgs}"; Flags: nowait; Check: ShouldRelaunch
 
 [Code]
 var
@@ -149,6 +159,54 @@ begin
   for I := 1 to ParamCount do
     if CompareText(ParamStr(I), Name) = 0 then
       Result := True;
+end;
+
+{ /RELAUNCH or /RELAUNCH=<mode>: Sup asked to be started again after the
+  install. Mode is demo, mock, live or empty. }
+function RelaunchParam(var Mode: String): Boolean;
+var
+  I: Integer;
+  P: String;
+begin
+  Result := False;
+  Mode := '';
+  for I := 1 to ParamCount do
+  begin
+    P := ParamStr(I);
+    if CompareText(P, '/RELAUNCH') = 0 then
+    begin
+      Result := True;
+      Mode := '';
+    end
+    else if CompareText(Copy(P, 1, 10), '/RELAUNCH=') = 0 then
+    begin
+      Result := True;
+      Mode := Lowercase(Copy(P, 11, Length(P) - 10));
+    end;
+  end;
+end;
+
+function ShouldRelaunch(): Boolean;
+var
+  Mode: String;
+begin
+  Result := RelaunchParam(Mode);
+end;
+
+{ The arguments for the relaunched Sup: the mode it ran in before. }
+function RelaunchArgs(Param: String): String;
+var
+  Mode: String;
+begin
+  RelaunchParam(Mode);
+  if Mode = 'mock' then
+    Result := '--mock'
+  else if Mode = 'live' then
+    Result := '--live'
+  else if Mode = 'demo' then
+    Result := ''
+  else
+    Result := '{#MainArgs}';
 end;
 
 { Asks whether to delete the data folder too. The box starts unchecked. }

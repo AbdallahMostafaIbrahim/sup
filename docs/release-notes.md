@@ -2,6 +2,16 @@
 
 The first release, for the owner and people who accept the account risk. Released December 18, 2026. Version 0.1.0, archive schema 18. Windows 10 and 11, 64-bit. Free software under [AGPL-3.0-or-later](../LICENSE).
 
+## Next release: automatic updates
+
+Not released yet. These notes describe the main branch after 0.1.0.
+
+- **Sup updates itself.** About two minutes after it starts, and every six hours, Sup looks for a newer release on GitHub, pre-releases included. It downloads the installer for its own flavor in the background and checks its size and SHA-256 against a manifest signed with the release key. A card in the chat list then says "Sup <version> is ready" with **Restart to update**. Ignore it and Sup installs the update when you quit, not when you close it to the tray. Your data stays. **Tested** with a local test server and generated keys; the first real update needs a desktop check.
+- **Your choice.** Settings, About has **Check for updates**, **Install updates** (Automatic, Notify only or Off) and **Include pre-releases**. **Tested.**
+- **What it sends.** The check reads the public release list on `api.github.com` and downloads from GitHub. Requests carry `Sup/<version>` as the user agent and nothing about you or your account. **Tested** against a local server that records every header.
+- **If an install fails,** the old version keeps working and the card says so once at the next start. **Tested** for the state handling; the installer failure itself **needs a desktop check**.
+- **0.1.0 cannot update itself.** Install the first release with updates by hand. From then on Sup updates on its own, once the owner has set up the release key; see [release.md](release.md#the-release-key).
+
 ## Before you install
 
 - **Account risk.** Sup is an unofficial WhatsApp client. [WhatsApp warns](https://faq.whatsapp.com/378279804439436/?locale=en_US) that linking one can lead to a temporary or permanent ban, even with light use. Read [the live test guide](live-test.md) first.

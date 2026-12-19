@@ -5606,6 +5606,7 @@ dependencies = [
  "sup-platform",
  "sup-protocol",
  "sup-store",
+ "sup-update",
  "sup-wa",
  "swash",
  "tokio",
@@ -5613,6 +5614,20 @@ dependencies = [
  "windows",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "sup-update"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "ring",
+ "rustls",
+ "semver",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "ureq",
 ]
 
 [[package]]

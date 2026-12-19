@@ -6,6 +6,15 @@ Builds Sup, runs the checks and writes per-user installers to dist\.
 .\scripts\package.ps1                  # offline flavor
 .\scripts\package.ps1 -Flavor live     # live flavor
 .\scripts\package.ps1 -Flavor both -SkipChecks
+
+.EXAMPLE
+.\scripts\package.ps1 -Flavor both -UpdateKey "$env:USERPROFILE\.sup-release\update-key"
+
+.NOTES
+Also writes dist\sup-update.json, the update manifest for every installer
+of this version in dist\. With -UpdateKey, or SUP_UPDATE_KEY naming a key
+file, it signs it into dist\sup-update.json.sig. The key must live outside
+the repository. See docs\release.md.
 #>
 [CmdletBinding()]
 param(
@@ -14,7 +23,11 @@ param(
     # Skips format, lint and tests. Use only for a quick local rebuild.
     [switch]$SkipChecks,
     # Path to ISCC.exe when Inno Setup is not in a standard folder.
-    [string]$Iscc
+    [string]$Iscc,
+    # The private update key file. Defaults to the SUP_UPDATE_KEY variable.
+    [string]$UpdateKey = $env:SUP_UPDATE_KEY,
+    # The GitHub repository the release goes to, for download links.
+    [string]$Repo = 'AbdallahMostafaIbrahim/sup'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -141,6 +154,30 @@ if (Test-Path $sumsFile) {
     $previous = Get-Content $sumsFile | Where-Object { $names -notcontains ($_ -split '\s+', 2)[1] }
 }
 @($previous) + @($sums) | Sort-Object { ($_ -split '\s+', 2)[1] } | Set-Content -Encoding ascii $sumsFile
+
+# The update manifest names each installer of this version with its size,
+# hash and download link. Sup installs nothing without a valid signature.
+$manifest = Join-Path $dist 'sup-update.json'
+Remove-Item "$manifest.sig" -ErrorAction SilentlyContinue
+$tag = "v$version"
+Invoke-Step 'Update manifest' {
+    cargo run --release --locked -q -p sup-update --bin sup-release -- manifest `
+        --version $version --dist $dist `
+        --base-url "https://github.com/$Repo/releases/download/$tag" `
+        --notes "https://github.com/$Repo/releases/tag/$tag"
+}
+if ($UpdateKey) {
+    if (-not (Test-Path -PathType Leaf $UpdateKey)) { throw "The update key $UpdateKey does not exist." }
+    $keyPath = (Resolve-Path $UpdateKey).Path
+    if ($keyPath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The update key is inside the repository. Move it out, for example to %USERPROFILE%\.sup-release.'
+    }
+    Invoke-Step 'Sign the update manifest' {
+        cargo run --release --locked -q -p sup-update --bin sup-release -- sign --key $keyPath $manifest
+    }
+} else {
+    Write-Warning 'No update key. dist\sup-update.json is unsigned, so Sup will not offer this release as an update.'
+}
 
 Write-Host ''
 Write-Host 'SHA-256' -ForegroundColor Green
