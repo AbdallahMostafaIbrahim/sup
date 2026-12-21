@@ -182,6 +182,11 @@ export global Motion {
     out property <float> press-small: reduce ? 1 : 0.92;
     // How far bars and popups travel as they slide in.
     out property <length> rise: reduce ? 0px : 10px;
+    // A chat switch: the history hides while the new chat lays out and
+    // finds its place, then fades in as it rises a little.
+    out property <duration> arrive-hold: reduce ? 0ms : 48ms;
+    out property <duration> arrive: reduce ? 0ms : 120ms;
+    out property <length> arrive-rise: reduce ? 0px : 4px;
     // Tooltips wait this long under a still pointer.
     out property <duration> tip-delay: 450ms;
 }

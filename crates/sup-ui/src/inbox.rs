@@ -649,10 +649,13 @@ impl Inbox {
     }
 
     fn to_message(id: MessageId, m: &StoredMessage, quote: Option<Quote>) -> Message {
-        if !m.mentions.is_empty() {
+        // The quoted message may sit above what is loaded: learn its
+        // mentions too, so the quote names them as its bubble would.
+        let quoted = m.quoted.as_ref().map_or(&[][..], |q| &q.mentions[..]);
+        if !m.mentions.is_empty() || !quoted.is_empty() {
             crate::history::MENTIONS.with(|d| {
                 let mut d = d.borrow_mut();
-                for x in &m.mentions {
+                for x in m.mentions.iter().chain(quoted) {
                     d.learned.insert(
                         x.digits.clone(),
                         (
@@ -1925,6 +1928,11 @@ impl Inbox {
 
     /// Show another chat at its saved reading position.
     fn switch(&mut self, app: &App, id: usize) {
+        // The history hides in this frame and fades in once the new rows
+        // settle, so the old chat never flashes under the new header.
+        if id != self.current {
+            app.invoke_chat_arrived();
+        }
         // Message info belongs to the chat it opened in.
         if self.info.is_some() {
             self.close_message_info(app, false);

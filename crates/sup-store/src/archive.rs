@@ -546,6 +546,9 @@ pub struct QuotedPreview {
     pub from_me: bool,
     /// The first line of its text, or a label such as `Photo`.
     pub excerpt: String,
+    /// People the excerpt mentions as `@123`, resolved as in
+    /// [`StoredMessage::mentions`], so a quote names them too.
+    pub mentions: Vec<Mention>,
 }
 
 /// A cached profile picture.
@@ -1481,6 +1484,14 @@ impl Archive {
                                     }
                                 })
                         };
+                        let mentions = if deleted {
+                            vec![]
+                        } else {
+                            mention_digits(&excerpt)
+                                .into_iter()
+                                .filter_map(|d| resolve_mention(d, names))
+                                .collect()
+                        };
                         Ok(QuotedPreview {
                             sender_name: if from_me {
                                 String::new()
@@ -1490,6 +1501,7 @@ impl Archive {
                             sender,
                             from_me,
                             excerpt,
+                            mentions,
                         })
                     })
                     .optional()?;

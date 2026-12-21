@@ -365,8 +365,58 @@ export component App inherits Window {
     // False while a menu or picker opens, then true a frame later, so it
     // grows in. See Inbox::open_modal.
     in property <bool> menu-open: true;
+    // A chat switch is under way. See the timer above the history.
+    private property <bool> arriving;
+    public function chat-arrived() { if !Motion.reduce { arriving = true; } }
     private property <bool> picker-up;
-    changed modal => { if modal != "emoji" { picker-up = false; } }
+    changed modal => {
+        if modal != "emoji" { picker-up = false; }
+        if modal == "" { anchor-fresh = false; }
+    }
+    // The button a reaction bar or emoji picker opened from, in window
+    // coordinates. They open beside it, above or below as room allows.
+    // Without a fresh anchor, as from the command menu, they open at
+    // (menu-x, menu-y).
+    private property <length> anchor-x;
+    private property <length> anchor-y;
+    private property <length> anchor-w;
+    private property <length> anchor-h;
+    private property <bool> anchor-fresh;
+    // The popup lines up with the anchor's right edge and grows left: the
+    // reaction bar of your messages, whose button sits left of the bubble.
+    private property <bool> anchor-end;
+    function anchor-at(x: length, y: length, w: length, h: length, end: bool) {
+        anchor-x = x; anchor-y = y; anchor-w = w; anchor-h = h; anchor-end = end;
+        anchor-fresh = true;
+    }
+    pure function ax() -> length { return anchor-fresh ? anchor-x : menu-x; }
+    pure function ay() -> length { return anchor-fresh ? anchor-y : menu-y; }
+    pure function aw() -> length { return anchor-fresh ? anchor-w : 0px; }
+    pure function ah() -> length { return anchor-fresh ? anchor-h : 0px; }
+    // The top of a popup of height `h` beside the anchor: above it when
+    // `up` and there is room, else below, else on the side with more
+    // room. It stays inside the window, below the title bar.
+    pure function pop-y(h: length, up: bool) -> length {
+        let top = root.bar-h + 4px;
+        let bottom = root.height - 8px;
+        let above = root.ay() - 6px - h;
+        let below = root.ay() + root.ah() + 6px;
+        let room-above = root.ay() - 6px - top;
+        let room-below = bottom - below;
+        let go-up = up ? room-above >= h || room-above >= room-below : !(room-below >= h || room-below >= room-above);
+        return clamp(go-up ? above : below, top, max(top, bottom - h));
+    }
+    // The left of a popup of width `w`: from the anchor's left edge, or,
+    // with `end`, to its right edge. It flips when that side has no room
+    // and stays inside the window.
+    pure function pop-x(w: length, end: bool) -> length {
+        let left = 8px;
+        let right = root.width - 8px;
+        let start = root.ax();
+        let finish = root.ax() + root.aw() - w;
+        let x = end ? (finish < left ? start : finish) : (start + w > right ? finish : start);
+        return clamp(x, left, max(left, right - w));
+    }
     // The details panel is open. Rust closes it on the home page.
     in-out property <bool> info;
     // Details slide in over 160 ms and reverse from wherever they are.
@@ -1129,6 +1179,15 @@ export component App inherits Window {
             }
         }
 
+        // A chat switch hides the history at once, so the old chat never
+        // shows under the new header, and holds it hidden while the new
+        // rows lay out and find their place. Then it fades in over 120 ms as
+        // it rises 4 px. Reduced motion shows it at once.
+        Timer {
+            interval: Motion.arrive-hold;
+            running: root.arriving;
+            triggered => { root.arriving = false; }
+        }
         history := ListView {
             // A short conversation sits against the composer, like a chat.
             property <length> top: (root.is-search ? 122px : 80px) + (root.pinned-count > 0 ? 44px : 0px) + root.np-h + (root.sender-filter != "" ? 46px : 0px);
@@ -1138,8 +1197,12 @@ export component App inherits Window {
             property <length> spare;
             changed content-height => { self.spare = max(0px, self.room - self.content-height); }
             changed room => { self.spare = max(0px, self.room - self.content-height); }
+            property <length> rise: root.arriving ? Motion.arrive-rise : 0px;
+            animate rise { duration: root.arriving ? 0ms : Motion.arrive; easing: Ease.settle; }
+            opacity: root.arriving ? 0 : 1;
+            animate opacity { duration: root.arriving ? 0ms : Motion.arrive; easing: ease-out; }
             // Never collapse to zero: an empty list would stop measuring rows.
-            x: 0; height: max(64px, room - spare); y: top + room - self.height; width: parent.width;
+            x: 0; height: max(64px, room - spare); y: top + room - self.height + self.rise; width: parent.width;
             horizontal-scrollbar-policy: always-off;
             scrolled => { root.pinned = root.at-bottom; root.place-id = -1; }
             changed visible-height => { if root.pinned { root.bottom(); } }
@@ -1167,7 +1230,10 @@ export component App inherits Window {
                 action(a) => { root.action(a, row.id); }
                 menu(mx, my) => { root.open-menu(row.id, mx, my, false); }
                 text-menu(mx, my) => { root.open-text-menu(row.id, mx, my); }
-                react-menu(mx, my) => { root.open-menu(row.id, mx, my, true); }
+                react-menu(mx, my, mw, mh) => {
+                    root.anchor-at(mx, my, mw, mh, row.mine);
+                    root.open-menu(row.id, mx + mw / 2, my + mh / 2, true);
+                }
                 react(emoji) => { root.react(row.id, emoji); }
                 open-photo(x, y, w, h) => { root.open-photo(row.id, x, y, w, h); }
                 drag-over => { root.drag-over(row.id, false); }
@@ -1475,9 +1541,11 @@ export component App inherits Window {
     // Place the emoji picker above the composer's emoji button. Rust calls
     // this before it opens the picker for the composer.
     public function picker-for-composer() {
-        // The emoji button is the composer's first button.
-        root.menu-x = main.x + compose-box.x;
-        root.menu-y = main.y + compose-box.y - 8px - 338px;
+        // The emoji button is the composer's first button: 36 px, 6 px in
+        // from the card's left and 42 px up from its bottom.
+        root.anchor-at(main.x + compose-box.x + 6px, main.y + compose-box.y + compose-box.height - 42px, 36px, 36px, false);
+        root.menu-x = root.anchor-x;
+        root.menu-y = root.anchor-y;
         root.picker-up = true;
     }
 
@@ -1596,29 +1664,37 @@ export component App inherits Window {
         Rectangle { background: root.modal == "menu" || root.modal == "emoji" ? transparent : Theme.scrim; }
         TouchArea { clicked => { root.dismiss(); } }
         if root.modal == "menu": ContextMenu {
+            // The reaction bar alone opens above the button that opened it,
+            // away from the bubble, and flips near the window's edges.
+            property <bool> bar: root.menu-strip && root.menu-entries.length == 0 && !root.editing-menu;
             width: root.editing-menu ? 304px : 236px;
             editing: root.editing-menu;
             step(index, delta) => { return root.menu-step(index, delta); }
-            x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
-            y: clamp(root.editing-menu ? root.menu-y - self.height - 8px : root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
-            origin-x: root.menu-x - self.x; origin-y: root.menu-y - self.y;
+            x: self.bar ? root.pop-x(self.width, root.anchor-end) : clamp(root.menu-x, 8px, root.width - self.width - 8px);
+            y: self.bar ? root.pop-y(self.height, true)
+                : clamp(root.editing-menu ? root.menu-y - self.height - 8px : root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
+            origin-x: (self.bar ? root.ax() + root.aw() / 2 : root.menu-x) - self.x;
+            origin-y: (self.bar ? root.ay() + root.ah() / 2 : root.menu-y) - self.y;
             open: root.menu-open;
             keep-focus: root.menu-keeps-focus;
             entries: root.menu-entries; strip: root.menu-strip; current-reaction: root.menu-reaction;
             run(a) => { root.action(a, -2); }
             react(e) => { root.pick-emoji(e); }
-            more => { root.action("more-reactions", -2); }
+            more(mx, my, mw, mh) => {
+                root.anchor-at(mx, my, mw, mh, true);
+                root.action("more-reactions", -2);
+            }
             close => { root.dismiss(); }
         }
         if root.modal == "emoji": EmojiPicker {
-            // Above the composer it grows from the emoji button. From a
-            // menu it takes the menu's corner and grows from its + button.
-            property <length> menu-left: clamp(root.menu-x, 8px, root.width - 236px - 8px);
-            x: clamp(root.picker-up ? root.menu-x : menu-left, 8px, root.width - self.width - 8px);
-            y: clamp(root.editing-menu ? root.menu-y - self.height - 8px : root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
+            // It opens beside the button that opened it and grows from
+            // there: above the composer's emoji button, or beside a reaction
+            // bar's + button, on the side with more room.
+            x: root.pop-x(self.width, !root.picker-up);
+            y: root.pop-y(self.height, root.picker-up || root.ay() + root.ah() / 2 > (root.bar-h + root.height) / 2);
             open: root.menu-open;
-            origin-x: root.picker-up ? 26px : menu-left + 214px - self.x;
-            origin-y: root.picker-up ? self.height : root.menu-y + 26px - self.y;
+            origin-x: root.ax() + root.aw() / 2 - self.x;
+            origin-y: root.ay() + root.ah() / 2 - self.y;
             label: root.picker-title; current: root.menu-reaction;
             // Stickers only go from the composer, not into reactions.
             stickers: root.picker-up;

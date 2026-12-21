@@ -560,7 +560,8 @@ fn swiping_a_message_replies_to_it() {
         let (x, y, t) = find_spot(&g, &PADDING, |t| {
             t.spot == Spot::Bubble && t.mine == mine && t.swipe
         });
-        let toward = if mine { -1.0 } else { 1.0 };
+        // Both slide right to reply.
+        let toward = 1.0;
         // An incoming message does nothing when slid left.
         if !mine {
             g.press(Left, x, y);
@@ -607,7 +608,7 @@ fn swiping_a_message_replies_to_it() {
 }
 
 #[test]
-fn swiping_your_message_right_asks_for_message_info() {
+fn swiping_your_message_left_asks_for_message_info() {
     use gesture::{Button::Left, REACH, Spot};
     let (app, _, g) = sized_window();
     let (x, y, t) = find_spot(&g, &PADDING, |t| {
@@ -618,9 +619,9 @@ fn swiping_your_message_right_asks_for_message_info() {
     app.on_action(move |action, id| log.borrow_mut().push((action.to_string(), id)));
     g.press(Left, x, y);
     wait(1);
-    assert!(glide(&g, (x, y), (120.0, 0.0)));
+    assert!(glide(&g, (x, y), (-120.0, 0.0)));
     assert_eq!(app.get_swipe_id(), t.id);
-    assert!(app.get_swipe_dx() > REACH, "yours slide right too");
+    assert!(app.get_swipe_dx() < -REACH, "yours slide left too");
     g.release(Left);
     wait(1);
     assert_eq!(*sent.borrow(), [("message-info".to_string(), t.id)]);
@@ -635,7 +636,7 @@ fn the_message_info_action_opens_the_panel_and_keeps_the_draft() {
     app.invoke_action("message-info".into(), mine.id);
     assert!(
         app.get_info_open(),
-        "a swipe right on ours opens message info"
+        "a swipe left on ours opens message info"
     );
     assert_eq!(app.get_context().kind, "", "no reply starts");
     assert_eq!(app.get_counts().total, 0, "nothing is selected");
@@ -646,8 +647,8 @@ fn the_message_info_action_opens_the_panel_and_keeps_the_draft() {
 fn esc_cancels_a_swipe() {
     use gesture::{Button::Left, Spot};
     let (app, _, g) = sized_window();
-    let (x, y, t) = find_spot(&g, &PADDING, |t| t.spot == Spot::Bubble && t.swipe);
-    let toward = if t.mine { -1.0 } else { 1.0 };
+    let (x, y, _) = find_spot(&g, &PADDING, |t| t.spot == Spot::Bubble && t.swipe);
+    let toward = 1.0;
     g.press(Left, x, y);
     wait(1);
     glide(&g, (x, y), (toward * 100.0, 0.0));
@@ -663,7 +664,8 @@ fn sideways_touchpad_scroll_swipes_a_message() {
     use gesture::Spot;
     let (app, _, g) = sized_window();
     let (x, y, t) = find_spot(&g, &PADDING, |t| t.spot == Spot::Bubble && t.swipe);
-    let toward = if t.mine { -1.0 } else { 1.0 };
+    // Right replies to incoming messages and to yours.
+    let toward = 1.0;
     g.moved(x, y);
     assert!(
         !g.wheel(0.0, -40.0, false),
@@ -3023,6 +3025,24 @@ fn right_click_replaces_an_open_menu_at_once() {
     pointer(&app, 300.0, 700.0, Left, true);
     pointer(&app, 300.0, 700.0, Left, false);
     assert!(app.get_modal().is_empty());
+}
+
+/// A right-click on the empty space beside a bubble opens that message's
+/// menu at the pointer.
+#[test]
+fn right_click_beside_a_bubble_opens_its_menu() {
+    use gesture::Spot;
+    let (app, _, g) = sized_window();
+    // Beside your messages on the left, and beside incoming ones on the right.
+    let xs = [700.0, 640.0, 1040.0, 1000.0];
+    let (x, y, t) = find_spot(&g, &xs, |t| t.spot == Spot::Row && t.swipe);
+    assert!(g.press(gesture::Button::Right, x, y), "the press is taken");
+    g.release(gesture::Button::Right);
+    wait(16);
+    assert_eq!(app.get_modal(), "menu");
+    assert_eq!((app.get_menu_x(), app.get_menu_y()), (x, y));
+    app.invoke_action("select".into(), -2);
+    assert_eq!(selected_ids(&app), [t.id], "the menu acts on that row");
 }
 
 #[test]

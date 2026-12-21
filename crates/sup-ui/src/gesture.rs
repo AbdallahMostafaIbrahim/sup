@@ -22,9 +22,9 @@
 //!   the drag selects text until it leaves the bubble above or below, then
 //!   it selects messages from the pressed one.
 //! - Sideways from the bubble or the space beside it slides the message.
-//!   Released past [`REACH`], an incoming message slid right, or yours slid
-//!   left, replies; yours slid right opens message info. Sideways from the
-//!   text selects text; from a control, the control keeps the drag.
+//!   Released past [`REACH`], a message slid right replies, incoming or
+//!   yours; yours slid left opens message info. Sideways from the text
+//!   selects text; from a control, the control keeps the drag.
 //! - A press held still for [`HOLD`] selects its message. Moving up or down
 //!   after that extends the selection from it and never removes it.
 //! - A press on a photo, video or document that leaves the history drags
@@ -181,7 +181,8 @@ impl Spot {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Target {
     pub id: i32,
-    /// The message is yours, on the right: it swipes to the left.
+    /// The message is yours, on the right: it also swipes left, for
+    /// message info.
     pub mine: bool,
     pub spot: Spot,
     /// A swipe can reply. Not while selecting, in filter results or on a
@@ -252,15 +253,15 @@ pub fn slide(dx: f32, mine: bool) -> f32 {
 }
 
 /// The UI action a release after a sideways move of `dx` sends, if it went
-/// past [`REACH`]: an incoming message slid right, or yours slid left,
-/// replies. Yours slid right opens message info.
+/// past [`REACH`]: any message slid right replies. Yours slid left opens
+/// message info; an incoming message has none, so it never slides left.
 pub fn swipe_action(dx: f32, mine: bool) -> Option<&'static str> {
     if dx.abs() < REACH {
         return None;
     }
     match (mine, dx > 0.0) {
-        (false, true) | (true, false) => Some("reply"),
-        (true, true) => Some("message-info"),
+        (_, true) => Some("reply"),
+        (true, false) => Some("message-info"),
         (false, false) => None,
     }
 }
@@ -1237,18 +1238,18 @@ mod press_tests {
             "a later vertical move still drags"
         );
 
-        // Yours slide left to reply and right for message info.
+        // Yours slide right to reply and left for message info.
         let (mut p, now) = press(target(Spot::Bubble, true));
         assert_eq!(p.moved(470.0, 131.0, now), Step::StartSwipe);
         assert_eq!(p.slide(), -30.0);
         assert_eq!(p.action(), None, "short of the reach");
         p.moved(500.0 - REACH, 131.0, now);
-        assert_eq!(p.action(), Some("reply"));
+        assert_eq!(p.action(), Some("message-info"));
         p.moved(530.0, 131.0, now);
         assert_eq!(p.slide(), 30.0, "back past the start, to the right");
         assert_eq!(p.action(), None);
         p.moved(500.0 + REACH, 131.0, now);
-        assert_eq!(p.action(), Some("message-info"));
+        assert_eq!(p.action(), Some("reply"));
         let (mut p, now) = press(target(Spot::Bubble, true));
         assert_eq!(p.moved(510.0, 131.0, now), Step::StartSwipe);
 
@@ -1281,8 +1282,8 @@ mod press_tests {
         assert_eq!(slide(-1000.0, true), -MAX_SLIDE);
         assert_eq!(slide(1000.0, true), MAX_SLIDE);
         assert_eq!(swipe_action(REACH, false), Some("reply"));
-        assert_eq!(swipe_action(-REACH, true), Some("reply"));
-        assert_eq!(swipe_action(REACH, true), Some("message-info"));
+        assert_eq!(swipe_action(REACH, true), Some("reply"));
+        assert_eq!(swipe_action(-REACH, true), Some("message-info"));
         assert_eq!(swipe_action(-REACH, false), None);
         assert_eq!(swipe_action(REACH - 1.0, false), None);
         assert_eq!(swipe_action(1.0 - REACH, true), None);
