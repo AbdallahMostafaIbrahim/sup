@@ -14,10 +14,10 @@ pub mod stats;
 #[doc(hidden)]
 pub use archive::STEPS as ARCHIVE_STEPS;
 pub use archive::{
-    Archive, ChatRecord, Inserted, LibrarySticker, MAX_PINNED, MAX_STILL, ME, Member, Mention,
-    NewMessage, NewSticker, OutboxRow, PackInfo, QuotedPreview, ReceiptChange, ReceiptStatus,
-    StoredMessage, StoredPicture, StoredProfile, StoredReaction, StoredReceipt, VIEW_ONCE_TEXT,
-    file_hash, pack_exif, pack_info, sticker_emojis,
+    Archive, ChatList, ChatRecord, Inserted, LibrarySticker, ListKind, ListRow, MAX_PINNED,
+    MAX_STILL, ME, Member, Mention, NewMessage, NewSticker, OutboxRow, PackInfo, QuickReply,
+    QuotedPreview, ReceiptChange, ReceiptStatus, StoredMessage, StoredPicture, StoredProfile,
+    StoredReaction, StoredReceipt, VIEW_ONCE_TEXT, file_hash, pack_exif, pack_info, sticker_emojis,
 };
 pub use keys::{Key, KeyFiles, Protector, Unprotected, WindowsUser};
 pub use media::{CacheReader, CacheWriter, MediaCache};
