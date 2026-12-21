@@ -18,6 +18,9 @@ export struct Row {
     // An animated sticker's frames on an even clock of `frame-ms`. Empty
     // for still stickers and until the frames are decoded.
     frames:[image], frame-ms:int,
+    // A GIF with a sound track, or a sticker that carries a sound, and
+    // whether the user unmuted the GIF.
+    sound:bool, sound-on:bool,
     reactions:[Chip], delivery:string,
     // A date pill above the message when the day changes, and the unread
     // divider above the first unread message.
@@ -191,6 +194,23 @@ export component Bubble inherits Rectangle {
     // motion keeps the first frame.
     private property <bool> playing-sticker: sticker && msg.frames.length > 0 && !Motion.reduce && !Motion.hidden
         && band-top < root.view-height && band-top + root.height > 0;
+    // A GIF loops in its bubble, muted, while on screen, as in WhatsApp. A
+    // click starts it over. Reduced motion keeps its still until a click,
+    // which plays it once.
+    private property <bool> gif: msg.kind == "gif" && !album;
+    private property <bool> gif-ready: root.gif && msg.frames.length > 0 && msg.media-state == "";
+    private property <bool> gif-once;
+    private property <duration> gif-start;
+    // The list reuses bubbles: another message starts with a clean state.
+    private property <int> gif-for: msg.id;
+    changed gif-for => { root.gif-once = false; root.gif-start = 0ms; }
+    private property <bool> playing-gif: root.gif-ready && !Motion.hidden && (!Motion.reduce || root.gif-once)
+        && band-top < root.view-height && band-top + root.height > 0;
+    function replay-gif() {
+        root.gif-start = animation-tick();
+        root.gif-once = true;
+        root.action("replay-gif");
+    }
     // Reading positions measure to the bubble, not the row. A day pill or
     // sender gap above it can come and go as history loads; the bubble
     // stays where the reader saw it.
@@ -572,9 +592,20 @@ export component Bubble inherits Rectangle {
             if photo-kind && msg.picture.width == 0: Shimmer {
                 running: msg.media-state == "loading" || msg.media-state == "remote";
             }
-            if photo-kind || (sticker && !root.playing-sticker): Image {
+            if (photo-kind && !root.playing-gif) || (sticker && !root.playing-sticker): Image {
                 source: msg.picture; width: parent.width; height: parent.height;
                 image-fit: sticker ? contain : cover;
+            }
+            if root.playing-gif: Image {
+                source: msg.frames[mod(floor((animation-tick() - root.gif-start) / (max(msg.frame-ms, 20) * 1ms)), msg.frames.length)];
+                width: parent.width; height: parent.height;
+                image-fit: cover;
+            }
+            // Under reduced motion a click plays the GIF through once.
+            Timer {
+                running: root.gif-once && Motion.reduce;
+                interval: msg.frames.length * max(msg.frame-ms, 20) * 1ms;
+                triggered => { root.gif-once = false; }
             }
             if root.playing-sticker: Image {
                 source: msg.frames[mod(floor(animation-tick() / (max(msg.frame-ms, 20) * 1ms)), msg.frames.length)];
@@ -587,7 +618,13 @@ export component Bubble inherits Rectangle {
                     if e.button == PointerEventButton.left && e.kind == PointerEventKind.up && self.has-hover && !root.held {
                         if e.modifiers.shift { root.action("range"); }
                         else if root.selecting || e.modifiers.control { root.action("select"); }
-                        // Videos and GIFs open in the viewer, which downloads them.
+                        // A GIF plays in place: a click starts it over. Its
+                        // menu opens it full size.
+                        else if root.gif {
+                            if msg.media-state == "remote" || msg.media-state == "failed" { root.action("download"); }
+                            else if root.gif-ready { root.replay-gif(); }
+                        }
+                        // Videos open in the viewer, which downloads them.
                         else if root.moving && msg.media-state != "gone" {
                             root.open-photo(self.absolute-position.x, self.absolute-position.y, self.width, self.height);
                         }
@@ -596,6 +633,8 @@ export component Bubble inherits Rectangle {
                         else if photo-kind {
                             root.open-photo(self.absolute-position.x, self.absolute-position.y, self.width, self.height);
                         }
+                        // A sticker opens its sheet, and plays its sound.
+                        else if sticker { root.action("sticker-info"); }
                     }
                     if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
                         root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
@@ -603,17 +642,36 @@ export component Bubble inherits Rectangle {
                 }
             }
 
-            // A video plays in the viewer. A GIF loops there, muted.
+            // A video plays in the viewer.
             if photo-kind && msg.kind == "video" && msg.media-state == "": Rectangle {
                 width: 48px; height: 48px; border-radius: 24px; background: #0b0e10b0;
                 accessible-role: button; accessible-label: msg.round ? "Play round video" : "Play video";
                 Image { x: 17px; width: 18px; height: 18px; source: @image-url("../../../assets/icons/play.svg"); colorize: Theme.text; }
             }
-            if photo-kind && msg.kind == "gif" && msg.media-state == "": Rectangle {
-                width: 48px; height: 48px; border-radius: 24px; background: #0b0e10b0;
-                border-width: 1.5px; border-color: #ffffffcc;
-                accessible-role: button; accessible-label: "Play GIF";
-                Label { text: "GIF"; font-size: 13px; font-weight: 800; horizontal-alignment: center; }
+            // A GIF with a sound track plays muted until this turns it on.
+            if root.gif-ready && msg.sound: Rectangle {
+                x: parent.width - self.width - 8px; y: parent.height - self.height - 6px;
+                width: 28px; height: 28px; border-radius: 14px;
+                background: speaker.has-hover ? #0b0e10d8 : #0b0e10a0;
+                animate background { duration: Motion.hover; }
+                accessible-role: button;
+                accessible-label: msg.sound-on ? "Mute GIF" : "Play GIF with sound";
+                accessible-action-default => { root.gif-start = animation-tick(); root.gif-once = true; root.action("gif-sound"); }
+                Image {
+                    width: 15px; height: 15px; colorize: #ffffff;
+                    source: msg.sound-on ? @image-url("../../../assets/icons/volume-2.svg") : @image-url("../../../assets/icons/volume-x.svg");
+                }
+                speaker := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.gif-start = animation-tick(); root.gif-once = true; root.action("gif-sound"); }
+                }
+            }
+            // A sticker that carries a sound says so; a click plays it.
+            if sticker && msg.sound && msg.media-state == "": Rectangle {
+                x: parent.width - self.width - 4px; y: parent.height - self.height - 4px;
+                width: 22px; height: 22px; border-radius: 11px; background: #0b0e10a0;
+                accessible-role: image; accessible-label: "Sticker with sound";
+                Image { width: 13px; height: 13px; colorize: #ffffff; source: @image-url("../../../assets/icons/volume-2.svg"); }
             }
             if root.moving: Rectangle {
                 x: 8px; y: parent.height - 26px; height: 20px; width: video-time.preferred-width + 14px;

@@ -345,10 +345,24 @@ pub(crate) fn media(message: &wa::Message) -> Option<MediaInfo> {
             thumbnail: thumb(&m.png_thumbnail),
             handle: handle("sticker", m),
             animated: m.is_animated == Some(true),
+            lottie: m.is_lottie == Some(true),
+            sound: sticker_sound(m),
             ..Default::default()
         });
     }
     None
+}
+
+/// The handle of a sticker's sound. Some sticker packs play a short audio
+/// file with the sticker; WhatsApp sends it as an `AudioMessage` inside the
+/// `StickerMessage` (field 26). Empty for a silent sticker.
+fn sticker_sound(m: &wa::message::StickerMessage) -> String {
+    match &m.audio {
+        Some(wa::message::sticker_message::Audio::AudioMessage(audio)) => {
+            handle("audio", audio.as_ref())
+        }
+        _ => String::new(),
+    }
 }
 
 /// What an upload returned, reduced to the fields a message carries.
@@ -3369,6 +3383,29 @@ mod tests {
             (sticker.kind, sticker.thumbnail.as_slice()),
             (MediaKind::Sticker, &[0x89][..])
         );
+        assert!(sticker.sound.is_empty() && !sticker.lottie);
+
+        // A sticker with sound carries an audio file of its own.
+        let mut msg = wa::Message::default();
+        msg.sticker_message = MessageField::some(cdn(|m: &mut wa::message::StickerMessage| {
+            m.mimetype = Some("image/webp".into());
+            m.is_lottie = Some(true);
+            m.audio = Some(wa::message::sticker_message::Audio::AudioMessage(Box::new(
+                cdn(|a: &mut wa::message::AudioMessage| {
+                    a.mimetype = Some("audio/ogg; codecs=opus".into());
+                    a.direct_path = Some("/v/t62.7114-24/snd".into());
+                    a.media_key = Some(vec![4; 32]);
+                    a.file_sha256 = Some(vec![5; 32]);
+                    a.file_enc_sha256 = Some(vec![6; 32]);
+                    a.file_length = Some(900);
+                }),
+            )));
+        }));
+        let loud = message(classify(origin(ALICE, ALICE), &msg)).media.unwrap();
+        assert!(loud.lottie);
+        let sound = file_ref(&loud.sound).unwrap();
+        assert_eq!(sound.path, "/v/t62.7114-24/snd");
+        assert_eq!(sound.key, vec![4; 32]);
 
         // A location is a card, not media.
         let mut msg = wa::Message::default();

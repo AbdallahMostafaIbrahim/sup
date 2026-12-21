@@ -161,6 +161,8 @@ pub struct Stickers {
     busy: usize,
     /// Recent stickers whose arriving file asked for the lists again.
     asked: HashSet<i64>,
+    /// The sticker message the sticker sheet shows, by archive ID.
+    sheet: Option<i64>,
 }
 
 impl Stickers {
@@ -277,6 +279,9 @@ impl Inbox {
     /// A file arrived. A recent sticker's file can name a pack, so the
     /// open tab asks for its lists again, once per sticker.
     pub fn sticker_file_arrived(&mut self, app: &App, id: i64) {
+        if self.stickers.sheet == Some(id) {
+            self.refresh_sticker_sheet(app);
+        }
         let s = &mut self.stickers;
         if !s.recent.iter().any(|m| m.id == id) || s.hashes.contains_key(&id) || !s.asked.insert(id)
         {
@@ -309,6 +314,7 @@ impl Inbox {
             })
             .collect();
         self.stickers.library = library;
+        self.refresh_sticker_sheet(app);
         if !jobs.is_empty() {
             for (hash, _, _) in &jobs {
                 self.stickers.decoding.insert(hash.clone());
@@ -783,6 +789,127 @@ impl Inbox {
             self.sticker_hash(id)
                 .is_some_and(|h| self.stickers.favorite(&h)),
         )
+    }
+}
+
+impl Inbox {
+    /// Sticker and GIF actions from a bubble, the message menu or the
+    /// sticker sheet. Returns true when it handled `action`.
+    pub(super) fn sticker_action(
+        &mut self,
+        app: &App,
+        action: &str,
+        id: Option<sup_core::MessageId>,
+    ) -> bool {
+        match action {
+            "sticker-info" => {
+                if let Some(sid) = self.media_id(id) {
+                    self.open_sticker_sheet(app, sid);
+                }
+                true
+            }
+            // Enter on a sticker whose file is here opens its sheet.
+            "open" => {
+                let Some(sid) = self.media_id(id).filter(|&sid| {
+                    self.media
+                        .info(sid)
+                        .is_some_and(|i| i.kind == MediaKind::Sticker)
+                        && matches!(self.media.state(sid), Some(media::State::Ready))
+                }) else {
+                    return false;
+                };
+                self.open_sticker_sheet(app, sid);
+                true
+            }
+            "sticker-sheet-favorite" => {
+                let Some(sid) = self.stickers.sheet.filter(|_| app.get_modal() == "sticker") else {
+                    return true;
+                };
+                self.favorite_message_sticker(app, sid);
+                // The library confirms the change; until then the sheet
+                // shows what was asked.
+                let mut sheet = app.get_sticker_sheet();
+                sheet.favorite = !sheet.favorite;
+                app.set_sticker_sheet(sheet);
+                true
+            }
+            "sticker-sheet-sound" => {
+                if let Some(sid) = self.stickers.sheet.filter(|_| app.get_modal() == "sticker") {
+                    self.media.play_sticker_sound(sid);
+                }
+                true
+            }
+            "replay-gif" => {
+                if let Some(sid) = self.media_id(id) {
+                    self.media.replay_gif(sid);
+                }
+                true
+            }
+            "gif-sound" => {
+                if let Some(sid) = self.media_id(id) {
+                    self.media.toggle_gif_sound(sid);
+                }
+                true
+            }
+            "view-gif" => {
+                if let Some(id) = id {
+                    self.open_photo(app, id, None);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Show sticker message `id` in the sticker sheet. A sticker with a
+    /// sound plays it, as a click on it does in WhatsApp.
+    pub fn open_sticker_sheet(&mut self, app: &App, id: i64) {
+        let Some(info) = self.media.info(id).filter(|i| i.kind == MediaKind::Sticker) else {
+            return;
+        };
+        self.stickers.sheet = Some(id);
+        app.set_sticker_sheet(self.sticker_sheet(id));
+        app.set_modal("sticker".into());
+        if !info.sound.is_empty() {
+            self.media.play_sticker_sound(id);
+        }
+        // The pack and emojis come from the file. A cached file arrives at
+        // once and fills them in.
+        if self.media.sticker_details(id).is_none()
+            && !matches!(self.media.state(id), Some(media::State::Gone(_)))
+        {
+            self.media.fetch(id, false, None);
+        }
+    }
+
+    fn refresh_sticker_sheet(&self, app: &App) {
+        if let Some(id) = self.stickers.sheet.filter(|_| app.get_modal() == "sticker") {
+            app.set_sticker_sheet(self.sticker_sheet(id));
+        }
+    }
+
+    /// What the sticker sheet shows for sticker message `id`.
+    fn sticker_sheet(&self, id: i64) -> crate::StickerSheet {
+        let info = self.media.info(id).unwrap_or_default();
+        let details = self.media.sticker_details(id).unwrap_or_default();
+        let frames = self.media.frames(id);
+        crate::StickerSheet {
+            picture: self.photos.get(&media::key(id)),
+            frames: frames
+                .as_ref()
+                .map(|f| f.images.clone())
+                .unwrap_or_default(),
+            frame_ms: frames.map_or(0, |f| f.step_ms),
+            pack: details.pack.name.into(),
+            publisher: details.pack.publisher.into(),
+            emojis: details.emojis.join(" ").into(),
+            animated: info.animated,
+            lottie: info.lottie,
+            sound: !info.sound.is_empty(),
+            favorite: self
+                .sticker_hash(id)
+                .is_some_and(|h| self.stickers.favorite(&h)),
+        }
     }
 }
 

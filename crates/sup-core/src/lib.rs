@@ -141,6 +141,12 @@ pub struct MediaInfo {
     pub round: bool,
     /// An animated sticker.
     pub animated: bool,
+    /// A Lottie sticker: a vector animation in a `.was` file rather than
+    /// a WebP. Sup shows its still preview.
+    pub lottie: bool,
+    /// How the protocol adapter finds a sticker's sound, a separate audio
+    /// file. Opaque like `handle`; empty when the sticker is silent.
+    pub sound: String,
     /// Pages of a document, when the sender counted them.
     pub pages: u32,
     /// A voice note's loudness over its length: 64 values from 0 to 100,
@@ -164,6 +170,8 @@ impl std::fmt::Debug for MediaInfo {
             .field("gif", &self.gif)
             .field("round", &self.round)
             .field("animated", &self.animated)
+            .field("lottie", &self.lottie)
+            .field("sound", &(!self.sound.is_empty()))
             .field("pages", &self.pages)
             .field("waveform", &self.waveform.len())
             .finish()

@@ -550,6 +550,53 @@ fn video_info(gif: bool, size: usize) -> MediaInfo {
 }
 
 #[test]
+fn gifs_loop_in_their_bubbles_and_open_full_size_from_the_menu() {
+    if !crate::video::supported() {
+        eprintln!("Media Foundation is missing; skipped");
+        return;
+    }
+    let s = setup();
+    history(&s, vec![stored(11, "", video_info(true, 2048))]);
+    let gif = s.row_of(11);
+    assert_eq!(gif.frames.row_count(), 0, "no frames before the file");
+    s.apply(Update::Downloaded {
+        chat: backend::MIRA.into(),
+        id: 11,
+        bytes: crate::video::sample_mp4(320, 180, 2.0, false).unwrap(),
+    });
+    let gif = s.row_of(11);
+    assert!(gif.frames.row_count() >= 2, "{}", gif.frames.row_count());
+    assert!(gif.frame_ms >= 20);
+    assert!(!gif.sound, "a silent GIF has no speaker");
+    assert_eq!(gif.media_state, "");
+
+    // A click starts it over in place; the menu opens it full size.
+    s.app.invoke_action("replay-gif".into(), gif.id);
+    assert_eq!(s.app.get_modal(), "");
+    let id = sup_core::MessageId::from_ui(gif.id).unwrap();
+    let entries = s.state.borrow().menu_entries_for(id);
+    assert!(entries.iter().any(|a| a == "view-gif"), "{entries:?}");
+    s.app.invoke_action("view-gif".into(), gif.id);
+    assert_eq!(s.app.get_modal(), "viewer");
+    s.app.invoke_viewer_closed();
+    s.app.set_modal("".into());
+
+    // A GIF with a sound track gets a speaker that starts muted.
+    history(&s, vec![stored(13, "", video_info(true, 2048))]);
+    s.apply(Update::Downloaded {
+        chat: backend::MIRA.into(),
+        id: 13,
+        bytes: crate::video::sample_mp4(320, 180, 1.0, true).unwrap(),
+    });
+    let loud = s.row_of(13);
+    assert!(loud.sound && !loud.sound_on);
+    s.app.invoke_action("gif-sound".into(), loud.id);
+    assert!(s.row_of(13).sound_on);
+    s.app.invoke_action("gif-sound".into(), loud.id);
+    assert!(!s.row_of(13).sound_on);
+}
+
+#[test]
 fn videos_and_gifs_open_in_the_viewer_and_audio_gets_a_card() {
     let s = setup();
     let audio = MediaInfo {

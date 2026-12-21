@@ -181,6 +181,16 @@ State that syncs before a chat has messages is kept out of sight. The chat appea
 
 Sup sends a sticker as a WebP sticker message through the media send path: stored with its file first, then paced and retried like any media send. Favorites and My stickers live in the archive's `stickers` table, the last archive step, keyed by the file's SHA-256. The table keeps each file, so cache cleanup never takes a favorite.
 
+### Sticker details and sound
+
+Checked in the pinned whatsapp-rust revision `8d17998`, `whatsapp.proto`, `StickerMessage`:
+
+- `isAnimated` (13) marks an animated WebP. Sup decodes its frames and plays them in the bubble.
+- `isLottie` (21) marks a Lottie sticker. Sup stores the mark in `flags` and shows the still picture. It has no Lottie renderer.
+- `emojis` (25) and `accessibilityLabel` (22) exist. Sup reads emojis from the file's EXIF JSON instead, with the pack name and publisher, so it stores nothing new for them.
+- `oneof audio { AudioMessage audioMessage = 26; }` carries a sticker's sound as a second file with its own download handle. Sup keeps that handle in `media_sound`. The sound downloads only when asked, through `Request::StickerSound`, outside the download queue, as the sticker files of favorites do. A revoke clears it.
+- Sup sends no sticker sound. Sticker sound has not been checked against a live account; the mock server covers it.
+
 ### Favorites sync
 
 Checked in the pinned whatsapp-rust revision `8d17998`:

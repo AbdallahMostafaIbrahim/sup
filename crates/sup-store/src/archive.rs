@@ -16,7 +16,9 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
 };
-pub use stickers::{LibrarySticker, NewSticker, PackInfo, file_hash, pack_exif, pack_info};
+pub use stickers::{
+    LibrarySticker, NewSticker, PackInfo, file_hash, pack_exif, pack_info, sticker_emojis,
+};
 use sup_core::{
     BusinessProfile, Delivery, Extra, Forward, GroupInfo, Header, MediaInfo, MediaKind, PollKey,
     ProfileInfo, Rich, Vote,
@@ -331,6 +333,8 @@ pub const STEPS: &[&str] = &[
     // reconnect, hundreds of receipts arrive at once; with 60,000 messages
     // each took about 140 ms and the catch-up stalled.
     "CREATE INDEX messages_by_remote ON messages (remote_id) WHERE from_me = 1;",
+    // A sticker can carry a sound: a second file with its own handle.
+    "ALTER TABLE messages ADD COLUMN media_sound TEXT;",
 ];
 
 /// The archive version that refolds rows and rebuilds the search index.
@@ -593,7 +597,7 @@ fn delivery(rank: i64) -> Delivery {
     }
 }
 
-const COLUMNS: &str = "id, chat, remote_id, sender, sender_name, from_me, text, ts, delivery, quote, attempts, edited, deleted, view_once, expires_at, starred, media_kind, media_mime, media_size, media_name, media_seconds, media_width, media_height, media_thumb, media_handle, rich, rich_thumb, header, flags, media_pages, pinned_at, played";
+const COLUMNS: &str = "id, chat, remote_id, sender, sender_name, from_me, text, ts, delivery, quote, attempts, edited, deleted, view_once, expires_at, starred, media_kind, media_mime, media_size, media_name, media_seconds, media_width, media_height, media_thumb, media_handle, rich, rich_thumb, header, flags, media_pages, pinned_at, played, media_sound";
 
 /// What the search index holds for a message: its text and the words of
 /// structured content, such as a place or a poll question; the file name;
@@ -684,6 +688,8 @@ fn media(r: &Row) -> rusqlite::Result<Option<MediaInfo>> {
         thumbnail: r.get::<_, Option<Vec<u8>>>(23)?.unwrap_or_default(),
         handle: r.get::<_, Option<String>>(24)?.unwrap_or_default(),
         animated: bits & flags::ANIMATED != 0,
+        lottie: bits & flags::LOTTIE != 0,
+        sound: r.get::<_, Option<String>>(32)?.unwrap_or_default(),
         round: bits & flags::ROUND != 0,
         pages: number(29)?.clamp(0, u32::MAX as i64) as u32,
         waveform: Vec::new(),
@@ -818,11 +824,13 @@ fn set_media(conn: &Connection, id: i64, media: Option<&MediaInfo>) -> rusqlite:
     let Some(m) = media else { return Ok(()) };
     let bits = if m.gif { flags::GIF } else { 0 }
         | if m.animated { flags::ANIMATED } else { 0 }
-        | if m.round { flags::ROUND } else { 0 };
+        | if m.round { flags::ROUND } else { 0 }
+        | if m.lottie { flags::LOTTIE } else { 0 };
     conn.execute(
         "UPDATE messages SET media_kind = ?2, media_mime = ?3, media_size = ?4, media_name = ?5,
              media_seconds = ?6, media_width = ?7, media_height = ?8, media_thumb = ?9,
-             media_handle = ?10, media_pages = ?11, flags = (flags & ~?13) | ?12
+             media_handle = ?10, media_pages = ?11, flags = (flags & ~?13) | ?12,
+             media_sound = ?14
          WHERE id = ?1",
         params![
             id,
@@ -837,7 +845,8 @@ fn set_media(conn: &Connection, id: i64, media: Option<&MediaInfo>) -> rusqlite:
             m.handle,
             (m.pages > 0).then_some(m.pages),
             bits,
-            flags::GIF | flags::ANIMATED | flags::ROUND
+            flags::GIF | flags::ANIMATED | flags::ROUND | flags::LOTTIE,
+            (!m.sound.is_empty()).then_some(m.sound.as_str())
         ],
     )?;
     Ok(())
@@ -2975,7 +2984,8 @@ impl Archive {
                  media_kind = NULL, media_mime = NULL, media_size = NULL, media_name = NULL,
                  media_seconds = NULL, media_width = NULL, media_height = NULL,
                  media_thumb = NULL, media_handle = NULL, rich = NULL, rich_thumb = NULL,
-                 header = NULL, flags = 0, media_pages = NULL, pinned_at = 0, played = 0
+                 header = NULL, flags = 0, media_pages = NULL, pinned_at = 0, played = 0,
+                 media_sound = NULL
              WHERE chat = ?1 AND remote_id = ?2 AND deleted = 0",
             params![chat, remote_id],
         )?;

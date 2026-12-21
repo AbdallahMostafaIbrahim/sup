@@ -22,7 +22,10 @@ use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     rc::{Rc, Weak},
-    sync::atomic::{AtomicI64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicI64, Ordering},
+    },
     time::Duration,
 };
 use sup_core::{MediaInfo, MediaKind, duration, file_size};
@@ -53,6 +56,15 @@ pub const ANIMATED_EDGE: u32 = 240;
 pub const ANIMATED: usize = 8;
 /// Frames kept per animated sticker.
 const MAX_FRAMES: usize = 90;
+/// GIFs whose frames stay decoded for their bubbles. Each holds at most
+/// [`LOOP_FRAMES`] frames of about 300 kB.
+pub const LOOPS: usize = 3;
+/// A GIF's frames fit within this edge. A bubble is at most 344 px wide.
+const LOOP_EDGE: u32 = 320;
+/// Frames kept per GIF. Longer clips keep evenly spaced frames.
+const LOOP_FRAMES: usize = 64;
+/// Decoded sounds of stickers and GIFs kept to play again.
+const SOUNDS: usize = 6;
 /// The long edge of a photo copied to the clipboard.
 pub const COPY_EDGE: u32 = 8192;
 /// Decoding refuses images wider or taller than this, or needing more
@@ -159,6 +171,8 @@ struct Entry {
     /// The file came from the engine this session, so it is on this PC
     /// even after its decoded picture leaves memory.
     cached: bool,
+    /// A GIF's frames are decoded, or on their way.
+    looping: bool,
 }
 
 /// A multi-file save in progress.
@@ -210,6 +224,10 @@ enum Job {
     Viewer(i64, Vec<u8>),
     Audio(i64, Vec<u8>),
     Frames(i64, Vec<u8>),
+    /// A GIF's frames and sound for its bubble, with its MIME type.
+    Loop(i64, Vec<u8>, String),
+    /// A sticker's sound.
+    Sound(i64, Vec<u8>),
     Copy(Vec<u8>),
     Poster(i64, Vec<u8>, String),
     /// Render a PDF's first page.
@@ -236,6 +254,8 @@ enum Done {
     /// A viewer decode skipped because the viewer moved on.
     Skipped,
     Frames(i64, Option<Animation>),
+    Loop(i64, Option<Animation>, Option<audio::Pcm>),
+    Sound(i64, Result<audio::Pcm, String>),
 }
 
 /// An animated sticker's frames on an even clock: a frame that lasts
@@ -313,6 +333,16 @@ pub struct MediaStore {
     played: RefCell<std::collections::HashSet<i64>>,
     /// Frames of animated stickers, newest last.
     frames: RefCell<VecDeque<(i64, Frames)>>,
+    /// Frames of GIFs, newest last.
+    loops: RefCell<VecDeque<(i64, Frames)>>,
+    /// Decoded sounds of stickers and GIFs, newest last.
+    sounds: RefCell<VecDeque<(i64, Rc<audio::Pcm>)>>,
+    /// The sticker whose sound should play once it arrives.
+    sound_wanted: Cell<Option<i64>>,
+    /// Sticker and GIF sounds play here, beside voice notes.
+    sound_out: RefCell<Option<rodio::Player>>,
+    /// GIFs the user unmuted. Their sound plays with each replay.
+    unmuted: RefCell<std::collections::HashSet<i64>>,
     /// The voice note being decoded to play.
     decoding: Cell<Option<i64>>,
     /// Files the user asked for. See [`crate::downloads`].
@@ -338,6 +368,15 @@ pub struct MediaStore {
     /// File hashes of stickers whose files arrived, by message. Favorites
     /// are known by file hash.
     sticker_hashes: RefCell<std::collections::HashMap<i64, String>>,
+    /// The pack and emojis a sticker's file names, by message.
+    sticker_details: RefCell<HashMap<i64, StickerDetails>>,
+}
+
+/// What a sticker's file says about it: its pack and its emojis.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StickerDetails {
+    pub pack: sup_store::PackInfo,
+    pub emojis: Vec<String>,
 }
 
 /// An upload the bubble shows: bytes sent of the total, and whether the
@@ -401,6 +440,11 @@ impl MediaStore {
             started: Default::default(),
             played: Default::default(),
             frames: Default::default(),
+            loops: Default::default(),
+            sounds: Default::default(),
+            sound_wanted: Cell::new(None),
+            sound_out: Default::default(),
+            unmuted: Default::default(),
             decoding: Cell::new(None),
             transfers: Default::default(),
             transfers_changed: Default::default(),
@@ -411,6 +455,7 @@ impl MediaStore {
             uploads: Default::default(),
             downloads: Default::default(),
             sticker_hashes: Default::default(),
+            sticker_details: Default::default(),
         });
         STORE.with(|s| *s.borrow_mut() = Rc::downgrade(&store));
         store
@@ -460,9 +505,17 @@ impl MediaStore {
             explicit: false,
             poster: false,
             cached: false,
+            looping: false,
         });
         entry.info = MediaInfo {
             handle: String::new(),
+            // The sound's handle stays in the engine too. The UI only
+            // needs to know there is one.
+            sound: if info.sound.is_empty() {
+                String::new()
+            } else {
+                "sound".into()
+            },
             ..info.clone()
         };
         if !chat.is_empty() {
@@ -514,6 +567,10 @@ impl MediaStore {
         }
         self.photos.remove(&key(id));
         self.frames.borrow_mut().retain(|(f, _)| *f != id);
+        self.loops.borrow_mut().retain(|(f, _)| *f != id);
+        self.sounds.borrow_mut().retain(|(f, _)| *f != id);
+        self.sticker_details.borrow_mut().remove(&id);
+        self.unmuted.borrow_mut().remove(&id);
         if self.playback.borrow().id == Some(id) {
             self.stop();
         }
@@ -527,6 +584,11 @@ impl MediaStore {
     /// A sticker's file hash, once its file arrived.
     pub fn sticker_hash(&self, id: i64) -> Option<String> {
         self.sticker_hashes.borrow().get(&id).cloned()
+    }
+
+    /// What a sticker's file says about it, once its file arrived.
+    pub fn sticker_details(&self, id: i64) -> Option<StickerDetails> {
+        self.sticker_details.borrow().get(&id).cloned()
     }
 
     pub fn info(&self, id: i64) -> Option<MediaInfo> {
@@ -549,7 +611,11 @@ impl MediaStore {
                 e.thumb_done = true;
                 (e.info.thumbnail.clone(), thumb_edge(e.info.kind))
             });
-            let wants = matches!(e.state, State::Remote) && !e.asked && !e.full;
+            // A GIF whose frames left memory asks again: the engine sends
+            // its file from the cache.
+            let gif_again =
+                e.info.gif && e.cached && !e.looping && !e.asked && matches!(e.state, State::Ready);
+            let wants = (matches!(e.state, State::Remote) && !e.asked && !e.full) || gif_again;
             if wants {
                 e.asked = true;
             }
@@ -792,6 +858,11 @@ impl MediaStore {
         if kind == MediaKind::Sticker && !self.sticker_hashes.borrow().contains_key(&id) {
             let hash = sup_store::file_hash(&bytes);
             self.sticker_hashes.borrow_mut().insert(id, hash);
+            let details = StickerDetails {
+                pack: sup_store::pack_info(&bytes).unwrap_or_default(),
+                emojis: sup_store::sticker_emojis(&bytes),
+            };
+            self.sticker_details.borrow_mut().insert(id, details);
         }
         if self.viewing.get() == Some(id) && bytes.len() as u64 <= HOLD_BYTES {
             *self.held.borrow_mut() = Some((id, bytes.clone()));
@@ -822,6 +893,19 @@ impl MediaStore {
             && !self.frames.borrow().iter().any(|(f, _)| *f == id);
         if animated {
             self.run(Job::Frames(id, bytes.clone()));
+        }
+        // A GIF plays in its bubble, looping and muted.
+        let gif = self
+            .entries
+            .borrow_mut()
+            .get_mut(&id)
+            .filter(|e| e.info.gif && !e.looping)
+            .map(|e| {
+                e.looping = true;
+                e.info.mime.clone()
+            });
+        if let Some(mime) = gif {
+            self.run(Job::Loop(id, bytes.clone(), mime));
         }
         for after in afters {
             match after {
@@ -1362,13 +1446,136 @@ impl MediaStore {
         (p.pcm.is_some() && (p.playing || !p.at.is_zero())).then_some(id)
     }
 
-    /// Decoded frames of an animated sticker, when on hand.
+    /// Decoded frames of an animated sticker or a GIF, when on hand.
     pub fn frames(&self, id: i64) -> Option<Frames> {
         self.frames
             .borrow()
             .iter()
+            .chain(self.loops.borrow().iter())
             .find(|(f, _)| *f == id)
             .map(|(_, f)| f.clone())
+    }
+
+    /// Whether a GIF has a sound track, or a sticker carries a sound.
+    pub fn has_sound(&self, id: i64) -> bool {
+        self.sounds.borrow().iter().any(|(s, _)| *s == id)
+            || self
+                .entries
+                .borrow()
+                .get(&id)
+                .is_some_and(|e| e.info.kind == MediaKind::Sticker && !e.info.sound.is_empty())
+    }
+
+    /// Whether the user unmuted GIF `id`.
+    pub fn unmuted(&self, id: i64) -> bool {
+        self.unmuted.borrow().contains(&id)
+    }
+
+    /// A GIF started again from its first frame: its sound plays along
+    /// when the user unmuted it.
+    pub fn replay_gif(&self, id: i64) {
+        if !self.unmuted(id) {
+            return;
+        }
+        let pcm = self.sound(id);
+        if let Some(pcm) = pcm {
+            self.play_sound(&pcm);
+        }
+    }
+
+    /// Mute or unmute GIF `id`. Unmuting plays its sound from the start;
+    /// the bubble starts its frames over too.
+    pub fn toggle_gif_sound(&self, id: i64) {
+        let on = !self.unmuted(id);
+        if on {
+            self.unmuted.borrow_mut().insert(id);
+            self.replay_gif(id);
+        } else {
+            self.unmuted.borrow_mut().remove(&id);
+            self.stop_sound();
+        }
+        self.repaint(id);
+    }
+
+    /// Play the sound sticker message `id` carries. The first time it
+    /// downloads; after that it plays from memory.
+    pub fn play_sticker_sound(&self, id: i64) {
+        if let Some(pcm) = self.sound(id) {
+            self.play_sound(&pcm);
+            return;
+        }
+        self.sound_wanted.set(Some(id));
+        if !self.ask(Request::StickerSound(id)) {
+            self.sound_wanted.set(None);
+            self.say("Sup is busy. Try again in a moment");
+        }
+    }
+
+    /// The engine sent a sticker's sound, or could not.
+    pub fn sticker_sound(&self, id: i64, sound: Result<Vec<u8>, String>) {
+        match sound {
+            Ok(bytes) => self.run(Job::Sound(id, bytes)),
+            Err(reason) => {
+                if self.sound_wanted.get() == Some(id) {
+                    self.sound_wanted.set(None);
+                    self.say(&reason);
+                }
+            }
+        }
+    }
+
+    fn sound(&self, id: i64) -> Option<Rc<audio::Pcm>> {
+        self.sounds
+            .borrow()
+            .iter()
+            .find(|(s, _)| *s == id)
+            .map(|(_, p)| p.clone())
+    }
+
+    fn keep_sound(&self, id: i64, pcm: audio::Pcm) -> Rc<audio::Pcm> {
+        let pcm = Rc::new(pcm);
+        let mut all = self.sounds.borrow_mut();
+        all.retain(|(s, _)| *s != id);
+        all.push_back((id, pcm.clone()));
+        while all.len() > SOUNDS {
+            all.pop_front();
+        }
+        pcm
+    }
+
+    /// Play a short sound once, replacing the one before. Voice notes
+    /// keep playing.
+    fn play_sound(&self, pcm: &audio::Pcm) {
+        if self.inline.get() || pcm.channels == 0 || pcm.rate == 0 {
+            // Tests have no output device.
+            return;
+        }
+        let mut out = self.sound_out.borrow_mut();
+        if out.is_none() {
+            match self.speaker.borrow_mut().connect() {
+                Ok(p) => *out = Some(p),
+                Err(e) => {
+                    drop(out);
+                    self.say(&e);
+                    return;
+                }
+            }
+        }
+        let Some(player) = out.as_ref() else { return };
+        player.clear();
+        player.append(audio::Stretch::new(
+            Arc::new(pcm.samples.clone()),
+            pcm.channels,
+            pcm.rate,
+            Arc::new(audio::Control::new(0, 1.0)),
+        ));
+        player.play();
+    }
+
+    fn stop_sound(&self) {
+        if let Some(p) = self.sound_out.borrow().as_ref() {
+            p.clear();
+        }
     }
 
     /// Whether message `id` is playing now.
@@ -1768,6 +1975,46 @@ impl MediaStore {
                 drop(all);
                 self.repaint(id);
             }
+            Done::Loop(id, animation, sound) => {
+                let Some(a) = animation else { return };
+                if !self.entries.borrow().contains_key(&id) {
+                    return;
+                }
+                if let Some(pcm) = sound {
+                    self.keep_sound(id, pcm);
+                }
+                let evicted = {
+                    let mut all = self.loops.borrow_mut();
+                    all.retain(|(f, _)| *f != id);
+                    all.push_back((id, a.into_frames()));
+                    let mut out = vec![];
+                    while all.len() > LOOPS {
+                        out.extend(all.pop_front().map(|(f, _)| f));
+                    }
+                    out
+                };
+                for old in evicted {
+                    self.loop_left(old);
+                }
+                self.repaint(id);
+            }
+            Done::Sound(id, pcm) => {
+                let wanted = self.sound_wanted.get() == Some(id);
+                match pcm {
+                    Ok(pcm) => {
+                        let pcm = self.keep_sound(id, pcm);
+                        if wanted {
+                            self.sound_wanted.set(None);
+                            self.play_sound(&pcm);
+                        }
+                    }
+                    Err(_) if wanted => {
+                        self.sound_wanted.set(None);
+                        self.say("This sticker's sound could not be played");
+                    }
+                    Err(_) => {}
+                }
+            }
             Done::Skipped => {}
             Done::Still(id, pixels, keep) => {
                 if !self.entries.borrow().contains_key(&id) {
@@ -1882,6 +2129,24 @@ impl MediaStore {
         self.frames
             .borrow_mut()
             .retain(|(id, _)| Some(*id) == viewing);
+        let loops: Vec<i64> = self
+            .loops
+            .borrow_mut()
+            .drain(..)
+            .map(|(id, _)| id)
+            .collect();
+        for id in loops {
+            self.loop_left(id);
+        }
+    }
+
+    /// A GIF's frames left memory. It decodes again when it shows.
+    fn loop_left(&self, id: i64) {
+        if let Some(e) = self.entries.borrow_mut().get_mut(&id) {
+            e.looping = false;
+            e.asked = false;
+        }
+        self.repaint(id);
     }
 
     /// Whether video or document `id` shows a sharp still.
@@ -2051,6 +2316,13 @@ fn decode(job: Job) -> Done {
         Job::Viewer(id, bytes) => Done::Viewer(id, pixels(&bytes, VIEWER_EDGE)),
         Job::Audio(id, bytes) => Done::Audio(id, audio::decode(&bytes)),
         Job::Frames(id, bytes) => Done::Frames(id, animation(&bytes, ANIMATED_EDGE)),
+        Job::Loop(id, bytes, mime) => {
+            match crate::video::gif_loop(&bytes, &mime, LOOP_EDGE, LOOP_FRAMES) {
+                Some(g) => Done::Loop(id, Animation::timed(g.frames, g.length), g.sound),
+                None => Done::Loop(id, None, None),
+            }
+        }
+        Job::Sound(id, bytes) => Done::Sound(id, audio::decode(&bytes)),
         Job::Copy(bytes) => Done::Copy(pixels(&bytes, COPY_EDGE)),
         Job::Poster(id, bytes, mime) => {
             let still = crate::video::poster(&bytes, &mime, POSTER_EDGE);
@@ -2155,23 +2427,57 @@ pub fn animation(bytes: &[u8], edge: u32) -> Option<Animation> {
     if frames.len() < 2 {
         return None;
     }
-    // An even clock: the shortest delay, kept between 20 and 100 ms.
+    let (order, step_ms) = even_clock(&delays);
+    Some(Animation {
+        frames,
+        order,
+        step_ms,
+    })
+}
+
+/// Frames with their delays in milliseconds on an even clock: the shortest
+/// delay, kept between 20 and 100 ms, with longer frames repeated. Returns
+/// the frame index for each step, at most 600 steps, and the step.
+fn even_clock(delays: &[f32]) -> (Vec<usize>, i32) {
     let step = delays
         .iter()
         .copied()
         .fold(f32::MAX, f32::min)
         .clamp(20.0, 100.0);
-    let order: Vec<usize> = delays
+    let order = delays
         .iter()
         .enumerate()
         .flat_map(|(i, d)| std::iter::repeat_n(i, ((d / step).round() as usize).max(1)))
         .take(600)
         .collect();
-    Some(Animation {
-        frames,
-        order,
-        step_ms: step as i32,
-    })
+    (order, step as i32)
+}
+
+impl Animation {
+    /// Frames that start at the given times within a clip of `length`,
+    /// such as a GIF's. None for fewer than two frames.
+    fn timed(
+        frames: Vec<(Duration, SharedPixelBuffer<Rgba8Pixel>)>,
+        length: Duration,
+    ) -> Option<Animation> {
+        if frames.len() < 2 {
+            return None;
+        }
+        let delays: Vec<f32> = frames
+            .iter()
+            .enumerate()
+            .map(|(i, (at, _))| {
+                let end = frames.get(i + 1).map_or(length, |(next, _)| *next);
+                (end.saturating_sub(*at).as_secs_f32() * 1000.0).max(10.0)
+            })
+            .collect();
+        let (order, step_ms) = even_clock(&delays);
+        Some(Animation {
+            frames: frames.into_iter().map(|(_, f)| f).collect(),
+            order,
+            step_ms,
+        })
+    }
 }
 
 /// Decode an image and fit its long edge within `edge`. Animated stickers
@@ -2501,6 +2807,24 @@ pub fn dropped(path: PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timed_frames_play_on_an_even_clock() {
+        let ms = Duration::from_millis;
+        let px = || SharedPixelBuffer::<Rgba8Pixel>::new(2, 2);
+        // Frames at 0, 40 and 120 ms in a 200 ms clip: 40, 80 and 80 ms.
+        let a = Animation::timed(
+            vec![(ms(0), px()), (ms(40), px()), (ms(120), px())],
+            ms(200),
+        )
+        .unwrap();
+        assert_eq!(a.step_ms, 40);
+        assert_eq!(a.order, [0, 1, 1, 2, 2]);
+        // A clip shorter than its last frame still shows that frame.
+        let b = Animation::timed(vec![(ms(0), px()), (ms(50), px())], ms(0)).unwrap();
+        assert_eq!(b.order.last(), Some(&1));
+        assert!(Animation::timed(vec![(ms(0), px())], ms(100)).is_none());
+    }
 
     #[test]
     fn late_media_cannot_restart_playback_or_restore_deleted_images() {

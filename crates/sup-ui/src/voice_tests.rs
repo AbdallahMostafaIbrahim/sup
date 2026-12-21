@@ -588,6 +588,82 @@ fn sticker_messages_offer_favorites_and_animated_ones_get_frames() {
 }
 
 #[test]
+fn a_sticker_click_opens_its_sheet_and_plays_its_sound() {
+    let s = setup();
+    let loud = MediaInfo {
+        sound: "sound-handle".into(),
+        ..sticker_info(false)
+    };
+    history(&s, vec![stored(6, loud)]);
+    let id = {
+        let st = s.state.borrow();
+        let c = st.chats[st.current].borrow();
+        c.by_store_id(6).unwrap()
+    };
+    let rows = s.app.get_messages();
+    let row = (0..rows.row_count())
+        .filter_map(|i| rows.row_data(i))
+        .find(|r| r.kind == "sticker")
+        .unwrap();
+    assert!(row.sound, "the bubble shows the sticker has sound");
+    let pack = sup_store::PackInfo {
+        id: "p9".into(),
+        name: "Mock cats".into(),
+        publisher: "Sup test".into(),
+    };
+    s.apply(Update::Downloaded {
+        chat: backend::MIRA.into(),
+        id: 6,
+        bytes: attach::sample_pack_sticker(128, [200, 120, 80], &pack),
+    });
+    let entries = s.state.borrow().menu_entries_for(id);
+    assert!(entries.iter().any(|a| a == "sticker-info"));
+    s.requests();
+    s.app.invoke_action("sticker-info".into(), id.ui());
+    assert_eq!(s.app.get_modal(), "sticker");
+    let sheet = s.app.get_sticker_sheet();
+    assert_eq!(
+        (
+            sheet.pack.as_str(),
+            sheet.publisher.as_str(),
+            sheet.emojis.as_str()
+        ),
+        ("Mock cats", "Sup test", "🙂")
+    );
+    assert!(sheet.sound && !sheet.animated && !sheet.favorite);
+    assert!(sheet.picture.size().width > 0);
+    // Opening it plays the sound, which downloads the first time.
+    assert!(
+        s.requests()
+            .iter()
+            .any(|r| matches!(r, Request::StickerSound(6)))
+    );
+    s.apply(Update::StickerSound {
+        id: 6,
+        sound: Ok(crate::audio::tone_wav(0.5, 8_000)),
+    });
+    s.app.invoke_action("sticker-sheet-sound".into(), -1);
+    assert!(
+        !s.requests()
+            .iter()
+            .any(|r| matches!(r, Request::StickerSound(_))),
+        "it plays from memory"
+    );
+    // A failed download says why.
+    s.state.borrow().media.play_sticker_sound(7);
+    s.apply(Update::StickerSound {
+        id: 7,
+        sound: Err("Sticker sounds need a connection".into()),
+    });
+    assert_eq!(s.app.get_notice(), "Sticker sounds need a connection");
+
+    // The sheet adds the sticker to favorites.
+    s.app.invoke_action("sticker-sheet-favorite".into(), -1);
+    assert!(s.app.get_sticker_sheet().favorite);
+    assert_eq!(s.app.get_notice(), "Added to favorites");
+}
+
+#[test]
 fn animated_webp_decodes_into_fitted_frames() {
     let a = media::animation(&attach::sample_animated_webp(256, 12), 120).unwrap();
     assert_eq!(a.step_ms, 80);

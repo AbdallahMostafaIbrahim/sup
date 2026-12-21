@@ -926,6 +926,8 @@ pub mod flags {
     pub const ANIMATED: i64 = 8;
     /// A round video, as WhatsApp's video notes play.
     pub const ROUND: i64 = 16;
+    /// A Lottie sticker.
+    pub const LOTTIE: i64 = 32;
     /// Bits 8 to 15 hold [`super::Forward`]'s value, capped at 255. Rows
     /// stored before keep only the two labels above.
     pub const FORWARD_SHIFT: i64 = 8;

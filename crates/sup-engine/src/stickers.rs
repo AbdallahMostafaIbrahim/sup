@@ -103,6 +103,19 @@ pub(crate) fn sticker_download(chat: &str, id: &str) -> Option<String> {
         .flatten()
 }
 
+/// The download ID of a sticker message's sound. Its chat is empty.
+fn sound_id(id: i64) -> String {
+    format!("sound:{id}")
+}
+
+/// The archive ID behind a sticker sound's download ID.
+pub(crate) fn sound_download(chat: &str, id: &str) -> Option<i64> {
+    if !chat.is_empty() {
+        return None;
+    }
+    id.strip_prefix("sound:")?.parse().ok()
+}
+
 /// Group sticker files by the pack their EXIF names, in order of each
 /// pack's newest sticker.
 pub fn group_packs(stickers: Vec<(StoredMessage, PackInfo)>) -> Vec<StickerPack> {
@@ -293,6 +306,43 @@ impl<P: Fn(Update)> Worker<P> {
             let earliest = self.stickers.last.map_or_else(Instant::now, |t| t + gap);
             self.stickers.due = Some(earliest.max(Instant::now()));
         }
+    }
+
+    /// Fetch the sound sticker message `id` carries. The file is small and
+    /// plays once, so it skips the download queue and the cache.
+    pub(crate) async fn sticker_sound(&mut self, id: i64) {
+        let sound = self
+            .report(self.store.archive.get(id))
+            .flatten()
+            .filter(|m| !m.deleted)
+            .and_then(|m| m.media)
+            .filter(|i| i.kind == MediaKind::Sticker)
+            .map(|i| i.sound)
+            .filter(|s| !s.is_empty());
+        let Some(handle) = sound else {
+            (self.publish)(Update::StickerSound {
+                id,
+                sound: Err("This sticker has no sound".into()),
+            });
+            return;
+        };
+        if !self.online {
+            (self.publish)(Update::StickerSound {
+                id,
+                sound: Err("Sticker sounds need a connection".into()),
+            });
+            return;
+        }
+        self.command(Command::Download {
+            chat: String::new(),
+            id: sound_id(id),
+            handle,
+            sender: String::new(),
+            mine: false,
+            recover: false,
+            sink: None,
+        })
+        .await;
     }
 
     /// The connection came up: pending changes go out after one gap.

@@ -97,6 +97,30 @@ pub fn pack_info(webp: &[u8]) -> Option<PackInfo> {
     })
 }
 
+/// The emojis a WebP sticker names in its EXIF chunk, in order. Sticker
+/// apps and WhatsApp's own packs write them next to the pack details.
+pub fn sticker_emojis(webp: &[u8]) -> Vec<String> {
+    let Some(exif) = chunk(webp, b"EXIF") else {
+        return vec![];
+    };
+    let Some(start) = exif.iter().position(|&b| b == b'{') else {
+        return vec![];
+    };
+    let end = exif
+        .iter()
+        .rposition(|&b| b == b'}')
+        .unwrap_or(exif.len() - 1);
+    let Ok(json) = std::str::from_utf8(&exif[start..=end.max(start)]) else {
+        return vec![];
+    };
+    json_strings(json, "emojis")
+        .into_iter()
+        .map(|e| e.trim().to_owned())
+        .filter(|e| !e.is_empty())
+        .take(12)
+        .collect()
+}
+
 /// The EXIF payload sticker apps write: a little-endian TIFF header with
 /// one undefined-type entry, tag 0x5741, pointing at the JSON. For tests
 /// and synthetic fixtures; Sup's own stickers carry no pack details.
@@ -155,21 +179,55 @@ fn json_string(json: &str, key: &str) -> Option<String> {
     let needle = format!("\"{key}\"");
     let after = &json[json.find(&needle)? + needle.len()..];
     let after = after.trim_start().strip_prefix(':')?.trim_start();
-    let mut chars = after.strip_prefix('"')?.chars();
+    read_string(after).map(|(text, _)| text)
+}
+
+/// The strings of the array under `key`, such as `"emojis":["a","b"]`.
+fn json_strings(json: &str, key: &str) -> Vec<String> {
+    let needle = format!("\"{key}\"");
+    let Some(at) = json.find(&needle) else {
+        return vec![];
+    };
+    let after = json[at + needle.len()..].trim_start();
+    let Some(mut rest) = after
+        .strip_prefix(':')
+        .map(str::trim_start)
+        .and_then(|a| a.strip_prefix('['))
+    else {
+        return vec![];
+    };
+    let mut out = vec![];
+    loop {
+        rest = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ',');
+        if rest.is_empty() || rest.starts_with(']') {
+            return out;
+        }
+        let Some((text, used)) = read_string(rest) else {
+            return out;
+        };
+        out.push(text);
+        rest = &rest[used..];
+    }
+}
+
+/// A JSON string at the start of `text`, and the bytes it took.
+fn read_string(text: &str) -> Option<(String, usize)> {
+    let body = text.strip_prefix('"')?;
+    let mut chars = body.char_indices();
     let mut out = String::new();
-    while let Some(c) = chars.next() {
+    while let Some((i, c)) = chars.next() {
         match c {
-            '"' => return Some(out),
-            '\\' => match chars.next()? {
+            '"' => return Some((out, 1 + i + 1)),
+            '\\' => match chars.next()?.1 {
                 'n' => out.push('\n'),
                 't' => out.push('\t'),
                 'r' => out.push('\r'),
                 'u' => {
-                    let code: String = chars.by_ref().take(4).collect();
+                    let code: String = chars.by_ref().take(4).map(|(_, c)| c).collect();
                     let unit = u32::from_str_radix(&code, 16).ok()?;
                     let c = if (0xD800..0xDC00).contains(&unit) {
                         // A surrogate pair: the low half follows as \uXXXX.
-                        let rest: String = chars.by_ref().take(6).collect();
+                        let rest: String = chars.by_ref().take(6).map(|(_, c)| c).collect();
                         let low = u32::from_str_radix(rest.strip_prefix("\\u")?, 16).ok()?;
                         char::from_u32(0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00))?
                     } else {
@@ -439,6 +497,24 @@ mod tests {
         let info = pack_info(&webp_with(Some(exif))).unwrap();
         assert_eq!(info.name, "Café 😀");
         assert_eq!(info.publisher, "");
+    }
+
+    #[test]
+    fn sticker_emojis_come_from_exif() {
+        let pack = PackInfo {
+            id: "x2".into(),
+            name: "Mock pack".into(),
+            publisher: String::new(),
+        };
+        let webp = webp_with(Some(pack_exif(&pack, &["😺", " ❤️ ", ""])));
+        assert_eq!(sticker_emojis(&webp), ["😺", "❤️"]);
+        assert!(sticker_emojis(&webp_with(None)).is_empty());
+        // Escapes and spacing as other writers produce them.
+        let e = '\\';
+        let json = format!("{{\"emojis\" : [ \"{e}ud83d{e}ude00\" , \"a{e}\"b\" ]}}");
+        let mut exif = vec![0u8; 22];
+        exif.extend_from_slice(json.as_bytes());
+        assert_eq!(sticker_emojis(&webp_with(Some(exif))), ["😀", "a\"b"]);
     }
 
     #[test]

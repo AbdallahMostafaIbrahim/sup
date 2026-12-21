@@ -204,6 +204,48 @@ fn stickers_send_as_media_and_group_by_the_pack_in_their_files() {
 }
 
 #[test]
+fn a_sticker_sound_downloads_on_request() {
+    let s = server();
+    let db = tempfile::tempdir().unwrap();
+    let b = start(db.path(), "b", &s);
+    b.pair(&s, B);
+    // A synthetic sound, stored where the sticker's sound handle points.
+    let sound = b"OggS synthetic sound".to_vec();
+    s.seed_media("mock-sound", sound.clone());
+    let sticker = |sound: &str| MediaInfo {
+        kind: MediaKind::Sticker,
+        mime: "image/webp".into(),
+        width: 512,
+        height: 512,
+        sound: sound.into(),
+        ..Default::default()
+    };
+    let file = pack_sticker(3, &PackInfo::default());
+    s.send_as(A, B, "", Some((sticker("mock-sound"), file.clone())));
+    let (loud, _) = b.receive_sticker();
+    assert!(
+        !loud.media.unwrap().sound.is_empty(),
+        "the archive keeps it"
+    );
+    b.request(Request::StickerSound(loud.id));
+    let got = b.wait("the sound", |u| match u {
+        Update::StickerSound { id, sound } if *id == loud.id => Some(sound.clone()),
+        _ => None,
+    });
+    assert_eq!(got, Ok(sound));
+
+    // A silent sticker answers at once.
+    s.send_as(A, B, "", Some((sticker(""), file)));
+    let (quiet, _) = b.receive_sticker();
+    b.request(Request::StickerSound(quiet.id));
+    let got = b.wait("no sound", |u| match u {
+        Update::StickerSound { id, sound } if *id == quiet.id => Some(sound.clone()),
+        _ => None,
+    });
+    assert!(got.is_err());
+}
+
+#[test]
 fn favorites_go_to_the_phone_one_at_a_time_and_retry_after_a_refusal() {
     let s = server();
     let (da, db) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
