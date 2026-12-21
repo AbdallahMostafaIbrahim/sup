@@ -2328,6 +2328,152 @@ fn direct_and_older_messages_follow_their_receipts() {
 }
 
 #[test]
+fn a_receipt_before_its_message_applies_when_the_message_lands() {
+    use archive::ReceiptStatus as S;
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &store.archive;
+    a.upsert_chat(BEA, "Bea", false).unwrap();
+    // A reconnect hands over receipts before the messages they name, as
+    // for a message sent from the phone while Sup was closed.
+    assert!(
+        a.record_receipt("p1", BEA, S::Delivered, 3_000)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        a.record_receipt("p1", BEA, S::Read, 3_500)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        a.record_receipt("h1", BEA, S::Delivered, 3_600)
+            .unwrap()
+            .is_none()
+    );
+    let phone = NewMessage {
+        delivery: Delivery::None,
+        ..ours(BEA, "p1")
+    };
+    let Inserted::New(m) = a.insert(&phone).unwrap() else {
+        panic!("stored once")
+    };
+    assert_eq!(m.delivery, Delivery::Read, "the kept receipts apply");
+    let rows = a.receipts(m.id).unwrap();
+    assert_eq!(rows.len(), 1, "one row for the other person");
+    assert_eq!((rows[0].delivered, rows[0].read), (3_000, 3_500));
+    // History takes kept receipts too.
+    a.insert_many(&[NewMessage {
+        delivery: Delivery::Sent,
+        ..ours(BEA, "h1")
+    }])
+    .unwrap();
+    assert_eq!(
+        a.find(BEA, "h1").unwrap().unwrap().delivery,
+        Delivery::Delivered
+    );
+    let left: i64 = a
+        .read(|c| c.query_row("SELECT count(*) FROM early_receipts", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(left, 0, "applied receipts are forgotten");
+}
+
+#[test]
+fn a_direct_read_by_an_unlinked_lid_and_a_read_of_a_later_message_count() {
+    use archive::ReceiptStatus as S;
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &store.archive;
+    a.upsert_chat(BEA, "Bea", false).unwrap();
+    let mut ids = vec![];
+    for (n, id) in ["d1", "d2", "d3"].into_iter().enumerate() {
+        let Inserted::New(m) = a
+            .insert(&NewMessage {
+                ts: 2_000 + n as i64,
+                ..ours(BEA, id)
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        a.set_delivery(id, Delivery::Sent).unwrap();
+        ids.push(m.id);
+    }
+    // Bea answers by a LID Sup has not linked to her number yet. In a
+    // direct chat she is the only recipient, so the ticks still move.
+    let got = a
+        .record_receipt("d1", "900301@lid", S::Delivered, 3_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(got.message.unwrap().delivery, Delivery::Delivered);
+    assert_eq!(a.receipts(ids[0]).unwrap().len(), 1, "no second row");
+    // Reading the newest message means she saw the ones above it.
+    let read = a
+        .record_receipt("d3", BEA, S::Read, 4_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(read.message.unwrap().delivery, Delivery::Read);
+    let mut earlier: Vec<i64> = read.earlier.iter().map(|m| m.id).collect();
+    earlier.sort();
+    assert_eq!(earlier, [ids[0], ids[1]]);
+    assert!(read.earlier.iter().all(|m| m.delivery == Delivery::Read));
+    let first = &a.receipts(ids[0]).unwrap()[0];
+    assert_eq!((first.delivered, first.read), (3_000, 4_000));
+    // A message still waiting for the server stays as it is.
+    a.insert(&NewMessage {
+        ts: 1_000,
+        ..ours(BEA, "q1")
+    })
+    .unwrap();
+    a.record_receipt("d3", BEA, S::Played, 5_000).unwrap();
+    assert_eq!(
+        a.find(BEA, "q1").unwrap().unwrap().delivery,
+        Delivery::Pending
+    );
+}
+
+#[test]
+fn a_read_on_the_phone_clears_unread_now_and_for_late_messages() {
+    let root = tempfile::tempdir().unwrap();
+    let store = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &store.archive;
+    a.upsert_chat(BEA, "Bea", false).unwrap();
+    let theirs = |id: &'static str, ts: i64| NewMessage {
+        chat: BEA,
+        remote_id: id,
+        sender: BEA,
+        sender_name: "Bea",
+        from_me: false,
+        text: "وصلت؟ are you there",
+        ts,
+        ..Default::default()
+    };
+    for (id, ts) in [("i1", 1_000), ("i2", 2_000), ("i3", 3_000)] {
+        a.insert(&theirs(id, ts)).unwrap();
+    }
+    let unread = |a: &Archive| a.chat(BEA).unwrap().unwrap().unread;
+    assert_eq!(unread(a), 3);
+    // The phone read up to i2 at 2,500.
+    assert!(a.read_elsewhere_until(BEA, &["i2".into()], 2_500).unwrap());
+    assert_eq!(unread(a), 1, "only the newer message stays unread");
+    // A message sent before that read arrives late, already read.
+    a.insert(&theirs("i0", 2_200)).unwrap();
+    assert_eq!(unread(a), 1);
+    // A newer one counts.
+    a.insert(&theirs("i4", 4_000)).unwrap();
+    assert_eq!(unread(a), 2);
+    // An older read changes nothing; an unknown chat changes nothing.
+    assert!(!a.read_elsewhere_until(BEA, &[], 1_500).unwrap());
+    assert!(!a.read_elsewhere_until(CY, &[], 9_000).unwrap());
+    // A chat marked unread stays marked.
+    a.set_marked_unread(BEA, true).unwrap();
+    a.read_elsewhere_until(BEA, &[], 5_000).unwrap();
+    let chat = a.chat(BEA).unwrap().unwrap();
+    assert_eq!(chat.unread, 0);
+    assert!(chat.marked_unread);
+}
+
+#[test]
 fn receipts_leave_with_their_message() {
     use archive::ReceiptStatus as S;
     let root = tempfile::tempdir().unwrap();

@@ -2719,11 +2719,22 @@ pub(crate) fn receipt(r: &wacore::types::events::Receipt, own: &Own) -> Vec<Even
         prefer_pn(&raw_chat, alt.as_deref())
     };
     let ids = r.message_ids.iter().map(|id| id.as_str().to_owned());
+    // Our own device read or played messages. The library names the peer's
+    // thread as the chat, and `sender_alt` is our own number, so it must not
+    // pick the chat.
+    let own_chat = if group { chat.clone() } else { bare(&raw_chat) };
     let status = match r.r#type {
         T::PlayedSelf => {
             return vec![Event::Played {
-                chat,
+                chat: own_chat,
                 ids: ids.collect(),
+            }];
+        }
+        T::ReadSelf => {
+            return vec![Event::ReadElsewhere {
+                chat: own_chat,
+                ids: ids.collect(),
+                ts: r.timestamp.as_millis(),
             }];
         }
         T::Delivered | T::Inactive => sup_protocol::Receipt::Delivered,
@@ -2887,7 +2898,6 @@ mod tests {
             ("900001:4@lid", T::Read),
             ("15550002@s.whatsapp.net", T::Retry),
             ("15550002@s.whatsapp.net", T::Sender),
-            ("15550002@s.whatsapp.net", T::ReadSelf),
         ] {
             let events = receipt(
                 &wa_receipt(
@@ -2935,6 +2945,60 @@ mod tests {
             [Event::Played {
                 chat: "15550002@s.whatsapp.net".into(),
                 ids: vec!["3EB0E".into()]
+            }]
+        );
+    }
+
+    #[test]
+    fn a_read_on_another_device_names_the_peer_chat() {
+        use wacore::types::presence::ReceiptType as T;
+        let own = Own::new("15550001@s.whatsapp.net", "900001@lid");
+        // The chat is the peer's LID. Our own number as the alternate must
+        // not become the chat.
+        assert_eq!(
+            receipt(
+                &wa_receipt(
+                    "900002@lid",
+                    "900001:2@lid",
+                    Some("15550001@s.whatsapp.net"),
+                    T::ReadSelf,
+                    &["3EB0F", "3EB10"]
+                ),
+                &own
+            ),
+            [Event::ReadElsewhere {
+                chat: "900002@lid".into(),
+                ids: vec!["3EB0F".into(), "3EB10".into()],
+                ts: 1_700_000_000_000,
+            }]
+        );
+        let played = receipt(
+            &wa_receipt(
+                "900002@lid",
+                "900001:2@lid",
+                Some("15550001@s.whatsapp.net"),
+                T::PlayedSelf,
+                &["3EB11"],
+            ),
+            &own,
+        );
+        assert_eq!(
+            played,
+            [Event::Played {
+                chat: "900002@lid".into(),
+                ids: vec!["3EB11".into()]
+            }]
+        );
+        // In a group the group is the chat.
+        assert_eq!(
+            receipt(
+                &wa_receipt("120363@g.us", "900001:2@lid", None, T::ReadSelf, &["3EB12"]),
+                &own
+            ),
+            [Event::ReadElsewhere {
+                chat: "120363@g.us".into(),
+                ids: vec!["3EB12".into()],
+                ts: 1_700_000_000_000,
             }]
         );
     }

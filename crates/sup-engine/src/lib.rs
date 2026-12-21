@@ -3228,6 +3228,7 @@ impl<P: Fn(Update)> Worker<P> {
                 ..
             } => self.receipt(&id, &from, status, ts),
             Event::Played { chat, ids } => self.played_elsewhere(&chat, &ids),
+            Event::ReadElsewhere { chat, ids, ts } => self.read_elsewhere(&chat, &ids, ts),
             Event::SendFailed { id, .. } => {
                 // A paused upload failing is the pause itself.
                 match self.uploading.remove(&id) {

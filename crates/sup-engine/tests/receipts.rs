@@ -271,3 +271,74 @@ fn a_played_receipt_goes_once_and_never_for_history() {
     std::thread::sleep(Duration::from_millis(200));
     assert_eq!(server.played_receipts().len(), 1);
 }
+
+#[test]
+fn a_receipt_before_the_phone_message_and_a_read_on_the_phone_sync() {
+    let root = tempfile::tempdir().unwrap();
+    let server = server();
+    let c = start(root.path(), &server);
+    c.pair(&server);
+    // The phone sent a message while Sup was closed. On reconnect, Bo's
+    // delivery receipt comes before the message itself.
+    receipt(&server, B, "phone-1", B, Receipt::Delivered);
+    std::thread::sleep(Duration::from_millis(100));
+    server.push(
+        A,
+        Event::Message(Incoming {
+            id: "phone-1".into(),
+            chat: B.into(),
+            chat_name: "Bo Mock".into(),
+            sender: A.into(),
+            from_me: true,
+            text: "Sent from the phone".into(),
+            ts: 1_765_000_000_000,
+            ..Default::default()
+        }),
+    );
+    let mine = c.wait("phone message", |u| match u {
+        Update::Message(m) if m.remote_id == "phone-1" => Some(m.clone()),
+        _ => None,
+    });
+    assert_eq!(mine.delivery, Delivery::Delivered);
+
+    // Bo writes twice; the phone reads the chat. Sup's count drops and
+    // Sup sends no read receipts of its own.
+    for (id, ts) in [("bo-1", 1_765_000_001_000), ("bo-2", 1_765_000_002_000)] {
+        server.push(
+            A,
+            Event::Message(Incoming {
+                id: id.into(),
+                chat: B.into(),
+                chat_name: "Bo Mock".into(),
+                sender: B.into(),
+                sender_name: "Bo Mock".into(),
+                text: "صباح الخير, morning".into(),
+                ts,
+                ..Default::default()
+            }),
+        );
+    }
+    for id in ["bo-1", "bo-2"] {
+        c.wait("Bo's message", |u| match u {
+            Update::Message(m) if m.remote_id == id => Some(()),
+            _ => None,
+        });
+    }
+    server.push(
+        A,
+        Event::ReadElsewhere {
+            chat: B.into(),
+            ids: vec!["bo-1".into(), "bo-2".into()],
+            ts: 1_765_000_003_000,
+        },
+    );
+    let unread = c.wait("read on the phone", |u| match u {
+        Update::Chats(list) => list.iter().find(|ch| ch.jid == B).map(|ch| ch.unread),
+        _ => None,
+    });
+    assert_eq!(unread, 0);
+    // Opening the chat here sends nothing: the phone already sent them.
+    c.request(Request::MarkRead(B.into()));
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(server.read_commands(), 0);
+}

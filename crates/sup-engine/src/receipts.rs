@@ -1,7 +1,9 @@
 //! Per-recipient receipts and played voice notes. Receipts for our
 //! messages go to the archive, which moves the ticks once every recipient
-//! got or read the message. The message info panel watches one message and
-//! gets its recipients again whenever a receipt for it arrives.
+//! got or read the message. A receipt that comes before its message waits
+//! in the archive. Reads on another device of ours lower unread counts.
+//! The message info panel watches one message and gets its recipients
+//! again whenever a receipt for it arrives.
 //!
 //! A played receipt goes out when the user plays an incoming voice note,
 //! once per note, never for history. The UI asks only from a focused,
@@ -30,7 +32,7 @@ impl<P: Fn(Update)> Worker<P> {
         else {
             return;
         };
-        if let Some(m) = change.message {
+        for m in change.message.into_iter().chain(change.earlier) {
             (self.publish)(Update::Changed(m));
         }
         if self.info_open == Some(change.id) {
@@ -48,6 +50,20 @@ impl<P: Fn(Update)> Worker<P> {
             .unwrap_or_default()
         {
             (self.publish)(Update::Changed(m));
+        }
+    }
+
+    /// Another device of ours read messages in `chat` at `ts`. Sup sends
+    /// no receipts for them; the chat's unread count drops.
+    pub(super) fn read_elsewhere(&mut self, chat: &str, ids: &[String], ts: i64) {
+        let Some(chat) = self.report(self.store.archive.existing_chat(chat)) else {
+            return;
+        };
+        if self
+            .report(self.store.archive.read_elsewhere_until(&chat, ids, ts))
+            .unwrap_or(false)
+        {
+            self.publish_chats();
         }
     }
 

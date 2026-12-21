@@ -291,6 +291,21 @@ pub const STEPS: &[&str] = &[
     // not every message it holds: with 40 chats of 4,000 messages each,
     // a batch of reads took 600 ms without it and held up the engine.
     "CREATE INDEX messages_unseen ON messages (chat) WHERE seen = 0;",
+    // `read_until`: another of our devices read the chat up to this time,
+    // in Unix milliseconds. A message received later but sent before it
+    // arrives already read. `early_receipts` holds receipts for our
+    // messages that are not stored yet, as when a reconnect delivers
+    // receipts before the messages they name. Inserting the message
+    // applies them. `status` is a `ReceiptStatus` rank.
+    "ALTER TABLE chats ADD COLUMN read_until INTEGER NOT NULL DEFAULT 0;
+     CREATE TABLE early_receipts (
+        remote_id TEXT NOT NULL,
+        jid TEXT NOT NULL,
+        status INTEGER NOT NULL,
+        ts INTEGER NOT NULL,
+        PRIMARY KEY (remote_id, jid, status)
+     ) STRICT, WITHOUT ROWID;
+     CREATE INDEX early_receipts_by_ts ON early_receipts (ts);",
 ];
 
 /// The archive version that refolds rows and rebuilds the search index.
@@ -1272,9 +1287,19 @@ impl Archive {
         } else {
             searchable(m.text, m.media, m.extra)
         };
+        // Another of our devices already read the chat past this message.
+        let seen = m.from_me
+            || tx
+                .query_row(
+                    "SELECT read_until FROM chats WHERE jid = ?1",
+                    [m.chat],
+                    |r| r.get::<_, i64>(0),
+                )
+                .optional()?
+                .is_some_and(|until| m.ts <= until);
         tx.execute(
             "INSERT INTO messages (chat, remote_id, sender, sender_name, from_me, text, search, ts, delivery, quote, seen, expires_at, view_once, search_file, search_link)
-             VALUES (?1, ?2, ?3, ?10, ?4, ?5, ?6, ?7, ?8, ?9, ?4, ?11, ?12, ?13, ?14)",
+             VALUES (?1, ?2, ?3, ?10, ?4, ?5, ?6, ?7, ?8, ?9, ?15, ?11, ?12, ?13, ?14)",
             params![
                 m.chat,
                 m.remote_id,
@@ -1289,7 +1314,8 @@ impl Archive {
                 expires_at,
                 m.view_once,
                 f.file,
-                f.link
+                f.link,
+                seen
             ],
         )?;
         let id = tx.last_insert_rowid();
@@ -1299,12 +1325,14 @@ impl Archive {
         }
         tx.execute(
             "UPDATE chats SET updated_at = max(updated_at, ?2), unread = unread + ?3 WHERE jid = ?1",
-            params![m.chat, m.ts, !m.from_me as i64],
+            params![m.chat, m.ts, !seen as i64],
         )?;
         // Our message, sent from here or another device, waits for these
-        // people's receipts. History never lists anyone.
+        // people's receipts. History never lists anyone. Receipts that
+        // came before the message apply now.
         if m.from_me {
             self.add_recipients(&tx, id, m.chat)?;
+            receipts::apply_early(&tx, id, m.remote_id)?;
         }
         let stored = tx.query_row(
             &format!("SELECT {COLUMNS} FROM messages WHERE id = ?1"),
@@ -2291,10 +2319,15 @@ impl Archive {
                     f.file,
                     f.link
                 ])?;
-                if inserted == 1 && !m.view_once {
+                if inserted == 1 {
                     let id = tx.last_insert_rowid();
-                    set_media(&tx, id, m.media)?;
-                    set_extra(&tx, id, m.extra)?;
+                    if !m.view_once {
+                        set_media(&tx, id, m.media)?;
+                        set_extra(&tx, id, m.extra)?;
+                    }
+                    if m.from_me {
+                        receipts::apply_early(&tx, id, m.remote_id)?;
+                    }
                 }
                 added += inserted;
                 touch.execute(params![m.chat, m.ts])?;
@@ -3096,6 +3129,50 @@ impl Archive {
     /// returned for receipts: that device already sent them.
     pub fn read_elsewhere(&self, jid: &str) -> Result<()> {
         self.mark_read(jid).map(drop)
+    }
+
+    /// Another of our devices read messages `ids` in `chat` at `ts`.
+    /// Everything received there up to then counts as read, now and when
+    /// it arrives later. The unread count keeps only newer messages; a
+    /// chat marked unread stays marked. Returns whether the count changed.
+    pub fn read_elsewhere_until(&self, chat: &str, ids: &[String], ts: i64) -> Result<bool> {
+        let mut conn = self.write();
+        let tx = conn.transaction()?;
+        let mut until = ts;
+        {
+            let mut find = tx.prepare_cached(
+                "SELECT ts FROM messages WHERE chat = ?1 AND remote_id = ?2 AND from_me = 0",
+            )?;
+            for id in ids {
+                if let Some(t) = find
+                    .query_row(params![chat, id], |r| r.get::<_, i64>(0))
+                    .optional()?
+                {
+                    until = until.max(t);
+                }
+            }
+        }
+        if tx.execute(
+            "UPDATE chats SET read_until = max(read_until, ?2) WHERE jid = ?1",
+            params![chat, until],
+        )? == 0
+        {
+            return Ok(false);
+        }
+        tx.execute(
+            "UPDATE messages SET seen = 1
+             WHERE chat = ?1 AND seen = 0 AND from_me = 0 AND ts <= ?2",
+            params![chat, until],
+        )?;
+        let changed = tx.execute(
+            "UPDATE chats SET unread = min(unread,
+                 (SELECT count(*) FROM messages WHERE chat = ?1 AND seen = 0 AND from_me = 0))
+             WHERE jid = ?1 AND unread > (SELECT count(*) FROM messages
+                 WHERE chat = ?1 AND seen = 0 AND from_me = 0)",
+            [chat],
+        )?;
+        tx.commit()?;
+        Ok(changed > 0)
     }
 
     /// Star or unstar a message by its protocol ID.

@@ -482,6 +482,15 @@ pub enum Event {
         chat: Jid,
         ids: Vec<String>,
     },
+    /// Another device of this account read these messages in `chat` at
+    /// `ts`, in Unix milliseconds. Everything received in that chat up to
+    /// then counts as read, including messages that arrive after this
+    /// event. That device already sent the read receipts.
+    ReadElsewhere {
+        chat: Jid,
+        ids: Vec<String>,
+        ts: i64,
+    },
     SendFailed {
         id: String,
         reason: String,
