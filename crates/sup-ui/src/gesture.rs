@@ -1,7 +1,8 @@
 //! Pointer gestures over the message history: press and hold to select a
 //! message, a press and drag up or down to select a run of messages, a
 //! sideways drag to swipe a message into a reply, a double-click to reply,
-//! a triple-click to select all its text, middle-button autoscroll, and
+//! a triple-click to select all its text, middle-button autoscroll (over
+//! the history and over the details panel on the right), and
 //! right-clicks that open a message's menu, text included, or replace an
 //! open menu. In split view the second pane takes the same clicks: the
 //! first press makes it the working pane, whose history then sits under
@@ -440,6 +441,9 @@ struct Wheel {
 
 struct Scroll {
     anchor: (f32, f32),
+    /// Over the details panel, which scrolls by wheel steps at the anchor,
+    /// instead of the history.
+    side: bool,
     since: Instant,
     last: Instant,
     dragged: bool,
@@ -585,10 +589,14 @@ impl Gestures {
             }
             Button::Middle => {
                 self.hold_timer.stop();
-                if !app.invoke_in_history(x, y) {
+                let side = if app.invoke_in_history(x, y) {
+                    false
+                } else if app.invoke_in_side_panel(x, y) {
+                    true
+                } else {
                     return false;
-                }
-                self.start_scroll(&app, x, y);
+                };
+                self.start_scroll(&app, x, y, side);
                 self.state.borrow_mut().swallow = Some(Button::Middle);
                 true
             }
@@ -962,10 +970,11 @@ impl Gestures {
         app.invoke_hold_at(x, y);
     }
 
-    fn start_scroll(self: &Rc<Self>, app: &App, x: f32, y: f32) {
+    fn start_scroll(self: &Rc<Self>, app: &App, x: f32, y: f32, side: bool) {
         let now = Instant::now();
         self.state.borrow_mut().scroll = Some(Scroll {
             anchor: (x, y),
+            side,
             since: now,
             last: now,
             dragged: false,
@@ -984,7 +993,7 @@ impl Gestures {
     }
 
     fn tick(&self) {
-        let step = {
+        let (step, side, anchor) = {
             let mut s = self.state.borrow_mut();
             let pointer = s.pointer;
             let Some(sc) = &mut s.scroll else { return };
@@ -992,11 +1001,23 @@ impl Gestures {
             // Cap the step, so a stalled frame does not jump the history.
             let dt = (now - sc.last).min(FRAME * 4).as_secs_f32();
             sc.last = now;
-            speed(pointer.1 - sc.anchor.1) * dt
+            (speed(pointer.1 - sc.anchor.1) * dt, sc.side, sc.anchor)
         };
-        if step != 0.0
-            && let Some(app) = self.app.upgrade()
-        {
+        if step == 0.0 {
+            return;
+        }
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if side {
+            // The panel's lists scroll as a wheel turned at the anchor would.
+            app.window()
+                .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                    position: slint::LogicalPosition::new(anchor.0, anchor.1),
+                    delta_x: 0.0,
+                    delta_y: -step,
+                });
+        } else {
             app.invoke_scroll_by(step);
         }
     }

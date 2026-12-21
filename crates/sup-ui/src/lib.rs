@@ -316,6 +316,8 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     }
     on!(on_details_changed, |s, app| if app.get_details_open() {
         s.details_search(&app)
+    } else {
+        s.details_closed()
     });
     on!(on_details_search, |s, app| s.details_search(&app));
     {

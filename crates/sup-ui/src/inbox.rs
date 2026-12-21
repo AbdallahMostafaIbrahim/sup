@@ -124,6 +124,13 @@ pub struct Inbox {
     shared: HashMap<String, Vec<details::SharedItem>>,
     /// Chats whose shared media was asked for since it last changed.
     shared_asked: RefCell<std::collections::HashSet<String>>,
+    /// The person in the open direct chat, for the details panel. See
+    /// inbox/details.rs.
+    chat_card: Option<sup_engine::ProfileCard>,
+    /// The direct chat whose card was asked for since the panel opened.
+    card_asked: RefCell<Option<String>>,
+    /// Asking before blocking from the details panel.
+    card_confirm: bool,
     /// The details panel's photo grid and file list. Rows follow their
     /// download state as it changes.
     details_media: Rc<VecModel<crate::Shared>>,
@@ -441,6 +448,9 @@ impl Inbox {
             member_rows: Default::default(),
             shared: HashMap::new(),
             shared_asked: Default::default(),
+            chat_card: None,
+            card_asked: Default::default(),
+            card_confirm: false,
             details_media,
             details_files,
             details_links: Default::default(),
@@ -1655,12 +1665,15 @@ impl Inbox {
     }
 
     /// The line under a chat's name: its member count or message count.
+    /// The line under a chat's name when nobody types and presence is
+    /// unknown: a group's members, or a person's number when their name
+    /// does not show it. Never the message count.
     fn detail_of(&self, chat: usize) -> String {
         let chat = self.chats[chat].borrow();
         if chat.is_group() {
             composer::member_line(&chat.members, &self.account)
         } else {
-            plural(chat.len(), "message", "messages")
+            presence::direct_fallback(&chat.jid, &chat.name)
         }
     }
 
@@ -2894,16 +2907,13 @@ impl Inbox {
                 }
                 return;
             }
-            // The chat header opens a person's profile, or a group's details.
+            // The chat header opens or closes the chat's details: the
+            // person for a direct chat, the group otherwise.
             "header" => {
-                let (group, jid, name) = {
-                    let c = self.chat();
-                    (c.is_group(), c.jid.clone(), c.name.clone())
-                };
-                if group {
-                    app.invoke_toggle_info();
+                if app.get_details_open() && (self.profile.is_some() || self.info.is_some()) {
+                    self.show_chat_details(app);
                 } else {
-                    self.open_profile(app, jid, name);
+                    app.invoke_toggle_info();
                 }
                 return;
             }
