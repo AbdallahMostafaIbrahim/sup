@@ -16,6 +16,12 @@ export struct Entry {
     typing:string, veiled:bool,
 }
 
+// Asks src/gesture.rs whether a press on a chat row that moved by (dx, dy)
+// in window coordinates is a drag. Only distance counts, never time.
+export global RowPress {
+    pure callback drags(length, length) -> bool;
+}
+
 export component ChatRow inherits Rectangle {
     in property <Entry> c;
     in property <bool> current;
@@ -29,9 +35,23 @@ export component ChatRow inherits Rectangle {
     // Ctrl+Alt+click opens the chat beside the open one.
     callback open-split();
     callback start-press();
+    // A drag begins: the row's place in the window, its width and where
+    // in the row the pointer holds it.
+    callback lift(length, length, length, length, length);
     callback drag-chat(int, length, length, bool);
+    // The drag lost the pointer, as when a touch turns into a scroll.
+    callback drag-lost();
+    // The chat floats under the pointer as a copy; the row stays as a faint
+    // gap.
+    in property <bool> lifted;
+    // A copy that takes no input, for the floating row.
+    in property <bool> inert;
     private property <bool> moved-away;
     private property <int> source;
+    // The press, in window coordinates. The row shrinks while pressed, so
+    // its own coordinates drift and cannot measure the move.
+    private property <length> press-x;
+    private property <length> press-y;
     callback menu(length, length);
     private property <bool> ctrl;
     private property <bool> alt;
@@ -54,40 +74,11 @@ export component ChatRow inherits Rectangle {
         transform-scale: hot.pressed ? Motion.press : 1;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         animate transform-scale { duration: hot.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+        opacity: root.lifted ? 0.35 : 1;
+        animate opacity { duration: Motion.quick; }
         accessible-role: list-item;
         accessible-label: c.name + (c.selected ? ", selected" : "") + (c.pinned ? ", pinned" : "") + (c.muted ? ", muted" : "")
             + (c.unread > 0 ? ", " + c.unread + " unread" : c.marked ? ", marked unread" : "");
-        hot := TouchArea {
-            mouse-cursor: pointer;
-            pointer-event(e) => {
-                if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
-                    root.start-press();
-                    root.source = root.c.id;
-                    root.moved-away = false;
-                    root.ctrl = e.modifiers.control; root.alt = e.modifiers.alt; root.shift = e.modifiers.shift;
-                }
-                if root.moved-away && e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
-                    root.drag-chat(root.source, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, true);
-                }
-                if e.button == PointerEventButton.middle && e.kind == PointerEventKind.up { root.open-tab(); }
-                if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
-                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-                }
-            }
-            moved => {
-                if self.pressed && !root.alt && !root.shift && !root.ctrl
-                    && (root.moved-away || abs(self.mouse-x - self.pressed-x) > 5px || abs(self.mouse-y - self.pressed-y) > 5px) {
-                    root.moved-away = true;
-                    root.drag-chat(root.source, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, false);
-                }
-            }
-            clicked => {
-                if root.moved-away { return; }
-                if root.ctrl && root.alt && !root.shift { root.open-split(); }
-                else if root.ctrl && !root.shift { root.open-tab(); }
-                else { root.click(root.alt, root.shift); }
-            }
-        }
         av-box := Avatar {
             x: root.compact ? (parent.width - self.width) / 2 : (Density.level == 2 ? 8px : 10px);
             width: av; height: av; photo: c.photo; initials: c.initials; tint: c.tint;
@@ -167,6 +158,113 @@ export component ChatRow inherits Rectangle {
             visible: c.unread > 0 && !root.compact; text: c.unread; color: c.muted ? Theme.on-badge-muted : Theme.on-accent; font-weight: 700; font-size: Density.px(11px); horizontal-alignment: center;
         }
         if root.compact && hot.has-hover && !hot.pressed: Tip { x: parent.width + 4px; y: (parent.height - self.height) / 2; text: c.name; }
+    }
+    // Outside the shrinking rectangle, so the pointer's place stays true.
+    hot := TouchArea {
+        width: parent.width; height: root.inner;
+        enabled: !root.inert;
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.start-press();
+                root.source = root.c.id;
+                root.moved-away = false;
+                root.press-x = self.absolute-position.x + self.mouse-x;
+                root.press-y = self.absolute-position.y + self.mouse-y;
+                root.ctrl = e.modifiers.control; root.alt = e.modifiers.alt; root.shift = e.modifiers.shift;
+            }
+            if root.moved-away && e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                root.drag-chat(root.source, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y, true);
+            }
+            if e.kind == PointerEventKind.cancel && root.moved-away {
+                root.moved-away = false;
+                root.drag-lost();
+            }
+            if e.button == PointerEventButton.middle && e.kind == PointerEventKind.up { root.open-tab(); }
+            if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+        // A press opens the chat unless it travels past the slop first.
+        moved => {
+            if self.pressed && !root.alt && !root.shift && !root.ctrl {
+                let x = self.absolute-position.x + self.mouse-x;
+                let y = self.absolute-position.y + self.mouse-y;
+                if !root.moved-away && RowPress.drags(x - root.press-x, y - root.press-y) {
+                    root.moved-away = true;
+                    root.lift(self.absolute-position.x, self.absolute-position.y, self.width,
+                        root.press-x - self.absolute-position.x, root.press-y - self.absolute-position.y);
+                }
+                if root.moved-away { root.drag-chat(root.source, x, y, false); }
+            }
+        }
+        clicked => {
+            if root.moved-away { return; }
+            if root.ctrl && root.alt && !root.shift { root.open-split(); }
+            else if root.ctrl && !root.shift { root.open-tab(); }
+            else { root.click(root.alt, root.shift); }
+        }
+    }
+}
+
+// A dragged chat row: a lifted copy follows the pointer and leans with its
+// sideways speed. Dropped on a tab or a pane, it sinks in; dropped anywhere
+// else or cancelled, it springs back to its row. Reduced motion keeps a
+// plain copy under the pointer that goes on release.
+export component ChatGhost inherits Rectangle {
+    in property <Entry> c;
+    in property <bool> compact;
+    // The pointer, in window coordinates, and where it holds the row.
+    in property <length> pointer-x;
+    in property <length> pointer-y;
+    in property <length> grab-x;
+    in property <length> grab-y;
+    // The row's place in the window, for the way back.
+    in property <length> home-x;
+    in property <length> home-y;
+    // The copy follows the pointer.
+    in property <bool> live;
+    // After the release: "land" on a drop target, "return" to the row.
+    in property <string> phase;
+    // The lean, in degrees, eased toward the pointer's sideways speed.
+    private property <float> tilt;
+    private property <length> last-x;
+    visible: root.live || root.phase != "";
+    x: root.phase == "return" ? root.home-x : root.pointer-x - root.grab-x;
+    y: root.phase == "return" ? root.home-y : root.pointer-y - root.grab-y;
+    animate x, y { duration: root.phase == "return" ? 360ms : 0ms; easing: Ease.spring; }
+    height: Density.row;
+    accessible-role: none;
+    changed live => { if root.live { root.last-x = root.pointer-x; root.tilt = 0; } }
+    Timer {
+        interval: 16ms;
+        running: root.live && !Motion.reduce && !Motion.hidden;
+        triggered => {
+            let speed = (root.pointer-x - root.last-x) / 1px;
+            root.last-x = root.pointer-x;
+            root.tilt += (clamp(speed * 0.45, -7, 7) - root.tilt) * 0.25;
+        }
+    }
+    card := Rectangle {
+        height: parent.height - 4px;
+        border-radius: Density.level == 2 ? 9px : 12px;
+        background: Theme.panel;
+        border-width: 1px; border-color: Theme.mint.transparentize(60%);
+        opacity: root.phase == "land" ? 0 : 0.94;
+        animate opacity { duration: root.phase == "land" ? 200ms : 0ms; easing: Ease.settle; }
+        drop-shadow-blur: root.live ? 22px : 6px;
+        drop-shadow-offset-y: root.live ? 10px : 2px;
+        drop-shadow-color: Theme.shadow;
+        animate drop-shadow-blur, drop-shadow-offset-y { duration: Motion.pop; easing: Ease.settle; }
+        transform-origin: { x: clamp(root.grab-x, 0px, self.width), y: clamp(root.grab-y, 0px, self.height) };
+        transform-scale: Motion.reduce ? 1 : root.phase == "land" ? 0.9 : root.live ? 1.03 : 1;
+        animate transform-scale { duration: root.phase == "land" ? 200ms : Motion.pop; easing: root.phase == "land" ? Ease.settle : Ease.spring; }
+        transform-rotation: (root.live ? root.tilt : 0) * 1deg;
+        animate transform-rotation { duration: root.live || Motion.reduce ? 0ms : 300ms; easing: Ease.spring; }
+        ChatRow {
+            y: 0; width: parent.width; height: parent.height + 4px;
+            c: root.c; current: false; compact: root.compact; inert: true;
+        }
     }
 }
 
@@ -351,13 +449,42 @@ export component ArchivedRow inherits Rectangle {
     }
 }
 
-// The title of the archived or starred view, with a way back.
+// The title of the archived or starred view. The whole row goes back to the
+// chats: click it, or focus it and press Enter, Space or Esc.
 export component ListHeader inherits Rectangle {
     in property <string> title;
-    callback back();
+    // `keyboard`: the row had focus, which then moves to the chat list.
+    callback back(bool);
     height: 52px;
-    IconBtn { x: 6px; icon: @image-url("../../../assets/icons/arrow-left.svg"); label: "Back to chats (Esc)"; fired => { root.back(); } }
-    Label { x: 52px; text: root.title; font-size: 15px; font-weight: 600; }
+    keys := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if !e.modifiers.control && !e.modifiers.alt && (e.text == Key.Return || e.text == " " || e.text == Key.Escape) {
+                root.back(true);
+                return accept;
+            }
+            return reject;
+        }
+    }
+    Rectangle {
+        height: 48px; border-radius: 11px;
+        background: hit.pressed ? Theme.row-press : hit.has-hover ? Theme.row-hover : transparent;
+        animate background { duration: Motion.quick; }
+        transform-scale: hit.pressed ? Motion.press : 1;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        animate transform-scale { duration: hit.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+        border-width: keys.has-focus ? 2px : 0px; border-color: Theme.mint;
+        accessible-role: button;
+        accessible-label: root.title + ". Back to chats (Esc)";
+        accessible-action-default => { root.back(false); }
+        Image {
+            x: 16px; width: 20px; height: 20px; source: @image-url("../../../assets/icons/arrow-left.svg");
+            colorize: hit.has-hover || keys.has-focus ? Theme.text : Theme.icon;
+            accessible-role: none;
+        }
+        Label { x: 52px; width: parent.width - self.x - 14px; text: root.title; font-size: 15px; font-weight: 600; }
+        hit := TouchArea { mouse-cursor: pointer; clicked => { root.back(false); } }
+    }
 }
 
 // Asks before a destructive action. Enter confirms, Esc cancels.

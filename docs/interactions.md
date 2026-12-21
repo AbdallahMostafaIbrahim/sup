@@ -34,7 +34,9 @@ Sup draws its own title bar, 38 px tall. From the left: the logo, back and forwa
 
 Each tab works in one chat. Ctrl+click or middle-click a chat in the list to open it in a new tab. "+" and Ctrl+T open the command menu as a chat picker. Opening a chat that already has a tab goes to that tab. A plain click opens the chat in the current tab. Close a tab with its x, a middle-click or Ctrl+W. Every tab can close. With none open, the chat area shows the home page: today's, this week's and all-time sent and received counts, the last 14 days, the most active chats of the week, the busiest hours of the last 90 days, unread chats by folder, files on this PC and the archive's first message and streaks. The numbers come from the local archive. Click a chat on the home page or in the list to open it in a new tab. Synced sessions save "no tabs" like any other tab state. Drag tabs to reorder them. Ctrl+Tab and Ctrl+Shift+Tab move through tabs, and Ctrl+1 to Ctrl+8 pick one by its place; Ctrl+9 picks the last. Each tab keeps its draft, reading position, filter, search panel, message selection, side view and its own back and forward history. Synced sessions save open tabs and restore them on start.
 
-Drag a chat from the list onto either half of the conversation to open it on that side. The highlighted half shows where the chat will go. Drop a chat on the tab bar to open it at the insertion mark. Esc cancels the drag.
+Drag a chat from the list onto either half of the conversation to open it on that side. The highlighted half shows where the chat will go. Drop a chat on the tab bar to open it at the insertion mark; the tabs after the mark step aside to make room. Esc cancels the drag.
+
+A press on a chat row opens the chat unless the pointer moves more than 8 px first, in a straight line in window coordinates. Holding still for any time never starts a drag. Past 8 px, a copy of the row lifts to 103% with a shadow, follows the pointer and leans up to 7° with its sideways speed. The row stays behind as a faint gap. Dropped on a tab or a pane, the copy sinks in; dropped anywhere else or cancelled, it springs back to its row. Reduced motion keeps a plain copy under the pointer that goes on release.
 
 Split view shows two chats side by side in one tab. Drag a tab into the right half of the window, or use "Open in split view" from the chat menu or the command menu. The second pane shows its chat as it is. A click in it makes it the working pane, where the composer, menus and shortcuts act; both chats keep their sides and places. Ctrl+\ switches panes. The chat list hides in split view when the window is narrower than 980 px.
 
@@ -43,6 +45,8 @@ Split view shows two chats side by side in one tab. Drag a tab into the right ha
 ## Navigation and selection
 
 Support pinning, archiving, muting, marking chats read or unread and applying actions to several chats.
+
+The Archived and Starred messages views show their name in a header above the list. Click anywhere on the header to go back to the chats, or focus it and press Enter, Space or Esc.
 
 Chips above the chat list filter it: All, Unread, Favorites, Groups and custom folders, with each folder's unread count. A search covers every chat whatever the chip. Ctrl+] and Ctrl+[ move between chips. Drag a chip to reorder it, or right-click it to move it, edit its folder or delete the folder. "+" creates a folder: name it, search and tick its chats, then press Enter. The chat menu adds chats to favorites or to a folder. Favorites, folders and their order stay on this PC, under `folders.` in the archive's UI state; they never reach WhatsApp.
 
@@ -99,6 +103,7 @@ The command menu, shortcut guide and context menus share the same actions. Show 
 | Ctrl+F or Ctrl+Shift+F | Search this chat or all chats |
 | Ctrl+I | Show or hide chat details |
 | Alt+Up or Alt+Down | Open the previous or next chat |
+| Alt+1 to Alt+9 | Open a chat by its place in the list as it shows now; Alt+9 is the last |
 | Alt+Left or Alt+Right | Go back or forward through chats, profiles and searches |
 | Ctrl+T or Ctrl+W | Open a new tab or close this one |
 | Ctrl+Tab or Ctrl+Shift+Tab | Next or previous tab |

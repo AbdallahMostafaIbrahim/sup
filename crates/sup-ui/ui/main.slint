@@ -7,7 +7,7 @@ import {AboutPanel, AboutInfo} from "about.slint";
 import {Viewer, Shown, Player, Thumb} from "viewer.slint";
 import {DownloadsPanel, Transfers, TransferRow} from "downloads.slint";
 import {Storage, ChatUse, KindUse, DiagLine} from "storage.slint";
-import {Entry, ChatRow, ArchivedRow, ListHeader, ConfirmDialog, ChipBar, ListChip, BulkBar, Bulk} from "chats.slint";
+import {Entry, ChatRow, ChatGhost, RowPress, ArchivedRow, ListHeader, ConfirmDialog, ChipBar, ListChip, BulkBar, Bulk} from "chats.slint";
 import {FolderEditor, FolderPick} from "folders.slint";
 import {SearchMode, SearchPanel, SearchHit, FilterChip} from "search.slint";
 import {Palette, PaletteItem, Guide, GuideRow} from "palette.slint";
@@ -38,6 +38,7 @@ export { Theme, Density, Wall, ListChip, Bulk, FolderPick, Looks, Swatch, Clip }
 export { Player, ToastItem, HomeStats, HomeTally, HomeTop, HomeBar, HomeRow }
 export { Recording, NowPlaying, StickerPane, StickerCell, StickerRow, Quick, VoicePrefs }
 export { Thumb, Transfers, TransferRow, Storage, ChatUse, KindUse, DiagLine, Updater }
+export { RowPress }
 export struct Counts { total:int, files:int, text:int, forward:int }
 
 export component App inherits Window {
@@ -382,7 +383,21 @@ export component App inherits Window {
     out property <int> chat-slot: titlebar.insert-at;
     out property <bool> chat-split: chat-dragging && drag-source != person.id && chat-x >= side && chat-x < side + content-w && chat-y >= bar-h && chat-y < root.height;
     private property <bool> drop-left: chat-x < side + content-w / 2;
+    // The floating copy of a dragged chat row: its chat, the row's place
+    // and width, and where the pointer holds it. See ChatGhost.
+    private property <Entry> ghost-chat;
+    private property <length> ghost-home-x;
+    private property <length> ghost-home-y;
+    private property <length> ghost-w;
+    private property <length> ghost-grab-x;
+    private property <length> ghost-grab-y;
+    // After the release: "land" on a tab or a pane, "return" to the row.
+    private property <string> ghost-phase;
+    // The copy shows, so the row it came from stays faint.
+    private property <bool> ghost-on: root.chat-dragging || root.ghost-phase == "return";
+    function settle-ghost(phase: string) { root.ghost-phase = Motion.reduce ? "" : phase; }
     public function cancel-chat-drag() {
+        if root.chat-dragging { settle-ghost("return"); }
         root.chat-cancelled = true;
         root.chat-dragging = false;
     }
@@ -391,8 +406,9 @@ export component App inherits Window {
             root.drag-source = id; root.chat-x = x; root.chat-y = y;
             root.chat-dragging = true;
             if done {
-                if root.chat-slot >= 0 { root.bar("drop-tab:" + root.chat-slot, id); }
-                else if root.chat-split { root.bar(root.drop-left ? "drop-left" : "drop-right", id); }
+                if root.chat-slot >= 0 { settle-ghost("land"); root.bar("drop-tab:" + root.chat-slot, id); }
+                else if root.chat-split { settle-ghost("land"); root.bar(root.drop-left ? "drop-left" : "drop-right", id); }
+                else { settle-ghost("return"); }
             }
         }
         if done { root.chat-dragging = false; root.chat-cancelled = false; }
@@ -873,7 +889,7 @@ export component App inherits Window {
         if root.side-view != "" && !slim: ListHeader {
             x: 8px; y: head-h + sync-h; width: parent.width - 23px;
             title: root.side-view == "archived" ? "Archived" : "Starred messages";
-            back => { root.action("side-main", 0); }
+            back(keyboard) => { root.action("side-main", 0); if keyboard { root.focus-chats(); } }
         }
         // The list runs to the panel edge. Rows stop 14px short, so the
         // overlay scrollbar has its own gutter and never covers a badge.
@@ -892,8 +908,15 @@ export component App inherits Window {
                 click(toggle, shift) => { root.chat-click(c.id, toggle, shift); }
                 open-tab => { root.chat-open-tab(c.id); }
                 open-split => { root.chat-open-split(c.id); }
+                lifted: root.ghost-on && c.id == root.drag-source;
                 start-press => { root.chat-cancelled = false; }
+                lift(x, y, w, grab-x, grab-y) => {
+                    root.ghost-chat = c; root.ghost-phase = "";
+                    root.ghost-home-x = x; root.ghost-home-y = y; root.ghost-w = w;
+                    root.ghost-grab-x = grab-x; root.ghost-grab-y = grab-y;
+                }
                 drag-chat(id, x, y, done) => { root.drag-chat(id, x, y, done); }
+                drag-lost => { root.cancel-chat-drag(); }
                 menu(x, y) => { root.chat-menu(c.id, x, y); }
                 property <int> menu-request: root.chat-menu-request;
                 changed menu-request => { if c.focused { root.chat-menu(c.id, self.absolute-position.x + 60px, self.absolute-position.y + 40px); } }
@@ -1801,5 +1824,21 @@ export component App inherits Window {
         minimize => { root.window-frame("minimize", 0, 0); }
         toggle-max => { root.window-frame("toggle-max", 0, 0); }
         close => { root.window-frame("close", 0, 0); }
+    }
+
+    // Above everything, title bar included: a dropped chat can land on a tab.
+    ghost := ChatGhost {
+        width: root.ghost-w;
+        c: root.ghost-chat; compact: root.compact-list;
+        pointer-x: root.chat-x; pointer-y: root.chat-y;
+        grab-x: root.ghost-grab-x; grab-y: root.ghost-grab-y;
+        home-x: root.ghost-home-x; home-y: root.ghost-home-y;
+        live: root.chat-dragging; phase: root.ghost-phase;
+    }
+    // Clears the drop once the copy has landed or reached its row.
+    Timer {
+        interval: root.ghost-phase == "land" ? 220ms : 380ms;
+        running: root.ghost-phase != "";
+        triggered => { root.ghost-phase = ""; }
     }
 }

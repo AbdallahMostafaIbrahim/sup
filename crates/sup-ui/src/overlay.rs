@@ -249,7 +249,7 @@ impl Inbox {
             return false;
         };
         let Some(a) = self.keymap.lookup(&combo, in_history) else {
-            return self.tab_number(app, &combo);
+            return self.tab_number(app, &combo) || self.chat_number(app, &combo);
         };
         // In the history, actions apply to the focused row, or the newest
         // one before any row has focus.

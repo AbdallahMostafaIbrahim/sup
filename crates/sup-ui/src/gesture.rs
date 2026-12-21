@@ -131,6 +131,17 @@ pub fn speed(offset: f32) -> f32 {
     offset.signum() * (past * GAIN + past * past * CURVE).min(MAX_SPEED)
 }
 
+/// How far, in logical pixels, a press on a chat row may wander and still
+/// open the chat. Measured as a straight line in window coordinates.
+pub const ROW_SLOP: f32 = 8.0;
+
+/// Whether a press on a chat row that has moved by (`dx`, `dy`) since it
+/// went down is a drag. Only distance counts: holding still for any time
+/// never starts a drag, and jitter within [`ROW_SLOP`] stays a click.
+pub fn row_drag(dx: f32, dy: f32) -> bool {
+    dx.hypot(dy) > ROW_SLOP
+}
+
 /// What a left press in the history landed on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Spot {
@@ -1086,6 +1097,22 @@ pub fn install(app: &App, gestures: Rc<Gestures>, on_focus: impl Fn(bool) + 'sta
 #[cfg(test)]
 mod press_tests {
     use super::*;
+
+    #[test]
+    fn a_chat_row_press_with_jitter_stays_a_click() {
+        assert!(!row_drag(0.0, 0.0), "a still press is a click");
+        assert!(!row_drag(3.0, -2.0), "hand jitter is a click");
+        assert!(!row_drag(5.0, 5.0), "7 px on a diagonal is a click");
+        assert!(!row_drag(-8.0, 0.0), "the slop itself is a click");
+        assert!(!row_drag(0.0, 8.0));
+    }
+
+    #[test]
+    fn a_chat_row_press_past_the_slop_drags() {
+        assert!(row_drag(8.5, 0.0));
+        assert!(row_drag(0.0, -9.0));
+        assert!(row_drag(6.0, 6.0), "8.5 px on a diagonal drags");
+    }
 
     fn target(spot: Spot, mine: bool) -> Target {
         Target {

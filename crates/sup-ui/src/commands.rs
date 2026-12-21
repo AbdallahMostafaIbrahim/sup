@@ -534,6 +534,14 @@ pub static ACTIONS: &[Action] = &[
         |c| c.chats > 1,
     ),
     shown(act(
+        "chat-number",
+        "Open a chat by its place in the list",
+        Group::Navigation,
+        "Alt+1-9",
+        Scope::Fixed,
+        always,
+    )),
+    shown(act(
         "move",
         "Move through messages",
         Group::Navigation,
@@ -1440,6 +1448,23 @@ pub fn tab_number(combo: &str) -> Option<usize> {
     }
 }
 
+/// Alt+1 to Alt+9 open a chat by its place in the side list; Alt+9 opens
+/// the last. Ctrl+1 to Ctrl+9 already pick tabs. Arabic-Indic and Persian
+/// digits count too, for keyboards that type them.
+pub fn chat_number(combo: &str) -> Option<usize> {
+    let mut chars = combo.strip_prefix("Alt+")?.chars();
+    let (Some(c), None) = (chars.next(), chars.next()) else {
+        return None;
+    };
+    let n = match c {
+        '1'..='9' => u32::from(c) - u32::from('0'),
+        '\u{0661}'..='\u{0669}' => u32::from(c) - 0x0660,
+        '\u{06F1}'..='\u{06F9}' => u32::from(c) - 0x06F0,
+        _ => return None,
+    };
+    Some(n as usize)
+}
+
 /// A key event as a shortcut name, such as `Ctrl+Shift+F` or `Alt+Left`.
 /// Shift is part of a symbol already, so Shift+/ on a layout that needs it
 /// reads `Ctrl+/`. Returns `None` for modifiers alone and empty keys.
@@ -1617,7 +1642,8 @@ impl Keymap {
         ACTIONS.iter().find(|a| {
             a.id != id
                 && (self.keys(a.id) == combo
-                    || (a.id == "tab-number" && tab_number(combo).is_some()))
+                    || (a.id == "tab-number" && tab_number(combo).is_some())
+                    || (a.id == "chat-number" && chat_number(combo).is_some()))
         })
     }
 
@@ -1777,6 +1803,8 @@ mod tests {
             "Ctrl++",
             "Ctrl+1",
             "Ctrl+9",
+            "Alt+1",
+            "Alt+9",
         ] {
             assert!(
                 matches!(map.check("downloads", key), Err(Refusal::Taken(_))),
@@ -1786,6 +1814,20 @@ mod tests {
             assert_eq!(map.keys("downloads"), "Ctrl+J");
         }
         assert_eq!(tab_number("Ctrl+0"), None);
+    }
+
+    #[test]
+    fn alt_digits_pick_a_chat_and_leave_ctrl_digits_to_tabs() {
+        assert_eq!(chat_number("Alt+1"), Some(1));
+        assert_eq!(chat_number("Alt+9"), Some(9));
+        assert_eq!(chat_number("Alt+\u{0663}"), Some(3), "Arabic-Indic three");
+        assert_eq!(chat_number("Alt+\u{06F5}"), Some(5), "Persian five");
+        assert_eq!(chat_number("Alt+0"), None);
+        assert_eq!(chat_number("Alt+12"), None);
+        assert_eq!(chat_number("Ctrl+1"), None);
+        assert_eq!(chat_number("Ctrl+Alt+1"), None);
+        assert_eq!(tab_number("Alt+1"), None);
+        assert_eq!(combo("2", false, true, false).as_deref(), Some("Alt+2"));
     }
 
     #[test]
