@@ -140,6 +140,41 @@ impl Inbox {
         self.render(app);
     }
 
+    /// Alt+1 to Alt+9: open the chat at that place in the side list as it
+    /// shows now, under its chip, search or archived view. Alt+9 opens
+    /// the last. The starred view opens a starred message instead.
+    /// Returns true when the key was one of them.
+    pub(super) fn chat_number(&mut self, app: &App, combo: &str) -> bool {
+        let Some(n) = crate::commands::chat_number(combo) else {
+            return false;
+        };
+        let place = |len: usize| {
+            if n == 9 {
+                len.checked_sub(1)
+            } else {
+                (n <= len).then(|| n - 1)
+            }
+        };
+        if app.get_side_view() == "starred" {
+            if let Some(k) = place(self.starred.len()) {
+                self.open_starred(app, k);
+            }
+            return true;
+        }
+        let rows = self.listed(app);
+        let Some(k) = place(rows.len()) else {
+            return true;
+        };
+        let chat = rows[k];
+        self.chat_selection.clear();
+        self.chat_anchor = None;
+        self.chat_focus = Some(chat);
+        self.open(app, chat);
+        self.render(app);
+        app.invoke_chat_reveal(k as i32);
+        true
+    }
+
     fn select_range(&mut self, app: &App, from: usize, to: usize) {
         let rows = self.listed(app);
         let (Some(a), Some(b)) = (

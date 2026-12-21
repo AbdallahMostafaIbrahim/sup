@@ -78,6 +78,7 @@ mod voice_tests;
 fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     app.global::<Motion>()
         .set_reduce(sup_platform::reduced_motion());
+    app.global::<RowPress>().on_drags(gesture::row_drag);
     let state = Rc::new(RefCell::new(inbox));
     state.borrow_mut().me = Rc::downgrade(&state);
     state.borrow().attach(app);

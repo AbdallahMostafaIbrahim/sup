@@ -157,6 +157,8 @@ export component TitleBar inherits Rectangle {
     in property <length> chat-x: -1px;
     out property <int> insert-at: root.chat-x < root.strip-x || root.chat-x >= root.width - root.buttons-w ? -1
         : clamp(round((root.chat-x - root.strip-x) / (root.tab-w + 2px)), 0, root.tabs.length);
+    // A chat dragged over the strip opens a gap at the insertion mark.
+    private property <length> room: root.insert-at >= 0 ? 28px : 0px;
     private property <int> drag-from: -1;
     private property <bool> dragged;
     private property <length> drag-dx;
@@ -215,11 +217,13 @@ export component TitleBar inherits Rectangle {
         width: root.tabs.length * (root.tab-w + 2px);
         for tab[i] in root.tabs: TabChip {
             property <bool> me: root.drag-from == i && root.dragged;
-            x: me ? clamp(i * (root.tab-w + 2px) + root.drag-dx, -8px, parent.width - root.tab-w + 8px)
+            x: (me ? clamp(i * (root.tab-w + 2px) + root.drag-dx, -8px, parent.width - root.tab-w + 8px)
                 : root.dragged && root.drag-from >= 0 && i > root.drag-from && i <= root.drag-to ? (i - 1) * (root.tab-w + 2px)
                 : root.dragged && root.drag-from >= 0 && i < root.drag-from && i >= root.drag-to ? (i + 1) * (root.tab-w + 2px)
-                : i * (root.tab-w + 2px);
-            animate x { duration: me ? 0ms : Motion.hover * 2; easing: Ease.settle; }
+                : i * (root.tab-w + 2px))
+                + (root.insert-at >= 0 && i >= root.insert-at ? root.room : 0px);
+            // Tabs step aside for a dragged chat with a small bounce.
+            animate x { duration: me ? 0ms : root.insert-at >= 0 ? Motion.pop : Motion.hover * 2; easing: root.insert-at >= 0 ? Ease.spring : Ease.settle; }
             z: me ? 2 : 0;
             width: root.tab-w;
             tab: tab; active: i == root.active; closable: true;
@@ -264,7 +268,8 @@ export component TitleBar inherits Rectangle {
         }
     }
     if !root.bare: NavBtn {
-        x: root.strip-x + root.tabs.length * (root.tab-w + 2px) + 2px;
+        x: root.strip-x + root.tabs.length * (root.tab-w + 2px) + 2px + root.room;
+        animate x { duration: root.insert-at >= 0 ? Motion.pop : Motion.hover * 2; easing: root.insert-at >= 0 ? Ease.spring : Ease.settle; }
         icon: @image-url("../../../assets/icons/plus.svg"); label: "New tab (Ctrl+T)";
         fired => { root.new-tab(); }
     }
@@ -282,8 +287,10 @@ export component TitleBar inherits Rectangle {
         x: parent.width - 46px; kind: "close"; dim: !root.window-active;
         fired => { root.close(); }
     }
+    // The mark sits in the middle of the gap.
     if root.insert-at >= 0: Rectangle {
-        x: root.strip-x + root.insert-at * (root.tab-w + 2px) - 2px;
-        width: 3px; height: 28px; border-radius: 1.5px; background: Theme.mint;
+        x: root.strip-x + root.insert-at * (root.tab-w + 2px) - 2.5px + root.room / 2;
+        animate x { duration: Motion.pop; easing: Ease.spring; }
+        y: 5px; width: 3px; height: 28px; border-radius: 1.5px; background: Theme.mint;
     }
 }
