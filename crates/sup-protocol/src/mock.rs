@@ -50,7 +50,15 @@ pub enum Fault {
     SlowNextProfile,
     /// Refuse the next app state change, such as a favorite sticker.
     FailNextAppState,
+    /// Answer the next account, privacy or blocklist request with a rate
+    /// limit.
+    SlowNextAccount,
+    /// Refuse the next account, privacy or blocklist request.
+    FailNextAccount,
 }
+
+mod account;
+pub use account::default_privacy;
 
 #[derive(Default)]
 struct Account {
@@ -179,6 +187,8 @@ struct State {
     edits: Vec<RoutedEdit>,
     /// Event answers sent, in order.
     responses: Vec<CastResponse>,
+    /// About texts, usernames, privacy settings and blocklists.
+    account: account::Accounts,
 }
 
 /// Structured content a client created and the server accepted. The mock
@@ -1517,6 +1527,7 @@ impl State {
                 } else {
                     self.blocked.remove(&jid);
                 }
+                self.note_block(client, &me, &jid, block);
                 self.reply(
                     client,
                     Event::BlockChanged {
@@ -1788,6 +1799,11 @@ impl State {
                 }
                 self.reply(client, Event::StateSent { tag, ok });
             }
+            cmd @ (Command::Account
+            | Command::SetAccount(_)
+            | Command::Privacy
+            | Command::SetPrivacy(_)
+            | Command::Blocklist) => self.account_command(client, &me, cmd),
             Command::Logout => {
                 self.tokens.retain(|_, a| *a != me);
                 self.reply(client, Event::LoggedOut);

@@ -9,6 +9,8 @@
 //! uploads go through the library and are unit tested only.
 
 #[cfg(feature = "whatsapp")]
+mod account;
+#[cfg(feature = "whatsapp")]
 mod adapter;
 #[cfg(feature = "whatsapp")]
 mod map;

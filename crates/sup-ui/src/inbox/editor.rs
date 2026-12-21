@@ -103,6 +103,9 @@ pub struct Editor {
     focus: i32,
     /// Making a sticker: one picture, a square crop, saved to My stickers.
     pub sticker: bool,
+    /// The square crop is this account's profile photo, not a sticker.
+    /// Settings opens again when it is saved or dropped.
+    pub avatar: bool,
     /// The chat's own tray while the editor makes a sticker. It comes
     /// back when the sticker is saved or dropped.
     stash: Option<Vec<Staged>>,
@@ -277,6 +280,7 @@ impl Inbox {
     fn discard_editor(&mut self, app: &App) {
         self.editor.open = false;
         self.editor.confirm = false;
+        let avatar = self.editor.avatar;
         if self.editor.sticker {
             self.end_sticker();
         } else {
@@ -284,6 +288,10 @@ impl Inbox {
             self.save_attachments(self.current);
         }
         app.set_modal("".into());
+        if avatar {
+            self.render(app);
+            return self.back_to_account(app);
+        }
         self.render(app);
         app.invoke_type_here();
     }
@@ -316,12 +324,36 @@ impl Inbox {
         self.editor_render(app);
     }
 
+    /// Open the editor on a picture to crop a profile photo. It works like
+    /// making a sticker: one picture, cropped square.
+    pub(super) fn open_avatar_editor(&mut self, app: &App, file: Staged) {
+        if self.editor.open {
+            return;
+        }
+        if file.work.is_none() {
+            self.notify(app, "Pick a photo for your profile");
+            return;
+        }
+        self.open_sticker_editor(app, file);
+        if self.editor.sticker {
+            self.editor.avatar = true;
+            app.global::<EditorView>().set_making_avatar(true);
+        }
+    }
+
+    /// Back to Settings → Account after the profile photo editor.
+    fn back_to_account(&self, app: &App) {
+        app.set_settings_section(8);
+        app.set_modal("settings".into());
+    }
+
     /// Leave sticker making: the chat's tray comes back as it was.
     fn end_sticker(&mut self) {
         if !self.editor.sticker {
             return;
         }
         self.editor.sticker = false;
+        self.editor.avatar = false;
         self.staged.remove(&self.current);
         if let Some(tray) = self.editor.stash.take() {
             self.staged.insert(self.current, tray);
@@ -384,6 +416,7 @@ impl Inbox {
         view.set_current(self.editor.index as i32);
         view.set_dirty(dirty);
         view.set_making_sticker(self.editor.sticker);
+        view.set_making_avatar(self.editor.avatar);
         view.set_photo(file.work.is_some());
         view.set_file_name(file.media.file_name.as_str().into());
         view.set_file_meta(file.meta().into());
@@ -1183,12 +1216,20 @@ impl Inbox {
                 .get_mut(&self.current)
                 .and_then(|v| (!v.is_empty()).then(|| v.remove(0)));
             self.editor.open = false;
+            let avatar = self.editor.avatar;
             self.end_sticker();
             app.set_modal("".into());
             if let Some(file) = file {
-                self.save_edited_sticker(app, file);
+                if avatar {
+                    self.save_avatar(app, file);
+                } else {
+                    self.save_edited_sticker(app, file);
+                }
             }
             self.render(app);
+            if avatar {
+                return self.back_to_account(app);
+            }
             app.invoke_type_here();
             return;
         }

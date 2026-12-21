@@ -296,6 +296,10 @@ const KINDS: &[EventKind] = &[
     EventKind::IncomingCall,
     EventKind::MissedCall,
     EventKind::CallEndedElsewhere,
+    EventKind::SelfPushNameUpdated,
+    EventKind::UserAboutUpdate,
+    EventKind::StatusPrivacyUpdate,
+    EventKind::DisappearingModeChanged,
 ];
 
 impl EventHandler for Forwarder {
@@ -387,7 +391,22 @@ async fn run(
         internal: mpsc::unbounded_channel(),
         gate,
         ringing: HashMap::new(),
+        account_sync: None,
     };
+    // Privacy and blocklist changes from other devices. The library drops
+    // them; the stanza still goes to the library after this reads it.
+    let tx = adapter.internal.0.clone();
+    adapter.account_sync = Some(adapter.client.add_stanza_interceptor(Arc::new(
+        move |node: &whatsapp_rust::OwnedNodeRef| {
+            if node.tag() == "notification" {
+                let events = crate::account::account_sync(node.get());
+                if !events.is_empty() {
+                    let _ = tx.send(Internal::Emit(events));
+                }
+            }
+            whatsapp_rust::Interception::Pass
+        },
+    )));
     adapter.drive(handle, commands, wa_rx).await;
 }
 
@@ -409,6 +428,8 @@ struct Adapter {
     /// Calls ringing on this device, by call ID, until they end. Sup never
     /// answers; an ended call becomes a call record.
     ringing: HashMap<String, Ringing>,
+    /// Keeps the account_sync reader registered for this connection.
+    account_sync: Option<whatsapp_rust::InterceptorHandle>,
 }
 
 /// A call offer that rang here: who called, whether with video, and the
@@ -636,8 +657,44 @@ impl Adapter {
                 self.refresh_group(update.group_jid.to_non_ad_string());
             }
             WaEvent::PictureUpdate(update) => {
-                if let Some(notice) = map::icon_notice(update, &self.own()) {
+                let own = self.own();
+                if own.person(&update.jid.to_string()) == sup_protocol::ME {
+                    self.emit(Event::AccountChanged(sup_protocol::AccountChange::Photo))
+                        .await;
+                }
+                if let Some(notice) = map::icon_notice(update, &own) {
                     self.emit(Event::Message(notice)).await;
+                }
+            }
+            WaEvent::SelfPushNameUpdated(update) => {
+                if !update.new_name.is_empty() {
+                    self.emit(Event::AccountChanged(sup_protocol::AccountChange::Name(
+                        update.new_name.clone(),
+                    )))
+                    .await;
+                }
+            }
+            WaEvent::UserAboutUpdate(update) => {
+                if self.own().person(&update.jid.to_string()) == sup_protocol::ME {
+                    self.emit(Event::AccountChanged(sup_protocol::AccountChange::About(
+                        update.status.clone(),
+                    )))
+                    .await;
+                }
+            }
+            WaEvent::StatusPrivacyUpdate(update) => {
+                let mode = update.action.mode.as_ref().map(|m| m.to_i32());
+                self.emit(Event::PrivacyChanged(vec![sup_protocol::Setting::Status(
+                    crate::account::status_audience(mode),
+                )]))
+                .await;
+            }
+            WaEvent::DisappearingModeChanged(update) => {
+                if self.own().person(&update.from.to_string()) == sup_protocol::ME {
+                    self.emit(Event::PrivacyChanged(vec![sup_protocol::Setting::Timer(
+                        update.duration,
+                    )]))
+                    .await;
                 }
             }
             WaEvent::ArchiveUpdate(u) => {
@@ -1504,6 +1561,28 @@ impl Adapter {
                     presence.set_unavailable().await
                 };
             }
+            Command::Account => {
+                self.account_task(|c| async move { vec![crate::account::fetch_account(&c).await] })
+            }
+            Command::SetAccount(edit) => self.account_task(move |c| async move {
+                vec![crate::account::set_account(&c, edit).await]
+            }),
+            Command::Privacy => self.account_task(|c| async move {
+                let mut events = vec![crate::account::fetch_privacy(&c).await];
+                // Who sees status updates, from the phone's synced settings.
+                if let Some(action) = c.status().audience() {
+                    let mode = action.mode.as_ref().map(|m| m.to_i32());
+                    events.push(Event::PrivacyChanged(vec![sup_protocol::Setting::Status(
+                        crate::account::status_audience(mode),
+                    )]));
+                }
+                events
+            }),
+            Command::SetPrivacy(setting) => self.account_task(move |c| async move {
+                vec![crate::account::set_privacy(&c, setting).await]
+            }),
+            Command::Blocklist => self
+                .account_task(|c| async move { vec![crate::account::fetch_blocklist(&c).await] }),
             Command::Logout => {
                 let _ = self.client.logout().await;
                 if !self.logged_out {
@@ -1765,6 +1844,20 @@ impl Adapter {
     }
 
     /// Blocks or unblocks a person, on the user's explicit request.
+    /// Runs one account request off the adapter loop and sends its events.
+    fn account_task<F, Fut>(&self, work: F)
+    where
+        F: FnOnce(Arc<Client>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Vec<Event>> + Send + 'static,
+    {
+        let client = self.client.clone();
+        let tx = self.internal.0.clone();
+        tokio::spawn(async move {
+            let events = work(client).await;
+            let _ = tx.send(Internal::Emit(events));
+        });
+    }
+
     fn block(&self, jid: String, block: bool) {
         let client = self.client.clone();
         let tx = self.internal.0.clone();

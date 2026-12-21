@@ -69,7 +69,7 @@ impl<P: Fn(Update)> Worker<P> {
 
     /// The address the cache keys a person by: the phone number when
     /// known, so a LID and its number share one profile.
-    fn profile_key(&self, jid: &str) -> String {
+    pub(crate) fn profile_key(&self, jid: &str) -> String {
         self.report(self.store.archive.names())
             .and_then(|n| n.pn(jid).map(str::to_owned))
             .unwrap_or_else(|| jid.to_owned())
@@ -114,7 +114,7 @@ impl<P: Fn(Update)> Worker<P> {
     }
 
     /// Republish the open profile when `key` is the person it shows.
-    fn refresh_open(&self, key: &str) {
+    pub(crate) fn refresh_open(&self, key: &str) {
         if let Some(open) = &self.profile_open
             && self.profile_key(open) == key
         {

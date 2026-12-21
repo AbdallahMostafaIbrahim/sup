@@ -7,6 +7,7 @@ import {AboutPanel, AboutInfo} from "about.slint";
 import {Viewer, Shown, Player, Thumb} from "viewer.slint";
 import {DownloadsPanel, Transfers, TransferRow} from "downloads.slint";
 import {Storage, ChatUse, KindUse, DiagLine} from "storage.slint";
+import {Account, PrivacyRow, BlockedRow} from "account.slint";
 import {Entry, ChatRow, ChatGhost, RowPress, ArchivedRow, ListHeader, ConfirmDialog, ChipBar, ListChip, BulkBar, Bulk} from "chats.slint";
 import {FolderEditor, FolderPick} from "folders.slint";
 import {SearchMode, SearchPanel, SearchHit, FilterChip} from "search.slint";
@@ -39,6 +40,7 @@ export { Theme, Density, Wall, ListChip, Bulk, FolderPick, Looks, Swatch, Clip }
 export { Player, ToastItem, HomeStats, HomeTally, HomeTop, HomeBar, HomeRow }
 export { Recording, NowPlaying, StickerPane, StickerCell, StickerRow, Quick, VoicePrefs }
 export { Thumb, Transfers, TransferRow, Storage, ChatUse, KindUse, DiagLine, Updater }
+export { Account, PrivacyRow, BlockedRow }
 export { RowPress }
 export { StickerSheet }
 export struct Counts { total:int, files:int, text:int, forward:int }
@@ -1705,7 +1707,7 @@ export component App inherits Window {
             width: clamp(root.width * 0.8, min(root.width - 32px, 680px), 1100px);
             height: clamp(root.height * 0.8, min(root.height - 32px, 480px), 820px);
             section <=> root.settings-section;
-            close => { root.dismiss(); }
+            close => { Account.act("close", ""); root.dismiss(); }
             about => { root.modal = "about"; }
             shortcuts => { root.modal = ""; root.action("shortcuts", -1); }
         }

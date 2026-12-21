@@ -105,6 +105,8 @@ pub struct Inbox {
     pictures_asked: std::collections::HashSet<String>,
     /// This account's address, once online.
     account: String,
+    /// This account as Settings shows it, from the engine.
+    account_card: Option<sup_engine::account::Card>,
     /// The profile over the details panel. See inbox/profile.rs.
     profile: Option<profile::ProfileState>,
     /// Message info over the details panel. See inbox/info.rs.
@@ -255,6 +257,7 @@ enum Ask {
     Recovery(std::path::PathBuf),
 }
 
+mod account;
 mod batch;
 mod composer;
 pub(crate) mod create;
@@ -433,6 +436,7 @@ impl Inbox {
             live: false,
             pictures_asked: Default::default(),
             account: String::new(),
+            account_card: None,
             profile: None,
             info: None,
             played_pending: vec![],
@@ -1185,6 +1189,7 @@ impl Inbox {
                 }
             }
             Update::Profile(card) => self.profile_arrived(app, card),
+            Update::Account(card) => self.account_arrived(app, card),
             Update::MessageInfo { id, receipts } => self.info_arrived(app, id, receipts),
             Update::FullPicture { jid, bytes } => self.full_picture_arrived(app, &jid, bytes),
             Update::GroupInfo {
@@ -1364,7 +1369,9 @@ impl Inbox {
             Update::SendPaused { id, paused } => self.media.upload_paused(id, paused),
             Update::Still { id, jpeg } => self.media.still(id, jpeg),
             Update::Pictures(pictures) => {
-                self.pictures_arrived(pictures);
+                if self.pictures_arrived(pictures) {
+                    self.render_account(app);
+                }
                 // Message info shows recipients' photos as they come.
                 if self.info.is_some() {
                     self.render_message_info(app);

@@ -59,6 +59,8 @@ export global EditorView {
     // Making a sticker: a square crop, no caption or quality, and Save
     // instead of Send.
     in property <bool> making-sticker;
+    // The square crop is the account's profile photo.
+    in property <bool> making-avatar;
     // Kind ("down", "move" or "up"), position, and the grab distance on
     // each axis, all in shares of the turned photo.
     callback pointer(string, float, float, float, float);
@@ -169,7 +171,7 @@ export component Editor inherits FocusScope {
     opacity: shown ? 1 : 0;
     animate opacity { duration: Motion.photo; easing: ease-out; }
     accessible-role: groupbox;
-    accessible-label: EditorView.making-sticker ? "Make a sticker" : "Edit photos before sending";
+    accessible-label: EditorView.making-avatar ? "Crop your profile photo" : EditorView.making-sticker ? "Make a sticker" : "Edit photos before sending";
     init => { root.focus(); }
     changed open => { if open { root.focus(); } }
 
@@ -499,8 +501,8 @@ export component Editor inherits FocusScope {
         // A new sticker names where it goes instead of a caption and strip.
         if EditorView.making-sticker: VerticalLayout {
             x: 28px; y: strip-y; width: parent.width - 56px - 84px; height: 56px; alignment: center; spacing: 2px;
-            Ink { text: "New sticker"; font-size: 15px; font-weight: 700; }
-            Ink { text: "512 × 512, saved to My stickers in the sticker tab"; font-size: 13px; color: #a0acb4; }
+            Ink { text: EditorView.making-avatar ? "Profile photo" : "New sticker"; font-size: 15px; font-weight: 700; }
+            Ink { text: EditorView.making-avatar ? "640 × 640, sent to WhatsApp as your profile photo" : "512 × 512, saved to My stickers in the sticker tab"; font-size: 13px; color: #a0acb4; }
         }
         strip := HorizontalLayout {
             visible: !EditorView.making-sticker;
@@ -556,7 +558,7 @@ export component Editor inherits FocusScope {
             background: send.has-hover ? Theme.bright.brighter(15%) : Theme.bright;
             animate background { duration: Motion.hover; }
             accessible-role: button;
-            accessible-label: EditorView.making-sticker ? "Save sticker (Enter)"
+            accessible-label: EditorView.making-avatar ? "Use as profile photo (Enter)" : EditorView.making-sticker ? "Save sticker (Enter)"
                 : EditorView.items.length == 1 ? "Send (Enter)" : "Send " + EditorView.items.length + " files (Enter)";
             accessible-action-default => { EditorView.act("send"); }
             Image {
@@ -602,7 +604,8 @@ export component Editor inherits FocusScope {
             Ink { x: 22px; y: 20px; height: 26px; font-size: 17px; font-weight: 700; text: "Discard edits?"; }
             Text {
                 x: 22px; y: 52px; width: parent.width - 44px; wrap: word-wrap; color: #a0acb4; font-size: 13px;
-                text: EditorView.making-sticker ? "The sticker will not be saved. Enter discards, Esc keeps editing."
+                text: EditorView.making-avatar ? "Your profile photo will not change. Enter discards, Esc keeps editing."
+                    : EditorView.making-sticker ? "The sticker will not be saved. Enter discards, Esc keeps editing."
                     : "Your edits and captions will be lost. Enter discards, Esc keeps editing.";
             }
             Rectangle {

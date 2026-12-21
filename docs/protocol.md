@@ -106,6 +106,7 @@ Status on December 21, 2026: mapping tests on hand-built library receipts, archi
 20. Report a failed download once. Prefetch never retries it; only the user's tap does. A file the server deleted is marked as gone.
 21. Store a media send with its file in the cache first, then send it like text: paced, held while sending is locked, retried after a restart from the cache. Voice notes go as ptt audio with their length and 64-value waveform. Voice notes have no thumbnail, so the archive keeps the waveform in `media_thumb`. Stickers go as WebP sticker messages with their size and animated flag. `Request::Stickers` lists recent stickers, one row per size and dimensions, the packs their cached files name and the library. See [stickers](#stickers).
 22. Look up a profile's about text, username and business details, a full-size picture or a group's invite link only when the user opens it. Serve the cache when it is under a day old. Run one lookup at a time, a second apart, and each at most once a session. A rate limit pauses these and picture lookups for at least five minutes. Blocking needs the user's confirmation and waits while sending is locked.
+23. Read this account's profile, privacy settings and blocklist only when the user opens Account or Privacy in Settings and the last answer is over 5 minutes old. Change them only on request, one at a time, a second apart. A rate limit pauses them for at least five minutes. See [account, privacy and blocked contacts](#account-privacy-and-blocked-contacts).
 
 22. Apply a poll vote only when it is newer than the voter's stored one. An empty vote withdraws it.
 23. A download the user cancels leaves the queue. A file already on its way is dropped when it arrives, and its slot frees at once.
@@ -227,6 +228,50 @@ The sticker message proto carries no pack ID. Sticker apps write the pack into t
 | 60 stickers per pack | whatsapp-rust `sticker_pack.rs`, `MAX_STICKERS` | My stickers holds 60 |
 | Static under 100 KB, animated under 500 KB | WhatsApp's public sticker guidelines, not the protocol sources | Lossless first, then lower quality until it fits. Animations keep 48 frames |
 | Favorites count | Not in the sources. `favorites_limit` (100) is the favorite chats list | Sup's own cap: 300 added on this PC. Favorites from the phone always apply |
+
+## Account, privacy and blocked contacts
+
+Status on December 22, 2026: engine tests on the mock server, adapter unit tests on hand-built stanzas and UI tests with synthetic cards. None are live results.
+
+Settings → Account shows this account's photo, name, about, phone number and username. Settings → Privacy adds WhatsApp's own privacy settings and the blocked list under Sup's local switches. The engine keeps the last answers in the encrypted session store, so both sections show them offline.
+
+| Item | Read from WhatsApp | Changed in Sup | From the phone |
+| --- | --- | --- | --- |
+| Name | Connect (`push_name`) | `set_push_name`, synced to other devices | `SelfPushNameUpdated` |
+| About | usync `text_status`, then `status` | MEX text status, what phones show. Empty clears it | `UserAboutUpdate` for this account |
+| Photo | The picture lookup | `set_profile_picture` with a 640 px square JPEG cropped in the photo editor, or `remove_profile_picture` | `PictureUpdate` for this account. The next look at Account reads it |
+| Phone number | The session | No | No |
+| Username | usync `username` | No. "Change it on your phone" | Next read |
+| Last seen, profile photo, about, groups | Privacy IQ | Everyone, My contacts, Nobody | `account_sync` `<privacy>` |
+| My contacts except… | Privacy IQ, value only | No. The list and its hash are not in the answer | `account_sync` `<privacy>` |
+| Online | Privacy IQ | Everyone, Same as last seen | `account_sync` `<privacy>` |
+| Read receipts | Privacy IQ | Everyone or Nobody, with Sup's switch | `account_sync` `<privacy>`. Nobody turns Sup's switch off |
+| Silence unknown callers | Privacy IQ `calladd` | `known` or `all` | `account_sync` `<privacy>` |
+| Default message timer | usync `disappearing_mode` for this account | Off, 24 hours, 7 days, 90 days | `DisappearingModeChanged` for this account |
+| Who sees status | The phone's synced app state | No. "Change on your phone" | `StatusPrivacyUpdate` |
+| Blocked contacts | Blocklist IQ. LIDs map to phone numbers when known | Unblock, and block from a profile | `account_sync` `<blocklist>` with items. Without items, the list is read again when Privacy is open, or on its next look |
+
+whatsapp-rust reads `account_sync` notifications for the push name, devices and the default timer only. A stanza interceptor in the adapter reads their `<privacy>` and `<blocklist>` children and leaves the stanza to the library.
+
+Traffic rules:
+
+- **Reads.** Opening Account reads the profile. Opening Privacy reads the privacy settings, then the blocklist. Each read runs only when its answer is older than 5 minutes this session. A connection that comes up while a section is open runs what it still needs. Nothing runs on a timer.
+- **Changes.** Only on the user's request. A newer change of the same thing replaces a queued one.
+- **Pacing.** One request at a time, at least a second apart.
+- **Refusal.** "WhatsApp did not change your about. Try again later", naming the setting. Nothing retries on its own.
+- **Rate limit.** A 429 pauses account requests for at least 5 minutes, drops queued changes and says "WhatsApp asked Sup to slow down. Try again in 5 minutes". A change asked during the pause gets the same answer.
+- **Offline or locked.** Changes are refused with a message. Reads wait for the connection.
+- **Input.** Names of 1 to 25 characters, about texts up to 139. Values WhatsApp would reject never leave Sup.
+
+Read receipts: WhatsApp's setting is account-wide, and WhatsApp still sends receipts in groups with it off. Sup's switch stops every receipt Sup sends, in every chat. Turning the switch on or off sets both. When WhatsApp's setting reads Nobody, Sup's switch turns off. Sup's switch can stay off while WhatsApp's is on, and the note under it says so.
+
+Tests: [the account tests](../crates/sup-engine/tests/account.rs), the adapter's `account_sync_carries_privacy_and_blocklist_changes`, `a_blocklist_without_items_is_stale_and_other_notifications_pass` and `privacy_names_match_the_library`, the mock's `settings_change_on_one_device_and_reach_the_other` and the UI's account tests.
+
+Unverified live:
+
+- The shape of `account_sync` `<privacy>` and `<blocklist>`, taken from WhatsApp Web's handlers. The library does not parse them.
+- That phones show an about set through the MEX text status, as whatsapp-rust documents.
+- What the blocklist IQ returns for people blocked by LID before Sup knew their number.
 
 ## Mock server
 

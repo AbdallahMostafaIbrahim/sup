@@ -6,6 +6,7 @@ import { KeyCombo, Cap } from "keys.slint";
 import { AboutInfo } from "about.slint";
 import { Updater } from "update.slint";
 import { Storage, StoragePane, ReviewPane, DiagnosticsPane, Heading, Group, Note } from "storage.slint";
+import { Account, AccountPane, WhatsAppPrivacy } from "account.slint";
 
 export global Prefs {
     in-out property <bool> notifications: true;
@@ -564,15 +565,22 @@ export component SettingsPanel inherits Rectangle {
     private property <bool> shown;
     // The focus ring shows once the keyboard moves through the list.
     private property <bool> keyed;
-    private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "Diagnostics", "About", "Appearance"];
-    // The order sections show in. Appearance keeps the last ID so saved
+    private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "Diagnostics", "About", "Appearance", "Account"];
+    // The order sections show in. New sections take the next ID so saved
     // section numbers stay valid.
-    private property <[int]> order: [0, 7, 1, 2, 3, 4, 5, 6];
-    private property <int> place: root.section == 7 ? 1 : root.section == 0 ? 0 : root.section + 1;
+    private property <[int]> order: [8, 0, 7, 1, 2, 3, 4, 5, 6];
+    private property <int> place: root.section == 8 ? 0 : root.section == 0 ? 1 : root.section == 7 ? 2 : root.section + 2;
     private property <length> nav-w: clamp(self.width * 0.26, 190px, 240px);
-    init => { root.shown = true; }
-    // Storage and Diagnostics ask for fresh numbers as they open.
-    changed section => { Storage.page = ""; }
+    init => {
+        root.shown = true;
+        Account.act(root.section == 8 ? "open-profile" : root.section == 2 ? "open-privacy" : "close", "");
+    }
+    // Storage and Diagnostics ask for fresh numbers as they open. Account
+    // and Privacy read from WhatsApp when their cache is old.
+    changed section => {
+        Storage.page = "";
+        Account.act(root.section == 8 ? "open-profile" : root.section == 2 ? "open-privacy" : "close", "");
+    }
     border-radius: 18px; background: Theme.dialog; clip: true;
     border-width: 1px; border-color: Theme.edge-soft;
     drop-shadow-blur: 40px; drop-shadow-offset-y: 14px; drop-shadow-color: Theme.shadow;
@@ -614,6 +622,7 @@ export component SettingsPanel inherits Rectangle {
                     : i == 4 ? @image-url("../../../assets/icons/keyboard.svg")
                     : i == 5 ? @image-url("../../../assets/icons/pulse.svg")
                     : i == 7 ? @image-url("../../../assets/icons/palette.svg")
+                    : i == 8 ? @image-url("../../../assets/icons/user.svg")
                     : @image-url("../../../assets/icons/info.svg");
                 picked => { root.section = i; root.keyed = false; root.setting-code = false; keys.focus(); }
             }
@@ -839,6 +848,8 @@ export component SettingsPanel inherits Rectangle {
                 Note { text: Prefs.dnd-on ? Prefs.dnd-note : "Each chat has its own settings too. Right-click a chat and choose Notification settings."; }
             }
 
+            if root.section == 8: AccountPane {}
+
             if root.section == 2: VerticalLayout {
                 spacing: 4px;
                 Heading { text: "Previews and receipts"; }
@@ -849,11 +860,12 @@ export component SettingsPanel inherits Rectangle {
                         toggled => { Prefs.set("privacy", Prefs.privacy ? "off" : "on"); }
                     }
                     ToggleRow {
-                        label: "Send read receipts"; note: "Off: Sup sends none, in any chat. Your phone keeps its own setting.";
-                        on: Prefs.receipts;
-                        toggled => { Prefs.set("read-receipts", Prefs.receipts ? "off" : "on"); }
+                        label: "Send read receipts"; note: Account.receipts-busy ? "Saving…" : Account.receipts-note;
+                        on: Prefs.receipts; enabled: !Account.receipts-busy;
+                        toggled => { Account.act("receipts", Prefs.receipts ? "off" : "on"); }
                     }
                 }
+                Note { text: "Read receipts also change on WhatsApp for your whole account. WhatsApp still sends them in groups. With this off, Sup sends none in any chat."; }
                 Heading { text: "Typing and online"; }
                 Group {
                     ToggleRow {
@@ -937,6 +949,7 @@ export component SettingsPanel inherits Rectangle {
                     padding-left: 4px; padding-top: 8px; alignment: start;
                     Action { label: "Lock now  ·  Ctrl+L"; fired => { root.close(); Prefs.set("lock-now", ""); } }
                 }
+                WhatsAppPrivacy {}
             }
 
             if root.section == 3 && Storage.page == "": StoragePane {}

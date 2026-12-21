@@ -47,6 +47,8 @@ mod voice;
 use inbox::Inbox;
 
 #[cfg(test)]
+mod account_tests;
+#[cfg(test)]
 mod coverage_tests;
 #[cfg(test)]
 mod create_tests;
@@ -548,6 +550,14 @@ fn transfer_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
     app.global::<Storage>().on_act(move |action, value| {
         later(weak.clone(), data.clone(), move |app, s| {
             s.storage_act(app, &action, &value)
+        });
+    });
+    // Settings → Account and Privacy. The section opens while the panel
+    // renders, so these may wait a turn.
+    let (weak, data) = (app.as_weak(), Rc::downgrade(state));
+    app.global::<Account>().on_act(move |action, value| {
+        later(weak.clone(), data.clone(), move |app, s| {
+            s.account_act(app, &action, &value)
         });
     });
     // The downloads list redraws and saves once per turn, however many

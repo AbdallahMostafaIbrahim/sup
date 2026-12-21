@@ -3388,7 +3388,7 @@ fn settings_and_downloads_open_from_history_and_keep_the_draft() {
     with(&app, Key::Control, ",");
     settle(&app);
     assert_eq!(app.get_modal(), "settings");
-    for section in [7, 1, 2, 3, 4, 5, 6, 0] {
+    for section in [7, 1, 2, 3, 4, 5, 6, 8, 0] {
         key(&app, Key::DownArrow);
         assert_eq!(app.get_settings_section(), section);
     }
