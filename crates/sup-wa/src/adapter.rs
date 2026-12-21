@@ -1340,6 +1340,7 @@ impl Adapter {
                 media,
                 favorite,
             } => self.favorite_sticker(hash, media, favorite),
+            Command::SyncState { tag, chat, change } => self.sync_state(tag, chat, change),
             Command::Read { chat, ids } => self.read(&chat, ids).await,
             Command::Played { chat, ids } => self.played(&chat, ids).await,
             Command::React {
@@ -1711,6 +1712,30 @@ impl Adapter {
         });
     }
 
+    /// Applies a chat change made in Sup on every linked device, through
+    /// whatsapp-rust's app state actions. The engine paces these and names
+    /// the chat the way the phone does. No message range goes with
+    /// archive, mark read, clear or delete: whatsapp-rust calls that safe
+    /// for a client without the whole message history.
+    fn sync_state(&self, tag: i64, chat: String, change: sup_protocol::StateChange) {
+        use sup_protocol::StateChange as S;
+        // A message's author as WhatsApp addressed it, when still cached.
+        let author = match &change {
+            S::Star { id, sender, .. } | S::DeleteForMe { id, sender, .. } => {
+                Some(self.addressing(id, &chat, sender).1)
+            }
+            _ => None,
+        };
+        let client = self.client.clone();
+        let tx = self.internal.0.clone();
+        tokio::spawn(async move {
+            let ok = apply_state(&client, &chat, author.as_deref(), change)
+                .await
+                .is_ok();
+            let _ = tx.send(Internal::Emit(vec![Event::StateSent { tag, ok }]));
+        });
+    }
+
     /// Blocks or unblocks a person, on the user's explicit request.
     fn block(&self, jid: String, block: bool) {
         let client = self.client.clone();
@@ -2048,6 +2073,74 @@ impl Adapter {
             .map(drop)
             .map_err(|e| format!("{e}"))
     }
+}
+
+/// Send one chat change as an app state action. Errors carry no address.
+async fn apply_state(
+    client: &Client,
+    chat: &str,
+    author: Option<&str>,
+    change: sup_protocol::StateChange,
+) -> Result<(), String> {
+    use sup_protocol::StateChange as S;
+    let jid: Jid = chat.parse().map_err(|_| "bad chat address".to_owned())?;
+    let actions = client.chat_actions();
+    let message = |id: &str, from_me: bool| -> Result<(MessageId, Option<Jid>), String> {
+        let id = MessageId::new(id).map_err(|e| format!("{e}"))?;
+        // Only a group names the author of someone else's message.
+        let sender = match author {
+            Some(a) if sup_protocol::is_group(chat) && !from_me => {
+                Some(a.parse::<Jid>().map_err(|_| "bad author".to_owned())?)
+            }
+            _ => None,
+        };
+        Ok((id, sender))
+    };
+    let done = match change {
+        S::Archive(true) => actions.archive_chat(&jid, None).await,
+        S::Archive(false) => actions.unarchive_chat(&jid, None).await,
+        S::Pin(true) => actions.pin_chat(&jid).await,
+        S::Pin(false) => actions.unpin_chat(&jid).await,
+        S::Mute(0) => actions.unmute_chat(&jid).await,
+        S::Mute(until) if until < 0 => actions.mute_chat(&jid).await,
+        // A mute that already ended has nothing left to say.
+        S::Mute(until) if until <= sup_protocol::now_ms() => return Ok(()),
+        S::Mute(until) => actions.mute_chat_until(&jid, until).await,
+        S::Read(read) => actions.mark_chat_as_read(&jid, read, None).await,
+        S::Clear => {
+            actions
+                .clear_chat_with_options(&jid, whatsapp_rust::ClearChatOptions::default(), None)
+                .await
+        }
+        S::Delete => actions.delete_chat(&jid, false, None).await,
+        S::Star {
+            id,
+            from_me,
+            starred,
+            ..
+        } => {
+            let (id, sender) = message(&id, from_me)?;
+            let target =
+                MessageRef::new(&jid, id, sender.as_ref(), from_me).map_err(|e| format!("{e}"))?;
+            if starred {
+                actions.star_message(&target).await
+            } else {
+                actions.unstar_message(&target).await
+            }
+        }
+        S::DeleteForMe {
+            id, from_me, ts, ..
+        } => {
+            let (id, sender) = message(&id, from_me)?;
+            let target =
+                MessageRef::new(&jid, id, sender.as_ref(), from_me).map_err(|e| format!("{e}"))?;
+            // WhatsApp keeps message times in seconds.
+            actions
+                .delete_message_for_me(&target, false, Some(ts / 1000))
+                .await
+        }
+    };
+    done.map_err(|e| format!("{e}"))
 }
 
 /// Records how WhatsApp addressed the given history messages. One pass

@@ -2,9 +2,8 @@
 //! chats, the chat menu and starred messages.
 //!
 //! Chat changes apply here at once and go to the engine, which stores
-//! them. They stay on this PC: Sup does not send app state to WhatsApp
-//! yet. Marking read is the exception. It uses the receipt path, which
-//! covers only new messages.
+//! them and sends them to the phone and other linked devices. Marking
+//! read also sends read receipts, for new messages only.
 
 use super::*;
 use sup_engine::Rename;
@@ -380,10 +379,7 @@ impl Inbox {
                     many => format!("Delete {} chats?", many.len()),
                 };
                 app.set_confirm_title(title.into());
-                app.set_confirm_text(
-                    "Sup removes the messages from this PC. WhatsApp on your phone keeps them."
-                        .into(),
-                );
+                app.set_confirm_text("Sup deletes the messages here and on your phone.".into());
                 app.set_confirm_label("Delete".into());
                 self.asking = None;
                 self.confirm = targets;
@@ -462,14 +458,14 @@ impl Inbox {
         let n = targets.len();
         let chats = plural(n, "chat", "chats");
         let notice = match change {
-            ChatChange::Archive(true) => format!("Archived {chats} on this PC"),
-            ChatChange::Archive(false) => format!("Unarchived {chats} on this PC"),
-            ChatChange::Pin(true) => format!("Pinned {chats} on this PC"),
-            ChatChange::Pin(false) => format!("Unpinned {chats} on this PC"),
-            ChatChange::Mute(0) => format!("Unmuted {chats} on this PC"),
-            ChatChange::Mute(_) => format!("Muted {chats} on this PC"),
+            ChatChange::Archive(true) => format!("Archived {chats}"),
+            ChatChange::Archive(false) => format!("Unarchived {chats}"),
+            ChatChange::Pin(true) => format!("Pinned {chats}"),
+            ChatChange::Pin(false) => format!("Unpinned {chats}"),
+            ChatChange::Mute(0) => format!("Unmuted {chats}"),
+            ChatChange::Mute(_) => format!("Muted {chats}"),
             ChatChange::Read(true) => format!("Marked {chats} as read"),
-            ChatChange::Read(false) => format!("Marked {chats} as unread on this PC"),
+            ChatChange::Read(false) => format!("Marked {chats} as unread"),
             ChatChange::Unread(_) | ChatChange::Clear { .. } | ChatChange::Delete { .. } => {
                 String::new()
             }
@@ -516,10 +512,7 @@ impl Inbox {
         self.chat_selection.clear();
         self.chat_anchor = None;
         self.render(app);
-        self.notify(
-            app,
-            &format!("Deleted {} from this PC", plural(n, "chat", "chats")),
-        );
+        self.notify(app, &format!("Deleted {}", plural(n, "chat", "chats")));
     }
 
     /// Empty a chat, and take it out of the list when `remove` is set.

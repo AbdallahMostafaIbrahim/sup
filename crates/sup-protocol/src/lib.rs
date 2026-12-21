@@ -98,6 +98,39 @@ pub fn is_lid(jid: &str) -> bool {
     jid.ends_with("@lid")
 }
 
+/// A change made in Sup that the account's other devices apply too, as
+/// WhatsApp's app state actions carry it. The chat is addressed the way
+/// the phone addresses it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StateChange {
+    Archive(bool),
+    Pin(bool),
+    /// 0 unmutes, -1 mutes until changed, anything else mutes until that
+    /// time in Unix milliseconds.
+    Mute(i64),
+    /// `true` marks the chat read, `false` marks it unread.
+    Read(bool),
+    /// Remove the chat's messages. The chat stays.
+    Clear,
+    /// Remove the chat and its messages.
+    Delete,
+    /// Star or unstar message `id`, written by `sender`.
+    Star {
+        id: String,
+        sender: Jid,
+        from_me: bool,
+        starred: bool,
+    },
+    /// Delete message `id` for this account only. `ts` is when it was
+    /// sent, in Unix milliseconds.
+    DeleteForMe {
+        id: String,
+        sender: Jid,
+        from_me: bool,
+        ts: i64,
+    },
+}
+
 /// Chat state that WhatsApp syncs between linked devices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatChange {
@@ -415,6 +448,13 @@ pub enum Command {
         media: MediaInfo,
         favorite: bool,
     },
+    /// Apply a change made in Sup on every linked device. `tag` comes back
+    /// in [`Event::StateSent`]. Only on the user's request.
+    SyncState {
+        tag: i64,
+        chat: Jid,
+        change: StateChange,
+    },
     Logout,
 }
 
@@ -706,6 +746,12 @@ pub enum Event {
     /// WhatsApp refused the change or the connection dropped.
     StickerFavoriteSent {
         hash: String,
+        ok: bool,
+    },
+    /// The answer to [`Command::SyncState`]. `ok` is false when WhatsApp
+    /// refused the change or the connection dropped.
+    StateSent {
+        tag: i64,
         ok: bool,
     },
 }

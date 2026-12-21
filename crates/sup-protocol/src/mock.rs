@@ -172,6 +172,8 @@ struct State {
     primed_polls: Vec<String>,
     /// Favorite sticker changes as (account, hash, favorite), in order.
     sticker_favorites: Vec<(Jid, String, bool)>,
+    /// App state changes each account sent, as (account, chat, change).
+    state_changes: Vec<(Jid, Jid, crate::StateChange)>,
     /// Polls, events, contacts and locations sent, in order.
     created: Vec<Created>,
     edits: Vec<RoutedEdit>,
@@ -574,6 +576,11 @@ impl MockServer {
     /// favorite), in order.
     pub fn sticker_favorites(&self) -> Vec<(Jid, String, bool)> {
         self.state().sticker_favorites.clone()
+    }
+
+    /// Chat changes the server accepted, as (account, chat, change).
+    pub fn state_changes(&self) -> Vec<(Jid, Jid, crate::StateChange)> {
+        self.state().state_changes.clone()
     }
 
     /// The account's phone adds a sticker to the favorites or removes it.
@@ -1773,6 +1780,13 @@ impl State {
                     }
                 }
                 self.reply(client, Event::StickerFavoriteSent { hash, ok });
+            }
+            Command::SyncState { tag, chat, change } => {
+                let ok = !self.take(Fault::FailNextAppState);
+                if ok {
+                    self.state_changes.push((me.clone(), chat, change));
+                }
+                self.reply(client, Event::StateSent { tag, ok });
             }
             Command::Logout => {
                 self.tokens.retain(|_, a| *a != me);

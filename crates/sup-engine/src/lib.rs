@@ -48,6 +48,7 @@ mod receipts;
 pub use presence::keys;
 pub mod storage;
 pub use profiles::ProfileCard;
+mod state;
 mod stickers;
 pub use stickers::{MAX_FAVORITES, MAX_MINE, StickerFile, StickerPack};
 pub use sup_protocol::Activity;
@@ -211,6 +212,8 @@ pub struct Config {
     pub online_gap: Duration,
     /// Minimum gap between favorite sticker changes sent to WhatsApp.
     pub sticker_gap: Duration,
+    /// Minimum gap between chat changes sent to WhatsApp.
+    pub state_gap: Duration,
     /// Builds link previews when the user turns them on. Tests replace it.
     pub preview: preview::Fetcher,
     /// An archive upgrade reports progress once it has run this long.
@@ -253,6 +256,7 @@ impl Config {
             typing_renew: Duration::from_secs(10),
             online_gap: Duration::from_secs(5),
             sticker_gap: Duration::from_secs(2),
+            state_gap: Duration::from_secs(1),
             preview: Arc::new(preview::fetch),
             upgrade_quiet: UPGRADE_QUIET,
         }
@@ -1042,6 +1046,13 @@ struct Worker<P> {
     votes: polls::Votes,
     /// Favorite sticker sync pacing and downloads.
     stickers: stickers::Sync,
+    state: state::Sync,
+}
+
+/// Whether WhatsApp knows message `m`: not a send still waiting or refused.
+fn synced(m: &StoredMessage) -> bool {
+    !m.remote_id.is_empty()
+        && !(m.from_me && matches!(m.delivery, Delivery::Pending | Delivery::Failed))
 }
 
 /// A media cache copy running on a blocking thread.
@@ -1242,6 +1253,7 @@ impl<P: Fn(Update)> Worker<P> {
             mover: None,
             votes: Default::default(),
             stickers: Default::default(),
+            state: Default::default(),
         }
     }
 
@@ -2010,6 +2022,7 @@ impl<P: Fn(Update)> Worker<P> {
                 _ = wait_until(self.presence.online_due), if self.online_wait() => self.pump_online().await,
                 _ = wait_until(self.transfer_due), if self.transfer_due.is_some() => self.check_transfers().await,
                 _ = wait_until(self.stickers.due), if self.sticker_wait() => self.pump_stickers().await,
+                _ = wait_until(self.state.due), if self.state_wait() => self.pump_state().await,
                 msg = next_move(&mut self.mover) => self.moved(msg).await,
                 Some((id, result)) = self.copies.1.recv() => self.copied(id, result).await,
                 _ = sweep.tick() => self.sweep(),
@@ -2772,6 +2785,7 @@ impl<P: Fn(Update)> Worker<P> {
                 self.pump_lookups().await;
                 self.presence_connected().await;
                 self.stickers_online();
+                self.state_online();
             }
             Event::Blocked { reason } => {
                 // Never retry on our own: repeated reconnects after a ban or
@@ -2833,11 +2847,22 @@ impl<P: Fn(Update)> Worker<P> {
                     list.into_iter().map(|c| (c.jid, c.name)).collect();
                 self.learn_push_names(&pairs, true);
             }
-            Event::ChatState { chat, change, ts } => {
-                let Some(chat) = self.report(self.store.archive.existing_chat(&chat)) else {
+            Event::ChatState {
+                chat: raw,
+                change,
+                ts,
+            } => {
+                let Some(chat) = self.report(self.store.archive.existing_chat(&raw)) else {
                     return;
                 };
+                if !self.remote_state_applies(&chat, &change, ts) {
+                    return;
+                }
                 self.change_chat(&chat, change, ts, true);
+                // Changes Sup sends name the chat the way the phone does.
+                if !sup_protocol::is_group(&chat) {
+                    self.report(self.store.archive.set_state_jid(&chat, &raw));
+                }
                 self.publish_chats();
             }
             Event::Starred { chat, id, starred } => {
@@ -2982,6 +3007,7 @@ impl<P: Fn(Update)> Worker<P> {
                 ts,
             } => self.sticker_event(hash, media, favorite, ts).await,
             Event::StickerFavoriteSent { hash, ok } => self.sticker_sent(hash, ok).await,
+            Event::StateSent { tag, ok } => self.state_sent(tag, ok).await,
             Event::Downloaded { chat, id, .. } | Event::DownloadFailed { chat, id, .. }
                 if self.cancelled.remove(&(chat.clone(), id.clone())) =>
             {
@@ -3300,8 +3326,8 @@ impl<P: Fn(Update)> Worker<P> {
     }
 
     /// Apply a chat change. `remote` changes came from another device;
-    /// local ones come from the user and never reach WhatsApp, except
-    /// marking read, which sends receipts for new messages only.
+    /// local ones come from the user. The caller queues those for other
+    /// devices. Marking read also sends receipts for new messages only.
     fn change_chat(&mut self, chat: &str, change: ChatChange, ts: i64, remote: bool) {
         let archive = &self.store.archive;
         let group = sup_protocol::is_group(chat);
@@ -3791,6 +3817,15 @@ impl<P: Fn(Update)> Worker<P> {
             Request::Played(id) => self.play(id),
             Request::MessageInfo(id) => self.message_info(id),
             Request::MarkRead(chat) => {
+                // A chat marked unread loses the mark on every device.
+                if self
+                    .report(self.store.archive.chat(&chat))
+                    .flatten()
+                    .is_some_and(|c| c.marked_unread)
+                {
+                    let ts = self.now();
+                    self.queue_chat_state(&chat, ChatChange::Read(true), ts);
+                }
                 // Collect receipts briefly so a burst of messages gets one
                 // receipt per chat, as WhatsApp Web sends them.
                 self.pending_reads.insert(chat);
@@ -3921,6 +3956,9 @@ impl<P: Fn(Update)> Worker<P> {
                     {
                         self.held.remove(&id);
                         self.forget_media(&m.chat, &m.remote_id);
+                        if synced(&m) {
+                            self.queue_delete_for_me(&m);
+                        }
                         (self.publish)(Update::Removed {
                             chat: m.chat,
                             id,
@@ -3988,11 +4026,15 @@ impl<P: Fn(Update)> Worker<P> {
                 let ts = self.now();
                 for chat in chats {
                     self.change_chat(&chat, change, ts, false);
+                    self.queue_chat_state(&chat, change, ts);
                 }
                 self.publish_chats();
             }
             Request::Star { id, starred } => {
                 if let Some(Some(m)) = self.report(self.store.archive.star(id, starred)) {
+                    if synced(&m) {
+                        self.queue_star(&m, starred);
+                    }
                     (self.publish)(Update::Changed(m));
                 }
             }

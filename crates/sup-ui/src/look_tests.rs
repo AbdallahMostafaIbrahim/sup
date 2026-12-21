@@ -181,7 +181,7 @@ fn bulk_changes_apply_to_the_selection_and_undo() {
     assert!(s.chats[1].borrow().archived && s.chats[2].borrow().archived);
     assert_eq!(app.get_bulk().count, 0, "the selection clears");
     assert!(undo_offered(&app));
-    assert_eq!(app.get_notice(), "Archived 2 chats on this PC");
+    assert_eq!(app.get_notice(), "Archived 2 chats");
     s.act(&app, "undo-chats", -1);
     assert!(!s.chats[1].borrow().archived && !s.chats[2].borrow().archived);
     assert_eq!(app.get_notice(), "Undone");

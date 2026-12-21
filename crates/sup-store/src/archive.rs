@@ -3,7 +3,9 @@ use crate::names::Names;
 mod stickers;
 use crate::{Key, Result, Upgrade, migrate_with, open_keyed};
 
+mod outbox;
 mod receipts;
+pub use outbox::OutboxRow;
 pub use receipts::{ReceiptChange, ReceiptStatus, StoredReceipt};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::{
@@ -306,6 +308,24 @@ pub const STEPS: &[&str] = &[
         PRIMARY KEY (remote_id, jid, status)
      ) STRICT, WITHOUT ROWID;
      CREATE INDEX early_receipts_by_ts ON early_receipts (ts);",
+    // Chat changes made in Sup wait in `state_outbox` until WhatsApp takes
+    // them, one row per chat and kind, the newest change winning. `key`
+    // names the kind: `pin`, `archive`, `mute`, `read`, `clear`, `delete`,
+    // or `star:` and `forme:` with a message ID. `state_jid` is the
+    // address the phone used for the chat in its own changes.
+    "ALTER TABLE chats ADD COLUMN state_jid TEXT NOT NULL DEFAULT '';
+     CREATE TABLE state_outbox (
+        id INTEGER PRIMARY KEY,
+        chat TEXT NOT NULL,
+        key TEXT NOT NULL,
+        value INTEGER NOT NULL DEFAULT 0,
+        target TEXT NOT NULL DEFAULT '',
+        sender TEXT NOT NULL DEFAULT '',
+        from_me INTEGER NOT NULL DEFAULT 0,
+        sent_at INTEGER NOT NULL DEFAULT 0,
+        ts INTEGER NOT NULL,
+        UNIQUE (chat, key)
+     ) STRICT;",
 ];
 
 /// The archive version that refolds rows and rebuilds the search index.

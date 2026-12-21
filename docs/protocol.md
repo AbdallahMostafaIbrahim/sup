@@ -100,7 +100,7 @@ Status on December 21, 2026: mapping tests on hand-built library receipts, archi
 14. Keep one reaction per sender. Reacting with the same emoji removes it.
 15. Allow edits to our own messages for 15 minutes and delete for everyone for about two and a half days. Delete for me works on any message. Reactions, edits and deletes need a connection.
 16. Apply chat state from other devices: archive, pin, mute, read or unread, clear, delete, stars and delete for me. A chat read on another device sends no receipts from Sup. Clearing or deleting a chat, and delete for me, also drop the cached files of those messages.
-17. Keep chat changes made in Sup on this PC. Marking a chat read is the exception: it sends read receipts through the usual path, for new messages only. History never triggers receipts.
+17. Send chat changes made in Sup to every linked device. See [chat state](#chat-state). Marking a chat read also sends read receipts through the usual path, for new messages only. History never triggers receipts.
 18. Download files on request, at most two at a time. Thumbnails come with the message, so they show at once.
 19. Prefetch only what the UI reports near the viewport: photos, stickers and voice notes up to 4 MB. A new list goes first; up to 24 earlier rows wait behind it, because the UI reports each row once. Prefetches made offline wait for the next connect. Videos and documents wait for a tap.
 20. Report a failed download once. Prefetch never retries it; only the user's tap does. A file the server deleted is marked as gone.
@@ -158,16 +158,22 @@ WhatsApp often addresses group members by an anonymous LID, such as `1234@lid`, 
 
 | State | From other devices | Changed in Sup |
 | --- | --- | --- |
-| Archive | Stored and shown | Stored on this PC only |
-| Pin, up to 3 | Stored and shown | Stored on this PC only |
-| Mute | Stored and shown | Stored on this PC only |
-| Mark unread | Stored and shown | Stored on this PC only |
-| Mark read | Stored, no receipts | Read receipts for new messages only |
-| Star | Stored and shown | Stored on this PC only |
-| Clear or delete chat | Applied up to the synced time | Delete is local, after a confirmation |
-| Delete for me | Applied | Local, as before |
+| Archive | Stored and shown | Sent to every device |
+| Pin, up to 3 | Stored and shown | Sent to every device |
+| Mute | Stored and shown | Sent to every device |
+| Mark unread | Stored and shown | Sent to every device |
+| Mark read | Stored, no receipts | Sent to every device, with read receipts for new messages only |
+| Star | Stored and shown | Sent to every device |
+| Clear or delete chat | Applied up to the synced time | Sent to every device, after a confirmation |
+| Delete for me | Applied | Sent to every device |
 
-whatsapp-rust exposes `chat_actions()` for archive, pin, mute and mark read, with end-to-end tests against its mock server. Sup does not call it yet. Two things need a live check first: whether a chat's app state index uses its LID or phone number for this account, and the message range WhatsApp Web attaches to archive and mark read. A wrong patch would reach every linked device.
+Since December 21, 2026, at the owner's request, Sup sends its own chat changes through whatsapp-rust's `chat_actions()`. Status: engine tests against a scripted connection and the mock server. None are live results.
+
+- **Outbox.** A change waits in the archive's `state_outbox`, one row per chat and kind, so a change made offline goes out on the next connection. The newest change of a kind replaces an unsent one. One change goes at a time, at most one a second; a refused one waits twice as long each time, up to 10 minutes.
+- **The chat's address.** The phone's own changes show how it names each direct chat, and Sup keeps that in `chats.state_jid`. Until the phone names a chat, Sup uses the person's LID when it knows it, since WhatsApp names direct chats by LID on accounts that moved to LIDs, and the stored address otherwise. Groups keep their address.
+- **No message range.** Archive, mark read, clear and delete go without one. whatsapp-rust calls that safe for a client without the whole history.
+- **Conflicts.** A change from another device applies only when it is newer than a queued change of the same kind, which it then replaces. An older one, such as the echo of a change Sup already replaced, is skipped.
+- **Opening a chat marked unread** also sends mark read, so the mark leaves the phone too.
 
 State that syncs before a chat has messages is kept out of sight. The chat appears with its state when a message arrives. A star for a message older than the stored history is dropped.
 
@@ -256,7 +262,8 @@ The sticker message proto carries no pack ID. Sticker apps write the pack into t
 | Aliases and contacts rename LID senders, member lists and chats; a restart resolves the same names | `aliases_and_contacts_rename_lid_senders_everywhere` |
 | Push names fill in names but never replace address book names | `push_names_fill_in_but_never_replace_address_book_names` |
 | Synced chat state applies, reads elsewhere send no receipts, early state waits, LID addressing finds the chat | `synced_chat_state_applies_without_receipts` |
-| Chat changes stay local, the pin limit holds, marking read sends receipts for new messages only | `local_changes_stay_local_and_mark_read_sends_receipts_for_new_messages_only` |
+| The pin limit holds, marking read sends receipts for new messages only | `local_changes_apply_the_pin_limit_and_mark_read_sends_receipts_for_new_messages_only` |
+| Chat changes reach the phone one at a time, by the phone's address, and newer phone changes win | `changes_made_here_reach_the_phone_one_at_a_time` |
 | A jump to an old message loads everything up to the loaded page | `a_jump_loads_everything_between_the_target_and_the_loaded_page` |
 
 ### What the mock cannot exercise

@@ -1,3 +1,11 @@
+# Next release
+
+Not released yet. These notes describe the main branch after 0.1.1.
+
+- **Your chat changes reach your phone.** Archive, pin, mute, mark read or unread, stars, clearing and deleting chats, and delete for me now apply on your phone and other linked devices. Changes made offline go out when Sup reconnects. **Tested** against the mock server; **unverified live**.
+- **Ticks match the phone.** Receipts that arrive before their message, as after a long time offline, now apply when the message lands. A read in a direct chat also turns your earlier messages blue. **Tested**; **unverified live**.
+- **Reading on the phone clears unread in Sup.** Messages you read on another device count as read in Sup, including ones that arrive later. **Tested**; **unverified live**.
+
 # Sup 0.1.1
 
 Released December 19, 2026. Windows 10 and 11, 64-bit. Install it over 0.1.0 by hand once; from here on Sup updates itself.
@@ -102,7 +110,7 @@ Every feature below carries one label. Nothing in automated testing touched a re
 
 ### Chats
 
-- Filter chips, favorites, custom folders and bulk archive, pin, mute, read and delete. Archived chats sit behind an Archived row. **Tested.** These changes stay on this PC; see the limitations.
+- Filter chips, favorites, custom folders and bulk archive, pin, mute, read and delete. Archived chats sit behind an Archived row. **Tested.** Since the next release, these changes reach your phone.
 - Profiles and group details with members, roles, descriptions and shared photos, files and links. A sender filter shows one member's messages. **Tested**; profile lookups **unverified live**.
 
 ### Notifications, tray and privacy
@@ -124,7 +132,6 @@ Every feature below carries one label. Nothing in automated testing touched a re
 
 - Creating polls, voting, creating events, RSVP, sharing contacts and sharing locations. Polls show counts only.
 - Calls, Status, Channels, group administration and community management. These are outside V1.
-- Archive, pin, mute, mark unread, star and delete chat made in Sup stay on this PC. Your phone and other devices do not see them. Marking a chat read sends read receipts.
 - Skin tones, sticker packs, importing or creating stickers and syncing sticker favorites with the phone.
 - Configurable reply gestures and bulk actions inside the details sidebar.
 - Power modes and in-app CPU or frame measurements.

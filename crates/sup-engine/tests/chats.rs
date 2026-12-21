@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 use sup_engine::{Config, Engine, Rename, Request, Update};
-use sup_protocol::{ChatChange, Command, Connector, Contact, Event, Incoming, Link};
+use sup_protocol::{ChatChange, Command, Connector, Contact, Event, Incoming, Link, StateChange};
 use sup_store::{StoredMessage, Unprotected, names::UNKNOWN};
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -73,6 +73,35 @@ impl Scripted {
             .iter()
             .any(|c| !matches!(c, Command::Read { .. }))
     }
+
+    /// Chat changes sent so far, as (tag, chat, change).
+    fn states(&self) -> Vec<(i64, String, StateChange)> {
+        self.commands
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|c| match c {
+                Command::SyncState { tag, chat, change } => {
+                    Some((*tag, chat.clone(), change.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Wait until `n` chat changes went out and return the last.
+    fn state(&self, n: usize) -> (i64, String, StateChange) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let sent = self.states();
+            if sent.len() >= n {
+                assert_eq!(sent.len(), n, "one change at a time");
+                return sent[n - 1].clone();
+            }
+            assert!(Instant::now() < deadline, "change {n} never went out");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 struct Client {
@@ -87,6 +116,7 @@ fn start(root: &Path) -> Client {
     let mut config = Config::new(root.to_path_buf(), "a", Arc::new(Unprotected));
     config.read_delay = Duration::from_millis(20);
     config.send_gap = Duration::ZERO;
+    config.state_gap = Duration::from_millis(10);
     let engine = Engine::start(config, Arc::new(net.clone()), move |u| {
         let _ = tx.send(u);
     });
@@ -369,7 +399,7 @@ fn synced_chat_state_applies_without_receipts() {
 }
 
 #[test]
-fn local_changes_stay_local_and_mark_read_sends_receipts_for_new_messages_only() {
+fn local_changes_apply_the_pin_limit_and_mark_read_sends_receipts_for_new_messages_only() {
     let dir = tempfile::tempdir().unwrap();
     let a = start(dir.path());
     let jids = [
@@ -442,7 +472,15 @@ fn local_changes_stay_local_and_mark_read_sends_receipts_for_new_messages_only()
         }],
         "only the live message; history never triggers receipts"
     );
-    assert!(!a.net.sent_anything_but_reads(), "chat changes stay local");
+    assert!(
+        a.net
+            .commands
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|c| matches!(c, Command::Read { .. } | Command::SyncState { .. })),
+        "chat changes go only as app state"
+    );
 
     a.request(Request::ChangeChats {
         chats: vec![SAM.into()],
@@ -731,4 +769,117 @@ fn startup_sends_previews_and_loads_other_pages_on_request() {
         }
     }
     engine.shutdown();
+}
+
+#[test]
+fn changes_made_here_reach_the_phone_one_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = start(dir.path());
+    for (id, jid) in [("m1", MIRA), ("s1", SAM)] {
+        a.net
+            .play(Event::Message(incoming(id, jid, jid, "", 1_000)));
+    }
+    let m1 = a.message("m1");
+    a.message("s1");
+    // Sup knows Sam's LID, and the phone has not named the chat yet, so
+    // the change names it by LID.
+    a.net.play(Event::Aliases(vec![(LID.into(), SAM.into())]));
+    a.request(Request::ChangeChats {
+        chats: vec![SAM.into()],
+        change: ChatChange::Pin(true),
+    });
+    let (pin, chat, change) = a.net.state(1);
+    assert_eq!((chat.as_str(), change), (LID, StateChange::Pin(true)));
+    // A second change waits for the first.
+    a.request(Request::ChangeChats {
+        chats: vec![MIRA.into()],
+        change: ChatChange::Archive(true),
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(a.net.states().len(), 1);
+    // Refused: the pin goes again.
+    a.net.play(Event::StateSent {
+        tag: pin,
+        ok: false,
+    });
+    let (again, _, change) = a.net.state(2);
+    assert_eq!((again, change), (pin, StateChange::Pin(true)));
+    a.net.play(Event::StateSent { tag: pin, ok: true });
+    let (archive, chat, change) = a.net.state(3);
+    assert_eq!((chat.as_str(), change), (MIRA, StateChange::Archive(true)));
+    a.net.play(Event::StateSent {
+        tag: archive,
+        ok: true,
+    });
+
+    // A star names the message and its author.
+    a.request(Request::Star {
+        id: m1.id,
+        starred: true,
+    });
+    let (star, chat, change) = a.net.state(4);
+    assert_eq!(chat, MIRA);
+    assert_eq!(
+        change,
+        StateChange::Star {
+            id: "m1".into(),
+            sender: MIRA.into(),
+            from_me: false,
+            starred: true,
+        }
+    );
+    a.net.play(Event::StateSent {
+        tag: star,
+        ok: true,
+    });
+
+    // While a mute waits for an answer, an older change from the phone,
+    // such as the echo of an earlier one, does not undo it.
+    a.request(Request::ChangeChats {
+        chats: vec![MIRA.into()],
+        change: ChatChange::Mute(-1),
+    });
+    let (mute, _, change) = a.net.state(5);
+    assert_eq!(change, StateChange::Mute(-1));
+    a.chats("muted here", |c| {
+        c.iter()
+            .any(|c| c.jid == MIRA && c.archived && c.muted_until == -1)
+    });
+    a.net.play(Event::ChatState {
+        chat: MIRA.into(),
+        change: ChatChange::Mute(0),
+        ts: 1,
+    });
+    // A newer change from the phone wins.
+    a.net.play(Event::ChatState {
+        chat: MIRA.into(),
+        change: ChatChange::Archive(false),
+        ts: i64::MAX / 2,
+    });
+    let chats = a.chats("unarchived on the phone", |c| {
+        c.iter().any(|c| c.jid == MIRA && !c.archived)
+    });
+    assert_eq!(
+        chats.iter().find(|c| c.jid == MIRA).unwrap().muted_until,
+        -1,
+        "the older unmute was skipped"
+    );
+    a.net.play(Event::StateSent {
+        tag: mute,
+        ok: true,
+    });
+
+    // Once the phone names Sam's chat by number, Sup does too.
+    a.net.play(Event::ChatState {
+        chat: SAM.into(),
+        change: ChatChange::Archive(false),
+        ts: i64::MAX / 2,
+    });
+    a.chats("phone change applied", |_| true);
+    a.request(Request::ChangeChats {
+        chats: vec![SAM.into()],
+        change: ChatChange::Pin(false),
+    });
+    let (_, chat, change) = a.net.state(6);
+    assert_eq!((chat.as_str(), change), (SAM, StateChange::Pin(false)));
 }
