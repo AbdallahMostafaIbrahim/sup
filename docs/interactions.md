@@ -16,7 +16,11 @@ Wallpapers are the doodle, six solid colors, four gradients or a picture from di
 
 Open menus at the pointer or focused control. Aim for 100 ms for menus, 160 ms for sidebars and 180 ms for the media viewer. Menus and the emoji picker fade in and scale from where they open over 240 ms, with no overshoot. They never animate their size. Reaction chips and selection checks settle over 240 ms with a small overshoot. Hover feedback uses transforms and color only, never layout. Accept input on the first frame. Reverse or interrupt transitions when the user changes direction. Reduced motion turns every animation off.
 
-A right-click always opens a menu for what is under the pointer. If a menu is already open, it closes and the new one opens in the same click. A left click outside a menu only closes it.
+A message's reaction button opens the reaction bar above the button, growing away from the bubble. Near the top of the window it opens below the button, and it stays inside the window. The bar's + button opens the emoji picker beside it, above or below on the side with more room. The composer's emoji button opens the picker above itself. Each grows from the button that opened it.
+
+Switching chats hides the history in the same frame, so the old chat never shows under the new header. The new chat lays out and finds its reading place for 48 ms, then fades in over 120 ms as it rises 4 px. Reduced motion shows it at once.
+
+A right-click always opens a menu for what is under the pointer. A right-click anywhere on a message's row, the empty space beside the bubble included, opens that message's menu at the pointer. If a menu is already open, it closes and the new one opens in the same click. A left click outside a menu only closes it.
 
 Tab and Shift+Tab move between controls. A ring marks the focused button. Press Space or Enter to activate it. Release the mouse outside a button to cancel a click.
 
@@ -126,7 +130,7 @@ Formatting follows WhatsApp. Ctrl+B, Ctrl+Shift+X and Ctrl+Shift+M wrap the sele
 
 In a group, typing "@" after a space lists members whose names start with what follows, up to six. Up and Down move, Enter or Tab inserts "@Name " and Esc closes the list. Left, Right, Home and End close it too. The send replaces each picked "@Name" with "@" and the member's number (or anonymous ID), and names them in the message's mention list, as WhatsApp does. Saved drafts keep the numbers and show the names again.
 
-Bubbles draw "@123" mentions of known people as their names in the link color; a click opens their profile. Mentions of the user read "@You" in the accent color.
+Bubbles draw "@123" mentions of known people as their names in the link color; a click opens their profile. Mentions of the user read "@You" in the accent color. A quote draws the mentions of the message it quotes the same way, whether that message is loaded or only in the archive. Sup knows a mention by its LID or phone number.
 
 Bubbles render every WhatsApp format: `*bold*`, `_italic_`, `~strikethrough~`, three-backtick monospace, single-backtick inline code, `> ` quotes (a mint bar and softer text), `* ` and `- ` bullets and `1. ` numbered items. A marker counts only at a word boundary with text right inside it, so `2*3*4` and `* not bold *` stay plain. List and quote markers need the space after them.
 
@@ -183,9 +187,9 @@ A move counts as sideways when it goes further across than up or down.
 
 **Drag selection.** The drag covers every row between the pressed one and the one under the pointer. A drag that starts on a message that was already selected before the press unselects the rows it covers. Near the top or bottom edge, the history scrolls. Esc cancels the drag and restores the selection from before it. The release never clicks what lies under it.
 
-**Swipe to reply.** Like WhatsApp on a phone, an incoming message slides right to reply, and your own slides left to reply. An incoming message does nothing when slid left. A reply icon grows in the space the bubble leaves and fills with the accent at 64 px. Past that point the bubble follows more slowly, up to 110 px. Releasing there replies; releasing sooner or pressing Esc only springs back. The bubble springs back over 240 ms; reduced motion snaps it back. Swipes are off while messages are selected, in filter results and on system messages.
+**Swipe to reply.** Every message slides right to reply, incoming or your own. An incoming message does nothing when slid left. A reply icon grows in the space the bubble leaves and fills with the accent at 64 px. Past that point the bubble follows more slowly, up to 110 px. Releasing there replies; releasing sooner or pressing Esc only springs back. The bubble springs back over 240 ms; reduced motion snaps it back. Swipes are off while messages are selected, in filter results and on system messages.
 
-**Swipe for message info.** Your own message slides right for message info, with the same reach, slide and spring back. An info icon replaces the reply arrow. The release sends the `message-info` action for that message. The message info sidebar is not built yet, so the action does nothing for now.
+**Swipe for message info.** Your own message slides left for message info, with the same reach, slide and spring back. An info icon replaces the reply arrow. The release opens message info for that message.
 
 A sideways touchpad scroll, or a tilting wheel, over a message slides it the same way. Up and down scrolling waits until the swipe ends. The swipe ends 160 ms after the last sideways scroll, and acts if it went past 64 px.
 
@@ -249,7 +253,7 @@ While a voice note plays, a slim bar under the chat header shows the sender, the
 
 A small microphone next to a voice note's time shows who heard it. Ours stays grey until the recipient plays it, then turns blue; in a group, every member must play it. An incoming one keeps the accent colour until the user plays it, then turns grey. The first play sends a played receipt, at once when the window is in front and unlocked, else when the user comes back.
 
-Message info opens on our own messages from the message menu, I in the history, the command menu, or a swipe right. It slides over the details panel like a profile: the message as it shows in the chat, then for a group "Played by" for voice notes, "Read by" and "Delivered to", each person with their photo, name and time, and how many are still remaining. A direct chat shows one time for each step, or a dash. New receipts update it in place. Esc, or the close button, puts focus back on the message. Up, Down, Page Up and Page Down scroll it.
+Message info opens on our own messages from the message menu, I in the history, the command menu, or a swipe left. It slides over the details panel like a profile: the message as it shows in the chat, then for a group "Played by" for voice notes, "Read by" and "Delivered to", each person with their photo, name and time, and how many are still remaining. A direct chat shows one time for each step, or a dash. New receipts update it in place. Esc, or the close button, puts focus back on the message. Up, Down, Page Up and Page Down scroll it.
 
 The emoji picker opened from the composer has a Stickers tab after Flags. Its sections: Favorites, Recent with up to 32 stickers received lately, My stickers, then received stickers grouped by the pack their files name. Click or Enter sends one as a WebP sticker message, with the reply if one is open. Arrows move by column. The star on a sticker, Shift+Enter, or Add to favorites in a sticker's menu adds it to the favorites or takes it out. Favorites keep their file and sync with the phone; see [stickers](protocol.md#stickers). Animated stickers play while their row or tile is on screen. Reduced motion shows the first frame.
 

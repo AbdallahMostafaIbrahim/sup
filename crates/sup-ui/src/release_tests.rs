@@ -208,6 +208,59 @@ fn a_saved_open_chat_waits_for_synced_chats_to_arrive() {
     assert_eq!(app.get_draft(), "unsent");
 }
 
+/// A quote names the people its original mentions, as the original's own
+/// bubble does, whether the original is loaded or only in the archive.
+#[test]
+fn quotes_name_mentions_like_bodies() {
+    let (app, state, _) = synced();
+    let mention = |digits: &str, name: &str, pn: &str| sup_store::Mention {
+        digits: digits.into(),
+        name: name.into(),
+        jid: format!("{digits}@lid"),
+        pn: pn.into(),
+    };
+    let text = "@900000000000123 شكرا thanks";
+    let mut original = stored(1, MIRA, "r1", text, None);
+    original.mentions = vec![mention(
+        "900000000000123",
+        "Mock Mazak",
+        "201000000777@s.whatsapp.net",
+    )];
+    let reply = stored(2, MIRA, "r2", "you're welcome", Some("r1"));
+    // Quotes a message above what is loaded, which mentions someone else.
+    let mut old = stored(3, MIRA, "r3", "and this one", Some("r0"));
+    old.quoted = Some(sup_store::QuotedPreview {
+        sender: MIRA.into(),
+        sender_name: "Mira (mock)".into(),
+        from_me: false,
+        excerpt: "ask @900000000000456".into(),
+        mentions: vec![mention(
+            "900000000000456",
+            "Mock Nour",
+            "201000000888@s.whatsapp.net",
+        )],
+    });
+    state.borrow_mut().apply(
+        &app,
+        Update::History {
+            chat: MIRA.into(),
+            messages: vec![original, reply, old],
+            older: false,
+        },
+    );
+    let row = |n: usize| app.get_messages().row_data(n).unwrap();
+    assert_eq!(row(1).quote_text, "@Mock Mazak شكرا thanks");
+    assert!(row(1).quote_rtl, "the Arabic word sets the direction");
+    // The quote draws the mention as the original's bubble draws it.
+    assert_eq!(row(1).quote_styled, row(0).styled);
+    assert_ne!(
+        row(1).quote_styled,
+        slint::StyledText::from_plain_text(text)
+    );
+    assert_eq!(row(2).quote_text, "ask @Mock Nour");
+    assert!(!row(2).quote_text.contains("900000000000456"));
+}
+
 #[test]
 fn deleted_and_expired_messages_leave_quotes_replies_and_search() {
     let (app, state, log) = synced();
@@ -223,6 +276,7 @@ fn deleted_and_expired_messages_leave_quotes_replies_and_search() {
         sender_name: "Mira (mock)".into(),
         from_me: false,
         excerpt: "OLD-SECRET".into(),
+        ..Default::default()
     });
     apply(Update::History {
         chat: MIRA.into(),

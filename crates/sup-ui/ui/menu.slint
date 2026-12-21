@@ -139,7 +139,9 @@ export component ContextMenu inherits Rectangle {
     in-out property <int> index: 0;
     callback run(string);
     callback react(string);
-    callback more();
+    // "More reactions", with its button in window coordinates, so the
+    // emoji picker can open beside it.
+    callback more(length, length, length, length);
     callback close();
     // The pointer, relative to the menu. The menu grows out of this point.
     in property <length> origin-x;
@@ -176,10 +178,14 @@ export component ContextMenu inherits Rectangle {
 
     // A click on a disabled command or gap stays inside the menu.
     TouchArea {}
+    function more-here() {
+        root.more(root.absolute-position.x + root.pad + Quick.reactions.length * root.cell,
+            root.absolute-position.y + root.pad, root.cell, root.strip-h);
+    }
     function activate(i: int) {
         if i < 0 { return; }
         if i < root.strip-count {
-            if i == Quick.reactions.length { root.more(); } else { root.react(Quick.reactions[i]); }
+            if i == Quick.reactions.length { root.more-here(); } else { root.react(Quick.reactions[i]); }
         } else if i - root.strip-count < root.entries.length {
             if !root.entries[i - root.strip-count].disabled { root.run(root.entries[i - root.strip-count].action); }
         }
@@ -251,7 +257,7 @@ export component ContextMenu inherits Rectangle {
             }
             TouchArea {
                 mouse-cursor: pointer;
-                clicked => { root.more(); }
+                clicked => { root.more-here(); }
                 changed has-hover => { if self.has-hover { root.index = Quick.reactions.length; } }
             }
         }

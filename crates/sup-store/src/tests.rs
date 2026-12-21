@@ -2043,6 +2043,37 @@ fn mentions_resolve_through_aliases() {
     assert_eq!(m.mentions[0].pn, "201006000111@s.whatsapp.net");
 }
 
+/// A reply's quote names the people its original mentions, by LID or
+/// phone number, so it never shows the raw digits.
+#[test]
+fn quotes_resolve_the_mentions_of_their_original() {
+    let root = tempfile::tempdir().unwrap();
+    let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &s.archive;
+    a.upsert_chat("g@g.us", "Group", true).unwrap();
+    a.add_aliases(&[(
+        "900000000000123@lid".into(),
+        "201000000777@s.whatsapp.net".into(),
+    )])
+    .unwrap();
+    a.upsert_contact("201000000777@s.whatsapp.net", "Mock Mazak")
+        .unwrap();
+    a.insert(&note("g@g.us", "m1", "@900000000000123 شكرا thanks"))
+        .unwrap();
+    a.insert(&NewMessage {
+        quote: Some("m1"),
+        ..note("g@g.us", "m2", "you're welcome")
+    })
+    .unwrap();
+    let m = a.find("g@g.us", "m2").unwrap().unwrap();
+    let q = m.quoted.unwrap();
+    assert_eq!(q.excerpt, "@900000000000123 شكرا thanks");
+    assert_eq!(q.mentions.len(), 1);
+    assert_eq!(q.mentions[0].digits, "900000000000123");
+    assert_eq!(q.mentions[0].name, "Mock Mazak");
+    assert_eq!(q.mentions[0].jid, "900000000000123@lid");
+}
+
 /// One person kept under a LID and a phone number becomes one chat once
 /// the alias is known; shared messages stay once.
 #[test]

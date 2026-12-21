@@ -431,7 +431,10 @@ impl History {
             focused: *self.focused.borrow() == Some(m.id),
             quote_id: quote.map_or(-1, |q| q.id.ui()),
             quote_sender: quote.map(|q| q.sender.as_str()).unwrap_or_default().into(),
-            quote_text: quote.map(|q| q.excerpt.as_str()).unwrap_or_default().into(),
+            // Mentions in the quote read as names, as in the body.
+            quote_text: quote.map(|q| plain(&q.excerpt)).unwrap_or_default().into(),
+            quote_styled: quote.map(|q| styled(&q.excerpt)).unwrap_or_default(),
+            quote_rtl: quote.is_some_and(|q| crate::compose::rtl(&q.excerpt)),
             quote_thumb: quote
                 .and_then(|q| q.thumb.as_deref())
                 .map(|k| self.photos.get(k))

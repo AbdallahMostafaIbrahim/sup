@@ -14,6 +14,9 @@ export struct Row {
     unsaved:bool,
     selected:bool, focused:bool,
     quote-id:int, quote-sender:string, quote-text:string, quote-thumb:image, has-quote-thumb:bool,
+    // The quoted line with formatting and named mentions, and whether it
+    // starts in a right-to-left script. `quote-text` is its plain form.
+    quote-styled:styled-text, quote-rtl:bool,
     picture:image, file-name:string, file-meta:string, wave:[float],
     // An animated sticker's frames on an even clock of `frame-ms`. Empty
     // for still stickers and until the frames are decoded.
@@ -98,10 +101,10 @@ export component Bubble inherits Rectangle {
     in property <int> probe-request;
     in property <length> probe-x;
     in property <length> probe-y;
-    // Swipe to reply: src/gesture.rs slides the bubble by `swipe`. Incoming
-    // messages slide right to reply. Yours slide left to reply and right for
-    // message info. While `swipe-live` it follows the pointer; then it
-    // springs back. At `swipe-reach` (gesture::REACH) the icon fills, and a
+    // Swipe to reply: src/gesture.rs slides the bubble by `swipe`. Every
+    // message slides right to reply. Yours also slide left for message
+    // info. While `swipe-live` it follows the pointer; then it springs
+    // back. At `swipe-reach` (gesture::REACH) the icon fills, and a
     // release there acts.
     in property <length> swipe;
     in property <bool> swipe-live;
@@ -120,7 +123,7 @@ export component Bubble inherits Rectangle {
     in property <length> select-y;
     // A right-click at (point-menu-x, point-menu-y), in window coordinates.
     // The window takes it before the text does, so a selection survives it.
-    // The bubble under it opens the message menu.
+    // The row under it opens the message menu.
     in property <int> point-menu-request;
     in property <length> point-menu-x;
     in property <length> point-menu-y;
@@ -139,7 +142,9 @@ export component Bubble inherits Rectangle {
     callback text-menu(length, length);
     // The bubble's top, in list coordinates, for `place-id`.
     callback placed(length);
-    callback react-menu(length, length);
+    // The reaction button was clicked: its place and size, in window
+    // coordinates. The reaction bar opens beside it.
+    callback react-menu(length, length, length, length);
     callback react(string);
     callback open-photo(length, length, length, length);
     callback drag-over();
@@ -256,11 +261,14 @@ export component Bubble inherits Rectangle {
             body-text.select-all();
         }
     }
+    // Anywhere on the row's band opens its menu at the pointer: the bubble
+    // and the empty space beside it. The day pill above it does not.
     changed point-menu-request => {
-        if !root.msg.hidden && (root.msg.system
-                ? root.within(root.point-menu-x, root.point-menu-y, pill.absolute-position.x, pill.absolute-position.y, pill.width, pill.height)
-                : root.within(root.point-menu-x, root.point-menu-y, bubble.absolute-position.x, bubble.absolute-position.y, bubble.width, bubble.height)) {
-            if !root.msg.system && root.msg.body != "" && body-text.has-selection {
+        let top = self.absolute-position.y + root.header;
+        if !root.msg.hidden && root.point-menu-y >= top && root.point-menu-y < self.absolute-position.y + self.height
+                && root.point-menu-x >= self.absolute-position.x && root.point-menu-x < self.absolute-position.x + self.width {
+            if !root.msg.system && root.msg.body != "" && body-text.has-selection
+                    && root.within(root.point-menu-x, root.point-menu-y, bubble.absolute-position.x, bubble.absolute-position.y, bubble.width, bubble.height) {
                 root.text-menu(root.point-menu-x, root.point-menu-y);
             } else {
                 root.menu(root.point-menu-x, root.point-menu-y);
@@ -540,9 +548,26 @@ export component Bubble inherits Rectangle {
         if quoted: Rectangle {
             x: 5px; y: name.y + name.height + (msg.show-sender ? 2px : 0px) + root.fwd-h + root.head-h; width: parent.width - 10px; height: 46px;
             background: quote-area.has-hover ? Theme.inset-hover : Theme.inset; border-radius: 8px;
+            accessible-role: button;
+            accessible-label: "Quoted message from " + msg.quote-sender + ": " + msg.quote-text;
+            accessible-action-default => { if root.selecting { root.action("select"); } else { root.action("quote"); } }
             Rectangle { x: 0; width: 4px; height: parent.height; border-radius: 2px; background: Theme.mint; }
             Label { x: 13px; y: 6px; height: 17px; width: parent.width - self.x - (msg.has-quote-thumb ? 50px : 8px); text: msg.quote-sender; font-size: 12px; font-weight: 600; color: Theme.mint; }
-            Label { x: 13px; y: 23px; height: 17px; width: parent.width - self.x - (msg.has-quote-thumb ? 50px : 8px); text: msg.quote-text; font-size: 13px; color: Theme.meta-out; }
+            // One line, with mentions drawn as names in the link color.
+            Rectangle {
+                x: 13px; y: 23px; height: 17px; width: parent.width - self.x - (msg.has-quote-thumb ? 50px : 8px);
+                clip: true;
+                StyledText {
+                    width: parent.width; height: parent.height;
+                    text: msg.quote-styled;
+                    max-lines: 1;
+                    default-font-size: 13px;
+                    default-color: Theme.meta-out;
+                    link-color: Theme.link;
+                    vertical-alignment: center;
+                    horizontal-alignment: msg.quote-rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
+                }
+            }
             if msg.has-quote-thumb: Rectangle {
                 x: parent.width - 44px; y: 4px; width: 38px; height: 38px; border-radius: 5px; clip: true;
                 Image { width: parent.width; height: parent.height; source: msg.quote-thumb; image-fit: cover; }
@@ -1029,12 +1054,12 @@ export component Bubble inherits Rectangle {
         }
     }
 
-    // Swipe to reply or, on your messages slid right, for message info. The
+    // Swipe to reply or, on your messages slid left, for message info. The
     // icon grows in the space the bubble leaves and fills with the accent
     // once a release would act.
     if root.shift != 0px: Rectangle {
         property <float> reach: min(1, abs(root.shift) / root.swipe-reach);
-        property <bool> info: root.msg.mine && root.shift > 0;
+        property <bool> info: root.msg.mine && root.shift < 0;
         width: 30px; height: 30px; border-radius: 15px;
         x: (root.shift > 0 ? bubble.x : bubble.x + bubble.width) - root.shift / 2 - 15px;
         y: bubble.y + (min(bubble.height, 64px) - 30px) / 2;
@@ -1072,7 +1097,7 @@ export component Bubble inherits Rectangle {
         y: bubble.y + (bubble.height - 30px) / 2;
         width: root.hot && !root.selecting && !sticker && !msg.system ? 30px : 0px; height: 30px;
         mouse-cursor: pointer;
-        clicked => { root.react-menu(self.absolute-position.x, self.absolute-position.y + 34px); }
+        clicked => { root.react-menu(self.absolute-position.x, self.absolute-position.y, 30px, 30px); }
     }
 
     // Selection checkbox, centered in the margin. It grows in when
