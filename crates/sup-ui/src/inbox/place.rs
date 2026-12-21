@@ -66,11 +66,16 @@ impl Inbox {
             }
         }
         // Files come back from their original paths, without the editor.
-        for path in std::mem::take(&mut saved.attach) {
-            if path.is_file() {
+        for file in std::mem::take(&mut saved.attach) {
+            if file.path.is_file() {
                 *self.restoring.entry(i).or_default() += 1;
                 let chat = i;
-                self.stage_for(app, chat, move || crate::attach::load(&path));
+                let path = file.path;
+                if file.document {
+                    self.stage_for(app, chat, move || crate::attach::load_document(&path));
+                } else {
+                    self.stage_for(app, chat, move || crate::attach::load(&path));
+                }
             }
         }
         if let Some(c) = saved.compose.take() {
@@ -200,7 +205,17 @@ impl Inbox {
         let paths: Vec<_> = self
             .staged
             .get(&i)
-            .map(|items| items.iter().filter_map(|s| s.source.clone()).collect())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|s| {
+                        Some(place::Attached {
+                            path: s.source.clone()?,
+                            document: crate::attach::picked_as_document(s),
+                        })
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         self.save_once(
             format!("{}{jid}", place::ATTACH),

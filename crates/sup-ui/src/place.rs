@@ -91,21 +91,48 @@ impl Position {
 }
 
 /// Waiting files, one path per line.
-pub fn encode_paths(paths: &[PathBuf]) -> String {
-    paths
+pub fn encode_paths(files: &[Attached]) -> String {
+    files
         .iter()
-        .map(|p| p.to_string_lossy().into_owned())
+        .map(|f| {
+            let path = f.path.to_string_lossy();
+            if f.document {
+                format!("{DOCUMENT}{path}")
+            } else {
+                path.into_owned()
+            }
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-pub fn decode_paths(s: &str) -> Vec<PathBuf> {
+pub fn decode_paths(s: &str) -> Vec<Attached> {
     s.lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .map(PathBuf::from)
+        .map(|l| match l.strip_prefix(DOCUMENT) {
+            Some(path) => Attached {
+                path: PathBuf::from(path),
+                document: true,
+            },
+            None => Attached {
+                path: PathBuf::from(l),
+                document: false,
+            },
+        })
         .collect()
 }
+
+/// A waiting file's path, and whether the user picked it as a document.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Attached {
+    pub path: PathBuf,
+    pub document: bool,
+}
+
+/// Marks a path picked as a document. A tab never appears in a Windows
+/// path.
+const DOCUMENT: &str = "document\t";
 
 /// The window's logical size and whether it was maximized.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -149,7 +176,7 @@ impl Window {
 pub struct Saved {
     pub draft: Option<String>,
     pub compose: Option<Compose>,
-    pub attach: Vec<PathBuf>,
+    pub attach: Vec<Attached>,
     pub position: Option<Position>,
 }
 
@@ -218,8 +245,14 @@ mod tests {
         assert_eq!(Position::decode("12 NaN").unwrap().offset, 0.0);
         assert_eq!(Position::decode("nope"), None);
         let paths = vec![
-            PathBuf::from(r"C:\Files\report one.pdf"),
-            PathBuf::from(r"D:\صور\photo.jpg"),
+            Attached {
+                path: PathBuf::from(r"C:\Files\report one.pdf"),
+                document: false,
+            },
+            Attached {
+                path: PathBuf::from(r"D:\صور\photo.jpg"),
+                document: true,
+            },
         ];
         assert_eq!(decode_paths(&encode_paths(&paths)), paths);
         assert!(decode_paths("").is_empty());
@@ -248,7 +281,13 @@ mod tests {
         let a = &saved["a@s"];
         assert_eq!(a.draft.as_deref(), Some("hello"));
         assert_eq!(a.compose.unwrap().reply, Some(7));
-        assert_eq!(a.attach, vec![PathBuf::from("C:\\x.txt")]);
+        assert_eq!(
+            a.attach,
+            vec![Attached {
+                path: PathBuf::from("C:\\x.txt"),
+                document: false
+            }]
+        );
         assert_eq!(saved["b@s"].position.unwrap().store_id, 55);
     }
 }

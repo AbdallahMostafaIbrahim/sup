@@ -1,5 +1,5 @@
 // The message composer, shared by the main window and chat windows: the
-// card with its focus ring, the input row with emoji, attach and a send
+// card with its focus ring, the input row with emoji, + and a send
 // button that turns into a microphone, the reply and edit bar, and the
 // @mention list. See docs/interactions.md, Composer.
 import {KeyButton, Label, Avatar, Theme, Motion, Ease, IconBtn, Tip, Density} from "controls.slint";
@@ -118,7 +118,12 @@ export component ComposerField inherits Rectangle {
     // record bar's buttons.
     callback record(string);
     callback send();
-    callback attach();
+    // The + button: its top-left corner in window coordinates, so the
+    // menu opens above it.
+    callback attach(length, length);
+    // The menu the + opens is showing. The + turns into an x; reduced
+    // motion swaps the icon instead.
+    in property <bool> attach-open;
     callback emoji();
     callback edited();
     // A marker to wrap the selection in: "*", "_", "~" or "```".
@@ -166,10 +171,18 @@ export component ComposerField inherits Rectangle {
         icon: @image-url("../../../assets/icons/smile.svg"); label: "Emoji";
         fired => { root.emoji(); }
     }
+    // The + opens what a message can carry: photos and videos, a
+    // document, a contact, a location, a poll, an event or a sticker.
     if root.show-attach && !root.voicing: IconBtn {
         x: root.show-emoji ? 44px : 6px; y: parent.height - 42px; tip-above: true;
-        icon: @image-url("../../../assets/icons/paperclip.svg"); label: "Attach photos or files";
-        fired => { root.attach(); }
+        icon: root.attach-open && Motion.reduce ? @image-url("../../../assets/icons/x.svg") : @image-url("../../../assets/icons/plus.svg");
+        turn: root.attach-open && !Motion.reduce ? 45deg : 0deg;
+        active: root.attach-open;
+        label: root.attach-open ? "Close" : "Attach";
+        accessible-label: root.attach-open ? "Close the attach menu" : "Attach: photos, a document, a contact, a location, a poll, an event or a sticker";
+        accessible-expandable: true;
+        accessible-expanded: root.attach-open;
+        fired => { root.attach(self.absolute-position.x, self.absolute-position.y); }
     }
     Label {
         x: root.lead + (input.has-focus ? 3px : 0px); y: parent.height - 48px; height: 48px;

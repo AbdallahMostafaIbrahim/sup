@@ -126,10 +126,12 @@ fn structured_messages_draw_cards_pills_and_albums() {
         Vote {
             voter: "a@s".into(),
             options: vec!["Pizza".into()],
+            ..Default::default()
         },
         Vote {
             voter: sup_core::ME.into(),
             options: vec!["كشري".into()],
+            ..Default::default()
         },
     ];
     let mut notice = rich(
@@ -318,6 +320,7 @@ fn poll_options_vote_through_the_engine_and_show_the_result() {
     multi.votes = vec![Vote {
         voter: "a@s".into(),
         options: vec!["Pizza".into()],
+        ..Default::default()
     }];
     history(&s, vec![rich(1, poll(1)), multi.clone()]);
     let row = s.row_of(1);
@@ -351,6 +354,7 @@ fn poll_options_vote_through_the_engine_and_show_the_result() {
     multi.votes.push(Vote {
         voter: sup_core::ME.into(),
         options: vec!["Pizza".into(), "كشري".into()],
+        ..Default::default()
     });
     s.apply(Update::Changed(multi));
     let row = s.row_of(2);

@@ -108,6 +108,10 @@ impl Inbox {
             ctx.message = true;
             ctx.mine = m.mine;
             ctx.info = m.mine && !m.deleted && !m.is_system();
+            if !m.deleted {
+                ctx.poll = matches!(m.extra.rich, Some(sup_core::Rich::Poll(_)));
+                ctx.event = matches!(&m.extra.rich, Some(sup_core::Rich::Card(c)) if c.is_event());
+            }
             ctx.has_text = m.has_text();
             ctx.file = m.media.as_ref().is_some_and(Media::is_file);
             ctx.photo = m.photo().is_some();

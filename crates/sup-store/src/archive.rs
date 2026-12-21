@@ -1009,6 +1009,26 @@ fn join_options(options: &[String]) -> String {
         .join("\n")
 }
 
+/// Votes as people cast them: one per person, with a display name. A
+/// vote stored under someone's LID and another under their phone number
+/// are one person's; the newer one counts. `votes` come oldest first.
+pub(crate) fn merge_votes(votes: Vec<Vote>, names: &Names) -> Vec<Vote> {
+    let mut out: Vec<(String, Vote)> = Vec::with_capacity(votes.len());
+    for mut vote in votes {
+        let person = if vote.voter == ME {
+            ME.to_owned()
+        } else {
+            names.pn(&vote.voter).unwrap_or(&vote.voter).to_owned()
+        };
+        if vote.voter != ME {
+            vote.name = names.person(&vote.voter, &vote.name);
+        }
+        out.retain(|(p, _)| *p != person);
+        out.push((person, vote));
+    }
+    out.into_iter().map(|(_, v)| v).collect()
+}
+
 fn split_options(text: &str) -> Vec<String> {
     if text.is_empty() {
         vec![]
@@ -1429,6 +1449,9 @@ impl Archive {
                     r.sender_name = names.person(&r.sender, &r.sender_name);
                 }
             }
+            if !m.votes.is_empty() {
+                m.votes = merge_votes(std::mem::take(&mut m.votes), &names);
+            }
         }
         Ok(())
     }
@@ -1581,6 +1604,7 @@ impl Archive {
                     Vote {
                         voter: r.get(1)?,
                         options: split_options(&r.get::<_, String>(2)?),
+                        ..Default::default()
                     },
                 ))
             })?
@@ -1611,16 +1635,27 @@ impl Archive {
         else {
             return Ok(None);
         };
+        // The same person may have voted under their LID and their phone
+        // number. Their newest vote counts once, whichever form it used.
+        let names = self.names()?;
+        let other = names.counterpart(voter).map(str::to_owned);
         let conn = self.write();
         let newer: Option<i64> = conn
             .query_row(
-                "SELECT ts FROM poll_votes WHERE message = ?1 AND voter = ?2",
-                params![m.id, voter],
+                "SELECT MAX(ts) FROM poll_votes WHERE message = ?1 AND voter IN (?2, ?3)",
+                params![m.id, voter, other.as_deref().unwrap_or(voter)],
                 |r| r.get(0),
             )
-            .optional()?;
+            .optional()?
+            .flatten();
         if newer.is_some_and(|t| t > ts) {
             return Ok(None);
+        }
+        if let Some(other) = &other {
+            conn.execute(
+                "DELETE FROM poll_votes WHERE message = ?1 AND voter = ?2",
+                params![m.id, other],
+            )?;
         }
         if options.is_empty() {
             conn.execute(

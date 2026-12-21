@@ -272,6 +272,8 @@ export component IconBtn inherits Rectangle {
     in property <bool> primary;
     in property <bool> enabled: true;
     in property <length> glyph: 20px;
+    // Turns the icon, as the composer's + turns into an x.
+    in property <angle> turn: 0deg;
     // Over a photo or video: light icons whatever the theme.
     in property <bool> night;
     private property <color> active-ink: root.night ? Theme.bright : Theme.mint;
@@ -304,6 +306,9 @@ export component IconBtn inherits Rectangle {
         source: root.icon;
         colorize: root.primary ? Theme.on-accent : root.active ? root.active-ink : root.night ? (area.has-hover ? #ffffff : #d3dbe0) : area.has-hover ? Theme.text : Theme.icon;
         animate colorize { duration: Motion.quick; }
+        transform-rotation: root.turn;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        animate transform-rotation { duration: Motion.pop; easing: Ease.settle; }
     }
     keys := KeyButton {
         enabled: root.enabled && root.tab-stop; radius: root.border-radius;

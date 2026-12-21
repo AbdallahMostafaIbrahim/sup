@@ -108,6 +108,8 @@ export component App inherits Window {
     in property <Row> info-preview;
     in property <bool> info-group;
     in property <[InfoSection]> info-sections;
+    // "Message info", or "Votes" and "Answers" for a poll or an event.
+    in property <string> info-title: "Message info";
     in property <string> info-key;
     in property <bool> info-loading;
     // The day of the top visible message, shown while scrolling history.
@@ -362,7 +364,14 @@ export component App inherits Window {
     // grows in. See Inbox::open_modal.
     in property <bool> menu-open: true;
     private property <bool> picker-up;
-    changed modal => { if modal != "emoji" { picker-up = false; } }
+    // The open menu is the composer's + menu: it opens above the button
+    // and a typed letter picks an entry. Rust sets both before it opens.
+    in-out property <bool> menu-above;
+    in-out property <bool> menu-letters;
+    changed modal => {
+        if modal != "emoji" { picker-up = false; }
+        if modal != "menu" { menu-above = false; menu-letters = false; }
+    }
     // The details panel is open. Rust closes it on the home page.
     in-out property <bool> info;
     // Details slide in over 160 ms and reverse from wherever they are.
@@ -560,6 +569,10 @@ export component App inherits Window {
     callback composer-history(bool);
     callback composer-checkpoint();
     pure callback menu-step(int, int) -> int;
+    // The menu entry a typed letter moves to after an entry, or -1, and
+    // whether that letter starts only one entry.
+    pure callback menu-letter(int, string) -> int;
+    pure callback menu-letter-only(string) -> bool;
     callback composer-menu(length, length, bool);
     callback forward-changed();
     callback forward-toggle(int);
@@ -1386,10 +1399,12 @@ export component App inherits Window {
                 context-menu(x, y, pointer) => { root.composer-menu(x, y, pointer); }
                 send-label: root.mode == "Offline demo" ? "Send locally" : "Send";
                 send => { root.send(); }
-                attach => {
-                    // The attach menu opens above the composer's attach button.
-                    root.menu-x = main.x + compose-box.x + 46px;
-                    root.menu-y = main.y + compose-box.y - 8px - 192px;
+                attach-open: root.modal == "menu" && root.menu-above;
+                attach(x, y) => {
+                    // The + menu opens above the button; the button closes it.
+                    if root.modal == "menu" && root.menu-above { root.dismiss(); return; }
+                    root.menu-x = x;
+                    root.menu-y = y;
                     root.action("attach-menu", 0);
                 }
                 emoji => { root.action("emoji", -1); }
@@ -1560,6 +1575,7 @@ export component App inherits Window {
         y: root.bar-h; height: root.height - root.bar-h;
         drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: Theme.shadow;
         preview: root.info-preview; group: root.info-group; sections: root.info-sections;
+        title: root.info-title;
         key: root.info-key; loading: root.info-loading;
         act(a) => { root.action("info-" + a, -1); }
     }
@@ -1596,10 +1612,15 @@ export component App inherits Window {
             editing: root.editing-menu;
             step(index, delta) => { return root.menu-step(index, delta); }
             x: clamp(root.menu-x, 8px, root.width - self.width - 8px);
-            y: clamp(root.editing-menu ? root.menu-y - self.height - 8px : root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
-            origin-x: root.menu-x - self.x; origin-y: root.menu-y - self.y;
+            y: clamp(root.editing-menu || root.menu-above ? root.menu-y - self.height - 8px : root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
+            // The + menu grows up out of the button's center.
+            origin-x: root.menu-x - self.x + (root.menu-above ? 18px : 0px);
+            origin-y: root.menu-y - self.y;
             open: root.menu-open;
             keep-focus: root.menu-keeps-focus;
+            letters: root.menu-letters;
+            letter(index, key) => { return root.menu-letter(index, key); }
+            letter-only(key) => { return root.menu-letter-only(key); }
             entries: root.menu-entries; strip: root.menu-strip; current-reaction: root.menu-reaction;
             run(a) => { root.action(a, -2); }
             react(e) => { root.pick-emoji(e); }

@@ -978,7 +978,7 @@ impl Adapter {
                         voter: if from_me {
                             sup_protocol::ME.to_owned()
                         } else {
-                            sender.to_owned()
+                            map::prefer_pn(sender, counterpart(sender).as_deref())
                         },
                         options: map::vote_names(&hashes, &poll.options),
                         ts: vote.ts.unwrap_or(ts),
@@ -1033,7 +1033,7 @@ impl Adapter {
             responder: if from_me {
                 sup_protocol::ME.to_owned()
             } else {
-                sender.to_owned()
+                map::prefer_pn(sender, counterpart(sender).as_deref())
             },
             response,
             ts: at.unwrap_or(ts),

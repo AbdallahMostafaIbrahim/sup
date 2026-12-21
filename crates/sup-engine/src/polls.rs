@@ -86,9 +86,6 @@ impl<P: Fn(Update)> Worker<P> {
         if !created(&rich) {
             return;
         }
-        if matches!(&rich, Rich::Card(_)) && !sup_protocol::is_group(&chat) {
-            return (self.publish)(Update::Error("Events work in groups only".into()));
-        }
         self.sent_to(&chat);
         let group = sup_protocol::is_group(&chat);
         self.report(self.store.archive.upsert_chat(&chat, "", group));

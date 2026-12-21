@@ -515,6 +515,59 @@ fn attachments_stage_caption_and_send() {
 }
 
 #[test]
+fn documents_send_any_file_as_it_is() {
+    let s = setup();
+    let dir = std::env::temp_dir().join(format!("sup-document-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let photo = dir.join("scan مسح.png");
+    let png = attach::sample_png(300, 200, 9);
+    std::fs::write(&photo, &png).unwrap();
+    // Document in the + menu stages a photo as a file: no editor.
+    s.state.borrow_mut().attach_document(&s.app, &photo);
+    assert_ne!(s.app.get_modal(), "editor");
+    let tray = s.app.get_attachments();
+    assert_eq!(tray.row_count(), 1);
+    assert_eq!(tray.row_data(0).unwrap().name, "scan مسح.png");
+    let staged = s.state.borrow().staged[&s.state.borrow().current][0].clone();
+    assert!(
+        attach::picked_as_document(&staged),
+        "a restart keeps it a document"
+    );
+    s.app.set_draft("The signed form · النموذج".into());
+    s.requests();
+    s.app.invoke_send();
+    let sent: Vec<_> = s
+        .requests()
+        .into_iter()
+        .filter(|r| matches!(r, Request::SendMedia { .. } | Request::SendFile { .. }))
+        .collect();
+    let [
+        Request::SendMedia {
+            media,
+            bytes,
+            caption,
+            ..
+        },
+    ] = &sent[..]
+    else {
+        panic!("expected one document send, got {}", sent.len())
+    };
+    assert_eq!(media.kind, MediaKind::Document);
+    assert_eq!(media.mime, "image/png");
+    assert_eq!(media.file_name, "scan مسح.png");
+    assert!(
+        !media.thumbnail.is_empty(),
+        "an image document has a thumbnail"
+    );
+    assert_eq!(bytes, &png, "the file goes byte for byte");
+    assert_eq!(caption, "The signed form · النموذج");
+    // A photo from Photos and videos still goes through the editor.
+    s.state.borrow_mut().attach_path(&s.app, &photo);
+    assert_eq!(s.app.get_modal(), "editor");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn the_offline_demo_keeps_its_media() {
     i_slint_backend_testing::init_no_event_loop();
     let app = App::new().unwrap();

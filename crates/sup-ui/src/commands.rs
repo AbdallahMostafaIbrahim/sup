@@ -105,6 +105,9 @@ pub struct Ctx {
     /// A synced sticker, and whether it is in the sticker favorites.
     pub sticker: bool,
     pub sticker_favorite: bool,
+    /// The target is a poll, or an event that takes answers.
+    pub poll: bool,
+    pub event: bool,
     /// The chat syncs through the engine.
     pub synced: bool,
     pub selection: usize,
@@ -206,6 +209,7 @@ impl Action {
             "copy-links" => format!("Copy links ({})", ctx.selection_links),
             "save-zip" => format!("Save {} as ZIP", ctx.selection_files),
             "delete" if ctx.synced => "Delete for me".into(),
+            "view-votes" if ctx.event => "View answers".into(),
             "play" if ctx.playing => "Pause".into(),
             "select" if ctx.selected => "Deselect".into(),
             id if id.starts_with("chat-") && ctx.chat_targets > 1 => {
@@ -805,6 +809,22 @@ pub static ACTIONS: &[Action] = &[
         Menu::Message,
         "info",
     ),
+    // Who voted in a poll, or answered an event, by name.
+    menu(
+        alias(
+            act(
+                "view-votes",
+                "View votes",
+                Group::Messages,
+                "",
+                Scope::History,
+                |c| c.message && (c.poll || c.event),
+            ),
+            "poll voters answers event rsvp who voted",
+        ),
+        Menu::Message,
+        "chart-bar",
+    ),
     menu(
         act(
             "reply",
@@ -1328,13 +1348,24 @@ pub static ACTIONS: &[Action] = &[
     alias(
         act(
             "attach",
-            "Attach photos or files",
+            "Send photos or videos",
             Group::Composer,
             "",
             Scope::Global,
             |c| c.chats > 0,
         ),
-        "attach image picture file document paperclip",
+        "attach image picture photo video paperclip plus",
+    ),
+    alias(
+        act(
+            "attach-document",
+            "Send a document",
+            Group::Composer,
+            "",
+            Scope::Global,
+            |c| c.chats > 0 && c.synced,
+        ),
+        "attach file document pdf paperclip plus",
     ),
     shown(act(
         "paste-image",
