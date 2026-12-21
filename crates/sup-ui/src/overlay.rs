@@ -128,6 +128,8 @@ impl Inbox {
                     m.media,
                     Some(Media::Document { .. } | Media::Video { .. } | Media::Voice { .. })
                 ) && !matches!(self.media.state(sid), Some(State::Gone(_)));
+                ctx.gif = self.media.info(sid).is_some_and(|i| i.gif)
+                    && !matches!(self.media.state(sid), Some(State::Gone(_)));
             }
             ctx.forwardable = m.forwardable;
             ctx.album = chat

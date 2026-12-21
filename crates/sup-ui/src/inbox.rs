@@ -1338,6 +1338,7 @@ impl Inbox {
                 self.media.downloaded(id, bytes);
                 self.sticker_file_arrived(app, id);
             }
+            Update::StickerSound { id, sound } => self.media.sticker_sound(id, sound),
             Update::UploadProgress { id, sent, total } => {
                 self.media.upload_progress(id, sent, total)
             }
@@ -2745,7 +2746,7 @@ impl Inbox {
             return;
         }
         let id = target.filter(|&id| self.chat().get(id).is_some());
-        if self.rich_action(app, action, id) {
+        if self.rich_action(app, action, id) || self.sticker_action(app, action, id) {
             return;
         }
         if let Some(fraction) = action.strip_prefix("seek:") {

@@ -407,6 +407,112 @@ pub fn poster(_: &[u8], _: &str, _: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>
     None
 }
 
+/// A GIF decoded for its bubble: frames with their start times, the
+/// clip's length, and its sound when the file has a sound track.
+pub struct GifLoop {
+    pub frames: Vec<(Duration, SharedPixelBuffer<Rgba8Pixel>)>,
+    pub length: Duration,
+    pub sound: Option<crate::audio::Pcm>,
+}
+
+/// Sound longer than this is cut. GIFs are short; this bounds memory.
+const LOOP_SOUND_MAX: Duration = Duration::from_secs(60);
+
+/// Decode a GIF, which WhatsApp sends as an MP4, into at most `max` frames
+/// fitted within `edge`. A longer clip keeps evenly spaced frames. None
+/// when it has fewer than two frames or cannot be read.
+#[cfg(windows)]
+pub fn gif_loop(bytes: &[u8], mime: &str, edge: u32, max: usize) -> Option<GifLoop> {
+    let reader = mf::Reader::open(bytes, mime, mf::Kind::Video).ok()??;
+    let mut format = reader.video_format().ok()?;
+    let length = reader.duration();
+    let max = max.max(2);
+    // Kept frames are at least this far apart.
+    let gap = (length / max as u32).max(Duration::from_millis(40));
+    let mut frames = vec![];
+    let mut next = Duration::ZERO;
+    let mut end = Duration::ZERO;
+    for _ in 0..5000 {
+        match reader.next().ok()? {
+            mf::Next::End => break,
+            mf::Next::Changed => format = reader.video_format().ok()?,
+            mf::Next::Sample(sample) => {
+                end = end.max(sample.at + sample.length);
+                if sample.at < next && !frames.is_empty() {
+                    continue;
+                }
+                let pixels = sample
+                    .plane(&format, |p| to_rgba(p, format.crop, format.rotation))
+                    .ok()?;
+                frames.push((sample.at, fit(pixels, edge)));
+                next = sample.at + gap;
+                if frames.len() >= max {
+                    break;
+                }
+            }
+        }
+    }
+    if frames.len() < 2 {
+        return None;
+    }
+    Some(GifLoop {
+        frames,
+        length: if length.is_zero() { end } else { length },
+        sound: loop_sound(bytes, mime),
+    })
+}
+
+/// The whole sound track of a short file, or None when it has none.
+#[cfg(windows)]
+fn loop_sound(bytes: &[u8], mime: &str) -> Option<crate::audio::Pcm> {
+    let reader = mf::Reader::open(bytes, mime, mf::Kind::Audio).ok()??;
+    let (channels, rate) = reader.audio_format().ok()?;
+    let cap = channels as usize * rate as usize * LOOP_SOUND_MAX.as_secs() as usize;
+    let mut samples = vec![];
+    while samples.len() < cap {
+        match reader.next() {
+            Ok(mf::Next::Sample(sample)) => samples.extend(sample.floats().ok()?),
+            Ok(mf::Next::Changed) => {}
+            Ok(mf::Next::End) | Err(_) => break,
+        }
+    }
+    samples.truncate(cap);
+    // A track of silence plays as none.
+    if samples.iter().all(|s| s.abs() < 1e-4) {
+        return None;
+    }
+    Some(crate::audio::Pcm {
+        samples,
+        channels,
+        rate,
+    })
+}
+
+#[cfg(not(windows))]
+pub fn gif_loop(_: &[u8], _: &str, _: u32, _: usize) -> Option<GifLoop> {
+    None
+}
+
+/// A frame fitted within `edge` on its long side.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn fit(frame: SharedPixelBuffer<Rgba8Pixel>, edge: u32) -> SharedPixelBuffer<Rgba8Pixel> {
+    let (w, h) = (frame.width(), frame.height());
+    if w.max(h) <= edge {
+        return frame;
+    }
+    let Some(image) = image::RgbaImage::from_raw(w, h, frame.as_bytes().to_vec()) else {
+        return frame;
+    };
+    let scale = edge as f32 / w.max(h) as f32;
+    let small = image::imageops::resize(
+        &image,
+        ((w as f32 * scale).round() as u32).max(1),
+        ((h as f32 * scale).round() as u32).max(1),
+        image::imageops::FilterType::Triangle,
+    );
+    SharedPixelBuffer::clone_from_slice(small.as_raw(), small.width(), small.height())
+}
+
 #[cfg(not(windows))]
 fn video_worker(shared: &Shared, _: &[u8], _: &str) {
     report(shared, "Video playback in Sup needs Windows".into());
@@ -1536,6 +1642,34 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    fn gifs_decode_into_a_short_loop_with_their_sound() {
+        if !supported() {
+            eprintln!("Media Foundation is missing; skipped");
+            return;
+        }
+        let silent = sample_mp4(640, 360, 2.0, false).expect("synthetic MP4");
+        let g = gif_loop(&silent, "video/mp4", 320, 24).expect("frames");
+        assert!(
+            g.frames.len() >= 2 && g.frames.len() <= 24,
+            "{}",
+            g.frames.len()
+        );
+        assert_eq!((g.frames[0].1.width(), g.frames[0].1.height()), (320, 180));
+        assert!(g.frames.windows(2).all(|w| w[0].0 < w[1].0), "in order");
+        assert!(g.length > Duration::from_millis(1900), "{:?}", g.length);
+        assert!(g.sound.is_none(), "no sound track");
+
+        let loud = sample_mp4(320, 180, 1.0, true).expect("synthetic MP4");
+        let g = gif_loop(&loud, "video/mp4", 320, 64).expect("frames");
+        let sound = g.sound.expect("a sound track");
+        assert!(
+            sound.duration() > Duration::from_millis(800),
+            "{:?}",
+            sound.duration()
+        );
     }
 
     #[test]

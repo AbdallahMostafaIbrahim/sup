@@ -105,6 +105,8 @@ pub struct Ctx {
     /// A synced sticker, and whether it is in the sticker favorites.
     pub sticker: bool,
     pub sticker_favorite: bool,
+    /// A synced GIF, which plays in its bubble.
+    pub gif: bool,
     /// The chat syncs through the engine.
     pub synced: bool,
     pub selection: usize,
@@ -1006,6 +1008,37 @@ pub static ACTIONS: &[Action] = &[
         ),
         Menu::Message,
         "heart-off",
+    ),
+    menu(
+        alias(
+            act(
+                "sticker-info",
+                "Sticker info",
+                Group::Messages,
+                "",
+                Scope::History,
+                |c| c.message && c.sticker,
+            ),
+            "pack emoji publisher",
+        ),
+        Menu::Message,
+        "sticker",
+    ),
+    // A click on a GIF starts it over, so the menu opens it full size.
+    menu(
+        alias(
+            act(
+                "view-gif",
+                "Open full size",
+                Group::Messages,
+                "",
+                Scope::History,
+                |c| c.message && c.gif,
+            ),
+            "gif viewer zoom",
+        ),
+        Menu::Message,
+        "image",
     ),
     menu(
         alias(

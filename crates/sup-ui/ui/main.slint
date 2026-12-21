@@ -30,6 +30,7 @@ import {Create, PollRow, Person, PollDialog, ContactsDialog, LocationDialog, Eve
 import {ToastStack, ToastItem} from "toast.slint";
 import {Updater, UpdateCard} from "update.slint";
 import {HomePage, HomeStats, HomeTally, HomeTop, HomeBar, HomeRow} from "home.slint";
+import {StickerInfo, StickerSheet} from "sticker.slint";
 export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker, EmojiPane, AboutInfo }
 export { TabItem, Cap, Member, Shared, ChatWindow, Mention, Context }
 export { EditorView, EditOverlay, EditItem }
@@ -39,6 +40,7 @@ export { Player, ToastItem, HomeStats, HomeTally, HomeTop, HomeBar, HomeRow }
 export { Recording, NowPlaying, StickerPane, StickerCell, StickerRow, Quick, VoicePrefs }
 export { Thumb, Transfers, TransferRow, Storage, ChatUse, KindUse, DiagLine, Updater }
 export { RowPress }
+export { StickerSheet }
 export struct Counts { total:int, files:int, text:int, forward:int }
 
 export component App inherits Window {
@@ -266,6 +268,8 @@ export component App inherits Window {
     in property <bool> confirm-enter-cancels;
     private property <int> chat-menu-request;
     in property <Shown> shown;
+    // The sticker sheet, while `modal` is "sticker".
+    in property <StickerSheet> sticker-sheet;
     in property <length> from-x;
     in property <length> from-y;
     in property <length> from-w;
@@ -1719,6 +1723,13 @@ export component App inherits Window {
             x: (parent.width - self.width) / 2;
             y: max(root.bar-h + 16px, (parent.height - self.height) / 2);
             open: root.menu-open;
+            close => { root.dismiss(); }
+        }
+        if root.modal == "sticker": StickerInfo {
+            x: (parent.width - self.width) / 2;
+            y: max(root.bar-h + 16px, (parent.height - self.height) / 2);
+            sheet: root.sticker-sheet;
+            act(a) => { root.action("sticker-sheet-" + a, -1); }
             close => { root.dismiss(); }
         }
         if root.modal == "event": EventDialog {

@@ -358,9 +358,13 @@ impl History {
         });
         // Synced details tell GIFs from videos and music from voice notes.
         let info = m.store_id.and_then(|id| self.media.info(id));
+        // Animated stickers and GIFs play in their bubbles.
         let frames = m
             .store_id
-            .filter(|_| matches!(m.media, Some(Media::Sticker { .. })))
+            .filter(|_| {
+                matches!(m.media, Some(Media::Sticker { .. }))
+                    || info.as_ref().is_some_and(|i| i.gif)
+            })
             .and_then(|id| self.media.frames(id));
         let (kind, file_name, file_meta) = match &m.media {
             None => ("text", String::new(), String::new()),
@@ -463,6 +467,8 @@ impl History {
                 .map(|f| f.images.clone())
                 .unwrap_or_default(),
             frame_ms: frames.as_ref().map_or(0, |f| f.step_ms),
+            sound: m.store_id.is_some_and(|id| self.media.has_sound(id)),
+            sound_on: m.store_id.is_some_and(|id| self.media.unmuted(id)),
             reactions: self.chips(m),
             day: if new_day {
                 day_label(m.ts).into()

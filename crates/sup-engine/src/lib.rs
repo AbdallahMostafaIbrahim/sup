@@ -490,6 +490,9 @@ pub enum Request {
         file: StickerFile,
         message: Option<i64>,
     },
+    /// Fetch the sound a sticker message carries, by archive ID. Answers
+    /// with [`Update::StickerSound`].
+    StickerSound(i64),
     /// Load a chat from message `from` up to `before`, the oldest message
     /// the UI holds, so a jump far back keeps the history continuous. A
     /// search result or a starred message opens in place this way. Without
@@ -699,6 +702,11 @@ pub enum Update {
         chat: String,
         id: i64,
         bytes: Vec<u8>,
+    },
+    /// The sound of sticker message `id`, or why it could not be fetched.
+    StickerSound {
+        id: i64,
+        sound: Result<Vec<u8>, String>,
     },
     /// The file of message `id` could not be fetched. `gone` means the
     /// server no longer has it.
@@ -1351,13 +1359,14 @@ impl<P: Fn(Update)> Worker<P> {
             job.explicit |= explicit;
             return true;
         }
-        let visual = matches!(info.kind, MediaKind::Photo | MediaKind::Sticker);
+        // GIFs play in their bubbles, so they draw from the cache too.
+        let visual = matches!(info.kind, MediaKind::Photo | MediaKind::Sticker) || info.gif;
         // A kept still stands in for a video or document. The rules below
         // decide whether the file itself downloads.
         let still = !explicit && self.send_still(&m, info);
         if !explicit {
-            // A cached photo or sticker is drawn from the cache whatever the
-            // rules say. Other cached files wait for a tap.
+            // A cached photo, sticker or GIF is drawn from the cache whatever
+            // the rules say. Other cached files wait for a tap.
             if visual {
                 if let Some(Some(bytes)) =
                     self.report(self.store.media.get(&m.chat, &m.remote_id, self.now()))
@@ -3000,6 +3009,24 @@ impl<P: Fn(Update)> Worker<P> {
                 let hash = stickers::sticker_download(&chat, &id).unwrap_or_default();
                 self.sticker_file(hash, None).await;
             }
+            Event::Downloaded { chat, id, bytes }
+                if stickers::sound_download(&chat, &id).is_some() =>
+            {
+                let id = stickers::sound_download(&chat, &id).unwrap_or_default();
+                (self.publish)(Update::StickerSound {
+                    id,
+                    sound: Ok(bytes),
+                });
+            }
+            Event::DownloadFailed {
+                chat, id, reason, ..
+            } if stickers::sound_download(&chat, &id).is_some() => {
+                let id = stickers::sound_download(&chat, &id).unwrap_or_default();
+                (self.publish)(Update::StickerSound {
+                    id,
+                    sound: Err(reason),
+                });
+            }
             Event::StickerFavorite {
                 hash,
                 media,
@@ -4052,6 +4079,7 @@ impl<P: Fn(Update)> Worker<P> {
             Request::FavoriteStickerFile { file, message } => {
                 self.favorite_file(file, message).await
             }
+            Request::StickerSound(id) => self.sticker_sound(id).await,
             Request::SharedMedia(chat) => {
                 if let Some(messages) =
                     self.report(self.store.archive.shared_media(&chat, SHARED_CAP))
