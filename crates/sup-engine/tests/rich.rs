@@ -174,11 +174,13 @@ fn rich_messages_votes_pins_and_sync_progress_reach_the_ui() {
         [
             Vote {
                 voter: sup_core::ME.into(),
-                options: vec!["Salad".into()]
+                options: vec!["Salad".into()],
+                ..Default::default()
             },
             Vote {
                 voter: A.into(),
-                options: vec!["Salad".into()]
+                options: vec!["Salad".into()],
+                ..Default::default()
             },
         ]
     );
@@ -614,14 +616,20 @@ fn created_polls_events_contacts_and_locations_round_trip() {
     });
     assert_eq!(seen, [Some(Rsvp::NotGoing), Some(Rsvp::Maybe)]);
 
-    // Events stay in groups.
+    // Events go to direct chats too, as WhatsApp now allows.
     a.request(Request::SendRich {
         chat: B.into(),
         rich: Rich::Card(event.clone()),
         quote: None,
     });
-    a.wait("the refusal", |u| {
-        matches!(u, Update::Error(e) if e.contains("groups only")).then_some(())
+    b.wait("the direct event", |u| match u {
+        Update::Message(m)
+            if !m.chat.ends_with("@g.us")
+                && matches!(&m.extra.rich, Some(Rich::Card(c)) if c.is_event()) =>
+        {
+            Some(())
+        }
+        _ => None,
     });
 
     // A contact and a place go to Bo directly, without a secret.
@@ -647,7 +655,7 @@ fn created_polls_events_contacts_and_locations_round_trip() {
         _ => None,
     });
     let secrets: Vec<usize> = s.created().iter().map(|c| c.secret).collect();
-    assert_eq!(secrets, [32, 32, 0, 0]);
+    assert_eq!(secrets, [32, 32, 32, 0, 0]);
 
     // After a restart Ada's own poll still takes her vote.
     a.stop();

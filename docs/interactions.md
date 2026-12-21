@@ -129,7 +129,7 @@ In history, use the arrow keys to move, Shift with arrows to extend a range and 
 
 Support undo, redo, formatting, plain-text paste, mentions, emoji names and mixed Arabic and English input. Preserve each chat's draft, cursor, attachment references and reply context on restart. Keep an optional encrypted draft history. Clicking a quote opens the original message.
 
-The composer is a card. Focus eases in a mint ring and a soft glow, lifts the surface a shade and leaves the placeholder visible until you type. The card grows to about seven lines. Use the wheel to scroll a longer draft. Moving the caret brings it back into view. Emoji and attach sit on the left. With an empty field, the send button becomes a microphone. A reply or edit bar slides up into the card and slides away when cancelled. Near WhatsApp's limit of 65,536 characters, a hint counts what is left.
+The composer is a card. Focus eases in a mint ring and a soft glow, lifts the surface a shade and leaves the placeholder visible until you type. The card grows to about seven lines. Use the wheel to scroll a longer draft. Moving the caret brings it back into view. Emoji and + sit on the left. With an empty field, the send button becomes a microphone. A reply or edit bar slides up into the card and slides away when cancelled. Near WhatsApp's limit of 65,536 characters, a hint counts what is left.
 
 Formatting follows WhatsApp. Ctrl+B, Ctrl+Shift+X and Ctrl+Shift+M wrap the selection in `*`, `~` and three backticks. Ctrl+I wraps it in `_`, but only with text selected; otherwise Ctrl+I keeps opening chat details. The same shortcut on a wrapped selection removes the markers. With nothing selected, Bold, Strikethrough and Monospace insert an empty pair with the cursor inside. Bubbles draw the markers as bold, italic, strikethrough and monospace text and keep text selection. Links in messages open in the browser.
 
@@ -153,14 +153,22 @@ The composer card keeps one 20 px radius in every state: empty, several lines, r
 
 ### Polls, contacts, locations and events
 
-The attach button opens a menu: Photos and files, Poll, Contact, Location and Event. Event is for groups. Each item opens a dialog that names the chat. Tab moves through its fields, Ctrl+Enter sends from any field and Esc closes. A problem shows on the dialog's last line and the dialog stays open. An open reply quotes the message.
+The + button opens a menu above it: Photos and videos, Document, Contact, Location, Poll, Event and Sticker, each with an icon. While the menu is open the + turns into an x; with reduced motion it swaps to an x without turning. Up and Down move, Enter or Space runs an entry and Esc closes. A letter moves to the next entry that starts with it and runs the entry when it is the only one: D, C, L, E and S run at once, P moves between Photos and videos and Poll. A click on the + again closes the menu. Ctrl+V and a drop still attach files without it. There is no Camera entry: Sup cannot capture from a webcam yet.
+
+- **Photos and videos.** Pick photos and videos. Photos open the editor; see [Photo editor](#photo-editor).
+- **Document.** Pick any files. Each goes as a document, photos and videos too: no editor, no compression, with its name and type. A photo document carries a small thumbnail. The tray remembers the choice across a restart. The offline demo has no documents.
+- **Sticker.** Opens the emoji picker on its Stickers tab.
+
+The other entries open a dialog that names the chat. Tab moves through its fields, Ctrl+Enter sends from any field and Esc closes. A problem shows on the dialog's last line and the dialog stays open. An open reply quotes the message.
 
 - **Poll.** A question and 2 to 12 different options. Enter in an option goes to the next empty one or adds one. Alt+Up and Alt+Down move an option; the arrow buttons do the same. "Allow multiple answers" lets a voter pick any number. Our poll shows at once and takes our vote.
 - **Contact.** Search the address book by name or number, then pick up to 10 people with a number. Space or Enter picks the highlighted one. Each goes as a contact card with its WhatsApp number.
 - **Location.** "Use my current location" asks Windows, which asks for permission first. A refusal says how to turn location on. Or type coordinates such as `30.0444, 31.2357`, with Arabic digits too, or paste a Google Maps link that shows them. The line under the field shows what Sup read. A name and an address are optional. Sup shares static locations only.
-- **Event.** A name, an optional description and place, a start date and time and an optional end. Dates read as 2026-12-31 or 31/12/2026, times as 19:30 or 7:30 pm. The line under the fields shows when it runs. The start cannot be in the past.
+- **Event.** A name, an optional description and place, a start date and time and an optional end. Dates read as 2026-12-31 or 31/12/2026, times as 19:30 or 7:30 pm. The line under the fields shows when it runs. The start cannot be in the past. Events work in groups and direct chats, as WhatsApp allows.
 
 An event card shows Going, Maybe and Can't go with counts. A click, Enter or Space answers; our answer is filled in. A cancelled event takes no answers.
+
+A poll card says "Select one" or "Select one or more". "View votes" in the menu of any poll, ours or not, opens the votes over the details panel: each option with its count and the people who chose it, our vote first, by name. An event's menu says "View answers" and lists Going, Maybe and Can't go the same way. A voter WhatsApp names by an anonymous LID shows the contact's name once Sup links the LID to a phone number, or "Unknown contact" until then, never the raw address. Someone who voted under both forms counts once. Esc closes the panel.
 
 ### Link previews
 
@@ -212,7 +220,7 @@ Accept files through paste, drag and drop or a file picker. Preview, reorder, ca
 
 ### Photo editor
 
-A photo from the paperclip, a paste or a drop opens the editor over the chat. The photo sits centered on a dark backdrop. The strip below lists every staged file: "+" adds more and the x removes one. Each photo keeps its own edits and caption. Documents in the strip show as a card with no tools. The composer draft fills the first caption; closing keeps the draft in the composer.
+A photo from Photos and videos, a paste or a drop opens the editor over the chat. The photo sits centered on a dark backdrop. The strip below lists every staged file: "+" adds more and the x removes one. Each photo keeps its own edits and caption. Documents in the strip show as a card with no tools. The composer draft fills the first caption; closing keeps the draft in the composer.
 
 The tools crop, rotate 90° counter-clockwise, flip, draw, add text, add emoji and pixelate. Crop offers free, original, square, 4:3 and 16:9 shapes, with corner handles, edge handles for free crops and a rule-of-thirds grid. Landscape shapes turn portrait on a portrait photo. The pen has eight colors and three widths. Text takes a color and an optional background, and Arabic shapes as it does in messages. Drag text and emoji to move them, drag the corner handle or scroll to resize, and double-click text to change it. Pixelate hides a dragged region behind large blocks. Undo and redo cover every change to the open photo.
 

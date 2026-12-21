@@ -1,4 +1,4 @@
-//! Files waiting to be sent: from the paperclip picker, a paste or a drop.
+//! Files waiting to be sent: from the + menu, a paste or a drop.
 //! Each one gets a kind, a MIME type and, for photos, a small JPEG
 //! thumbnail that travels with the message. Photos also get a working copy
 //! for the editor; see `edit.rs`.
@@ -130,6 +130,73 @@ pub fn load(path: &Path) -> Result<Staged, String> {
     let mut staged = from_bytes(&name, bytes)?;
     staged.source = Some(path.to_path_buf());
     Ok(staged)
+}
+
+/// Read a file to send as a document, whatever it is. A photo or video
+/// keeps its bytes and name: no editor, no compression, no conversion.
+/// Runs off the UI thread.
+pub fn load_document(path: &Path) -> Result<Staged, String> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "File".into());
+    let size = std::fs::metadata(path)
+        .map_err(|_| format!("Could not read {name}"))?
+        .len();
+    if let Some(e) = too_large(&name, size) {
+        return Err(e);
+    }
+    if size == 0 {
+        return Err(format!("{name} is empty"));
+    }
+    if size > STREAM_BYTES {
+        let mut staged = on_disk(&name, path, size);
+        staged.media.kind = MediaKind::Document;
+        return Ok(staged);
+    }
+    let bytes = std::fs::read(path).map_err(|_| format!("Could not read {name}"))?;
+    let mut staged = document_from_bytes(&name, bytes)?;
+    staged.source = Some(path.to_path_buf());
+    Ok(staged)
+}
+
+/// File contents to send as a document. A photo gets a small thumbnail,
+/// as WhatsApp shows on an image document.
+pub fn document_from_bytes(name: &str, bytes: Vec<u8>) -> Result<Staged, String> {
+    if bytes.is_empty() {
+        return Err(format!("{name} is empty"));
+    }
+    let mime = mime_for(name);
+    let thumbnail = if mime.starts_with("image/") {
+        edit::decode(&bytes)
+            .map(|image| jpeg_thumbnail(&image))
+            .unwrap_or_default()
+    } else {
+        vec![]
+    };
+    Ok(Staged {
+        media: MediaInfo {
+            kind: MediaKind::Document,
+            mime: mime.into(),
+            size: bytes.len() as u64,
+            file_name: name.into(),
+            thumbnail,
+            ..Default::default()
+        },
+        bytes,
+        preview: None,
+        work: None,
+        session: edit::Session::default(),
+        caption: String::new(),
+        source: None,
+    })
+}
+
+/// Whether a staged file was picked as a document although it would
+/// otherwise go as a photo, video or audio. Restoring the tray after a
+/// restart keeps that choice.
+pub fn picked_as_document(item: &Staged) -> bool {
+    item.media.kind == MediaKind::Document && kind_for(&item.media.file_name) != MediaKind::Document
 }
 
 /// A large file kept on disk. It gets no preview; one over

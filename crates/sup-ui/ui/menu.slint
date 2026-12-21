@@ -159,6 +159,13 @@ export component ContextMenu inherits Rectangle {
     // Leave the focus where it is. Text loses its selection with the
     // focus, so a menu over selected text keeps away from it.
     in property <bool> keep-focus;
+    // A typed letter moves to the next entry that starts with it, and
+    // runs the entry when no other starts with that letter.
+    in property <bool> letters;
+    // The entry a letter moves to after an entry, or -1. Rust reads the
+    // labels; see `menu_letter` in src/inbox/create.rs.
+    pure callback letter(int, string) -> int;
+    pure callback letter-only(string) -> bool;
     private property <bool> ready: open;
     width: 236px;
     height: items-y + entries.length * 36px + pad;
@@ -216,6 +223,13 @@ export component ContextMenu inherits Rectangle {
             if e.text == Key.LeftArrow && root.index > 0 && root.index < root.strip-count { root.index -= 1; return accept; }
             if e.text == Key.Return || e.text == " " { root.activate(root.index); return accept; }
             if e.text == Key.Tab { root.index = mod(root.index + (e.modifiers.shift ? root.total - 1 : 1), root.total); return accept; }
+            if root.letters && !e.modifiers.control && !e.modifiers.alt && e.text != "" {
+                let next = root.letter(root.index - root.strip-count, e.text);
+                if next >= 0 {
+                    root.index = root.strip-count + next;
+                    if root.letter-only(e.text) { root.activate(root.index); }
+                }
+            }
             return accept;
         }
     }

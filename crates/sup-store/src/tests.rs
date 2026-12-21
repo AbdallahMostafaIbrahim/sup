@@ -1108,6 +1108,89 @@ fn lid_senders_resolve_through_aliases_without_rewriting_rows() {
 }
 
 #[test]
+fn poll_votes_name_their_voters_and_count_lid_and_phone_once() {
+    use sup_core::{Extra, Rich, Vote, rich::Poll};
+    let (_root, a) = archive();
+    const G: &str = "g@g.us";
+    const OTHER_LID: &str = "100000000000002@lid";
+    a.upsert_chat(G, "Synthetic group", true).unwrap();
+    let poll = Extra {
+        rich: Some(Rich::Poll(Poll {
+            question: "Trail? أي طريق؟".into(),
+            options: vec!["Ridge".into(), "Lake · البحيرة".into()],
+            selectable: 1,
+        })),
+        ..Default::default()
+    };
+    let mut m = note(G, "p1", "");
+    m.sender = LID;
+    m.sender_name = "";
+    m.extra = Some(&poll);
+    a.insert(&m).unwrap();
+    // Sam votes as their LID before Sup knows who that is, and a stranger
+    // votes too.
+    a.set_vote(G, "p1", LID, &["Ridge".into()], 10).unwrap();
+    a.set_vote(G, "p1", OTHER_LID, &["Ridge".into()], 11)
+        .unwrap();
+    let page = a.messages(G, None, 10).unwrap();
+    let names: Vec<&str> = page[0].votes.iter().map(|v| v.name.as_str()).collect();
+    assert_eq!(names, [names::UNKNOWN, names::UNKNOWN], "never a raw LID");
+    assert_eq!(page[0].sender_name, names::UNKNOWN);
+
+    // The alias and a contact arrive: the old LID vote takes Sam's name,
+    // and so does the poll's creator.
+    a.add_aliases(&[(LID.into(), PHONE.into())]).unwrap();
+    a.upsert_contact(PHONE, "Sam Mock").unwrap();
+    let page = a.messages(G, None, 10).unwrap();
+    assert_eq!(page[0].sender_name, "Sam Mock");
+    assert_eq!(page[0].votes[0].name, "Sam Mock");
+    assert_eq!(page[0].votes[0].voter, LID, "the stored address stays");
+
+    // Sam changes their vote from their phone number. It replaces the LID
+    // vote instead of counting twice.
+    let voted = a
+        .set_vote(G, "p1", PHONE, &["Lake · البحيرة".into()], 12)
+        .unwrap()
+        .unwrap();
+    assert_eq!(voted.votes.len(), 2);
+    let sam = voted.votes.iter().find(|v| v.name == "Sam Mock").unwrap();
+    assert_eq!(sam.options, ["Lake · البحيرة"]);
+    // An older vote under the LID does not undo it.
+    assert!(
+        a.set_vote(G, "p1", LID, &["Ridge".into()], 9)
+            .unwrap()
+            .is_none()
+    );
+
+    // Rows written before the alias was known still count once.
+    let old = vec![
+        Vote {
+            voter: LID.into(),
+            options: vec!["Ridge".into()],
+            ..Default::default()
+        },
+        Vote {
+            voter: ME.into(),
+            options: vec!["Ridge".into()],
+            ..Default::default()
+        },
+        Vote {
+            voter: PHONE.into(),
+            options: vec!["Lake · البحيرة".into()],
+            ..Default::default()
+        },
+    ];
+    let merged = crate::archive::merge_votes(old, &a.names().unwrap());
+    assert_eq!(merged.len(), 2);
+    assert_eq!(merged[0].voter, ME);
+    assert_eq!(merged[0].name, "", "our own vote needs no name");
+    assert_eq!(
+        (merged[1].voter.as_str(), merged[1].name.as_str()),
+        (PHONE, "Sam Mock")
+    );
+}
+
+#[test]
 fn push_names_never_replace_address_book_names() {
     let (_root, a) = archive();
     a.upsert_chat(PHONE, "", false).unwrap();
@@ -1833,7 +1916,8 @@ fn version_nine_archive_migrates_to_rich_content() {
         voted.votes,
         [Vote {
             voter: ME.into(),
-            options: vec!["Salad".into()]
+            options: vec!["Salad".into()],
+            ..Default::default()
         }]
     );
     assert!(

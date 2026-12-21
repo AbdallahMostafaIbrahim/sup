@@ -494,10 +494,12 @@ mod tests {
             Vote {
                 voter: "a@s".into(),
                 options: vec!["Pizza".into()],
+                ..Default::default()
             },
             Vote {
                 voter: sup_core::ME.into(),
                 options: vec!["Pizza".into()],
+                ..Default::default()
             },
         ];
         let view = card(&m, |_| Image::default()).unwrap();

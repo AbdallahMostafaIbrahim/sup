@@ -348,18 +348,22 @@ pub fn rich_chats() -> Vec<Chat> {
         Vote {
             voter: "a".into(),
             options: vec!["Lakeside path".into()],
+            name: "Omar Nabil".into(),
         },
         Vote {
             voter: "b".into(),
             options: vec!["Lakeside path".into()],
+            name: "Sara Zaki".into(),
         },
         Vote {
             voter: crate::ME.into(),
             options: vec!["Lakeside path".into()],
+            ..Default::default()
         },
         Vote {
             voter: "c".into(),
             options: vec!["Ridge loop".into()],
+            name: "Nadia Karim".into(),
         },
     ];
     plans.push(|id| {

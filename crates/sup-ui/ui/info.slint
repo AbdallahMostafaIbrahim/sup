@@ -1,15 +1,17 @@
 // Message info for one of our messages. It slides over the chat details
 // panel, as WhatsApp Web shows it: the message on the chat's background,
 // then who played, read and got it. Esc closes it, Tab reaches the close
-// button, and the arrow keys scroll.
+// button, and the arrow keys scroll. The same panel lists a poll's votes
+// or an event's answers: one section per option, with its voters.
 import {Label, Avatar, Theme, Motion, Ease, IconBtn} from "controls.slint";
 import {Bubble, Row} from "bubble.slint";
 
 // One recipient and when they reached this step.
 export struct InfoPerson { name: string, time: string, initials: string, tint: color, photo: image }
 
-// One step: "played", "read" or "delivered". A group lists `people` and
-// says how many are `remaining`; a direct chat has a `time` instead.
+// One step: "played", "read" or "delivered", or a poll "option" or event
+// "answer" with its voters. A group lists `people` and says how many are
+// `remaining`; a direct chat has a `time` instead.
 export struct InfoSection { kind: string, title: string, time: string, people: [InfoPerson], remaining: string }
 
 component Section inherits Rectangle {
@@ -18,8 +20,12 @@ component Section inherits Rectangle {
     in property <bool> loading;
     // Part of a shared card: no frame of its own.
     in property <bool> flat;
-    private property <image> icon: root.section.kind == "played" ? @image-url("../../../assets/icons/microphone.svg") : @image-url("../../../assets/icons/check-check.svg");
-    private property <color> ink: root.section.kind == "delivered" ? Theme.muted : Theme.read;
+    private property <image> icon: root.section.kind == "played" ? @image-url("../../../assets/icons/microphone.svg")
+        : root.section.kind == "option" ? @image-url("../../../assets/icons/chart-bar.svg")
+        : root.section.kind == "answer" ? @image-url("../../../assets/icons/calendar.svg")
+        : @image-url("../../../assets/icons/check-check.svg");
+    private property <color> ink: root.section.kind == "delivered" ? Theme.muted
+        : root.section.kind == "option" || root.section.kind == "answer" ? Theme.mint : Theme.read;
     border-radius: 14px; background: root.flat ? transparent : Theme.well;
     border-width: root.flat ? 0px : 1px; border-color: Theme.edge-soft;
     min-height: col.preferred-height;
@@ -50,10 +56,11 @@ component Section inherits Rectangle {
         for p in root.section.people: Rectangle {
             height: 52px;
             accessible-role: text;
-            accessible-label: p.name + ", " + p.time;
+            accessible-label: p.time != "" ? p.name + ", " + p.time : p.name;
             Avatar { x: 10px; width: 36px; height: 36px; photo: p.photo; initials: p.initials; tint: p.tint; }
-            Label { x: 58px; y: 8px; height: 20px; width: parent.width - self.x - 12px; text: p.name; font-size: 14px; }
-            Label { x: 58px; y: 28px; height: 16px; width: parent.width - self.x - 12px; text: p.time; font-size: 12px; color: Theme.muted; }
+            // A voter has no time, so the name sits in the middle.
+            Label { x: 58px; y: p.time != "" ? 8px : 16px; height: 20px; width: parent.width - self.x - 12px; text: p.name; font-size: 14px; }
+            if p.time != "": Label { x: 58px; y: 28px; height: 16px; width: parent.width - self.x - 12px; text: p.time; font-size: 12px; color: Theme.muted; }
         }
         if root.group && (root.section.remaining != "" || root.section.people.length == 0): HorizontalLayout {
             padding-left: 12px; padding-right: 12px; height: 28px;
@@ -74,11 +81,12 @@ export component MessageInfo inherits Rectangle {
     in property <string> key;
     // Waiting for the engine's first answer.
     in property <bool> loading;
+    in property <string> title: "Message info";
     // "close".
     callback act(string);
     background: Theme.panel;
     accessible-role: groupbox;
-    accessible-label: "Message info";
+    accessible-label: root.title;
     forward-focus: keys;
     property <bool> keyboard;
     changed key => { flick.content-y = 0; root.keyboard = false; }
@@ -114,7 +122,7 @@ export component MessageInfo inherits Rectangle {
     Rectangle {
         y: 0; height: 64px; background: Theme.panel;
         IconBtn { x: 12px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; active: root.keyboard; fired => { root.act("close"); } }
-        Label { x: 56px; y: 14px; height: 36px; width: parent.width - 72px; text: "Message info"; font-size: 15px; font-weight: 600; }
+        Label { x: 56px; y: 14px; height: 36px; width: parent.width - 72px; text: root.title; font-size: 15px; font-weight: 600; }
         Rectangle { y: parent.height - 1px; height: 1px; background: flick.content-y < 0 ? Theme.line : transparent; animate background { duration: Motion.hover; } }
     }
 
@@ -132,7 +140,7 @@ export component MessageInfo inherits Rectangle {
                 height: bubble.height + 14px;
                 border-radius: 14px; background: Theme.base; clip: true;
                 accessible-role: groupbox;
-                accessible-label: "Your message";
+                accessible-label: "The message";
                 bubble := Bubble { y: 2px; width: parent.width; margin: 10px; msg: root.preview; }
                 TouchArea {}
             }

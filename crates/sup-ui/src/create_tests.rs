@@ -1,5 +1,6 @@
-//! Creating polls, contacts, locations and events from the attach menu,
-//! and answering events. Synthetic data and a recording backend only.
+//! Creating polls, contacts, locations and events from the + menu,
+//! answering events and listing voters. Synthetic data and a recording
+//! backend only.
 
 use super::*;
 use slint::Model;
@@ -68,11 +69,13 @@ impl Setup {
 }
 
 #[test]
-fn the_attach_menu_lists_files_and_structured_messages() {
+fn the_plus_menu_opens_above_its_button_with_every_kind() {
     let s = setup();
     s.open(backend::MIRA);
     s.act("attach-menu");
     assert_eq!(s.app.get_modal(), "menu");
+    assert!(s.app.get_menu_above(), "it opens above the + button");
+    assert!(s.app.get_menu_letters(), "a typed letter picks an entry");
     let entries = s.app.get_menu_entries();
     let actions: Vec<String> = (0..entries.row_count())
         .map(|i| entries.row_data(i).unwrap().action.to_string())
@@ -81,16 +84,26 @@ fn the_attach_menu_lists_files_and_structured_messages() {
         actions,
         [
             "attach",
-            "new-poll",
+            "attach-document",
             "share-contact",
             "share-location",
-            "new-event"
+            "new-poll",
+            "new-event",
+            "stickers"
         ]
     );
     assert!(
-        entries.row_data(4).unwrap().disabled,
-        "events are for groups"
+        (0..entries.row_count()).all(|i| !entries.row_data(i).unwrap().disabled),
+        "a direct chat offers events too"
     );
+    // The menu runs through the letters callbacks Rust serves.
+    assert_eq!(s.app.invoke_menu_letter(-1, "e".into()), 5);
+    assert!(s.app.invoke_menu_letter_only("e".into()));
+    assert!(!s.app.invoke_menu_letter_only("p".into()));
+    // Sticker opens the picker on its sticker tab.
+    s.act("stickers");
+    assert_eq!(s.app.get_modal(), "emoji");
+    assert_eq!(s.app.global::<EmojiPane>().get_tab(), 10);
 }
 
 #[test]
@@ -249,11 +262,17 @@ fn the_location_dialog_reads_coordinates_and_map_links() {
 }
 
 #[test]
-fn the_event_dialog_needs_a_group_a_name_and_a_future_start() {
+fn the_event_dialog_needs_a_name_and_a_future_start_in_any_chat() {
     let s = setup();
+    // A direct chat takes events, as WhatsApp now allows.
     s.open(backend::MIRA);
     s.act("new-event");
-    assert_eq!(s.app.get_modal(), "", "events are for groups");
+    assert_eq!(s.app.get_modal(), "event");
+    s.create().set_event_name("Coffee ☕ قهوة".into());
+    s.send();
+    let (chat, rich) = s.sent().unwrap();
+    assert_eq!(chat, backend::MIRA);
+    assert!(matches!(rich, Rich::Card(c) if c.is_event()));
     s.open(backend::GROUP);
     s.act("new-event");
     assert_eq!(s.app.get_modal(), "event");
@@ -322,10 +341,12 @@ fn event_cards_show_answers_and_send_ours() {
         Vote {
             voter: backend::OMAR.into(),
             options: vec!["going".into()],
+            ..Default::default()
         },
         Vote {
             voter: sup_core::ME.into(),
             options: vec!["maybe".into()],
+            ..Default::default()
         },
     ];
     let poll = sup_store::StoredMessage {
@@ -377,6 +398,96 @@ fn event_cards_show_answers_and_send_ours() {
             response: Rsvp::Going,
         }]
     );
+}
+
+#[test]
+fn the_votes_panel_names_each_voter_under_their_choice() {
+    let s = setup();
+    s.open(backend::GROUP);
+    let poll = sup_store::StoredMessage {
+        id: 9,
+        chat: backend::GROUP.into(),
+        remote_id: "p9".into(),
+        sender: "100000000000009@lid".into(),
+        sender_name: "Layla Mock".into(),
+        ts: 1_765_000_000_000,
+        extra: Extra {
+            rich: Some(Rich::Poll(Poll {
+                question: "Where? وين؟".into(),
+                options: vec!["The bridge · الكوبري".into(), "Café".into()],
+                selectable: 0,
+            })),
+            ..Default::default()
+        },
+        votes: vec![
+            // A LID voter the archive named, a voter it could not, and us.
+            Vote {
+                voter: "100000000000009@lid".into(),
+                options: vec!["The bridge · الكوبري".into(), "Café".into()],
+                name: "Layla Mock".into(),
+            },
+            Vote {
+                voter: "100000000000010@lid".into(),
+                options: vec!["Café".into()],
+                ..Default::default()
+            },
+            Vote {
+                voter: sup_core::ME.into(),
+                options: vec!["Café".into()],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    s.state.borrow_mut().apply(
+        &s.app,
+        Update::History {
+            chat: backend::GROUP.into(),
+            messages: vec![poll],
+            older: false,
+        },
+    );
+    let rows = s.app.get_messages();
+    let row = (0..rows.row_count())
+        .map(|i| rows.row_data(i).unwrap())
+        .find(|r| r.card_title == "Where? وين؟")
+        .unwrap();
+    assert_eq!(row.card_note, "Select one or more");
+    // Anyone's poll offers View votes in its menu.
+    let id = sup_core::MessageId::from_ui(row.id).unwrap();
+    s.state
+        .borrow_mut()
+        .open_menu(&s.app, id, 10.0, 10.0, false);
+    let entries = s.app.get_menu_entries();
+    assert!((0..entries.row_count()).any(|i| entries.row_data(i).unwrap().action == "view-votes"));
+    s.state.borrow_mut().act(&s.app, "view-votes", row.id);
+    assert!(s.app.get_info_open());
+    assert_eq!(s.app.get_info_title(), "Votes");
+    assert_eq!(
+        Inbox::info_text(&s.app),
+        [
+            "The bridge · الكوبري · 1 vote: Layla Mock",
+            "Café · 3 votes: You Layla Mock Unknown contact",
+        ]
+    );
+    // A new name reaches the open poll's voters.
+    s.state.borrow_mut().apply(
+        &s.app,
+        Update::Renamed(vec![sup_engine::Rename {
+            jid: "100000000000010@lid".into(),
+            name: "Omar Mock".into(),
+            weak: false,
+        }]),
+    );
+    let names: Vec<String> = {
+        let inbox = s.state.borrow();
+        let chat = inbox.chats[inbox.current].borrow();
+        chat.messages()
+            .iter()
+            .flat_map(|m| m.votes.iter().map(|v| v.name.clone()))
+            .collect()
+    };
+    assert!(names.contains(&"Omar Mock".to_string()));
 }
 
 #[test]

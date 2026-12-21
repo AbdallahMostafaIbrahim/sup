@@ -3524,11 +3524,28 @@ mod tests {
             file_name: "تقرير.pdf".into(),
             ..Default::default()
         };
-        let msg = outgoing(&doc, up, " ", None);
+        let msg = outgoing(&doc, up.clone(), " ", None);
         let d = msg.document_message.as_option().unwrap();
         assert_eq!(d.file_name.as_deref(), Some("تقرير.pdf"));
         assert_eq!(d.caption, None, "a blank caption is left out");
         assert_eq!(d.mimetype.as_deref(), Some("application/octet-stream"));
+
+        // A photo picked as a document goes as a document with its own
+        // type and name, not as an image.
+        let scan = MediaInfo {
+            kind: MediaKind::Document,
+            mime: "image/png".into(),
+            file_name: "scan مسح.png".into(),
+            thumbnail: vec![0xFF, 0xD8],
+            ..Default::default()
+        };
+        let msg = outgoing(&scan, up, "", None);
+        assert!(msg.image_message.as_option().is_none());
+        let d = msg.document_message.as_option().unwrap();
+        assert_eq!(d.mimetype.as_deref(), Some("image/png"));
+        assert_eq!(d.file_name.as_deref(), Some("scan مسح.png"));
+        assert_eq!(d.jpeg_thumbnail.as_deref(), Some(&[0xFF, 0xD8][..]));
+        assert_eq!(upload_type(scan.kind), MediaType::Document);
 
         assert_eq!(upload_type(MediaKind::Voice), MediaType::Ptt);
         assert_eq!(upload_type(MediaKind::Photo), MediaType::Image);

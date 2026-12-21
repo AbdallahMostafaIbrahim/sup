@@ -192,11 +192,22 @@ pub struct Poll {
 
 /// One voter's current choice in a poll. The newest vote replaces older
 /// ones; an empty list withdraws it.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct Vote {
     /// The voter's address, or `me` for our own vote.
     pub voter: String,
     pub options: Vec<String>,
+    /// The voter's display name, resolved when the archive reads the vote.
+    /// Empty for our own vote and when nothing is known.
+    pub name: String,
+}
+
+/// Two votes are equal when the same voter chose the same options. The
+/// name only displays the voter.
+impl PartialEq for Vote {
+    fn eq(&self, other: &Self) -> bool {
+        self.voter == other.voter && self.options == other.options
+    }
 }
 
 /// Vote counts per option, and whether `me` picked each.
@@ -1176,10 +1187,12 @@ mod tests {
             Vote {
                 voter: "a@s".into(),
                 options: vec!["A".into(), "B".into()],
+                ..Default::default()
             },
             Vote {
                 voter: crate::ME.into(),
                 options: vec!["B".into()],
+                ..Default::default()
             },
         ];
         assert_eq!(tally(&poll, &votes), [(1, false), (2, true), (0, false)]);
@@ -1221,6 +1234,7 @@ mod tests {
         let answer = |voter: &str, code: &str| Vote {
             voter: voter.into(),
             options: vec![code.into()],
+            ..Default::default()
         };
         let votes = [
             answer("a", "going"),

@@ -1,4 +1,4 @@
-//! Creating structured messages from the composer's attach menu: a poll,
+//! Creating structured messages from the composer's + menu: a poll,
 //! shared contacts, a static location or an event. Each opens its dialog
 //! in `ui/create.slint`; Send checks the input with [`sup_core::create`]
 //! and hands the content to the engine, which stores it and sends it like
@@ -57,20 +57,56 @@ pub(crate) struct Creating {
     locator: Option<slint::Timer>,
 }
 
-/// The attach menu's entries. Events exist in groups only.
-pub(crate) fn attach_entries(group: bool) -> Vec<crate::MenuEntry> {
-    let mut event = entry("Event", "", "new-event", "calendar");
-    event.disabled = !group;
-    if !group {
-        event.hint = "Groups only".into();
+/// The + menu's entries, in WhatsApp's order. Documents need a synced
+/// chat: the offline demo sends photos only. There is no Camera entry:
+/// Sup has no webcam capture yet.
+pub(crate) fn attach_entries(synced: bool) -> Vec<crate::MenuEntry> {
+    let mut document = entry("Document", "", "attach-document", "file-text");
+    if !synced {
+        document.disabled = true;
+        document.hint = "Not in the demo".into();
     }
     vec![
-        entry("Photos and files", "", "attach", "paperclip"),
-        entry("Poll", "", "new-poll", "chart-bar"),
+        entry("Photos and videos", "", "attach", "image"),
+        document,
         entry("Contact", "", "share-contact", "user"),
         entry("Location", "", "share-location", "map-pin"),
-        event,
+        entry("Poll", "", "new-poll", "chart-bar"),
+        entry("Event", "", "new-event", "calendar"),
+        entry("Sticker", "", "stickers", "sticker"),
     ]
+}
+
+/// The menu entry a typed letter moves to after entry `from`, or -1, and
+/// whether the letter starts only one entry. A letter matches the first
+/// character of a label, in any case. Disabled entries never match.
+pub(crate) fn menu_letter(entries: &[(String, bool)], from: i32, key: &str) -> (i32, bool) {
+    let Some(typed) = key
+        .chars()
+        .next()
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| c.to_lowercase().collect::<String>())
+    else {
+        return (-1, false);
+    };
+    let hits: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, (label, disabled))| {
+            !disabled
+                && label
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.to_lowercase().collect::<String>() == typed)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let next = hits
+        .iter()
+        .copied()
+        .find(|&i| i as i32 > from)
+        .or(hits.first().copied());
+    (next.map_or(-1, |i| i as i32), hits.len() == 1)
 }
 
 /// A start or end from the event dialog's date and time, in Unix
@@ -144,13 +180,30 @@ impl Inbox {
                     self.notify(app, "Finish editing first");
                     return true;
                 }
-                let group = self.chat().is_group();
                 app.set_menu_keeps_focus(false);
                 app.set_menu_reaction("".into());
                 app.set_menu_strip(false);
-                app.set_menu_entries(list(attach_entries(group)));
+                app.set_menu_entries(list(attach_entries(self.synced(self.current))));
+                app.set_menu_above(true);
+                app.set_menu_letters(true);
                 self.menu_target = None;
                 self.open_modal(app, "menu");
+                return true;
+            }
+            "attach-document" => {
+                self.pick_documents(app);
+                return true;
+            }
+            // The sticker tab of the composer's emoji picker.
+            "stickers" => {
+                if self.chat().editing.is_some() {
+                    self.notify(app, "Finish editing first");
+                    return true;
+                }
+                self.act(app, "emoji", -1);
+                app.global::<crate::EmojiPane>()
+                    .set_tab(super::stickers::TAB);
+                self.emoji_changed(app);
                 return true;
             }
             "new-poll" => Kind::Poll,
@@ -166,12 +219,41 @@ impl Inbox {
         if self.synced(self.current) && self.live_blocked(app) {
             return true;
         }
-        if kind == Kind::Event && !self.chat().is_group() {
-            self.notify(app, "Events work in groups only");
-            return true;
-        }
         self.open_create(app, kind);
         true
+    }
+
+    /// Pick files to send as documents. Any file goes as it is, photos
+    /// too: no editor, no compression, with its name.
+    fn pick_documents(&mut self, app: &App) {
+        if self.chat().editing.is_some() {
+            self.notify(app, "Finish editing first");
+            return;
+        }
+        if !self.synced(self.current) {
+            self.notify(app, "The offline demo sends photos only");
+            return;
+        }
+        let Some(paths) = rfd::FileDialog::new()
+            .set_title("Send documents")
+            .add_filter("All files", &["*"])
+            .pick_files()
+        else {
+            return;
+        };
+        for path in paths {
+            self.attach_document(app, &path);
+        }
+    }
+
+    /// Stage a file to send as a document.
+    pub fn attach_document(&mut self, app: &App, path: &std::path::Path) {
+        if self.chat().editing.is_some() {
+            self.notify(app, "Finish editing first");
+            return;
+        }
+        let path = path.to_path_buf();
+        self.stage(app, move || crate::attach::load_document(&path));
     }
 
     fn open_create(&mut self, app: &App, kind: Kind) {
@@ -668,9 +750,10 @@ impl Inbox {
         let g = app.global::<Create>();
         match name {
             "attach-menu" => {
+                // Over the + button, which the menu opens above.
                 let size = app.window().size().to_logical(app.window().scale_factor());
                 app.set_menu_x(430.0);
-                app.set_menu_y(size.height - 70.0 - 200.0);
+                app.set_menu_y(size.height - 52.0);
                 self.create_action(app, "attach-menu");
             }
             "create-poll" => {
@@ -778,6 +861,7 @@ impl Inbox {
             m.votes.push(sup_core::Vote {
                 voter: sup_core::ME.into(),
                 options: vec![answer.code().into()],
+                ..Default::default()
             });
         }
         self.history.changed(id);
@@ -819,20 +903,53 @@ mod tests {
     }
 
     #[test]
-    fn the_attach_menu_offers_events_in_groups_only() {
-        let direct = attach_entries(false);
-        let actions: Vec<String> = direct.iter().map(|e| e.action.to_string()).collect();
+    fn the_plus_menu_lists_every_kind_and_events_in_any_chat() {
+        let synced = attach_entries(true);
+        let actions: Vec<String> = synced.iter().map(|e| e.action.to_string()).collect();
         assert_eq!(
             actions,
             [
                 "attach",
-                "new-poll",
+                "attach-document",
                 "share-contact",
                 "share-location",
-                "new-event"
+                "new-poll",
+                "new-event",
+                "stickers"
             ]
         );
-        assert!(direct[4].disabled);
-        assert!(!attach_entries(true)[4].disabled);
+        assert!(synced.iter().all(|e| !e.disabled));
+        let demo = attach_entries(false);
+        assert!(demo[1].disabled, "the demo sends photos only");
+        assert!(!demo[5].disabled, "events work in direct chats too");
+    }
+
+    #[test]
+    fn a_typed_letter_moves_to_and_runs_menu_entries() {
+        let entries: Vec<(String, bool)> = attach_entries(true)
+            .iter()
+            .map(|e| (e.label.to_string(), e.disabled))
+            .collect();
+        // P starts two entries: it moves between them and runs neither.
+        assert_eq!(menu_letter(&entries, -1, "p"), (0, false));
+        assert_eq!(menu_letter(&entries, 0, "P"), (4, false));
+        assert_eq!(menu_letter(&entries, 4, "p"), (0, false), "it wraps");
+        // D, C, L, E and S start one entry each and run it.
+        assert_eq!(menu_letter(&entries, 0, "d"), (1, true));
+        assert_eq!(menu_letter(&entries, 0, "c"), (2, true));
+        assert_eq!(menu_letter(&entries, 0, "l"), (3, true));
+        assert_eq!(menu_letter(&entries, 0, "E"), (5, true));
+        assert_eq!(menu_letter(&entries, 0, "s"), (6, true));
+        assert_eq!(menu_letter(&entries, 0, "x"), (-1, false));
+        assert_eq!(menu_letter(&entries, 0, " "), (-1, false));
+        // A disabled entry never matches.
+        let demo: Vec<(String, bool)> = attach_entries(false)
+            .iter()
+            .map(|e| (e.label.to_string(), e.disabled))
+            .collect();
+        assert_eq!(menu_letter(&demo, 0, "d"), (-1, false));
+        // Arabic labels match their first letter too.
+        let arabic = vec![("صورة".to_string(), false), ("ملف".to_string(), false)];
+        assert_eq!(menu_letter(&arabic, -1, "م"), (1, true));
     }
 }

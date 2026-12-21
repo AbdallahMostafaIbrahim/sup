@@ -255,6 +255,7 @@ impl Inbox {
                 (None, false) => m.votes.push(sup_core::Vote {
                     voter: sup_core::ME.into(),
                     options,
+                    ..Default::default()
                 }),
                 (None, true) => {}
             }

@@ -618,6 +618,16 @@ impl Inbox {
                         touched = true;
                     }
                 }
+                // Voters too, for the votes panel.
+                for v in &mut m.votes {
+                    if v.voter != sup_core::ME
+                        && let Some(name) = pick(&v.voter, &v.name)
+                        && name != v.name
+                    {
+                        v.name = name;
+                        touched = true;
+                    }
+                }
                 if touched {
                     senders.insert(m.id, m.sender.clone());
                     changed.push(m.id);

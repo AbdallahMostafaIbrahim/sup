@@ -2792,6 +2792,12 @@ impl Inbox {
                 }
                 return;
             }
+            "view-votes" => {
+                if let Some(id) = id {
+                    self.open_votes(app, id);
+                }
+                return;
+            }
             // Copy the text the reader selected in the message. The menu
             // left the focus on the text, so the selection is still there,
             // and it stays after the copy.
@@ -3258,9 +3264,14 @@ impl Inbox {
                     self.notify(app, "Finish editing first");
                     return;
                 }
+                // Photos and videos go through the editor. Other files go
+                // from Document in the + menu.
                 let Some(paths) = rfd::FileDialog::new()
-                    .add_filter("Photos and files", &["*"])
-                    .add_filter("Photos", &["jpg", "jpeg", "png", "webp"])
+                    .set_title("Send photos and videos")
+                    .add_filter(
+                        "Photos and videos",
+                        &["jpg", "jpeg", "png", "webp", "gif", "mp4"],
+                    )
                     .pick_files()
                 else {
                     return;

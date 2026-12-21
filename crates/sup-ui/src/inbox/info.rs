@@ -4,11 +4,16 @@
 //! It opens from the message menu, the I key in the history, the command
 //! menu and the "message-info" action, and updates as receipts arrive.
 //! Esc closes it and puts focus back on the message.
+//!
+//! The same panel lists who voted in a poll or answered an event, with
+//! each option and its voters by name. It opens from "View votes" in any
+//! poll's or event's menu.
 
 use super::{Inbox, list};
 use crate::{App, InfoPerson, InfoSection, history::sender_color};
 
-use sup_core::{Media, MessageId};
+use sup_core::rich::{Rsvp, Vote};
+use sup_core::{Media, MessageId, Rich};
 use sup_engine::Request;
 use sup_store::StoredReceipt;
 
@@ -24,6 +29,69 @@ pub struct InfoState {
     receipts: Option<Vec<StoredReceipt>>,
     /// The details panel was closed before, so closing this closes it.
     opened_details: bool,
+    /// The panel lists a poll's votes or an event's answers instead of
+    /// receipts.
+    votes: bool,
+}
+
+/// One voter for the votes panel: their address and display name.
+fn voter_name(v: &Vote) -> String {
+    if v.voter == sup_core::ME {
+        sup_core::YOU.into()
+    } else if v.name.is_empty() {
+        sup_store::names::fallback(&v.voter)
+    } else {
+        v.name.clone()
+    }
+}
+
+/// The votes panel's sections: each poll option, or each event answer,
+/// with the people who chose it. Our own vote comes first, then by name.
+/// None for a message that takes no votes.
+pub fn vote_sections(
+    rich: &Rich,
+    votes: &[Vote],
+    person: &dyn Fn(&Vote) -> InfoPerson,
+) -> Option<Vec<InfoSection>> {
+    let (kind, choices, codes): (&str, Vec<String>, Vec<String>) = match rich {
+        Rich::Poll(p) => ("option", p.options.clone(), p.options.clone()),
+        Rich::Card(c) if c.is_event() => (
+            "answer",
+            Rsvp::ALL.iter().map(|r| r.label().to_owned()).collect(),
+            Rsvp::ALL.iter().map(|r| r.code().to_owned()).collect(),
+        ),
+        _ => return None,
+    };
+    let (one, many, none) = if kind == "option" {
+        ("vote", "votes", "No votes")
+    } else {
+        ("answer", "answers", "No answers")
+    };
+    Some(
+        choices
+            .iter()
+            .zip(&codes)
+            .map(|(label, code)| {
+                let mut chose: Vec<&Vote> = votes
+                    .iter()
+                    .filter(|v| v.options.iter().any(|o| o == code))
+                    .collect();
+                chose.sort_by_key(|v| (v.voter != sup_core::ME, voter_name(v).to_lowercase()));
+                let n = chose.len();
+                InfoSection {
+                    kind: kind.into(),
+                    title: format!("{label} · {}", super::plural(n, one, many)).into(),
+                    people: list(chose.into_iter().map(person).collect()),
+                    remaining: if n == 0 {
+                        none.into()
+                    } else {
+                        Default::default()
+                    },
+                    ..Default::default()
+                }
+            })
+            .collect(),
+    )
 }
 
 /// When a step happened, such as "Today at 14:05".
@@ -167,9 +235,58 @@ impl Inbox {
             store_id: store_id.filter(|_| self.synced(self.current)),
             receipts: None,
             opened_details,
+            votes: false,
         });
         // The message keeps keyboard focus in the history underneath, so
         // Esc returns to it.
+        self.history.focus(Some(id));
+        if !app.get_details_open() {
+            app.invoke_toggle_info();
+        }
+        app.set_info_open(true);
+        self.render_message_info(app);
+    }
+
+    /// Open the votes of a poll, or the answers to an event, in the open
+    /// chat: each option with the names of the people who chose it.
+    pub fn open_votes(&mut self, app: &App, id: MessageId) {
+        let Some((voters, store_id)) = self.chat().get(id).and_then(|m| {
+            let takes = match &m.extra.rich {
+                Some(Rich::Poll(_)) => true,
+                Some(Rich::Card(c)) => c.is_event(),
+                _ => false,
+            };
+            (takes && !m.deleted).then(|| {
+                let voters: Vec<String> = m.votes.iter().map(|v| v.voter.clone()).collect();
+                (voters, m.store_id)
+            })
+        }) else {
+            return;
+        };
+        if self.profile.take().is_some() {
+            app.set_profile_open(false);
+        }
+        // Receipts the panel was following stop.
+        if let Some(open) = self.info.as_ref()
+            && !open.votes
+            && open.store_id.is_some()
+            && let Some(backend) = &self.backend
+        {
+            backend.request(Request::MessageInfo(None));
+        }
+        let opened_details = match &self.info {
+            Some(open) => open.opened_details,
+            None => !app.get_details_open(),
+        };
+        self.want_pictures(voters.into_iter().filter(|v| v != sup_core::ME));
+        self.info = Some(InfoState {
+            msg: id,
+            chat: self.current,
+            store_id: store_id.filter(|_| self.synced(self.current)),
+            receipts: None,
+            opened_details,
+            votes: true,
+        });
         self.history.focus(Some(id));
         if !app.get_details_open() {
             app.invoke_toggle_info();
@@ -185,6 +302,7 @@ impl Inbox {
             return;
         };
         if state.store_id.is_some()
+            && !state.votes
             && let Some(backend) = &self.backend
         {
             backend.request(Request::MessageInfo(None));
@@ -205,6 +323,7 @@ impl Inbox {
     pub(super) fn forget_message_info(&mut self, app: &App) {
         if let Some(state) = self.info.take()
             && state.store_id.is_some()
+            && !state.votes
             && let Some(backend) = &self.backend
         {
             backend.request(Request::MessageInfo(None));
@@ -214,7 +333,13 @@ impl Inbox {
 
     /// The engine sent the recipients of a message.
     pub(super) fn info_arrived(&mut self, app: &App, id: i64, receipts: Vec<StoredReceipt>) {
-        if self.info.as_ref().and_then(|s| s.store_id) != Some(id) {
+        if self
+            .info
+            .as_ref()
+            .filter(|s| !s.votes)
+            .and_then(|s| s.store_id)
+            != Some(id)
+        {
             return;
         }
         self.want_pictures(receipts.iter().map(|r| r.jid.clone()));
@@ -277,6 +402,42 @@ impl Inbox {
             photo: photo(&r.jid),
             time: Default::default(),
         };
+        if state.votes {
+            let found = self
+                .chat()
+                .get(state.msg)
+                .filter(|m| !m.deleted)
+                .and_then(|m| Some((m.extra.rich.clone()?, m.votes.clone())));
+            let Some((rich, votes)) = found else {
+                return self.close_message_info(app, false);
+            };
+            let voter = |v: &Vote| {
+                let name = voter_name(v);
+                InfoPerson {
+                    initials: super::profile::initials(&name).into(),
+                    tint: sender_color(&name),
+                    photo: if v.voter == sup_core::ME {
+                        Default::default()
+                    } else {
+                        photo(&v.voter)
+                    },
+                    name: name.into(),
+                    time: Default::default(),
+                }
+            };
+            let Some(parts) = vote_sections(&rich, &votes, &voter) else {
+                return self.close_message_info(app, false);
+            };
+            let event = matches!(rich, Rich::Card(_));
+            app.set_info_title(if event { "Answers" } else { "Votes" }.into());
+            app.set_info_loading(false);
+            app.set_info_group(true);
+            app.set_info_key(format!("{chat_jid}:{}:votes", state.msg.0).into());
+            app.set_info_preview(row);
+            app.set_info_sections(list(parts));
+            return;
+        }
+        app.set_info_title("Message info".into());
         let receipts = state.receipts.clone().unwrap_or_default();
         // A direct chat without a stored message: the ticks are all there is.
         let receipts = if receipts.is_empty() && state.store_id.is_none() && !group {
