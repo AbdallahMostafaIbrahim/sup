@@ -210,6 +210,10 @@ pub struct Inbox {
     sender: Option<(String, String)>,
     /// The folder editor while it is open.
     folder_edit: Option<folders::Edit>,
+    /// A new list was sent to the engine: open its chip when it arrives.
+    list_pending: bool,
+    /// Quick replies and the composer's "/" suggestions.
+    quick: quick::Quick,
     /// The chip a chip menu acts on.
     chip_target: String,
     /// The home page's last statistics from the engine, and when they
@@ -257,6 +261,7 @@ enum Ask {
 
 mod batch;
 mod composer;
+mod contact;
 pub(crate) mod create;
 mod details;
 mod editor;
@@ -273,6 +278,7 @@ mod pictures;
 mod place;
 mod presence;
 mod profile;
+mod quick;
 mod rich;
 pub mod stickers;
 mod tabbar;
@@ -486,6 +492,8 @@ impl Inbox {
             undo: None,
             sender: None,
             folder_edit: None,
+            list_pending: false,
+            quick: Default::default(),
             chip_target: String::new(),
             places: HashMap::new(),
             saved_values: Default::default(),
@@ -1332,6 +1340,15 @@ impl Inbox {
                 hashes,
             } => self.stickers_arrived(app, recent, packs, hashes),
             Update::StickerLibrary(list) => self.library_arrived(app, list),
+            Update::Lists {
+                lists,
+                favorites,
+                favorites_known,
+                created,
+            } => self.lists_arrived(app, lists, favorites, favorites_known, created),
+            Update::QuickReplies { replies, business } => {
+                self.quick_replies_arrived(app, replies, business)
+            }
             Update::Cleared { chat } => self.cleared(app, &chat, false),
             Update::ChatRemoved { chat } => self.cleared(app, &chat, true),
             Update::Downloaded { id, bytes, .. } => {

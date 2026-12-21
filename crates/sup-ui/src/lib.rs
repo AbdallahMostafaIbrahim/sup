@@ -359,6 +359,9 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_emoji_hint_key, |s, app, key| s
         .emoji_hint_key(&app, &key));
     on!(on_emoji_hint_pick, |s, app, i| s.pick_emoji_hint(&app, i));
+    on!(on_quick_hint_key, |s, app, key| s
+        .quick_hint_key(&app, &key));
+    on!(on_quick_hint_pick, |s, app, i| s.pick_quick_hint(&app, i));
     on!(on_composer_history, |s, app, redo| s
         .composer_history(&app, redo));
     on!(on_composer_checkpoint, |s, app| s.record_undo(&app, true));
@@ -542,6 +545,28 @@ fn transfer_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
     app.global::<Transfers>().on_act(move |action, id| {
         later(weak.clone(), data.clone(), move |app, s| {
             s.downloads_act(app, &action, id as i64)
+        });
+    });
+    let (weak, data) = (app.as_weak(), Rc::downgrade(state));
+    app.global::<ContactEdit>().on_save(move || {
+        later(weak.clone(), data.clone(), move |app, s| {
+            s.contact_save(app)
+        });
+    });
+    let (weak, data) = (app.as_weak(), Rc::downgrade(state));
+    app.global::<QuickReplies>().on_edit(move |id| {
+        later(weak.clone(), data.clone(), move |app, s| {
+            s.quick_edit(app, &id)
+        });
+    });
+    let (weak, data) = (app.as_weak(), Rc::downgrade(state));
+    app.global::<QuickReplies>().on_save(move || {
+        later(weak.clone(), data.clone(), move |app, s| s.quick_save(app));
+    });
+    let (weak, data) = (app.as_weak(), Rc::downgrade(state));
+    app.global::<QuickReplies>().on_delete(move |id| {
+        later(weak.clone(), data.clone(), move |app, s| {
+            s.quick_delete(app, &id)
         });
     });
     let (weak, data) = (app.as_weak(), Rc::downgrade(state));

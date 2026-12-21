@@ -1,6 +1,8 @@
-// The folder editor: name a folder and pick its chats. Rust owns the
-// list; see src/inbox/folders.rs. Enter saves, Esc closes, Up and Down
-// move through the chats and Space ticks one.
+// The folder editor: name a folder or a list and pick its chats. Rust
+// owns the rows; see src/inbox/folders.rs. Enter saves, Esc closes, Up
+// and Down move through the chats and Space ticks one. A folder stays on
+// this PC; a list syncs with the phone. "Sync with phone" turns a folder
+// into a list when it saves.
 import { ListView } from "std-widgets.slint";
 import {KeyButton, SingleLine, Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem} from "controls.slint";
 
@@ -34,8 +36,14 @@ component Field inherits Rectangle {
 
 export component FolderEditor inherits Rectangle {
     in property <string> title: "New folder";
-    // Editing an existing folder: it can be deleted.
+    // Editing an existing folder or list: it can be deleted.
     in property <bool> existing;
+    // The "Sync with phone" switch shows. False for a list, which always
+    // syncs, and without WhatsApp.
+    in property <bool> can-sync;
+    // Save as a list that syncs with the phone.
+    in-out property <bool> sync;
+    private property <string> noun: root.sync ? "list" : "folder";
     in property <[FolderPick]> rows;
     in property <int> picked;
     in property <string> error;
@@ -78,7 +86,6 @@ export component FolderEditor inherits Rectangle {
     IconBtn { x: parent.width - 52px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; tip-end: true; fired => { root.cancel(); } }
     name-field := Field {
         x: 20px; y: 60px; width: parent.width - 40px;
-        hint: "Folder name, such as Work";
         icon: @image-url("../../../assets/icons/folder.svg");
         text <=> root.name;
         key(e) => {
@@ -86,6 +93,7 @@ export component FolderEditor inherits Rectangle {
             return root.common(e);
         }
         accepted => { root.save(); }
+        hint: root.sync ? "List name, such as Work" : "Folder name, such as Work";
     }
     find := Field {
         x: 20px; y: 110px; width: parent.width - 40px;
@@ -94,7 +102,8 @@ export component FolderEditor inherits Rectangle {
         text <=> root.query;
         edited => { root.index = 0; root.changed-query(); }
         key(e) => {
-            if e.text == Key.DownArrow || (e.text == Key.Tab && !e.modifiers.shift) { keys.focus(); return accept; }
+            if e.text == Key.DownArrow { keys.focus(); return accept; }
+            if e.text == Key.Tab && !e.modifiers.shift { if root.can-sync { sync-pill.focus(); } else { keys.focus(); } return accept; }
             if e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift) { name-field.focus(); return accept; }
             if e.text == Key.Escape && root.query != "" { root.query = ""; root.changed-query(); return accept; }
             return root.common(e);
@@ -102,8 +111,44 @@ export component FolderEditor inherits Rectangle {
     }
     Label {
         x: 22px; y: 158px; height: 22px; width: parent.width - 44px;
-        text: root.picked == 0 ? "Pick the chats for this folder" : root.picked == 1 ? "1 chat in this folder" : root.picked + " chats in this folder";
+        text: root.picked == 0 ? "Pick the chats for this " + root.noun : root.picked == 1 ? "1 chat in this " + root.noun : root.picked + " chats in this " + root.noun;
         font-size: 12px; font-weight: 600; color: Theme.muted;
+    }
+    sync-pill := FocusScope {
+        visible: root.can-sync;
+        enabled: root.can-sync;
+        focus-on-click: false;
+        x: parent.width - self.width - 20px; y: 154px; height: 28px;
+        width: sync-label.preferred-width + 54px;
+        accessible-role: checkbox; accessible-checkable: true; accessible-checked: root.sync;
+        accessible-label: "Sync with phone";
+        accessible-description: "Show this list in WhatsApp on the phone";
+        accessible-action-default => { root.sync = !root.sync; }
+        key-pressed(e) => {
+            if e.text == " " { root.sync = !root.sync; return accept; }
+            if e.text == Key.Tab && !e.modifiers.shift { keys.focus(); return accept; }
+            if e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift) { find.focus(); return accept; }
+            return root.common(e);
+        }
+        Rectangle {
+            border-radius: 14px;
+            background: pill-area.has-hover ? Theme.hover : transparent;
+            border-width: sync-pill.has-focus ? 2px : 0px; border-color: Theme.mint;
+        }
+        sync-label := Label { x: 10px; text: "Sync with phone"; font-size: 12px; font-weight: 600; color: root.sync ? Theme.text : Theme.muted; }
+        Rectangle {
+            x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
+            width: 30px; height: 18px; border-radius: 9px;
+            background: root.sync ? Theme.mint : Theme.track;
+            animate background { duration: Motion.hover; }
+            Rectangle {
+                x: root.sync ? parent.width - self.width - 2px : 2px; y: 2px;
+                width: 14px; height: 14px; border-radius: 7px;
+                background: root.sync ? Theme.on-accent : #ffffff;
+                animate x { duration: Motion.menu; easing: ease-out; }
+            }
+        }
+        pill-area := TouchArea { mouse-cursor: pointer; clicked => { root.sync = !root.sync; } }
     }
     keys := FocusScope {
         x: 0; y: 184px; width: parent.width; height: parent.height - self.y - 70px;
@@ -113,7 +158,7 @@ export component FolderEditor inherits Rectangle {
             if e.text == Key.PageDown { root.step(6); return accept; }
             if e.text == Key.PageUp { root.step(-6); return accept; }
             if e.text == " " { if root.index < root.rows.length { root.toggle(root.rows[root.index].id); } return accept; }
-            if e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift) { find.focus(); return accept; }
+            if e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift) { if root.can-sync { sync-pill.focus(); } else { find.focus(); } return accept; }
             return root.common(e);
         }
         list := ListView {
@@ -150,7 +195,7 @@ export component FolderEditor inherits Rectangle {
         Rectangle { y: 0; height: 1px; background: Theme.line; }
         if root.error != "": Label { x: 22px; width: parent.width - 330px; text: root.error; font-size: 12px; color: Theme.danger-ink; }
         if root.existing && root.error == "": MenuItem {
-            x: 14px; y: 17px; width: 150px; label: "Delete folder"; danger: true;
+            x: 14px; y: 17px; width: 150px; label: "Delete " + root.noun; danger: true;
             icon: @image-url("../../../assets/icons/trash-2.svg");
             fired => { root.delete(); }
         }
@@ -166,7 +211,7 @@ export component FolderEditor inherits Rectangle {
             transform-scale: save-area.pressed ? Motion.press : 1;
             transform-origin: { x: self.width / 2, y: self.height / 2 };
             animate transform-scale { duration: save-area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
-            accessible-role: button; accessible-label: "Save folder (Enter)"; accessible-enabled: root.name != "";
+            accessible-role: button; accessible-label: "Save " + root.noun + " (Enter)"; accessible-enabled: root.name != "";
             accessible-action-default => { if root.name != "" { root.save(); } }
             Label { text: "Save"; font-weight: 600; color: root.name == "" ? Theme.muted : Theme.on-accent; horizontal-alignment: center; }
             KeyButton { enabled: root.name != ""; ink: Theme.on-accent; activate => { root.save(); } }

@@ -51,7 +51,9 @@ impl Inbox {
             self.look = Appearance::load(values);
         }
         if values.iter().any(|(k, _)| k.starts_with("folders.")) {
-            self.folders = crate::folders::Folders::load(values);
+            let mut folders = crate::folders::Folders::load(values);
+            folders.carry_synced(&self.folders);
+            self.folders = folders;
         }
         self.apply_look(app);
         self.render(app);

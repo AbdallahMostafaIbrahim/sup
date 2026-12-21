@@ -6,6 +6,7 @@ import { KeyCombo, Cap } from "keys.slint";
 import { AboutInfo } from "about.slint";
 import { Updater } from "update.slint";
 import { Storage, StoragePane, ReviewPane, DiagnosticsPane, Heading, Group, Note } from "storage.slint";
+import { QuickRepliesPage } from "quick.slint";
 
 export global Prefs {
     in-out property <bool> notifications: true;
@@ -564,11 +565,11 @@ export component SettingsPanel inherits Rectangle {
     private property <bool> shown;
     // The focus ring shows once the keyboard moves through the list.
     private property <bool> keyed;
-    private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "Diagnostics", "About", "Appearance"];
-    // The order sections show in. Appearance keeps the last ID so saved
-    // section numbers stay valid.
-    private property <[int]> order: [0, 7, 1, 2, 3, 4, 5, 6];
-    private property <int> place: root.section == 7 ? 1 : root.section == 0 ? 0 : root.section + 1;
+    private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "Diagnostics", "About", "Appearance", "Quick replies"];
+    // The order sections show in. Appearance and Quick replies keep the
+    // last IDs so saved section numbers stay valid.
+    private property <[int]> order: [0, 7, 1, 2, 3, 4, 8, 5, 6];
+    private property <int> place: root.section == 0 ? 0 : root.section == 7 ? 1 : root.section == 8 ? 6 : root.section <= 4 ? root.section + 1 : root.section + 2;
     private property <length> nav-w: clamp(self.width * 0.26, 190px, 240px);
     init => { root.shown = true; }
     // Storage and Diagnostics ask for fresh numbers as they open.
@@ -614,6 +615,7 @@ export component SettingsPanel inherits Rectangle {
                     : i == 4 ? @image-url("../../../assets/icons/keyboard.svg")
                     : i == 5 ? @image-url("../../../assets/icons/pulse.svg")
                     : i == 7 ? @image-url("../../../assets/icons/palette.svg")
+                    : i == 8 ? @image-url("../../../assets/icons/message-circle.svg")
                     : @image-url("../../../assets/icons/info.svg");
                 picked => { root.section = i; root.keyed = false; root.setting-code = false; keys.focus(); }
             }
@@ -966,6 +968,7 @@ export component SettingsPanel inherits Rectangle {
             }
 
             if root.section == 5: DiagnosticsPane {}
+            if root.section == 8: QuickRepliesPage {}
 
             if root.section == 6: VerticalLayout {
                 spacing: 4px;

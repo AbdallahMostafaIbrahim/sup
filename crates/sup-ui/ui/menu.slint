@@ -40,7 +40,7 @@ export global EmojiPane {
 // stickers. See src/inbox/stickers.rs. `index` counts stickers across
 // rows, for the keyboard. `frames` animate a sticker on an even clock of
 // `frame-ms`. `key` names the sticker to Rust.
-export struct StickerCell { key:string, id:int, image:image, frames:[image], frame-ms:int, favorite:bool, animated:bool, mine:bool, index:int, label:string }
+export struct StickerCell { key:string, id:int, image:image, frames:[image], frame-ms:int, favorite:bool, animated:bool, mine:bool, recent:bool, index:int, label:string }
 export struct StickerRow { title:string, cells:[StickerCell] }
 export global StickerPane {
     in property <[StickerRow]> rows;
@@ -67,7 +67,7 @@ export global StickerPane {
 }
 
 // One sticker in the tab. A click sends it. The star adds it to favorites
-// or removes it; the cross takes it out of My stickers.
+// or removes it; the cross takes it out of My stickers or Recent.
 component StickerTile inherits Rectangle {
     in property <StickerCell> cell;
     in property <bool> lit;
@@ -114,12 +114,12 @@ component StickerTile inherits Rectangle {
         }
         star-area := TouchArea { mouse-cursor: pointer; clicked => { root.favorite(); } }
     }
-    if root.cell.mine && (area.has-hover || root.lit): Rectangle {
+    if (root.cell.mine || root.cell.recent) && (area.has-hover || root.lit): Rectangle {
         x: 3px; y: 3px; width: 22px; height: 22px; border-radius: 11px;
         background: cross-area.has-hover ? Theme.menu-hover : Theme.raised;
         border-width: 1px; border-color: Theme.edge-soft;
         accessible-role: button;
-        accessible-label: "Remove from My stickers";
+        accessible-label: root.cell.mine ? "Remove from My stickers" : "Remove from recent (Del)";
         accessible-action-default => { root.remove(); }
         Image { width: 11px; height: 11px; source: @image-url("../../../assets/icons/x.svg"); colorize: Theme.text; }
         cross-area := TouchArea { mouse-cursor: pointer; clicked => { root.remove(); } }

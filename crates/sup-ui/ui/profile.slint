@@ -33,6 +33,9 @@ export struct ProfileView {
     muted: bool,
     blocked: bool,
     can-block: bool,
+    // The name can go to the phone's contacts: a synced person with a
+    // number.
+    can-save: bool,
     photo: image,
     initials: string,
     tint: color,
@@ -350,6 +353,12 @@ export component ProfileSheet inherits Rectangle {
                 if root.view.phone != "": Line {
                     icon: @image-url("../../../assets/icons/copy.svg"); link: true; text: "Copy phone number";
                     focused: root.lit("copy"); fired => { root.act("copy", 0); } reveal(t, b) => { root.reveal(t, b); }
+                }
+                if root.view.can-save: Line {
+                    icon: @image-url("../../../assets/icons/user-plus.svg"); link: true;
+                    text: root.view.saved ? "Edit contact name" : "Save to contacts";
+                    note: "Syncs with your phone's contacts";
+                    focused: root.lit("contact"); fired => { root.act("contact", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }
             }
 

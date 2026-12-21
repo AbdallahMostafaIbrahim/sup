@@ -177,6 +177,9 @@ impl Inbox {
         if app.get_emoji_hints().row_count() > 0 {
             app.set_emoji_hints(list(Vec::new()));
         }
+        if app.get_quick_hints().row_count() > 0 {
+            app.set_quick_hints(list(Vec::new()));
+        }
         app.set_composer_left(100_000);
     }
 }
@@ -872,6 +875,7 @@ impl Inbox {
     pub(super) fn composer_power(&mut self, app: &App) {
         self.record_undo(app, false);
         self.emoji_hints(app);
+        self.quick_hints(app);
         self.schedule_preview(app);
     }
 }
