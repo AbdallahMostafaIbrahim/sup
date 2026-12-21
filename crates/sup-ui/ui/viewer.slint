@@ -189,8 +189,24 @@ export component Viewer inherits FocusScope {
     // The header and controls fade out while a video plays.
     private property <bool> chrome: !root.player || !root.ready || Player.chrome;
     private property <image> pic: root.is-video && Player.has-frame ? Player.frame : shown.picture;
+    // One progress value opens and closes everything: the photo, the
+    // backdrop, the header, the arrows, the caption, the controls and the
+    // filmstrip. Under reduced motion it is a short fade and nothing moves.
+    private property <duration> span: Motion.reduce ? 120ms : 180ms;
     private property <float> t: open ? 1 : 0;
-    animate t { duration: Motion.photo; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    animate t { duration: root.span; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    // How far the photo has grown out of its thumbnail.
+    private property <float> grow: Motion.reduce ? 1 : root.t;
+    // The chrome follows the same progress. Closing squares it, so the
+    // chrome is gone a little before the photo lands.
+    private property <float> fade: root.open ? root.t : root.t * root.t;
+    // A playing video hides its chrome when the pointer rests. That fade
+    // is separate from `t`, so closing never waits on it.
+    private property <float> chrome-k: root.chrome ? 1 : 0;
+    animate chrome-k { duration: Motion.side; }
+    private property <float> chrome-o: root.fade * root.chrome-k;
+    // The header rises and the filmstrip sinks as they leave.
+    private property <length> drift: Motion.reduce ? 0px : 12px * (1 - root.t);
     // A picture that is not decoded yet takes a video's usual shape.
     private property <float> natural: pic.width > 0 && pic.height > 0 ? pic.width / pic.height : 16 / 9;
     // A sideways photo fits with its edges swapped.
@@ -292,12 +308,13 @@ export component Viewer inherits FocusScope {
         root.ty = clamp(area.base-y + y - area.down-y, -root.room-y(root.tz), root.room-y(root.tz));
     }
     public function dismiss() {
-        if Motion.reduce { open = false; root.closed(); } else { open = false; closer.running = true; }
+        open = false;
+        closer.running = true;
     }
     init => { root.focus(); }
 
     closer := Timer {
-        interval: Motion.photo + 20ms;
+        interval: root.span + 20ms;
         running: false;
         triggered => { self.running = false; root.closed(); }
     }
@@ -392,12 +409,12 @@ export component Viewer inherits FocusScope {
         }
 
         Rectangle {
-            x: root.start-x + (root.end-x - root.start-x) * root.t;
-            y: root.start-y + (root.end-y - root.start-y) * root.t;
-            width: root.start-w + (root.end-w - root.start-w) * root.t;
-            height: root.start-h + (root.end-h - root.start-h) * root.t;
-            opacity: root.thumb ? 1 : root.t;
-            border-radius: root.full ? 0 : 10px * (1 - root.t);
+            x: root.start-x + (root.end-x - root.start-x) * root.grow;
+            y: root.start-y + (root.end-y - root.start-y) * root.grow;
+            width: root.start-w + (root.end-w - root.start-w) * root.grow;
+            height: root.start-h + (root.end-h - root.start-h) * root.grow;
+            opacity: root.thumb && !Motion.reduce ? 1 : root.t;
+            border-radius: root.full ? 0 : 10px * (1 - root.grow);
             clip: true;
             accessible-role: image;
             accessible-label: root.is-video ? (Player.gif ? "GIF" : "Video") + " from " + root.shown.sender : "Photo from " + root.shown.sender;
@@ -417,7 +434,7 @@ export component Viewer inherits FocusScope {
         if root.is-video && Player.state == "loading": Rectangle {
             x: (root.width - self.width) / 2; y: root.mid-y - 28px;
             width: 160px; height: 90px;
-            opacity: root.t;
+            opacity: root.fade;
             accessible-role: text; accessible-label: "Loading video";
             Rectangle {
                 y: 0; width: 56px; height: 56px; border-radius: 28px; background: #0b0e10b8;
@@ -444,6 +461,7 @@ export component Viewer inherits FocusScope {
         if root.player && root.ready && !Player.playing && root.chrome: Rectangle {
             x: root.end-x + (root.end-w - self.width) / 2; y: root.end-y + (root.end-h - self.height) / 2;
             width: 68px; height: 68px; border-radius: 34px;
+            opacity: root.fade;
             background: big.has-hover ? #0b0e10e0 : #0b0e10b0;
             animate background { duration: Motion.hover; }
             transform-scale: big.pressed ? 0.92 : 1;
@@ -463,7 +481,7 @@ export component Viewer inherits FocusScope {
             width: min(parent.width - 48px, 400px); height: 168px;
             x: (parent.width - self.width) / 2; y: root.mid-y - self.height / 2;
             border-radius: 14px; background: #161c20f2; border-width: 1px; border-color: #2a3238;
-            opacity: root.t;
+            opacity: root.fade;
             accessible-role: groupbox; accessible-label: Player.error;
             Image { y: 20px; width: 26px; height: 26px; source: @image-url("../../../assets/icons/circle-alert.svg"); colorize: #ff8a8a; }
             Text {
@@ -485,9 +503,8 @@ export component Viewer inherits FocusScope {
 
         // Header with sender, time and actions.
         Rectangle {
-            y: 0; height: 64px;
-            opacity: root.t * (root.chrome ? 1 : 0);
-            animate opacity { duration: Motion.side; }
+            y: -root.drift; height: 64px;
+            opacity: root.chrome-o;
             visible: self.opacity > 0.01;
             background: root.full || root.tz > 1 ? @linear-gradient(180deg, #000000c0 0%, #00000000 100%) : transparent;
             Avatar { x: 20px; width: 36px; height: 36px; photo: root.shown.avatar; }
@@ -512,25 +529,22 @@ export component Viewer inherits FocusScope {
 
         if root.shown.position > 1: IconBtn { night: true;
             x: 24px; y: (parent.height - self.height) / 2; width: 44px; height: 44px; border-radius: 22px;
-            opacity: root.t * (root.chrome ? 1 : 0);
-            animate opacity { duration: Motion.side; }
+            opacity: root.chrome-o;
             visible: self.opacity > 0.01;
             icon: @image-url("../../../assets/icons/chevron-left.svg"); label: root.player ? "Previous (Page Up)" : "Previous"; glyph: 22px;
             fired => { root.step(-1); }
         }
         if root.shown.position < root.shown.count: IconBtn { night: true;
             x: parent.width - 68px; y: (parent.height - self.height) / 2; width: 44px; height: 44px; border-radius: 22px;
-            opacity: root.t * (root.chrome ? 1 : 0);
-            animate opacity { duration: Motion.side; }
+            opacity: root.chrome-o;
             visible: self.opacity > 0.01;
             icon: @image-url("../../../assets/icons/chevron-right.svg"); label: root.player ? "Next (Page Down)" : "Next"; glyph: 22px;
             fired => { root.step(1); }
         }
 
         if root.has-caption: Rectangle {
-            y: parent.height - (root.player ? 152px : 64px) - root.strip-h; height: 44px;
-            opacity: root.t * (root.chrome ? 1 : 0);
-            animate opacity { duration: Motion.side; }
+            y: parent.height - (root.player ? 152px : 64px) - root.strip-h + root.drift; height: 44px;
+            opacity: root.chrome-o;
             width: min(parent.width - 80px, caption.preferred-width + 32px);
             border-radius: 10px; background: #12171acc;
             caption := Ink { text: root.shown.caption; width: parent.width - 32px; horizontal-alignment: center; }
@@ -538,9 +552,8 @@ export component Viewer inherits FocusScope {
 
         // Player controls: seek bar, play, time, speed, volume and full screen.
         if root.player && root.ready: TouchArea {
-            y: parent.height - 112px - root.strip-h; height: 112px;
-            opacity: root.chrome ? 1 : 0;
-            animate opacity { duration: Motion.side; }
+            y: parent.height - 112px - root.strip-h + root.drift; height: 112px;
+            opacity: root.chrome-o;
             visible: self.opacity > 0.01;
             changed has-hover => { Player.over-controls = self.has-hover; }
             Rectangle { background: @linear-gradient(180deg, #0a0d0f00 0%, #0a0d0fcc 70%, #0a0d0fe6 100%); }
@@ -611,9 +624,8 @@ export component Viewer inherits FocusScope {
 
         // The filmstrip: nearby photos and videos, the current one centered.
         if root.has-strip: Rectangle {
-            y: parent.height - root.strip-h; height: root.strip-h;
-            opacity: root.t * (root.chrome ? 1 : 0);
-            animate opacity { duration: Motion.side; }
+            y: parent.height - root.strip-h + root.drift; height: root.strip-h;
+            opacity: root.chrome-o;
             visible: self.opacity > 0.01;
             clip: true;
             accessible-role: list;
