@@ -39,6 +39,13 @@ pub struct ProfileState {
     viewing: bool,
 }
 
+impl ProfileState {
+    /// What the engine sent, once it answered.
+    pub(super) fn card(&self) -> Option<&ProfileCard> {
+        self.card.as_ref()
+    }
+}
+
 /// Initials for an avatar without a photo.
 pub fn initials(name: &str) -> String {
     name.trim_start_matches(['~', ' '])
@@ -252,6 +259,9 @@ impl Inbox {
                 .into(),
             // Demo people are saved; synced ones need an address book name.
             saved: !synced || card.book.is_some() || !answered,
+            // Only a person with a known phone number can be saved; groups
+            // have no number, and a LID alone is refused by the library.
+            can_save: synced && self.backend.is_some() && card.phone.is_some(),
             business: business.is_some(),
             verified: info.verified_name.clone().unwrap_or_default().into(),
             about: info.about.clone().unwrap_or_default().into(),
@@ -377,6 +387,9 @@ impl Inbox {
         }
         if !view.phone.is_empty() {
             targets.push("copy".into());
+        }
+        if view.can_save {
+            targets.push("contact".into());
         }
         targets.extend((0..groups.len()).map(|i| format!("group:{i}")));
         if view.can_block {
@@ -610,6 +623,7 @@ impl Inbox {
                     self.render_profile(app);
                 }
             }
+            "contact" => self.open_contact_edit(app),
             "copy" => {
                 let text = if phone.is_empty() {
                     "No phone number to copy"

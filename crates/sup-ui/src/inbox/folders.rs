@@ -1,10 +1,17 @@
-//! Filter chips, favorites and custom folders, the selection toolbar,
-//! Undo for chat changes and the sender filter. Everything here stays on
-//! this PC: favorites and folders never reach WhatsApp. The model lives in
+//! Filter chips, favorites, folders and lists, the selection toolbar,
+//! Undo for chat changes and the sender filter. The model lives in
 //! src/folders.rs.
+//!
+//! Folders stay on this PC. Lists and the favorites of WhatsApp chats
+//! sync with the phone: a change here updates the chips at once and asks
+//! the engine, which queues it for WhatsApp.
 
 use super::{Inbox, entry, list, plural};
-use crate::{App, Bulk, FolderPick, ListChip, folders::Folders, history::sender_color};
+use crate::{
+    App, Bulk, FolderPick, ListChip,
+    folders::{Folders, SyncedList, list_tint, synced_changes},
+    history::sender_color,
+};
 use std::collections::BTreeSet;
 use sup_core::search_key;
 use sup_engine::Request;
@@ -12,10 +19,14 @@ use sup_protocol::ChatChange;
 
 /// The folder editor's state while it is open.
 pub struct Edit {
-    /// The folder being edited, or None for a new one.
-    id: Option<u32>,
+    /// The chip key of the folder or list being edited, or None for a new
+    /// one.
+    key: Option<String>,
     picked: BTreeSet<usize>,
 }
+
+/// The folder that keeps favorites the phone does not have.
+const FAVORITES_HERE: &str = "Favorites on this PC";
 
 /// A chat's state before a change, so Undo can put it back.
 #[derive(Clone, Debug, PartialEq)]
@@ -53,11 +64,14 @@ impl Inbox {
             "unread" => "Unread".into(),
             "favorites" => "Favorites".into(),
             "groups" => "Groups".into(),
-            key => self
-                .folders
-                .by_key(key)
-                .map(|f| f.name.clone())
-                .unwrap_or_default(),
+            key => match self.folders.synced_by_key(key) {
+                Some(l) => l.name.clone(),
+                None => self
+                    .folders
+                    .by_key(key)
+                    .map(|f| f.name.clone())
+                    .unwrap_or_default(),
+            },
         }
     }
 
@@ -78,9 +92,10 @@ impl Inbox {
         let chips = keys
             .iter()
             .map(|k| {
-                // Unread chats in folders and favorites. "Unread" counts
-                // itself in its name.
-                let count = if k.starts_with('f') {
+                // Unread chats in folders, lists and favorites. "Unread"
+                // counts itself in its name.
+                let list = self.folders.synced_by_key(k);
+                let count = if k.starts_with('f') || list.is_some() {
                     self.order
                         .iter()
                         .filter(|&&i| {
@@ -92,11 +107,14 @@ impl Inbox {
                 } else {
                     0
                 };
+                let (r, g, b) = list_tint(list.map_or(0, |l| l.color));
                 ListChip {
                     key: k.as_str().into(),
                     label: self.chip_label(k).into(),
                     count: count as i32,
-                    custom: k.starts_with('f') && k != "favorites",
+                    custom: (k.starts_with('f') && k != "favorites") || list.is_some(),
+                    synced: list.is_some(),
+                    tint: slint::Color::from_rgb_u8(r, g, b),
                 }
             })
             .collect();
@@ -131,8 +149,11 @@ impl Inbox {
             .position(|k| k == key)
             .unwrap_or(0);
         let mut entries = vec![];
-        if self.folders.by_key(key).is_some() {
-            entries.push(entry("Edit folder", "", "chip-edit", "pencil"));
+        let list = self.folders.synced_by_key(key);
+        let editable = self.folders.by_key(key).is_some() || list.is_some_and(|l| !l.business);
+        let noun = if list.is_some() { "list" } else { "folder" };
+        if editable {
+            entries.push(entry(&format!("Edit {noun}"), "", "chip-edit", "pencil"));
         }
         if at > 0 {
             entries.push(entry("Move left", "", "chip-left", "chevron-left"));
@@ -141,8 +162,8 @@ impl Inbox {
             entries.push(entry("Move right", "", "chip-right", "chevron-right"));
         }
         entries.push(entry("New folder", "", "folder-new", "folder-plus"));
-        if self.folders.by_key(key).is_some() {
-            entries.push(entry("Delete folder", "", "chip-delete", "trash"));
+        if editable {
+            entries.push(entry(&format!("Delete {noun}"), "", "chip-delete", "trash"));
         }
         self.show_menu(app, entries, x, y);
     }
@@ -176,11 +197,7 @@ impl Inbox {
     pub(super) fn folders_action(&mut self, app: &App, action: &str) -> bool {
         let chip = self.chip_target.clone();
         match action {
-            "chip-edit" => {
-                if let Some(id) = self.folders.by_key(&chip).map(|f| f.id) {
-                    self.open_folder(app, Some(id), vec![]);
-                }
-            }
+            "chip-edit" => self.open_folder(app, Some(&chip), vec![]),
             "chip-left" | "chip-right" => {
                 let old = self.folders.clone();
                 if self
@@ -191,11 +208,7 @@ impl Inbox {
                     self.render(app);
                 }
             }
-            "chip-delete" => {
-                if let Some(id) = self.folders.by_key(&chip).map(|f| f.id) {
-                    self.delete_folder(app, id);
-                }
-            }
+            "chip-delete" => self.delete_chip(app, &chip),
             "folder-new" => {
                 let targets = std::mem::take(&mut self.chat_menu);
                 self.open_folder(app, None, targets);
@@ -208,6 +221,11 @@ impl Inbox {
                     if let Ok(id) = id.parse() {
                         self.toggle_folder(app, id, targets);
                     }
+                    return true;
+                }
+                if let Some(id) = action.strip_prefix("list-toggle:") {
+                    let targets = std::mem::take(&mut self.chat_menu);
+                    self.toggle_list(app, id, targets);
                     return true;
                 }
                 return false;
@@ -223,8 +241,12 @@ impl Inbox {
         }
         self.remember_chats(&targets);
         let old = self.folders.clone();
+        let mut synced = vec![];
         for &i in &targets {
             let key = self.chat_tag(i);
+            if self.synced(i) {
+                synced.push(key.clone());
+            }
             if on {
                 self.folders.favorites.insert(key);
             } else {
@@ -232,6 +254,9 @@ impl Inbox {
             }
         }
         self.save_folders(&old);
+        if !synced.is_empty() {
+            self.ask(app, Request::Favorite { chats: synced, on });
+        }
         self.chat_selection.clear();
         self.chat_anchor = None;
         self.render(app);
@@ -246,17 +271,29 @@ impl Inbox {
         );
     }
 
-    /// The folder menu for chats: one row per folder, then a new folder.
+    /// The folder menu for chats: one row per list and folder, then a new
+    /// folder. Lists show only when every chat syncs with WhatsApp.
     pub(super) fn open_folder_menu(&mut self, app: &App, targets: Vec<usize>, x: f32, y: f32) {
         if targets.is_empty() {
             return;
         }
         let keys: Vec<String> = targets.iter().map(|&i| self.chat_tag(i)).collect();
-        let mut entries: Vec<crate::MenuEntry> = self
-            .folders
-            .list
-            .iter()
-            .map(|f| {
+        let all_synced = targets.iter().all(|&i| self.synced(i));
+        let lists = self.folders.synced.iter().filter(|_| all_synced).map(|l| {
+            let all_in = keys.iter().all(|k| l.chats.contains(k));
+            entry(
+                &if all_in {
+                    format!("Remove from {}", l.name)
+                } else {
+                    format!("Add to {}", l.name)
+                },
+                "",
+                &format!("list-toggle:{}", l.id),
+                if all_in { "folder" } else { "folder-plus" },
+            )
+        });
+        let mut entries: Vec<crate::MenuEntry> = lists
+            .chain(self.folders.list.iter().map(|f| {
                 let all_in = keys.iter().all(|k| f.chats.contains(k));
                 entry(
                     &if all_in {
@@ -268,10 +305,10 @@ impl Inbox {
                     &format!("folder-toggle:{}", f.id),
                     if all_in { "folder" } else { "folder-plus" },
                 )
-            })
+            }))
             .collect();
         entries.push(entry(
-            if self.folders.list.is_empty() {
+            if entries.is_empty() {
                 "New folder with these chats"
             } else {
                 "New folder"
@@ -311,6 +348,154 @@ impl Inbox {
         );
     }
 
+    /// Add chats to a list or take them out, here and on the phone.
+    fn toggle_list(&mut self, app: &App, id: &str, targets: Vec<usize>) {
+        let keys: Vec<String> = targets.iter().map(|&i| self.chat_tag(i)).collect();
+        let Some(at) = self.folders.synced.iter().position(|l| l.id == id) else {
+            return;
+        };
+        self.remember_chats(&targets);
+        let list = &mut self.folders.synced[at];
+        let added = !keys.iter().all(|k| list.chats.contains(k));
+        if added {
+            for k in &keys {
+                if !list.chats.contains(k) {
+                    list.chats.push(k.clone());
+                }
+            }
+        } else {
+            list.chats.retain(|c| !keys.contains(c));
+        }
+        let name = list.name.clone();
+        self.ask(
+            app,
+            Request::ListChats {
+                id: id.into(),
+                chats: keys,
+                on: added,
+            },
+        );
+        self.chat_selection.clear();
+        self.chat_anchor = None;
+        self.render(app);
+        let chats = plural(targets.len(), "chat", "chats");
+        self.notify_undo(
+            app,
+            &if added {
+                format!("Added {chats} to {name}")
+            } else {
+                format!("Removed {chats} from {name}")
+            },
+        );
+    }
+
+    /// Delete the folder or list a chip names.
+    fn delete_chip(&mut self, app: &App, key: &str) {
+        if let Some(id) = self.folders.by_key(key).map(|f| f.id) {
+            self.delete_folder(app, id);
+            return;
+        }
+        let Some(id) = self.folders.synced_by_key(key).map(|l| l.id.clone()) else {
+            return;
+        };
+        self.remember_chats(&[]);
+        let old = self.folders.clone();
+        let Some(gone) = self.folders.drop_synced(&id) else {
+            return;
+        };
+        self.save_folders(&old);
+        self.ask(app, Request::DeleteList(gone.id.clone()));
+        if app.get_chip() == key {
+            app.set_chip("all".into());
+        }
+        app.set_modal("".into());
+        self.folder_edit = None;
+        self.render(app);
+        self.notify_undo(app, &format!("Deleted the list {}", gone.name));
+    }
+
+    /// The engine sent WhatsApp's lists and favorites. The first time
+    /// favorites are known, favorites the phone lacks move to a folder so
+    /// none are lost.
+    pub(super) fn lists_arrived(
+        &mut self,
+        app: &App,
+        lists: Vec<sup_store::ChatList>,
+        favorites: Vec<String>,
+        favorites_known: bool,
+        created: Option<String>,
+    ) {
+        let old = self.folders.clone();
+        let synced = lists
+            .into_iter()
+            .map(|l| SyncedList {
+                business: l.kind == sup_store::ListKind::Business,
+                id: l.id,
+                name: l.name,
+                color: l.color,
+                chats: l.chats,
+            })
+            .collect();
+        let favorites = if favorites_known {
+            if !self.folders.favorites_synced {
+                self.keep_local_favorites(&favorites);
+            }
+            favorites
+        } else {
+            // Until the phone's favorites arrive, show the ones kept here.
+            self.folders
+                .favorites
+                .iter()
+                .filter(|k| !k.starts_with("local:"))
+                .cloned()
+                .collect()
+        };
+        self.folders.set_synced(synced, &favorites);
+        self.save_folders(&old);
+        if let Some(id) = created
+            && self.list_pending
+        {
+            self.list_pending = false;
+            app.set_chip(format!("l{id}").into());
+        }
+        self.render(app);
+    }
+
+    /// Move favorites of WhatsApp chats that the phone does not have into
+    /// a folder, once.
+    fn keep_local_favorites(&mut self, phone: &[String]) {
+        self.folders.favorites_synced = true;
+        let here: Vec<String> = self
+            .folders
+            .favorites
+            .iter()
+            .filter(|k| !k.starts_with("local:") && !phone.contains(k))
+            .cloned()
+            .collect();
+        if here.is_empty() {
+            return;
+        }
+        let n = here.len();
+        match self.folders.list.iter().find(|f| f.name == FAVORITES_HERE) {
+            Some(f) => {
+                let id = f.id;
+                let mut chats = f.chats.clone();
+                chats.extend(here.into_iter().filter(|k| !f.chats.contains(k)));
+                self.folders.update(id, FAVORITES_HERE, chats);
+            }
+            None => {
+                self.folders.create(FAVORITES_HERE, here);
+            }
+        }
+        self.toasts.push(
+            &format!(
+                "Moved {} the phone lacks to {FAVORITES_HERE}",
+                plural(n, "favorite", "favorites")
+            ),
+            None,
+        );
+    }
+
     fn delete_folder(&mut self, app: &App, id: u32) {
         self.remember_chats(&[]);
         let old = self.folders.clone();
@@ -327,37 +512,45 @@ impl Inbox {
         self.notify_undo(app, &format!("Deleted the folder {}", gone.name));
     }
 
-    /// Open the folder editor for a folder, or for a new one with
-    /// `preset` chats ticked.
-    pub fn open_folder(&mut self, app: &App, id: Option<u32>, preset: Vec<usize>) {
-        let folder = id.and_then(|id| self.folders.get(id)).cloned();
-        let picked: BTreeSet<usize> = match &folder {
-            Some(f) => (0..self.chats.len())
-                .filter(|&i| f.chats.contains(&self.chat_tag(i)))
-                .collect(),
-            None => preset.into_iter().collect(),
+    /// Open the editor for the folder or list a chip key names, or for a
+    /// new folder with `preset` chats ticked.
+    pub fn open_folder(&mut self, app: &App, key: Option<&str>, preset: Vec<usize>) {
+        let folder = key.and_then(|k| self.folders.by_key(k)).cloned();
+        let list = key.and_then(|k| self.folders.synced_by_key(k)).cloned();
+        if key.is_some() && folder.is_none() && list.is_none() {
+            return;
+        }
+        let (name, chats) = match (&folder, &list) {
+            (Some(f), _) => (f.name.clone(), f.chats.clone()),
+            (_, Some(l)) => (l.name.clone(), l.chats.clone()),
+            _ => (String::new(), vec![]),
+        };
+        let picked: BTreeSet<usize> = if key.is_some() {
+            (0..self.chats.len())
+                .filter(|&i| chats.contains(&self.chat_tag(i)))
+                .collect()
+        } else {
+            preset.into_iter().collect()
         };
         app.set_folder_title(
-            if folder.is_some() {
-                "Edit folder"
-            } else {
-                "New folder"
+            match (&folder, &list) {
+                (_, Some(_)) => "Edit list",
+                (Some(_), _) => "Edit folder",
+                _ => "New folder",
             }
             .into(),
         );
-        app.set_folder_existing(folder.is_some());
-        app.set_folder_name(
-            folder
-                .as_ref()
-                .map(|f| f.name.as_str())
-                .unwrap_or("")
-                .into(),
-        );
+        app.set_folder_existing(key.is_some());
+        // New folders sync by default when WhatsApp is there; a folder can
+        // turn into a list; a list always syncs.
+        app.set_folder_can_sync(self.backend.is_some() && list.is_none());
+        app.set_folder_sync(list.is_some() || (self.backend.is_some() && key.is_none()));
+        app.set_folder_name(name.as_str().into());
         app.set_folder_query("".into());
         app.set_folder_index(0);
         app.set_folder_error("".into());
         self.folder_edit = Some(Edit {
-            id: folder.map(|f| f.id),
+            key: key.map(str::to_string),
             picked,
         });
         self.render_folder_rows(app);
@@ -434,28 +627,41 @@ impl Inbox {
         let Some(edit) = self.folder_edit.take() else {
             return;
         };
-        let name = crate::folders::clean_name(&app.get_folder_name());
+        let sync = app.get_folder_sync() && self.backend.is_some();
+        let noun = if sync { "list" } else { "folder" };
+        let mut name = crate::folders::clean_name(&app.get_folder_name());
+        if sync {
+            name = name.chars().take(sup_engine::LIST_NAME_MAX).collect();
+        }
         if name.is_empty() {
-            app.set_folder_error("Give the folder a name".into());
+            app.set_folder_error(format!("Give the {noun} a name").into());
             self.folder_edit = Some(edit);
             return;
         }
-        let taken = self
-            .folders
-            .list
-            .iter()
-            .any(|f| Some(f.id) != edit.id && f.name.to_lowercase() == name.to_lowercase());
-        if taken {
-            app.set_folder_error("A folder with this name exists".into());
+        let except = edit.key.as_deref().unwrap_or("");
+        if self.folders.name_taken(&name, except) {
+            app.set_folder_error("A folder or list with this name exists".into());
             self.folder_edit = Some(edit);
             return;
         }
+        let editing = edit.key.as_deref();
+        let list_id = editing
+            .and_then(|k| self.folders.synced_by_key(k))
+            .map(|l| l.id.clone());
+        let folder_id = editing.and_then(|k| self.folders.by_key(k)).map(|f| f.id);
         // Keep the order chats were in, adding new ones at the end.
-        let mut keys: Vec<String> = edit
-            .id
-            .and_then(|id| self.folders.get(id))
-            .map(|f| f.chats.clone())
-            .unwrap_or_default();
+        let mut keys: Vec<String> = match (&list_id, folder_id) {
+            (Some(_), _) => editing
+                .and_then(|k| self.folders.synced_by_key(k))
+                .map(|l| l.chats.clone())
+                .unwrap_or_default(),
+            (_, Some(id)) => self
+                .folders
+                .get(id)
+                .map(|f| f.chats.clone())
+                .unwrap_or_default(),
+            _ => vec![],
+        };
         let picked: Vec<String> = self
             .order
             .iter()
@@ -475,8 +681,12 @@ impl Inbox {
                 keys.push(k);
             }
         }
+        if sync {
+            self.save_list(app, list_id, folder_id, &name, keys);
+            return;
+        }
         let old = self.folders.clone();
-        let id = match edit.id {
+        let id = match folder_id {
             Some(id) => {
                 self.folders.update(id, &name, keys);
                 id
@@ -495,7 +705,7 @@ impl Inbox {
         self.restore_focus_after_modal(app);
         self.notify(
             app,
-            &if edit.id.is_some() {
+            &if folder_id.is_some() {
                 format!("Saved {name}")
             } else {
                 format!("Created the folder {name}")
@@ -503,9 +713,67 @@ impl Inbox {
         );
     }
 
+    /// Save a list and send it to the phone. A folder saved with "Sync
+    /// with phone" becomes a list. Demo chats cannot join a list.
+    fn save_list(
+        &mut self,
+        app: &App,
+        id: Option<String>,
+        folder: Option<u32>,
+        name: &str,
+        keys: Vec<String>,
+    ) {
+        let chats: Vec<String> = keys
+            .into_iter()
+            .filter(|k| !k.starts_with("local:"))
+            .collect();
+        let old = self.folders.clone();
+        match &id {
+            Some(id) => {
+                if let Some(l) = self.folders.synced.iter_mut().find(|l| l.id == *id) {
+                    l.name = name.into();
+                    l.chats = chats.clone();
+                }
+                app.set_chip(format!("l{id}").into());
+            }
+            None => {
+                if let Some(folder) = folder {
+                    self.folders.delete(folder);
+                    self.save_folders(&old);
+                }
+                // The chip opens when the engine names the new list.
+                self.list_pending = true;
+            }
+        }
+        self.ask(
+            app,
+            Request::SaveList {
+                id: id.clone(),
+                name: name.into(),
+                color: None,
+                chats,
+            },
+        );
+        app.set_modal("".into());
+        self.chat_selection.clear();
+        self.chat_anchor = None;
+        self.render(app);
+        self.restore_focus_after_modal(app);
+        self.notify(
+            app,
+            &if id.is_some() {
+                format!("Saved {name}")
+            } else if folder.is_some() {
+                format!("{name} now syncs with the phone")
+            } else {
+                format!("Created the list {name}")
+            },
+        );
+    }
+
     pub fn folder_delete(&mut self, app: &App) {
-        if let Some(id) = self.folder_edit.as_ref().and_then(|e| e.id) {
-            self.delete_folder(app, id);
+        if let Some(key) = self.folder_edit.as_ref().and_then(|e| e.key.clone()) {
+            self.delete_chip(app, &key);
             self.restore_focus_after_modal(app);
         }
     }
@@ -593,6 +861,11 @@ impl Inbox {
         let old = self.folders.clone();
         self.folders = undo.folders;
         self.save_folders(&old);
+        if self.backend.is_some() {
+            for request in synced_changes(&old, &self.folders) {
+                self.ask(app, request);
+            }
+        }
         for (i, snap) in undo.chats {
             if i >= self.chats.len() {
                 continue;

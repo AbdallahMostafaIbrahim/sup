@@ -89,6 +89,9 @@ pub(crate) struct Sync {
     /// Favorites from the phone waiting for their file: hash and handle.
     downloads: VecDeque<(String, String)>,
     downloading: Option<String>,
+    /// How many recent stickers the picker last asked for, so a removal
+    /// from the phone lists them again.
+    pub recent_asked: Option<usize>,
 }
 
 /// The download ID of a library sticker. Its chat is empty.
@@ -169,21 +172,34 @@ impl<P: Fn(Update)> Worker<P> {
             };
             self.report(self.store.archive.favorite_sticker_file(&file, now, true));
         }
+        self.stickers.recent_asked = Some(recent);
         let scanned = self
             .report(self.store.archive.recent_stickers(recent.max(PACK_SCAN)))
             .unwrap_or_default();
+        // Stickers removed from the recent list, here or on the phone,
+        // stay out of it until they are sent or received again.
+        let hidden = self
+            .report(self.store.archive.hidden_recent_stickers())
+            .unwrap_or_default();
         let mut hashes = vec![];
         let mut packed = vec![];
+        let mut gone = std::collections::HashSet::new();
         for m in &scanned {
             if let Some(Some(bytes)) = self.report(self.store.media.get(&m.chat, &m.remote_id, now))
             {
-                hashes.push((m.id, sup_store::file_hash(&bytes)));
+                let hash = sup_store::file_hash(&bytes);
+                if hidden.get(&hash).is_some_and(|&until| m.ts <= until) {
+                    gone.insert(m.id);
+                    continue;
+                }
+                hashes.push((m.id, hash));
                 if let Some(info) = sup_store::pack_info(&bytes) {
                     packed.push((m.clone(), info));
                 }
             }
         }
         let mut recent_list = scanned;
+        recent_list.retain(|m| !gone.contains(&m.id));
         recent_list.truncate(recent);
         (self.publish)(Update::Stickers {
             recent: recent_list,

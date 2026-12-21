@@ -1,0 +1,201 @@
+// Quick replies: saved messages the composer inserts when you type "/"
+// and a shortcut. Rust owns the list; see src/inbox/quick.rs. They sync
+// with the phone on a WhatsApp Business account and stay on this PC
+// otherwise.
+import { SingleLine, Label, Theme, Motion, IconBtn } from "controls.slint";
+import { Heading, Group, Note, Btn } from "storage.slint";
+
+export struct QuickItem { id:string, shortcut:string, message:string, keywords:string, waiting:bool }
+export struct QuickHint { shortcut:string, text:string }
+
+export global QuickReplies {
+    in property <[QuickItem]> items;
+    // The account is WhatsApp Business, so quick replies sync.
+    in property <bool> business;
+    // The form: "" when closed, "new", or the ID being edited.
+    in-out property <string> editing;
+    in-out property <string> shortcut;
+    in-out property <string> message;
+    in-out property <string> keywords;
+    in-out property <string> error;
+    callback edit(string);
+    callback save();
+    callback delete(string);
+}
+
+// Quick replies whose shortcut matches the "/word" being typed. Up and
+// Down move, Enter or Tab picks, Esc closes.
+export component QuickReplyPopup inherits Rectangle {
+    in property <[QuickHint]> items;
+    in property <int> index;
+    callback pick(int);
+    callback hover(int);
+    width: 340px;
+    height: root.items.length * 48px + 12px;
+    border-radius: 14px; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
+    drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow;
+    clip: true;
+    accessible-role: list;
+    accessible-label: "Quick replies";
+    TouchArea {}
+    for q[i] in root.items: Rectangle {
+        x: 6px; y: 6px + i * 48px; width: parent.width - 12px; height: 48px; border-radius: 9px;
+        background: i == root.index ? Theme.menu-hover : transparent;
+        animate background { duration: Motion.quick; }
+        accessible-role: list-item;
+        accessible-label: "/" + q.shortcut + ", " + q.text;
+        Label { x: 12px; y: 6px; height: 18px; width: parent.width - 24px; text: "/" + q.shortcut; font-size: 13px; font-weight: 700; color: Theme.mint; }
+        Label { x: 12px; y: 25px; height: 17px; width: parent.width - 24px; text: q.text; font-size: 12px; color: i == root.index ? Theme.text : Theme.text-soft; overflow: elide; }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.pick(i); }
+            changed has-hover => { if self.has-hover { root.hover(i); } }
+        }
+    }
+}
+
+component Field inherits Rectangle {
+    in property <string> hint;
+    in property <string> prefix;
+    in-out property <string> text <=> input.text;
+    callback key(KeyEvent) -> EventResult;
+    forward-focus: input;
+    height: 40px; border-radius: 9px; background: Theme.field;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.mint : Theme.line;
+    pre := Label { x: 12px; width: root.prefix == "" ? 0px : self.preferred-width; text: root.prefix; color: Theme.mint; font-weight: 700; }
+    if input.empty: Label { x: pre.x + pre.width + 2px; width: parent.width - self.x - 12px; text: root.hint; color: Theme.muted; }
+    input := SingleLine {
+        x: pre.x + pre.width + 2px; width: parent.width - self.x - 12px; height: parent.height;
+        font-size: 14px; label: root.hint;
+        key-pressed(e) => { return root.key(e); }
+    }
+}
+
+// A message field that wraps. Enter adds a line; Ctrl+Enter saves.
+component MessageField inherits Rectangle {
+    in property <string> hint;
+    in-out property <string> text <=> input.text;
+    callback key(KeyEvent) -> EventResult;
+    forward-focus: input;
+    height: max(84px, input.preferred-height + 20px);
+    border-radius: 9px; background: Theme.field;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.mint : Theme.line;
+    if input.text == "": Label { x: 12px; y: 10px; height: 20px; width: parent.width - 24px; text: root.hint; color: Theme.muted; }
+    input := TextInput {
+        x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px;
+        single-line: false; wrap: word-wrap;
+        font-size: 14px; color: Theme.text;
+        selection-background-color: Theme.selection; selection-foreground-color: Theme.text;
+        accessible-role: text-input; accessible-label: root.hint;
+        key-pressed(e) => { return root.key(e); }
+    }
+}
+
+// One saved quick reply. Enter edits it and Delete removes it.
+component QuickRow inherits FocusScope {
+    focus-on-click: false;
+    in property <QuickItem> item;
+    callback edit();
+    callback delete();
+    height: 56px;
+    accessible-role: list-item;
+    accessible-label: "/" + root.item.shortcut + ", " + root.item.message;
+    accessible-action-default => { root.edit(); }
+    key-pressed(e) => {
+        if e.text == Key.Return || e.text == " " { root.edit(); return accept; }
+        if e.text == Key.Delete { root.delete(); return accept; }
+        return reject;
+    }
+    Rectangle {
+        border-radius: 8px;
+        background: area.pressed ? Theme.menu-press : area.has-hover ? Theme.wash : transparent;
+        border-width: root.has-focus ? 2px : 0px; border-color: Theme.mint;
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.edit(); } }
+    Label { x: 12px; y: 9px; height: 20px; width: parent.width - 110px; text: "/" + root.item.shortcut; font-weight: 700; color: Theme.mint; }
+    Label {
+        x: 12px; y: 30px; height: 18px; width: parent.width - 110px; font-size: 12px; color: Theme.muted; overflow: elide;
+        text: root.item.waiting ? "Waiting to sync · " + root.item.message : root.item.message;
+    }
+    IconBtn {
+        x: parent.width - 84px; y: (parent.height - self.height) / 2; tab-stop: false;
+        icon: @image-url("../../../assets/icons/pencil.svg"); label: "Edit (Enter)";
+        fired => { root.edit(); }
+    }
+    IconBtn {
+        x: parent.width - 46px; y: (parent.height - self.height) / 2; tab-stop: false;
+        icon: @image-url("../../../assets/icons/trash-2.svg"); label: "Delete (Del)"; tip-end: true;
+        fired => { root.delete(); }
+    }
+}
+
+// The Quick replies section of settings.
+export component QuickRepliesPage inherits VerticalLayout {
+    spacing: 4px;
+    function keys(e: KeyEvent) -> EventResult {
+        if e.text == Key.Escape { QuickReplies.editing = ""; QuickReplies.error = ""; add.focus(); return accept; }
+        if e.text == Key.Return && e.modifiers.control { QuickReplies.save(); return accept; }
+        return reject;
+    }
+    Note {
+        text: QuickReplies.business
+            ? "Type / and a shortcut in the composer to insert a quick reply. They sync with WhatsApp Business on your phone."
+            : "Type / and a shortcut in the composer to insert a quick reply. They stay on this PC. On a WhatsApp Business account they sync with the phone.";
+    }
+    if QuickReplies.editing != "": VerticalLayout {
+        spacing: 4px;
+        Heading { text: QuickReplies.editing == "new" ? "New quick reply" : "Edit quick reply"; }
+        Group {
+            VerticalLayout {
+                padding: 8px; spacing: 8px;
+                shortcut := Field {
+                    prefix: "/"; hint: "Shortcut, such as thanks";
+                    text <=> QuickReplies.shortcut;
+                    init => { self.focus(); }
+                    key(e) => {
+                        if e.text == Key.Return && !e.modifiers.control { message.focus(); return accept; }
+                        return root.keys(e);
+                    }
+                }
+                message := MessageField {
+                    hint: "Message";
+                    text <=> QuickReplies.message;
+                    key(e) => { return root.keys(e); }
+                }
+                Field {
+                    hint: "Keywords, separated by commas (optional)";
+                    text <=> QuickReplies.keywords;
+                    key(e) => {
+                        if e.text == Key.Return { QuickReplies.save(); return accept; }
+                        return root.keys(e);
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px; alignment: end;
+                    if QuickReplies.error != "": Label { horizontal-stretch: 1; text: QuickReplies.error; font-size: 12px; color: Theme.danger-ink; }
+                    Btn { label: "Cancel"; fired => { QuickReplies.editing = ""; QuickReplies.error = ""; add.focus(); } }
+                    Btn { label: "Save"; primary: true; fired => { QuickReplies.save(); } }
+                }
+            }
+        }
+        Note { text: "Ctrl+Enter saves. Esc cancels."; }
+    }
+    Heading { text: "Saved"; }
+    Group {
+        for q in QuickReplies.items: QuickRow {
+            item: q;
+            edit => { QuickReplies.edit(q.id); }
+            delete => { QuickReplies.delete(q.id); }
+        }
+        if QuickReplies.items.length == 0: Rectangle {
+            height: 44px;
+            Label { x: 12px; width: parent.width - 24px; text: "No quick replies yet"; color: Theme.muted; }
+        }
+    }
+    HorizontalLayout {
+        padding-top: 8px; alignment: start;
+        add := Btn { label: "Add quick reply"; fired => { QuickReplies.edit("new"); } }
+    }
+}

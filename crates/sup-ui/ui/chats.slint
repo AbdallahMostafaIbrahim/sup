@@ -268,9 +268,11 @@ export component ChatGhost inherits Rectangle {
     }
 }
 
-// A filter above the chat list: All, Unread, Favorites, Groups or a
-// folder. `count` is how many of its chats are unread.
-export struct ListChip { key:string, label:string, count:int, custom:bool }
+// A filter above the chat list: All, Unread, Favorites, Groups, a
+// folder or a list. `count` is how many of its chats are unread. A list
+// syncs with the phone and shows its colour as a dot; a folder stays on
+// this PC.
+export struct ListChip { key:string, label:string, count:int, custom:bool, synced:bool, tint:color }
 
 // The chips in one row. A row wider than the panel scrolls sideways.
 // Drag a chip to reorder it; right-click for more.
@@ -305,7 +307,7 @@ export component ChipBar inherits Rectangle {
                 init => { if self.on { root.reveal(self.x, self.width); } }
                 property <bool> under: root.drag-from >= 0 && root.drag-x >= self.absolute-position.x && root.drag-x < self.absolute-position.x + self.width;
                 changed under => { if self.under { root.drag-to = i; } }
-                width: label.preferred-width + (chip.count > 0 ? badge.width + 6px : 0px) + 24px; height: 28px; y: 1px;
+                width: label.preferred-width + (chip.count > 0 ? badge.width + 6px : 0px) + (chip.synced ? 14px : 0px) + 24px; height: 28px; y: 1px;
                 border-radius: 14px;
                 background: on ? Theme.mint-deep : hit.has-hover ? Theme.hover : Theme.surface;
                 animate background { duration: Motion.quick; }
@@ -316,8 +318,12 @@ export component ChipBar inherits Rectangle {
                 animate transform-scale { duration: hit.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
                 accessible-role: tab; accessible-label: chip.label + (chip.count > 0 ? ", " + chip.count + " unread" : ""); accessible-checked: on;
                 accessible-action-default => { root.pick(chip.key); }
+                if chip.synced: Rectangle {
+                    x: 12px; y: (parent.height - self.height) / 2; width: 8px; height: 8px; border-radius: 4px;
+                    background: chip.tint;
+                }
                 label := Label {
-                    x: 12px; width: self.preferred-width; text: chip.label; font-size: 13px; font-weight: 600;
+                    x: chip.synced ? 26px : 12px; width: self.preferred-width; text: chip.label; font-size: 13px; font-weight: 600;
                     color: on ? Theme.mint : Theme.text-soft; overflow: clip;
                 }
                 badge := Rectangle {

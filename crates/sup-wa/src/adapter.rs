@@ -293,6 +293,12 @@ const KINDS: &[EventKind] = &[
     EventKind::Presence,
     EventKind::ChatPresence,
     EventKind::FavoriteStickerUpdate,
+    EventKind::RemoveRecentStickerUpdate,
+    EventKind::LabelEditUpdate,
+    EventKind::LabelAssociationUpdate,
+    EventKind::FavoritesUpdate,
+    EventKind::QuickReplyUpdate,
+    EventKind::ContactRemoved,
     EventKind::IncomingCall,
     EventKind::MissedCall,
     EventKind::CallEndedElsewhere,
@@ -703,6 +709,53 @@ impl Adapter {
                     state_ts(u.action_timestamp, u.timestamp),
                 );
                 self.emit_some(event).await;
+            }
+            WaEvent::RemoveRecentStickerUpdate(u) => {
+                let event = map::recent_removed(
+                    &u.filehash,
+                    &u.action,
+                    state_ts(u.action_timestamp, u.timestamp),
+                );
+                self.emit_some(event).await;
+            }
+            WaEvent::LabelEditUpdate(u) => {
+                let event = map::list_edit(
+                    &u.label_id,
+                    &u.action,
+                    state_ts(u.action_timestamp, u.timestamp),
+                );
+                self.emit_some(event).await;
+            }
+            WaEvent::LabelAssociationUpdate(u) => {
+                let event = map::list_chat(
+                    &u.label_id,
+                    &u.chat_jid.to_string(),
+                    &u.action,
+                    state_ts(u.action_timestamp, u.timestamp),
+                );
+                self.emit_some(event).await;
+            }
+            WaEvent::FavoritesUpdate(u) => {
+                self.emit(map::favorites(&u.action, u.timestamp.as_millis()))
+                    .await;
+            }
+            WaEvent::QuickReplyUpdate(u) => {
+                let event =
+                    map::quick_reply(&u.id, &u.action, state_ts(u.action_timestamp, u.timestamp));
+                self.emit_some(event).await;
+            }
+            WaEvent::ContactRemoved(u) => {
+                let jid = map::bare(&u.jid.to_string());
+                if !map::skipped_chat(&jid) {
+                    self.emit(Event::ContactRemoved(jid)).await;
+                }
+            }
+            // Pairing names a business account by its business name or a
+            // WhatsApp Business platform (`smba`, `smbi`).
+            WaEvent::PairSuccess(p)
+                if !p.business_name.is_empty() || p.platform.starts_with("smb") =>
+            {
+                self.emit(Event::Business).await;
             }
             WaEvent::HistorySync(sync) => self.history(sync.clone()).await,
             // Only people Sup subscribed to send presence: the person in the
@@ -2104,6 +2157,100 @@ impl Adapter {
 }
 
 /// Send one chat change as an app state action. Errors carry no address.
+/// Applies a list, favorite, quick reply, recent sticker or contact change
+/// made in Sup on every linked device. `None` for chat changes.
+async fn apply_account(
+    client: &Client,
+    chat: &str,
+    change: &sup_protocol::StateChange,
+) -> Option<Result<(), String>> {
+    use sup_protocol::StateChange as S;
+    let now = sup_protocol::now_ms();
+    let err = |e: whatsapp_rust::AppStateError| format!("{e}");
+    let jid = || {
+        chat.parse::<Jid>()
+            .map_err(|_| "bad chat address".to_owned())
+    };
+    Some(match change {
+        S::List {
+            id,
+            name,
+            color,
+            predefined,
+            list_type,
+            order,
+            deleted,
+        } => {
+            let labels = client.labels();
+            if *deleted {
+                labels.delete_label(id).await.map_err(err)
+            } else {
+                let label = map::chat_label(id, name, *color, *predefined, *list_type, *order);
+                labels.write_label(&label).await.map_err(err)
+            }
+        }
+        S::ListChat { id, on } => match jid() {
+            Ok(jid) if *on => client.labels().add_chat_label(id, &jid).await.map_err(err),
+            Ok(jid) => client
+                .labels()
+                .remove_chat_label(id, &jid)
+                .await
+                .map_err(err),
+            Err(e) => Err(e),
+        },
+        S::Favorites(chats) => client
+            .send_app_state_action(
+                &whatsapp_rust::schemas::FAVORITES,
+                &[],
+                &map::favorites_value(chats, now),
+            )
+            .await
+            .map_err(err),
+        S::QuickReply(q) if q.deleted => client
+            .quick_replies()
+            .delete_quick_reply(&q.id)
+            .await
+            .map_err(err),
+        S::QuickReply(q) => client
+            .quick_replies()
+            .set_quick_reply(&q.id, &q.shortcut, &q.message, q.keywords.clone(), q.count)
+            .await
+            .map_err(err),
+        S::RemoveRecentSticker { hash, last_sent } => {
+            match map::unrecent_value(hash, *last_sent, now) {
+                Ok((filehash, value)) => client
+                    .send_app_state_action(
+                        &whatsapp_rust::schemas::REMOVE_RECENT_STICKER,
+                        &[filehash.as_str()],
+                        &value,
+                    )
+                    .await
+                    .map_err(err),
+                Err(e) => Err(e),
+            }
+        }
+        // WhatsApp Web keeps a contact saved on the web in the phone's
+        // address book too.
+        S::Contact {
+            full_name,
+            first_name,
+        } => match jid() {
+            Ok(jid) => client
+                .chat_actions()
+                .save_contact(
+                    &jid,
+                    Some(full_name.clone()),
+                    (!first_name.is_empty()).then(|| first_name.clone()),
+                    true,
+                )
+                .await
+                .map_err(err),
+            Err(e) => Err(e),
+        },
+        _ => return None,
+    })
+}
+
 async fn apply_state(
     client: &Client,
     chat: &str,
@@ -2111,6 +2258,9 @@ async fn apply_state(
     change: sup_protocol::StateChange,
 ) -> Result<(), String> {
     use sup_protocol::StateChange as S;
+    if let Some(done) = apply_account(client, chat, &change).await {
+        return done;
+    }
     let jid: Jid = chat.parse().map_err(|_| "bad chat address".to_owned())?;
     let actions = client.chat_actions();
     let message = |id: &str, from_me: bool| -> Result<(MessageId, Option<Jid>), String> {
@@ -2125,6 +2275,12 @@ async fn apply_state(
         Ok((id, sender))
     };
     let done = match change {
+        S::List { .. }
+        | S::ListChat { .. }
+        | S::Favorites(_)
+        | S::QuickReply(_)
+        | S::RemoveRecentSticker { .. }
+        | S::Contact { .. } => unreachable!("account changes go through apply_account"),
         S::Archive(true) => actions.archive_chat(&jid, None).await,
         S::Archive(false) => actions.unarchive_chat(&jid, None).await,
         S::Pin(true) => actions.pin_chat(&jid).await,

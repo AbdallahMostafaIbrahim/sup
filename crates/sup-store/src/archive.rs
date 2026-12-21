@@ -3,8 +3,10 @@ use crate::names::Names;
 mod stickers;
 use crate::{Key, Result, Upgrade, migrate_with, open_keyed};
 
+mod lists;
 mod outbox;
 mod receipts;
+pub use lists::{ChatList, ListKind, ListRow, QuickReply};
 pub use outbox::OutboxRow;
 pub use receipts::{ReceiptChange, ReceiptStatus, StoredReceipt};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -335,6 +337,44 @@ pub const STEPS: &[&str] = &[
     "CREATE INDEX messages_by_remote ON messages (remote_id) WHERE from_me = 1;",
     // A sticker can carry a sound: a second file with its own handle.
     "ALTER TABLE messages ADD COLUMN media_sound TEXT;",
+    // Account state that syncs with the phone as app state: chat lists
+    // (WhatsApp's labels) and their chats, favorite chats, quick replies
+    // and stickers removed from the recent list. Every row keeps the time
+    // of its latest change; an older change from the phone never undoes
+    // a newer one. `sync_flags` holds numbers such as the favorites' time
+    // and whether the account is a business account. See
+    // src/archive/lists.rs.
+    "CREATE TABLE lists (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL DEFAULT '',
+        color INTEGER NOT NULL DEFAULT 0,
+        kind INTEGER NOT NULL DEFAULT 0,
+        predefined INTEGER NOT NULL DEFAULT -1,
+        list_type INTEGER NOT NULL DEFAULT -1,
+        ord INTEGER NOT NULL DEFAULT 0,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        ts INTEGER NOT NULL DEFAULT 0
+     ) STRICT;
+     CREATE TABLE list_chats (
+        list TEXT NOT NULL,
+        chat TEXT NOT NULL,
+        labeled INTEGER NOT NULL,
+        ts INTEGER NOT NULL,
+        PRIMARY KEY (list, chat)
+     ) STRICT, WITHOUT ROWID;
+     CREATE TABLE favorites (chat TEXT PRIMARY KEY, pos INTEGER NOT NULL) STRICT;
+     CREATE TABLE quick_replies (
+        id TEXT PRIMARY KEY,
+        shortcut TEXT NOT NULL DEFAULT '',
+        message TEXT NOT NULL DEFAULT '',
+        keywords TEXT NOT NULL DEFAULT '',
+        count INTEGER NOT NULL DEFAULT 0,
+        deleted INTEGER NOT NULL DEFAULT 0,
+        ts INTEGER NOT NULL DEFAULT 0,
+        synced INTEGER NOT NULL DEFAULT 1
+     ) STRICT;
+     CREATE TABLE unrecent_stickers (hash TEXT PRIMARY KEY, until INTEGER NOT NULL) STRICT;
+     CREATE TABLE sync_flags (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;",
 ];
 
 /// The archive version that refolds rows and rebuilds the search index.

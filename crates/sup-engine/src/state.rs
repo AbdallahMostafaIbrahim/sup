@@ -12,6 +12,9 @@
 //! newer. An older one, such as the echo of a change Sup already
 //! replaced, is skipped.
 //!
+//! Lists, favorite chats, quick replies, recent stickers and contacts
+//! wait in the same outbox and go out the same way. See [`crate::sync`].
+//!
 //! [`Config::state_gap`]: crate::Config::state_gap
 
 use super::{Update, Worker};
@@ -23,8 +26,9 @@ const MAX_BACKOFF: Duration = Duration::from_secs(600);
 
 #[derive(Default)]
 pub(crate) struct Sync {
-    /// The change on its way: outbox row and the time of the change.
-    busy: Option<(i64, i64)>,
+    /// The change on its way: outbox row, the time of the change and its
+    /// kind.
+    busy: Option<(i64, i64, String)>,
     /// The next change may go out then.
     pub due: Option<Instant>,
     last: Option<Instant>,
@@ -44,8 +48,8 @@ pub(crate) fn key_of(change: &ChatChange) -> Option<&'static str> {
     })
 }
 
-/// The protocol change an outbox row stands for.
-fn change_of(row: &OutboxRow) -> Option<StateChange> {
+/// The protocol change a chat change in the outbox stands for.
+fn chat_change_of(row: &OutboxRow) -> Option<StateChange> {
     let on = row.value != 0;
     Some(
         match row.key.split_once(':').map_or(row.key.as_str(), |(k, _)| k) {
@@ -66,6 +70,10 @@ fn change_of(row: &OutboxRow) -> Option<StateChange> {
                 sender: row.sender.clone(),
                 from_me: row.from_me,
                 ts: row.ts,
+            },
+            "list" => StateChange::ListChat {
+                id: row.key["list:".len()..].to_owned(),
+                on,
             },
             _ => return None,
         },
@@ -120,7 +128,7 @@ impl<P: Fn(Update)> Worker<P> {
         });
     }
 
-    fn queue_state(&mut self, row: OutboxRow) {
+    pub(super) fn queue_state(&mut self, row: OutboxRow) {
         if self.report(self.store.archive.queue_state(&row)).is_none() {
             return;
         }
@@ -173,15 +181,12 @@ impl<P: Fn(Update)> Worker<P> {
         let Some(next) = self.report(self.store.archive.next_state()).flatten() else {
             return;
         };
-        let Some(change) = change_of(&next) else {
+        let Some((chat, change)) = self.outgoing(&next) else {
             self.report(self.store.archive.state_sent(next.id, next.ts));
             self.state.due = Some(Instant::now());
             return;
         };
-        let Some(chat) = self.report(self.store.archive.state_jid(&next.chat)) else {
-            return;
-        };
-        self.state.busy = Some((next.id, next.ts));
+        self.state.busy = Some((next.id, next.ts, next.key.clone()));
         self.state.last = Some(Instant::now());
         self.command(Command::SyncState {
             tag: next.id,
@@ -191,19 +196,31 @@ impl<P: Fn(Update)> Worker<P> {
         .await;
     }
 
+    /// The address and protocol change an outbox row stands for. `None`
+    /// drops a row that names nothing Sup can send.
+    fn outgoing(&self, row: &OutboxRow) -> Option<(String, StateChange)> {
+        if let Some(account) = self.account_change(row) {
+            return account;
+        }
+        let change = chat_change_of(row)?;
+        let chat = self.report(self.store.archive.state_jid(&row.chat))?;
+        Some((chat, change))
+    }
+
     /// WhatsApp answered a change.
     pub(crate) async fn state_sent(&mut self, tag: i64, ok: bool) {
-        let Some((busy, ts)) = self.state.busy.take() else {
+        let Some((busy, ts, key)) = self.state.busy.take() else {
             return;
         };
         if busy != tag {
-            self.state.busy = Some((busy, ts));
+            self.state.busy = Some((busy, ts, key));
             return;
         }
         let gap = self.config.state_gap;
         if ok {
             self.state.failures = 0;
             self.report(self.store.archive.state_sent(tag, ts));
+            self.state_taken(&key, ts);
             self.state.due = Some(Instant::now() + gap);
         } else {
             self.state.failures += 1;

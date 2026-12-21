@@ -129,6 +129,69 @@ pub enum StateChange {
         from_me: bool,
         ts: i64,
     },
+    /// Create, rename or recolour chat list `id`, or delete it, as
+    /// WhatsApp's `label_edit` action does. The chat is empty. `color` is
+    /// WhatsApp's palette index. `predefined` and `list_type` are
+    /// WhatsApp's `predefinedId` and `ListType` numbers, -1 when unset;
+    /// a rename writes back what the phone sent.
+    List {
+        id: String,
+        name: String,
+        color: i32,
+        predefined: i32,
+        list_type: i32,
+        order: i32,
+        deleted: bool,
+    },
+    /// Put the chat in list `id` or take it out (`label_jid`).
+    ListChat {
+        id: String,
+        on: bool,
+    },
+    /// The whole list of favorite chats, in order (`favorites`). The chat
+    /// is empty.
+    Favorites(Vec<Jid>),
+    /// Create, edit or delete a quick reply (`quick_reply`). The chat is
+    /// empty.
+    QuickReply(QuickReply),
+    /// Remove a sticker from the recent list on every device
+    /// (`removeRecentSticker`). `hash` is the file's SHA-256 in lowercase
+    /// hex. Recent entries sent up to `last_sent`, in Unix milliseconds,
+    /// go. The chat is empty.
+    RemoveRecentSticker {
+        hash: String,
+        last_sent: i64,
+    },
+    /// Save or rename the contact the chat names, a phone-number address
+    /// (`contact`). The phone keeps it in its address book too.
+    Contact {
+        full_name: String,
+        first_name: String,
+    },
+}
+
+/// A quick reply: `/shortcut` in the composer offers `message`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QuickReply {
+    pub id: String,
+    pub shortcut: String,
+    pub message: String,
+    pub keywords: Vec<String>,
+    /// WhatsApp's usage count.
+    pub count: i32,
+    pub deleted: bool,
+}
+
+/// What a chat list from the phone is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListKind {
+    /// A list the user made.
+    Custom,
+    /// A WhatsApp Business label such as "New order".
+    Business,
+    /// Unread, Groups, Favorites and system lists. Sup has the first three
+    /// built in and shows none of these as lists.
+    Hidden,
 }
 
 /// Chat state that WhatsApp syncs between linked devices.
@@ -754,6 +817,50 @@ pub enum Event {
         tag: i64,
         ok: bool,
     },
+    /// Another device created, changed or deleted chat list `id`. `ts` is
+    /// when, in Unix milliseconds.
+    List {
+        id: String,
+        name: String,
+        color: i32,
+        kind: ListKind,
+        /// WhatsApp's `predefinedId` and `ListType` numbers, -1 when unset.
+        predefined: i32,
+        list_type: i32,
+        /// WhatsApp's `orderIndex`.
+        order: i32,
+        deleted: bool,
+        ts: i64,
+    },
+    /// Another device put `chat` in list `id` or took it out.
+    ListChat {
+        id: String,
+        chat: Jid,
+        on: bool,
+        ts: i64,
+    },
+    /// Another device changed the favorite chats. The list is whole.
+    Favorites {
+        chats: Vec<Jid>,
+        ts: i64,
+    },
+    /// Another device created, changed or deleted a quick reply. Only
+    /// WhatsApp Business accounts have them.
+    QuickReply {
+        reply: QuickReply,
+        ts: i64,
+    },
+    /// Another device removed a sticker from the recent list. `hash` is the
+    /// file's SHA-256 in lowercase hex. Recent entries sent up to `until`,
+    /// in Unix milliseconds, go.
+    RecentStickerRemoved {
+        hash: String,
+        until: i64,
+    },
+    /// The phone removed `jid` from the address book.
+    ContactRemoved(Jid),
+    /// The account is a WhatsApp Business account, as pairing reported.
+    Business,
 }
 
 /// One connection. When `events` closes, the connection is gone.

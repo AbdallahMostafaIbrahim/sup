@@ -28,6 +28,8 @@ use sup_store::{LibrarySticker, StoredMessage};
 pub const FAVORITES_KEY: &str = "stickers.favorites";
 /// Recent stickers the tab lists.
 const RECENT: usize = 32;
+/// The label of a cell in Recent. The cross on it removes it from Recent.
+const RECENT_LABEL: &str = "Recent sticker";
 /// The tab's index in the picker, after the nine emoji categories.
 pub const TAB: i32 = 10;
 /// Stickers per row. Matches `EmojiPicker.sticker-cols`.
@@ -350,7 +352,7 @@ impl Inbox {
             .recent
             .iter()
             .filter(|m| !s.hashes.get(&m.id).is_some_and(|h| s.favorite(h)))
-            .map(|m| (Target::Message(m.id), "Sticker"))
+            .map(|m| (Target::Message(m.id), RECENT_LABEL))
             .collect();
         sections.push(("Recent".into(), recent));
         let mine: Vec<(Target, &'static str)> = s
@@ -436,6 +438,7 @@ impl Inbox {
             Target::Message(id) => {
                 let info = self.media.info(*id);
                 cell.id = *id as i32;
+                cell.recent = label == RECENT_LABEL;
                 cell.animated = info.as_ref().is_some_and(|i| i.animated);
                 cell.favorite = self.sticker_hash(*id).is_some_and(|h| s.favorite(&h));
                 fill(&mut cell, *id, &self.photos, &self.media);
@@ -672,14 +675,35 @@ impl Inbox {
 
     /// Take a sticker out of My stickers.
     pub fn remove_sticker(&mut self, app: &App, key: &str) {
-        let Some(Target::Library(hash)) = Target::parse(key) else {
-            return;
+        let hash = match Target::parse(key) {
+            Some(Target::Library(hash)) => hash,
+            Some(Target::Message(id)) => return self.remove_recent_sticker(app, id),
+            None => return,
         };
         if !self.stickers.entry(&hash).is_some_and(|e| e.mine) {
             return;
         }
         self.ask(app, Request::RemoveSticker(hash));
         self.notify(app, "Removed from My stickers");
+    }
+
+    /// Take a sticker out of Recent, here and on the phone. It comes back
+    /// when it is sent again.
+    fn remove_recent_sticker(&mut self, app: &App, id: i64) {
+        if !self.stickers.recent.iter().any(|m| m.id == id) {
+            return;
+        }
+        let Some(hash) = self.stickers.hashes.get(&id).cloned() else {
+            self.notify(app, "This sticker is still downloading");
+            return;
+        };
+        let hashes = &self.stickers.hashes;
+        self.stickers
+            .recent
+            .retain(|m| hashes.get(&m.id) != Some(&hash));
+        self.render_stickers(app);
+        self.ask(app, Request::RemoveRecentSticker(hash));
+        self.notify(app, "Removed from recent");
     }
 
     /// Add image files to My stickers.

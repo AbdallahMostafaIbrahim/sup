@@ -8,7 +8,7 @@ use sup_protocol::rich::{
     NoticeKind, Poll,
 };
 use sup_protocol::{
-    ChatChange, Contact, Event, Extra, Incoming, MediaInfo, MediaKind, PollKey, Rich,
+    ChatChange, Contact, Event, Extra, Incoming, ListKind, MediaInfo, MediaKind, PollKey, Rich,
 };
 use wacore::proto_helpers::MessageExt;
 use wacore::types::events::{ConnectFailureReason, Event as WaEvent};
@@ -2523,6 +2523,189 @@ pub(crate) fn sticker_action(
     action.is_favorite = Some(favorite);
     let mut value = wa::SyncActionValue::default();
     value.sticker_action = whatsapp_rust::waproto::protobuf::MessageField::some(action);
+    value.timestamp = Some(now_ms);
+    Ok((base64(&sha), value))
+}
+
+/// WhatsApp's `ListType` numbers Sup reads.
+const LIST_NONE: i32 = 0;
+const LIST_PREDEFINED: i32 = 4;
+const LIST_CUSTOM: i32 = 5;
+/// The ID whatsapp-rust gives its own Meta AI list.
+const META_AI_LIST: &str = "__meta_ai_list__";
+
+/// A chat list's definition from another device (`label_edit`). User lists
+/// and legacy labels without a type show; WhatsApp Business's predefined
+/// labels show as business labels; Unread, Groups, Favorites, inactive and
+/// system lists are kept but hidden.
+pub(crate) fn list_edit(
+    id: &str,
+    action: &wa::sync_action_value::LabelEditAction,
+    ts: i64,
+) -> Option<Event> {
+    use whatsapp_rust::waproto::protobuf::Enumeration as _;
+    if id.is_empty() {
+        return None;
+    }
+    let list_type = action.r#type.map(|t| t.to_i32());
+    let predefined = action.predefined_id;
+    let kind = match (list_type, predefined) {
+        _ if id == META_AI_LIST || action.is_active == Some(false) => ListKind::Hidden,
+        (Some(LIST_CUSTOM), _) => ListKind::Custom,
+        (None | Some(LIST_NONE), None) => ListKind::Custom,
+        (None | Some(LIST_NONE) | Some(LIST_PREDEFINED), Some(_)) => ListKind::Business,
+        _ => ListKind::Hidden,
+    };
+    Some(Event::List {
+        id: id.to_owned(),
+        name: action.name.clone().unwrap_or_default(),
+        color: action.color.unwrap_or_default(),
+        kind,
+        predefined: predefined.unwrap_or(-1),
+        list_type: list_type.unwrap_or(-1),
+        order: action.order_index.unwrap_or_default(),
+        deleted: action.deleted.unwrap_or(false),
+        ts,
+    })
+}
+
+/// A chat put in a list or taken out on another device (`label_jid`).
+pub(crate) fn list_chat(
+    id: &str,
+    chat: &str,
+    action: &wa::sync_action_value::LabelAssociationAction,
+    ts: i64,
+) -> Option<Event> {
+    let chat = bare(chat);
+    if id.is_empty() || skipped_chat(&chat) {
+        return None;
+    }
+    Some(Event::ListChat {
+        id: id.to_owned(),
+        chat,
+        on: action.labeled?,
+        ts,
+    })
+}
+
+/// The whole list of favorite chats from another device (`favorites`).
+pub(crate) fn favorites(action: &wa::sync_action_value::FavoritesAction, ts: i64) -> Event {
+    let chats = action
+        .favorites
+        .iter()
+        .filter_map(|f| f.id.as_deref())
+        .map(bare)
+        .filter(|c| !skipped_chat(c))
+        .collect();
+    Event::Favorites { chats, ts }
+}
+
+/// A quick reply from another device (`quick_reply`). A deletion is a set
+/// with `deleted`; anything else needs a shortcut and a message, as WhatsApp
+/// Web requires.
+pub(crate) fn quick_reply(
+    id: &str,
+    action: &wa::sync_action_value::QuickReplyAction,
+    ts: i64,
+) -> Option<Event> {
+    let deleted = action.deleted.unwrap_or(false);
+    let shortcut = action.shortcut.clone().unwrap_or_default();
+    let message = action.message.clone().unwrap_or_default();
+    if id.is_empty() || (!deleted && (shortcut.is_empty() || message.is_empty())) {
+        return None;
+    }
+    Some(Event::QuickReply {
+        reply: sup_protocol::QuickReply {
+            id: id.to_owned(),
+            shortcut,
+            message,
+            keywords: action.keywords.clone(),
+            count: action.count.unwrap_or_default().max(0),
+            deleted,
+        },
+        ts,
+    })
+}
+
+/// A sticker removed from the recent list on another device
+/// (`removeRecentSticker`). Entries sent up to `lastStickerSentTs` go; WhatsApp
+/// Web drops the entry whatever its time when the field is missing, so Sup
+/// takes the change's own time then. whatsapp-rust's tests carry
+/// milliseconds; a value that reads as seconds is scaled.
+pub(crate) fn recent_removed(
+    filehash: &str,
+    action: &wa::sync_action_value::RemoveRecentStickerAction,
+    ts: i64,
+) -> Option<Event> {
+    let sha = unbase64(filehash).filter(|s| s.len() == 32)?;
+    let until = match action.last_sticker_sent_ts {
+        Some(t) if t > 0 && t < 100_000_000_000 => t * 1000,
+        Some(t) if t > 0 => t,
+        _ => ts,
+    };
+    Some(Event::RecentStickerRemoved {
+        hash: hex(&sha),
+        until,
+    })
+}
+
+/// The definition `label_edit` carries for a list made or changed in Sup,
+/// as whatsapp-rust's `Labels::write_label` builds it. A list Sup made is a
+/// custom list.
+pub(crate) fn chat_label(
+    id: &str,
+    name: &str,
+    color: i32,
+    predefined: i32,
+    list_type: i32,
+    order: i32,
+) -> whatsapp_rust::ChatLabel {
+    let mut label = if list_type < 0 && predefined < 0 {
+        whatsapp_rust::ChatLabel::custom(id, name)
+    } else {
+        let mut l = whatsapp_rust::ChatLabel::new(id, name);
+        l.list_type = (list_type >= 0).then_some(list_type);
+        l.predefined_id = (predefined >= 0).then_some(predefined);
+        l.is_active = Some(true);
+        l
+    };
+    label.color = Some(color);
+    label.order_index = Some(order);
+    label
+}
+
+/// The `favorites` value for the whole list, as WhatsApp Web sends it.
+pub(crate) fn favorites_value(chats: &[String], now_ms: i64) -> wa::SyncActionValue {
+    let mut action = wa::sync_action_value::FavoritesAction::default();
+    action.favorites = chats
+        .iter()
+        .map(|c| {
+            let mut f = wa::sync_action_value::favorites_action::Favorite::default();
+            f.id = Some(c.clone());
+            f
+        })
+        .collect();
+    let mut value = wa::SyncActionValue::default();
+    value.favorites_action = whatsapp_rust::waproto::protobuf::MessageField::some(action);
+    value.timestamp = Some(now_ms);
+    value
+}
+
+/// The `removeRecentSticker` index part and value for file `hash`, in
+/// lowercase hex. `last_sent` is in Unix milliseconds.
+pub(crate) fn unrecent_value(
+    hash: &str,
+    last_sent: i64,
+    now_ms: i64,
+) -> Result<(String, wa::SyncActionValue), String> {
+    let sha = unhex(hash)
+        .filter(|s| s.len() == 32)
+        .ok_or_else(|| DAMAGED.to_string())?;
+    let mut action = wa::sync_action_value::RemoveRecentStickerAction::default();
+    action.last_sticker_sent_ts = Some(last_sent);
+    let mut value = wa::SyncActionValue::default();
+    value.remove_recent_sticker_action =
+        whatsapp_rust::waproto::protobuf::MessageField::some(action);
     value.timestamp = Some(now_ms);
     Ok((base64(&sha), value))
 }
@@ -5140,5 +5323,202 @@ mod tests {
         // Plain text stays plain.
         let plain = edited("just words".into(), None, None, &[], None);
         assert_eq!(plain.conversation.as_deref(), Some("just words"));
+    }
+
+    #[test]
+    fn lists_from_the_phone_tell_user_lists_from_labels_and_built_ins() {
+        use wa::sync_action_value::{LabelEditAction, label_edit_action::ListType};
+        let mut work = LabelEditAction::default();
+        work.name = Some("عمل · Work".into());
+        work.color = Some(3);
+        work.order_index = Some(2);
+        work.r#type = Some(ListType::CUSTOM);
+        let Some(Event::List {
+            name,
+            color,
+            kind,
+            list_type,
+            order,
+            deleted,
+            ..
+        }) = list_edit("5", &work, 9)
+        else {
+            panic!("a list");
+        };
+        assert_eq!(
+            (name.as_str(), color, kind, list_type, order, deleted),
+            ("عمل · Work", 3, ListKind::Custom, 5, 2, false)
+        );
+        // A legacy label without a type is the user's; a predefined one is
+        // a Business label.
+        let mut legacy = LabelEditAction::default();
+        legacy.name = Some("Old".into());
+        assert!(matches!(
+            list_edit("6", &legacy, 9),
+            Some(Event::List {
+                kind: ListKind::Custom,
+                list_type: -1,
+                ..
+            })
+        ));
+        let mut order = LabelEditAction::default();
+        order.name = Some("New order".into());
+        order.predefined_id = Some(2);
+        assert!(matches!(
+            list_edit("7", &order, 9),
+            Some(Event::List {
+                kind: ListKind::Business,
+                predefined: 2,
+                ..
+            })
+        ));
+        let mut unread = LabelEditAction::default();
+        unread.r#type = Some(ListType::UNREAD);
+        assert!(matches!(
+            list_edit("8", &unread, 9),
+            Some(Event::List {
+                kind: ListKind::Hidden,
+                ..
+            })
+        ));
+        let mut off = work.clone();
+        off.is_active = Some(false);
+        assert!(matches!(
+            list_edit("5", &off, 9),
+            Some(Event::List {
+                kind: ListKind::Hidden,
+                ..
+            })
+        ));
+        assert!(matches!(
+            list_edit(META_AI_LIST, &work, 9),
+            Some(Event::List {
+                kind: ListKind::Hidden,
+                ..
+            })
+        ));
+        assert!(list_edit("", &work, 9).is_none());
+
+        // A list Sup made goes out as a custom list; one from the phone
+        // keeps its numbers.
+        let label = chat_label("9", "Family", 4, -1, -1, 1);
+        assert_eq!((label.color, label.order_index), (Some(4), Some(1)));
+        assert_eq!(
+            label.list_type,
+            whatsapp_rust::ChatLabel::custom("9", "Family").list_type
+        );
+        let label = chat_label("7", "New order", 1, 2, 4, 0);
+        assert_eq!((label.predefined_id, label.list_type), (Some(2), Some(4)));
+    }
+
+    #[test]
+    fn list_chats_favorites_and_quick_replies_map_from_the_phone() {
+        use wa::sync_action_value::{
+            FavoritesAction, LabelAssociationAction, QuickReplyAction, favorites_action::Favorite,
+        };
+        let mut on = LabelAssociationAction::default();
+        on.labeled = Some(true);
+        assert_eq!(
+            list_chat("3", "100000000000001:4@lid", &on, 7),
+            Some(Event::ListChat {
+                id: "3".into(),
+                chat: "100000000000001@lid".into(),
+                on: true,
+                ts: 7
+            })
+        );
+        assert!(
+            list_chat(
+                "3",
+                "x@s.whatsapp.net",
+                &LabelAssociationAction::default(),
+                7
+            )
+            .is_none()
+        );
+        assert!(list_chat("3", "status@broadcast", &on, 7).is_none());
+
+        let mut favs = FavoritesAction::default();
+        for id in [
+            "201001234567@s.whatsapp.net",
+            "status@broadcast",
+            "120363000000000001@g.us",
+        ] {
+            let mut f = Favorite::default();
+            f.id = Some(id.into());
+            favs.favorites.push(f);
+        }
+        assert_eq!(
+            favorites(&favs, 5),
+            Event::Favorites {
+                chats: vec![
+                    "201001234567@s.whatsapp.net".into(),
+                    "120363000000000001@g.us".into()
+                ],
+                ts: 5
+            }
+        );
+        let value = favorites_value(&["a@s.whatsapp.net".into()], 11);
+        let back = favorites(value.favorites_action.as_option().unwrap(), 11);
+        assert_eq!(
+            back,
+            Event::Favorites {
+                chats: vec!["a@s.whatsapp.net".into()],
+                ts: 11
+            }
+        );
+
+        let mut q = QuickReplyAction::default();
+        q.shortcut = Some("شكرا".into());
+        q.message = Some("شكراً لك! Thanks".into());
+        q.keywords = vec!["thanks".into()];
+        q.count = Some(4);
+        let Some(Event::QuickReply { reply, ts: 3 }) = quick_reply("12", &q, 3) else {
+            panic!("a quick reply");
+        };
+        assert_eq!(
+            (reply.shortcut.as_str(), reply.count, reply.deleted),
+            ("شكرا", 4, false)
+        );
+        let mut gone = QuickReplyAction::default();
+        gone.deleted = Some(true);
+        assert!(
+            matches!(quick_reply("12", &gone, 3), Some(Event::QuickReply { reply, .. }) if reply.deleted)
+        );
+        assert!(
+            quick_reply("13", &QuickReplyAction::default(), 3).is_none(),
+            "no shortcut"
+        );
+    }
+
+    #[test]
+    fn recent_sticker_removals_round_trip_their_hash_and_time() {
+        use wa::sync_action_value::RemoveRecentStickerAction;
+        let hash = "ab".repeat(32);
+        let (index, value) = unrecent_value(&hash, 1_700_000_000_123, 9).unwrap();
+        let action = value.remove_recent_sticker_action.as_option().unwrap();
+        assert_eq!(
+            recent_removed(&index, action, 9),
+            Some(Event::RecentStickerRemoved {
+                hash: hash.clone(),
+                until: 1_700_000_000_123
+            })
+        );
+        // Seconds read as seconds; a missing time takes the change's time.
+        let mut secs = RemoveRecentStickerAction::default();
+        secs.last_sticker_sent_ts = Some(1_700_000_000);
+        assert!(matches!(
+            recent_removed(&index, &secs, 9),
+            Some(Event::RecentStickerRemoved {
+                until: 1_700_000_000_000,
+                ..
+            })
+        ));
+        assert!(matches!(
+            recent_removed(&index, &RemoveRecentStickerAction::default(), 9),
+            Some(Event::RecentStickerRemoved { until: 9, .. })
+        ));
+        assert!(recent_removed("bm90IGEgaGFzaA==", &secs, 9).is_none());
+        assert!(unrecent_value("zz", 1, 1).is_err());
     }
 }

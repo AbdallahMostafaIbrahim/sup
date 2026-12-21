@@ -1054,7 +1054,7 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
                 "favorites" => s.chip_pick(app, "favorites"),
                 "folder-editor" => {
                     s.chip_pick(app, "all");
-                    s.open_folder(app, Some(1), vec![]);
+                    s.open_folder(app, Some("f1"), vec![]);
                 }
                 "chip-menu" => {
                     s.chip_pick(app, "all");

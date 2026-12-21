@@ -1,0 +1,100 @@
+// Save a person to contacts or change their contact name. The name goes
+// to the phone's address book through WhatsApp. Rust owns the state; see
+// src/inbox/contact.rs. Enter saves and Esc closes.
+import {SingleLine, Label, Theme, Motion, Ease, IconBtn, MenuItem} from "controls.slint";
+
+export global ContactEdit {
+    in-out property <string> title: "Save to contacts";
+    // The number the contact saves under, as shown.
+    in-out property <string> phone;
+    in-out property <string> first;
+    in-out property <string> last;
+    in-out property <string> error;
+    callback save();
+}
+
+component Field inherits Rectangle {
+    in property <string> hint;
+    in-out property <string> text <=> input.text;
+    callback key(KeyEvent) -> EventResult;
+    callback accepted();
+    forward-focus: input;
+    height: 40px; border-radius: 10px;
+    background: Theme.field;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.mint.transparentize(30%) : Theme.edge;
+    animate border-color { duration: Motion.base; easing: ease-out; }
+    if input.empty: Label { x: 14px; width: parent.width - 28px; text: root.hint; color: Theme.muted; font-size: 14px; }
+    input := SingleLine {
+        x: 14px; width: parent.width - 28px; height: parent.height;
+        font-size: 14px; label: root.hint;
+        accepted => { root.accepted(); }
+        key-pressed(e) => { return root.key(e); }
+    }
+}
+
+export component ContactDialog inherits Rectangle {
+    in property <bool> open: true;
+    callback cancel();
+    private property <bool> ready: open;
+    width: 400px; height: 268px;
+    border-radius: 16px; background: Theme.dialog; clip: true;
+    border-width: 1px; border-color: Theme.edge-soft;
+    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
+    opacity: ready ? 1 : 0;
+    transform-scale: ready || Motion.reduce ? 1 : 0.96;
+    animate opacity { duration: Motion.menu; easing: ease-out; }
+    animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
+    accessible-role: groupbox;
+    accessible-label: ContactEdit.title;
+    init => { first.focus(); }
+    function keys(e: KeyEvent) -> EventResult {
+        if e.text == Key.Escape { root.cancel(); return accept; }
+        return reject;
+    }
+
+    TouchArea {}
+    Text { x: 22px; y: 18px; width: parent.width - 80px; height: 28px; text: ContactEdit.title; font-size: 18px; font-weight: 700; color: Theme.text; vertical-alignment: center; overflow: elide; }
+    IconBtn { x: parent.width - 52px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; tip-end: true; fired => { root.cancel(); } }
+    Label { x: 22px; y: 48px; height: 20px; width: parent.width - 44px; text: ContactEdit.phone; font-size: 12px; color: Theme.muted; }
+    first := Field {
+        x: 20px; y: 76px; width: parent.width - 40px;
+        hint: "First name";
+        text <=> ContactEdit.first;
+        key(e) => {
+            if e.text == Key.Tab && !e.modifiers.shift { last.focus(); return accept; }
+            return root.keys(e);
+        }
+        accepted => { ContactEdit.save(); }
+    }
+    last := Field {
+        x: 20px; y: 126px; width: parent.width - 40px;
+        hint: "Last name (optional)";
+        text <=> ContactEdit.last;
+        key(e) => {
+            if e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift) { first.focus(); return accept; }
+            return root.keys(e);
+        }
+        accepted => { ContactEdit.save(); }
+    }
+    Rectangle {
+        y: parent.height - 70px; height: 70px;
+        Rectangle { y: 0; height: 1px; background: Theme.line; }
+        if ContactEdit.error != "": Label { x: 22px; width: parent.width - 260px; text: ContactEdit.error; font-size: 12px; color: Theme.danger-ink; wrap: word-wrap; }
+        MenuItem {
+            x: parent.width - 236px; y: 17px; width: 100px; label: "Cancel";
+            icon: @image-url("../../../assets/icons/x.svg");
+            fired => { root.cancel(); }
+        }
+        Rectangle {
+            property <bool> can: ContactEdit.first != "" || ContactEdit.last != "";
+            x: parent.width - 126px; y: 17px; width: 106px; height: 36px; border-radius: 9px;
+            background: !can ? Theme.surface : save-area.has-hover ? Theme.mint-hover : Theme.mint;
+            animate background { duration: Motion.quick; }
+            accessible-role: button; accessible-label: "Save contact (Enter)"; accessible-enabled: can;
+            accessible-action-default => { if can { ContactEdit.save(); } }
+            Label { text: "Save"; font-weight: 600; color: !can ? Theme.muted : Theme.on-accent; horizontal-alignment: center; }
+            save-area := TouchArea { enabled: can; mouse-cursor: pointer; clicked => { ContactEdit.save(); } }
+        }
+    }
+}

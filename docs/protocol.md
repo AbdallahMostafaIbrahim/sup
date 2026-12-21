@@ -177,6 +177,59 @@ Since December 21, 2026, at the owner's request, Sup sends its own chat changes 
 
 State that syncs before a chat has messages is kept out of sight. The chat appears with its state when a message arrives. A star for a message older than the stored history is dropped.
 
+## Lists, favorites, quick replies and contacts
+
+Since December 22, 2026, Sup syncs WhatsApp's chat lists, favorite chats, quick replies, the recent sticker list and contact names with the phone. Status: engine tests against a scripted connection and the mock server, and adapter tests on synthetic actions. None are live results.
+
+| Item | From the phone | Changed in Sup |
+| --- | --- | --- |
+| Chat lists: create, rename, colour, delete | Stored and shown as chips with the list's colour | Create, rename and delete sent. Sup picks the colour of a new list; it offers no colour picker |
+| Chats in a list | Stored and shown | Sent, one change per chat |
+| Business labels, such as "New order" | Shown as chips. Their chats sync both ways | Not editable here: their names and colours belong to WhatsApp Business |
+| Built-in lists: Unread, Groups, Favorites and system lists | Not shown as lists. Sup has its own Unread, Favorites and Groups chips | Not applicable |
+| Favorite chats | Stored and shown in the Favorites chip | Sent as the whole list |
+| Quick replies: shortcut, message, keywords | Stored and offered after "/" in the composer | Created, edited and deleted in Settings, Quick replies. Sent only on a WhatsApp Business account |
+| Remove a sticker from Recent | Hidden from Recent until it is sent or received again | Sent to the phone |
+| Contact name | Applied to names everywhere at once | Saved from the profile, "Save to contacts" or "Edit contact name", and sent |
+| Contact removed | The address book name goes; the person's own name shows | Not offered |
+
+Traffic rules are those of [chat state](#chat-state): the same outbox and pump. A change goes out only when the user makes it, one at a time, at least `state_gap` (1 second) apart. A refused change waits twice as long each time, up to 10 minutes. Nothing goes while sending is locked. Account-wide rows have an empty chat: `list:<id>`, `favorites`, `quick:<id>` and `unrecent:<hash>`. A chat's place in a list is a `list:<id>` row on that chat. A contact is a `contact` row on the phone-number chat.
+
+**Conflicts.** A change from the phone applies when it is at least as new as the stored one and then replaces the queued change of the same kind. An older one, such as an echo, is skipped.
+
+**Library checks.** Checked in the pinned whatsapp-rust revision `8d17998`, `wacore/appstate/src/schemas.rs` and `src/features`:
+
+| Action | Collection, version, index | Sup sends with |
+| --- | --- | --- |
+| `labelEditAction` | `regular`, 3, `["label_edit", id]` | `client.labels().write_label` and `delete_label`. A deletion is a `Set` with `deleted` true |
+| `labelAssociationAction` | `regular`, 3, `["label_jid", id, chat]` | `labels().add_chat_label` and `remove_chat_label` |
+| `favoritesAction` | `regular_high`, 1, `["favorites"]` | `send_app_state_action(&schemas::FAVORITES, &[], ..)`. The library has no typed sender. The action carries the whole list |
+| `quickReplyAction` | `regular`, 2, `["quick_reply", id]` | `client.quick_replies().set_quick_reply` and `delete_quick_reply` |
+| `removeRecentStickerAction` | `regular_low`, 7, `["removeRecentSticker", filehash]` | `send_app_state_action(&schemas::REMOVE_RECENT_STICKER, ..)`. The library has no typed sender. `lastStickerSentTs` goes in milliseconds, as the library's tests use |
+| `contactAction` | `critical_unblock_low`, 2, `["contact", jid]` | `chat_actions().save_contact` with the full and first name, saved to the phone's address book. It takes a phone number, so Sup resolves a LID first and refuses without one |
+
+- **List IDs.** New lists get the next free number after the highest list ID Sup knows, deleted ones included, as the library's own label allocator does. A list made offline here and one made on the phone at the same time can take the same ID. Not handled; the newer change wins.
+- **List kinds.** `listType` CUSTOM, or none without a `predefinedId`, is a list the user made. A `predefinedId` marks a Business label. Inactive lists, the Meta AI list and other types stay hidden.
+- **The chat's address.** A list change from the phone names a direct chat as the phone does, and Sup keeps that as the chat's state address, as for [chat state](#chat-state). Favorites do the same.
+- **Business accounts.** Quick replies are a WhatsApp Business feature. Sup knows the account is Business when pairing reports a business name or an `smb` platform, or when the phone sends a quick reply. Until then quick replies stay on this PC, and Settings says so. When Sup learns it, quick replies made here queue and go out. Pairing reports this only once; an account linked before this change learns it from its first quick reply.
+- **Recent stickers.** WhatsApp drops a recent entry whose last send is not newer than `lastStickerSentTs`. Sup hides a sticker from Recent the same way: messages up to that time. A value that looks like seconds is read as seconds.
+
+**Folders and lists.** Sup's own folders stay on this PC; the chip shows no colour dot. A folder turns into a list when it is saved with "Sync with phone", which is on for new folders when Sup is linked. Demo chats cannot join a list. Favorites of WhatsApp chats follow the phone. The first time the phone's favorites arrive, favorites kept on this PC that the phone lacks move to a folder named "Favorites on this PC", with a notice, so none are lost. Until the phone's favorites arrive, the ones kept here show.
+
+### Checked with a scripted connection and the mock
+
+| Check | Test |
+| --- | --- |
+| Lists, Business labels and hidden lists arrive; a LID finds the chat; a new list takes the next ID and goes with its chats one at a time; a refusal retries; a rename keeps the phone's numbers; a removal names the chat as the phone does; older phone changes are skipped and newer ones win; names stay unique; deletions go both ways | `lists_follow_the_phone_and_changes_here_wait_their_turn` |
+| The phone's favorites arrive by LID; favorites, a contact name and a quick reply wait while sending is locked; quick replies wait for a business account, then go; shortcuts stay unique; phone quick replies and contact removals apply | `favorites_contacts_and_quick_replies_wait_while_sending_is_locked` |
+| A list, its chat, favorites and a contact name reach the account's second device; a refused deletion retries and arrives | `a_second_device_hears_of_lists_favorites_and_contact_names` (mock) |
+| A sticker removed from Recent leaves both devices and comes back when sent again | `a_sticker_removed_from_recent_leaves_every_device_until_it_comes_again` (mock) |
+| The store keeps the newest list change and favorites, quick replies and hidden stickers | `lists_keep_the_newest_change_and_their_chats`, `favorites_quick_replies_and_recent_stickers_sync_state` |
+| Adapter: list kinds, list chats, favorites, quick replies and recent sticker times map from synthetic actions | `map.rs` tests |
+| UI: list chips keep their place, the phone's favorites win and Undo sends the difference; "/" finds quick replies | `folders.rs` and `inbox/quick.rs` tests |
+
+Not checked live: that the phone accepts each change and shows it, list colours as the phone draws them, whether a new link receives lists and quick replies it already had, and Business detection on an account linked before this change.
+
 ## Stickers
 
 Sup sends a sticker as a WebP sticker message through the media send path: stored with its file first, then paced and retried like any media send. Favorites and My stickers live in the archive's `stickers` table, the last archive step, keyed by the file's SHA-256. The table keeps each file, so cache cleanup never takes a favorite.
@@ -199,7 +252,7 @@ Checked in the pinned whatsapp-rust revision `8d17998`:
 - Incoming changes arrive as `Event::FavoriteStickerUpdate`, with a `StickerAction` that carries the direct path, media key, encrypted hash, MIME type, size and `isFavorite`. The adapter turns these into a download handle.
 - Only `Set` counts. Unfavoriting is a `Set` with `isFavorite` false. An action without `isFavorite` is malformed, as in WhatsApp Web, and Sup ignores it.
 - `Client::send_app_state_action(&schemas::FAVORITE_STICKER, &[filehash], &value)` sends a change. The index names no chat, so the LID or phone number question that holds back archive and pin does not apply.
-- `removeRecentSticker` arrives as `Event::RemoveRecentStickerUpdate`. Sup ignores it: its Recent list comes from stored messages.
+- `removeRecentSticker` arrives as `Event::RemoveRecentStickerUpdate`. Sup hides the sticker from Recent; see [lists, favorites, quick replies and contacts](#lists-favorites-quick-replies-and-contacts).
 - The abprop `favorite_sticker_sync_after_pairing_enabled_web` defaults to false. A new link may not receive the favorites the phone already has, only changes made after it. Not checked live.
 
 | Change | From the phone | Made in Sup |
@@ -207,7 +260,7 @@ Checked in the pinned whatsapp-rust revision `8d17998`:
 | Favorite a received sticker | Stored; its file downloads once | Sent to the phone |
 | Favorite a sticker Sup made or sent | Not applicable | Kept on this PC. It has no download handle, so the phone could not fetch it |
 | Unfavorite | Applied when newer than the stored change | Sent to the phone |
-| Remove from recent stickers | Ignored | Not offered |
+| Remove from recent stickers | Hidden from Recent until sent or received again | Sent to the phone. The cross on a recent sticker, or Delete |
 | My stickers | Not applicable | Kept on this PC |
 
 Traffic rules: a change goes out only when the user makes it. One change is in flight at a time, at most one every 2 seconds. A refused change shows one notice and tries again after 4 seconds, doubling up to 10 minutes. Nothing goes out while sending is locked. A favorite from the phone wins over a stored change only when it is newer. Its file downloads one at a time and must match the hash.

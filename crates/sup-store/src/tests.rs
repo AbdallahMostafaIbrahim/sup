@@ -2949,3 +2949,111 @@ fn forward_scores_and_round_videos_survive_the_archive() {
         Forward::MANY
     );
 }
+
+#[test]
+fn lists_keep_the_newest_change_and_their_chats() {
+    let (_dir, a) = archive();
+    let row = |id: &str, name: &str, ts: i64| ListRow {
+        id: id.into(),
+        name: name.into(),
+        color: 3,
+        ts,
+        ..Default::default()
+    };
+    assert!(a.put_list(&row("4", "Work", 100)).unwrap());
+    assert!(a.put_list(&row("2", "عائلة", 100)).unwrap());
+    // An older change, such as an echo, never undoes a newer one.
+    assert!(!a.put_list(&row("4", "Old name", 50)).unwrap());
+    assert!(a.put_list(&row("4", "Work · 2", 150)).unwrap());
+    assert!(
+        a.put_list_chat("4", "mira@s.whatsapp.net", true, 100)
+            .unwrap()
+    );
+    assert!(a.put_list_chat("4", "g1@g.us", true, 110).unwrap());
+    assert!(!a.put_list_chat("4", "g1@g.us", false, 90).unwrap());
+    let lists = a.lists().unwrap();
+    let names: Vec<&str> = lists.iter().map(|l| l.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["عائلة", "Work · 2"],
+        "ordered by ID when the order ties"
+    );
+    assert_eq!(lists[1].chats, ["mira@s.whatsapp.net", "g1@g.us"]);
+    assert!(
+        a.put_list_chat("4", "mira@s.whatsapp.net", false, 200)
+            .unwrap()
+    );
+    assert_eq!(a.lists().unwrap()[1].chats, ["g1@g.us"]);
+    // Hidden and deleted lists stay as rows but do not show.
+    let mut builtin = row("1", "Unread", 10);
+    builtin.kind = ListKind::Hidden;
+    a.put_list(&builtin).unwrap();
+    let mut gone = row("2", "عائلة", 300);
+    gone.deleted = true;
+    assert!(a.put_list(&gone).unwrap());
+    let shown: Vec<String> = a.lists().unwrap().into_iter().map(|l| l.id).collect();
+    assert_eq!(shown, ["4"]);
+    assert!(a.list("2").unwrap().unwrap().deleted);
+    assert_eq!(a.next_list_id().unwrap(), "5", "deleted IDs stay taken");
+}
+
+#[test]
+fn favorites_quick_replies_and_recent_stickers_sync_state() {
+    let (_dir, a) = archive();
+    let chats = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert!(!a.favorites_known().unwrap());
+    assert!(a.put_favorites(&chats(&["b", "a", "b"]), 0).unwrap());
+    assert!(a.favorites_known().unwrap());
+    assert_eq!(a.favorites().unwrap(), ["b", "a"]);
+    assert!(a.put_favorites(&chats(&["c"]), 500).unwrap());
+    assert!(!a.put_favorites(&chats(&["old"]), 400).unwrap());
+    assert_eq!(a.favorites().unwrap(), ["c"]);
+    assert!(a.put_favorites(&[], 600).unwrap());
+    assert!(a.favorites().unwrap().is_empty());
+
+    let reply = QuickReply {
+        id: a.next_quick_reply_id().unwrap(),
+        shortcut: "thanks".into(),
+        message: "شكرا! Thanks for your order".into(),
+        keywords: vec!["thanks".into(), "order".into()],
+        ts: 100,
+        synced: false,
+        ..Default::default()
+    };
+    assert_eq!(reply.id, "1");
+    assert!(a.put_quick_reply(&reply).unwrap());
+    assert_eq!(a.quick_replies().unwrap(), std::slice::from_ref(&reply));
+    assert_eq!(a.unsynced_quick_replies().unwrap().len(), 1);
+    a.quick_reply_synced("1", 99).unwrap();
+    assert_eq!(
+        a.unsynced_quick_replies().unwrap().len(),
+        1,
+        "an older send"
+    );
+    a.quick_reply_synced("1", 100).unwrap();
+    assert!(a.unsynced_quick_replies().unwrap().is_empty());
+    let mut gone = reply.clone();
+    gone.deleted = true;
+    gone.ts = 200;
+    assert!(a.put_quick_reply(&gone).unwrap());
+    assert!(a.quick_replies().unwrap().is_empty());
+    assert!(!a.put_quick_reply(&reply).unwrap(), "the delete is newer");
+    assert_eq!(a.next_quick_reply_id().unwrap(), "2");
+
+    a.hide_recent_sticker("ab", 500).unwrap();
+    a.hide_recent_sticker("ab", 300).unwrap();
+    assert_eq!(a.hidden_recent_stickers().unwrap()["ab"], 500);
+
+    assert_eq!(a.sync_flag("business").unwrap(), 0);
+    a.set_sync_flag("business", 1).unwrap();
+    assert_eq!(a.sync_flag("business").unwrap(), 1);
+
+    a.upsert_contact("mira@s.whatsapp.net", "Mira Haddad")
+        .unwrap();
+    assert_eq!(
+        a.names().unwrap().book("mira@s.whatsapp.net"),
+        Some("Mira Haddad")
+    );
+    a.remove_contact("mira@s.whatsapp.net").unwrap();
+    assert_eq!(a.names().unwrap().book("mira@s.whatsapp.net"), None);
+}

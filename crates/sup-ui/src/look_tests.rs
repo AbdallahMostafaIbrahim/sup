@@ -97,6 +97,116 @@ fn chip_keys(app: &App) -> Vec<String> {
         .collect()
 }
 
+fn lists_update(
+    lists: Vec<sup_store::ChatList>,
+    favorites: Vec<String>,
+    created: Option<&str>,
+) -> sup_engine::Update {
+    sup_engine::Update::Lists {
+        lists,
+        favorites,
+        favorites_known: true,
+        created: created.map(str::to_string),
+    }
+}
+
+fn chat_list(id: &str, name: &str, chats: Vec<String>) -> sup_store::ChatList {
+    sup_store::ChatList {
+        id: id.into(),
+        name: name.into(),
+        color: 3,
+        kind: sup_store::ListKind::Custom,
+        chats,
+    }
+}
+
+#[test]
+fn lists_sync_with_the_phone_and_favorites_follow_it() {
+    let (app, state, log) = synced();
+    let mut s = state.borrow_mut();
+    let (a, b) = (s.chat_tag(0), s.chat_tag(1));
+    // A favorite kept on this PC that the phone lacks moves to a folder
+    // the first time the phone's favorites arrive.
+    s.open_chat_menu(&app, 0, 10.0, 10.0);
+    s.act(&app, "chat-favorite", -2);
+    log.borrow_mut().clear();
+    s.apply(
+        &app,
+        lists_update(
+            vec![chat_list("3", "عمل · Work", vec![b.clone()])],
+            vec![b.clone()],
+            None,
+        ),
+    );
+    assert_eq!(
+        chip_keys(&app),
+        ["all", "unread", "favorites", "groups", "f1", "l3"]
+    );
+    let chips = app.get_chips();
+    assert_eq!(chips.row_data(4).unwrap().label, "Favorites on this PC");
+    assert_eq!(chips.row_data(5).unwrap().label, "عمل · Work");
+    let b_name = s.chats[1].borrow().name.clone();
+    s.chip_pick(&app, "favorites");
+    assert_eq!(listed(&app), [b_name], "the phone's favorites win");
+    s.chip_pick(&app, "f1");
+    assert_eq!(listed(&app), ["Mira (mock)"]);
+    s.chip_pick(&app, "all");
+    let list = chips.row_data(5).unwrap();
+    assert!(list.synced && list.custom);
+    assert!(!chips.row_data(4).unwrap().synced, "a folder has no dot");
+
+    // A new list goes to the engine and opens when the engine names it.
+    s.open_folder(&app, None, vec![0]);
+    app.set_folder_name("Clients".into());
+    s.folder_save(&app);
+    assert!(log.borrow().iter().any(|r| matches!(r,
+        Request::SaveList { id: None, name, chats, .. } if name == "Clients" && *chats == [a.clone()])));
+    s.apply(
+        &app,
+        lists_update(
+            vec![
+                chat_list("3", "عمل · Work", vec![b.clone()]),
+                chat_list("4", "Clients", vec![a.clone()]),
+            ],
+            vec![b.clone()],
+            Some("4"),
+        ),
+    );
+    assert_eq!(app.get_chip(), "l4");
+
+    // Favorites and list changes go to the phone; Undo sends them back.
+    log.borrow_mut().clear();
+    s.open_chat_menu(&app, 0, 10.0, 10.0);
+    s.act(&app, "chat-favorite", -2);
+    s.open_chat_menu(&app, 0, 10.0, 10.0);
+    s.act(&app, "list-toggle:3", -2);
+    {
+        let sent = log.borrow();
+        assert!(
+            sent.iter().any(
+                |r| matches!(r, Request::Favorite { on: true, chats } if *chats == [a.clone()])
+            )
+        );
+        assert!(sent.iter().any(|r| matches!(r, Request::ListChats { id, on: true, chats } if id == "3" && *chats == [a.clone()])));
+    }
+    log.borrow_mut().clear();
+    s.act(&app, "undo-chats", -1);
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|r| matches!(r, Request::ListChats { id, on: false, .. } if id == "3"))
+    );
+    // Deleting a list asks the engine.
+    s.chip_menu(&app, "l4", 10.0, 10.0);
+    s.act(&app, "chip-delete", -2);
+    assert!(
+        log.borrow()
+            .iter()
+            .any(|r| matches!(r, Request::DeleteList(id) if id == "4"))
+    );
+    assert!(!chip_keys(&app).contains(&"l4".to_string()));
+}
+
 #[test]
 fn folders_filter_the_list_and_stay_on_this_pc() {
     let (app, state, log) = synced();
@@ -104,6 +214,8 @@ fn folders_filter_the_list_and_stay_on_this_pc() {
     s.open_folder(&app, None, vec![1]);
     assert_eq!(app.get_modal(), "folder");
     assert_eq!(app.get_folder_picked(), 1);
+    assert!(app.get_folder_sync(), "new folders sync when Sup is linked");
+    app.set_folder_sync(false);
     app.set_folder_name("  Work  ".into());
     s.folder_save(&app);
     assert_eq!(app.get_modal(), "");
@@ -115,9 +227,13 @@ fn folders_filter_the_list_and_stay_on_this_pc() {
     assert_eq!(listed(&app), ["Mock group"]);
     // A second folder can't take the same name.
     s.open_folder(&app, None, vec![0]);
+    app.set_folder_sync(false);
     app.set_folder_name("work".into());
     s.folder_save(&app);
-    assert_eq!(app.get_folder_error(), "A folder with this name exists");
+    assert_eq!(
+        app.get_folder_error(),
+        "A folder or list with this name exists"
+    );
     app.set_modal("".into());
     // Folders save as UI state and never reach WhatsApp.
     let keys: Vec<String> = saved(&log).into_iter().map(|(k, _)| k).collect();

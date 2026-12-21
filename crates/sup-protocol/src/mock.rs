@@ -1784,6 +1784,19 @@ impl State {
             Command::SyncState { tag, chat, change } => {
                 let ok = !self.take(Fault::FailNextAppState);
                 if ok {
+                    // The account's other devices hear of list, favorite,
+                    // quick reply, sticker and contact changes.
+                    if let Some(event) = echo(&chat, &change) {
+                        let others: Vec<u64> = self
+                            .clients
+                            .iter()
+                            .filter(|(id, c)| **id != client && c.account.as_deref() == Some(&me))
+                            .map(|(id, _)| *id)
+                            .collect();
+                        for other in others {
+                            self.reply(other, event.clone());
+                        }
+                    }
                     self.state_changes.push((me.clone(), chat, change));
                 }
                 self.reply(client, Event::StateSent { tag, ok });
@@ -1797,6 +1810,52 @@ impl State {
         }
         true
     }
+}
+
+/// What another device of the account hears when one sends `change`, as
+/// app state sync tells it. Chat state that Sup tests apply through
+/// scripted connections stays out.
+fn echo(chat: &str, change: &crate::StateChange) -> Option<Event> {
+    use crate::StateChange as S;
+    let ts = now_ms();
+    Some(match change.clone() {
+        S::List {
+            id,
+            name,
+            color,
+            predefined,
+            list_type,
+            order,
+            deleted,
+        } => Event::List {
+            id,
+            name,
+            color,
+            kind: crate::ListKind::Custom,
+            predefined,
+            list_type,
+            order,
+            deleted,
+            ts,
+        },
+        S::ListChat { id, on } => Event::ListChat {
+            id,
+            chat: chat.to_owned(),
+            on,
+            ts,
+        },
+        S::Favorites(chats) => Event::Favorites { chats, ts },
+        S::QuickReply(reply) => Event::QuickReply { reply, ts },
+        S::RemoveRecentSticker { hash, last_sent } => Event::RecentStickerRemoved {
+            hash,
+            until: last_sent,
+        },
+        S::Contact { full_name, .. } => Event::Contacts(vec![crate::Contact {
+            jid: chat.to_owned(),
+            name: full_name,
+        }]),
+        _ => return None,
+    })
 }
 
 /// A scripted contact for mock mode. It reads each message after `delay`,

@@ -31,6 +31,8 @@ import {ToastStack, ToastItem} from "toast.slint";
 import {Updater, UpdateCard} from "update.slint";
 import {HomePage, HomeStats, HomeTally, HomeTop, HomeBar, HomeRow} from "home.slint";
 import {StickerInfo, StickerSheet} from "sticker.slint";
+import {QuickReplies, QuickItem, QuickHint, QuickReplyPopup} from "quick.slint";
+import {ContactEdit, ContactDialog} from "contact.slint";
 export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker, EmojiPane, AboutInfo }
 export { TabItem, Cap, Member, Shared, ChatWindow, Mention, Context }
 export { EditorView, EditOverlay, EditItem }
@@ -41,6 +43,7 @@ export { Recording, NowPlaying, StickerPane, StickerCell, StickerRow, Quick, Voi
 export { Thumb, Transfers, TransferRow, Storage, ChatUse, KindUse, DiagLine, Updater }
 export { RowPress }
 export { StickerSheet }
+export { QuickReplies, QuickItem, QuickHint, ContactEdit }
 export struct Counts { total:int, files:int, text:int, forward:int }
 
 export component App inherits Window {
@@ -186,6 +189,8 @@ export component App inherits Window {
     // The folder editor. See folders.slint.
     in property <string> folder-title;
     in property <bool> folder-existing;
+    in property <bool> folder-can-sync;
+    in-out property <bool> folder-sync;
     in property <[FolderPick]> folder-rows;
     in property <int> folder-picked;
     in property <string> folder-error;
@@ -301,6 +306,9 @@ export component App inherits Window {
     // `:emoji` suggestions while typing. See src/draft.rs.
     in property <[EmojiHint]> emoji-hints;
     in-out property <int> emoji-hint-index;
+    // Quick replies matching the "/word" being typed. See quick.slint.
+    in property <[QuickHint]> quick-hints;
+    in-out property <int> quick-hint-index;
     // The link preview the next send carries.
     in property <LinkCard> link-card;
     // The forward picker. See src/inbox/forward.rs.
@@ -625,6 +633,8 @@ export component App inherits Window {
     callback mention-pick(int);
     callback emoji-hint-key(string) -> bool;
     callback emoji-hint-pick(int);
+    callback quick-hint-key(string) -> bool;
+    callback quick-hint-pick(int);
     // Composer undo (false) and redo (true), plain paste and its right-click
     // menu, in window coordinates.
     callback composer-history(bool);
@@ -1503,6 +1513,14 @@ export component App inherits Window {
                 emoji-backspace(t, i) => { return root.emoji-backspace(t, i); }
                 capture(e) => {
                     if e.modifiers.shift { return false; }
+                    if root.quick-hints.length > 0 && !e.modifiers.control && !e.modifiers.alt {
+                        if e.text == Key.UpArrow { return root.quick-hint-key("up"); }
+                        if e.text == Key.DownArrow { return root.quick-hint-key("down"); }
+                        if e.text == Key.Tab || e.text == Key.Return { return root.quick-hint-key("pick"); }
+                        if e.text == Key.Escape { return root.quick-hint-key("close"); }
+                        if e.text == Key.LeftArrow || e.text == Key.RightArrow || e.text == Key.Home || e.text == Key.End { root.quick-hint-key("close"); }
+                        return false;
+                    }
                     if root.emoji-hints.length > 0 && !e.modifiers.control && !e.modifiers.alt {
                         if e.text == Key.UpArrow { return root.emoji-hint-key("up"); }
                         if e.text == Key.DownArrow { return root.emoji-hint-key("down"); }
@@ -1549,6 +1567,13 @@ export component App inherits Window {
             items: root.emoji-hints; index: root.emoji-hint-index;
             pick(i) => { root.emoji-hint-pick(i); }
             hover(i) => { root.emoji-hint-index = i; }
+        }
+        // Quick replies matching the "/word" being typed.
+        if root.quick-hints.length > 0 && root.counts.total == 0: QuickReplyPopup {
+            x: compose-box.x + 8px; y: compose-box.y - self.height - 8px;
+            items: root.quick-hints; index: root.quick-hint-index;
+            pick(i) => { root.quick-hint-pick(i); }
+            hover(i) => { root.quick-hint-index = i; }
         }
         // Members matching the @mention being typed.
         if root.mentions.length > 0 && root.counts.total == 0: MentionPopup {
@@ -1802,10 +1827,16 @@ export component App inherits Window {
             send => { root.forward-send(); }
             close => { root.dismiss(); }
         }
+        if root.modal == "contact": ContactDialog {
+            open: root.menu-open;
+            cancel => { root.dismiss(); }
+        }
         if root.modal == "folder": FolderEditor {
             height: min(root.height - 60px, 600px);
             open: root.menu-open;
             title: root.folder-title; existing: root.folder-existing;
+            can-sync: root.folder-can-sync;
+            sync <=> root.folder-sync;
             rows: root.folder-rows; picked: root.folder-picked; error: root.folder-error;
             name <=> root.folder-name;
             query <=> root.folder-query;

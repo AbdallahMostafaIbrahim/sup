@@ -50,8 +50,10 @@ pub mod storage;
 pub use profiles::ProfileCard;
 mod state;
 mod stickers;
+mod sync;
 pub use stickers::{MAX_FAVORITES, MAX_MINE, StickerFile, StickerPack};
 pub use sup_protocol::Activity;
+pub use sync::{LIST_COLORS, LIST_NAME_MAX, SHORTCUT_MAX, clean_shortcut};
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -493,6 +495,46 @@ pub enum Request {
     /// Fetch the sound a sticker message carries, by archive ID. Answers
     /// with [`Update::StickerSound`].
     StickerSound(i64),
+    /// Take a sticker out of the recent list, by file hash, here and on
+    /// the phone.
+    RemoveRecentSticker(String),
+    /// Create a chat list (`id` None) or rename or recolour list `id`, and
+    /// set its chats. Syncs with the phone. The answer is [`Update::Lists`].
+    SaveList {
+        id: Option<String>,
+        name: String,
+        /// WhatsApp's palette index, 0 to 19. None keeps it, or picks the
+        /// next one for a new list.
+        color: Option<i32>,
+        chats: Vec<String>,
+    },
+    DeleteList(String),
+    /// Put chats in list `id`, or take them out.
+    ListChats {
+        id: String,
+        chats: Vec<String>,
+        on: bool,
+    },
+    /// Add chats to the favorites or take them out. Syncs with the phone.
+    Favorite {
+        chats: Vec<String>,
+        on: bool,
+    },
+    /// Create a quick reply (`id` None) or change one. The answer is
+    /// [`Update::QuickReplies`].
+    SaveQuickReply {
+        id: Option<String>,
+        shortcut: String,
+        message: String,
+        keywords: Vec<String>,
+    },
+    DeleteQuickReply(String),
+    /// Save or rename a contact, here and in the phone's address book.
+    SaveContact {
+        jid: String,
+        first: String,
+        last: String,
+    },
     /// Load a chat from message `from` up to `before`, the oldest message
     /// the UI holds, so a jump far back keeps the history continuous. A
     /// search result or a starred message opens in place this way. Without
@@ -662,6 +704,22 @@ pub enum Update {
     },
     /// Favorites and My stickers, after any change to them.
     StickerLibrary(Vec<sup_store::LibrarySticker>),
+    /// Chat lists and favorite chats, as they sync with the phone, after
+    /// any change. `favorites_known` is false until favorites came from
+    /// the phone or from Sup once. `created` names the list the user just
+    /// made.
+    Lists {
+        lists: Vec<sup_store::ChatList>,
+        favorites: Vec<String>,
+        favorites_known: bool,
+        created: Option<String>,
+    },
+    /// Quick replies, after any change. `business` is true once Sup knows
+    /// the account is a WhatsApp Business account, so they sync.
+    QuickReplies {
+        replies: Vec<sup_store::QuickReply>,
+        business: bool,
+    },
     /// A chat's messages left the archive. Remaining ones follow in a
     /// `History` update.
     Cleared {
@@ -1990,6 +2048,8 @@ impl<P: Fn(Update)> Worker<P> {
         self.publish_cache();
         // Message menus need the favorites before the sticker tab opens.
         self.publish_library();
+        self.publish_lists(None);
+        self.publish_quick_replies();
         let mut sweep = tokio::time::interval(self.config.sweep);
         sweep.tick().await;
         loop {
@@ -3035,6 +3095,25 @@ impl<P: Fn(Update)> Worker<P> {
             } => self.sticker_event(hash, media, favorite, ts).await,
             Event::StickerFavoriteSent { hash, ok } => self.sticker_sent(hash, ok).await,
             Event::StateSent { tag, ok } => self.state_sent(tag, ok).await,
+            Event::List {
+                id,
+                name,
+                color,
+                kind,
+                predefined,
+                list_type,
+                order,
+                deleted,
+                ts,
+            } => self.list_event(
+                id, name, color, kind, predefined, list_type, order, deleted, ts,
+            ),
+            Event::ListChat { id, chat, on, ts } => self.list_chat_event(id, chat, on, ts),
+            Event::Favorites { chats, ts } => self.favorites_event(chats, ts),
+            Event::QuickReply { reply, ts } => self.quick_reply_event(reply, ts),
+            Event::RecentStickerRemoved { hash, until } => self.recent_removed_event(hash, until),
+            Event::ContactRemoved(jid) => self.contact_removed(jid),
+            Event::Business => self.found_business(),
             Event::Downloaded { chat, id, .. } | Event::DownloadFailed { chat, id, .. }
                 if self.cancelled.remove(&(chat.clone(), id.clone())) =>
             {
@@ -4080,6 +4159,24 @@ impl<P: Fn(Update)> Worker<P> {
                 self.favorite_file(file, message).await
             }
             Request::StickerSound(id) => self.sticker_sound(id).await,
+            Request::RemoveRecentSticker(hash) => self.remove_recent_sticker(&hash),
+            Request::SaveList {
+                id,
+                name,
+                color,
+                chats,
+            } => self.save_list(id, &name, color, chats),
+            Request::DeleteList(id) => self.delete_list(&id),
+            Request::ListChats { id, chats, on } => self.change_list_chats(&id, chats, on),
+            Request::Favorite { chats, on } => self.favorite_chats(chats, on),
+            Request::SaveQuickReply {
+                id,
+                shortcut,
+                message,
+                keywords,
+            } => self.save_quick_reply(id, &shortcut, &message, keywords),
+            Request::DeleteQuickReply(id) => self.delete_quick_reply(&id),
+            Request::SaveContact { jid, first, last } => self.save_contact(&jid, &first, &last),
             Request::SharedMedia(chat) => {
                 if let Some(messages) =
                     self.report(self.store.archive.shared_media(&chat, SHARED_CAP))

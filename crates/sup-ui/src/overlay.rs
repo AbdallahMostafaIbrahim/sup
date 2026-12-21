@@ -193,7 +193,7 @@ impl Inbox {
             && targets
                 .iter()
                 .all(|&i| self.folders.favorites.contains(&self.chat_tag(i)));
-        ctx.folders = self.folders.list.len();
+        ctx.folders = self.folders.list.len() + self.folders.synced.len();
     }
 
     /// The chat menu entries for `targets`.
