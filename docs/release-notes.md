@@ -1,6 +1,10 @@
-# Next release
+# Sup 0.1.2
 
-Not released yet. These notes describe the main branch after 0.1.1.
+Released December 21, 2026. Windows 10 and 11, 64-bit. If you run 0.1.0, install this one by hand once; 0.1.1 updates itself.
+
+## What's new
+
+- **Catching up after a long time offline is fast again.** The WhatsApp library now runs on its own threads, so it no longer waits while Sup saves messages. Receipts find their message through an index. On a mock backlog of 1,500 items over 60,000 messages, catch-up went from 30 to 106 s to about 4 s. **Tested** against the mock server; **unverified live**.
 
 - **Your chat changes reach your phone.** Archive, pin, mute, mark read or unread, stars, clearing and deleting chats, and delete for me now apply on your phone and other linked devices. Changes made offline go out when Sup reconnects. **Tested** against the mock server; **unverified live**.
 - **Ticks match the phone.** Receipts that arrive before their message, as after a long time offline, now apply when the message lands. A read in a direct chat also turns your earlier messages blue. **Tested**; **unverified live**.
