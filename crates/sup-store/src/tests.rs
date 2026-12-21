@@ -1142,6 +1142,51 @@ fn push_names_never_replace_address_book_names() {
 }
 
 #[test]
+fn names_changed_in_place_match_a_rebuild() {
+    let (_root, a) = archive();
+    let people = [
+        "201001234567@s.whatsapp.net",
+        "201009999999@s.whatsapp.net",
+        "201008888888@s.whatsapp.net",
+        "100000000000001@lid",
+        "100000000000002@lid",
+        "100000000000003@lid",
+    ];
+    let shown = |a: &Archive| -> Vec<String> {
+        let names = a.names().unwrap();
+        people.iter().map(|j| names.person(j, "")).collect()
+    };
+    let check = |a: &Archive, step: &str| {
+        let patched = shown(a);
+        a.forget_names();
+        assert_eq!(patched, shown(a), "after {step}");
+    };
+    a.add_aliases(&[(people[3].into(), people[0].into())])
+        .unwrap();
+    // The cache is warm from here on, so each change below patches it.
+    let _ = a.names().unwrap();
+    a.set_push_names(&[
+        (people[3].into(), " سام ".into()),
+        (people[1].into(), "Mo".into()),
+    ])
+    .unwrap();
+    check(&a, "push names");
+    a.upsert_contact(people[0], "Sam Mock").unwrap();
+    a.upsert_contact(people[2], " ").unwrap();
+    check(&a, "contacts");
+    a.add_aliases(&[(people[4].into(), people[1].into())])
+        .unwrap();
+    check(&a, "a new alias");
+    // A known LID moves to another number and a number gains a second LID.
+    a.add_aliases(&[
+        (people[4].into(), people[2].into()),
+        (people[5].into(), people[0].into()),
+    ])
+    .unwrap();
+    check(&a, "moved aliases");
+}
+
+#[test]
 fn chat_state_orders_and_persists() {
     let root = tempfile::tempdir().unwrap();
     let key = Key::random().unwrap();

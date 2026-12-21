@@ -137,9 +137,10 @@ Mock results, not live WhatsApp results.
 | 2,000 mock messages into the open chat, release build | Before: all shown in 1.72 s, no duplicates, private bytes 118.8 MB before and 120.6 MB after. After: all shown in 1.84 s, no duplicates, private bytes 46.0 MB before and 50.3 MB after. |
 | Engine burst: 1,000 then 4 × 5,000 messages, the first round losing its connection halfway, every 500th delivered twice | Each message stored once, in order; 4.4 to 6.3 s per 5,000 under load; private bytes grew 2 to 9 MB per round, about 1 KB per message including the mock server's own records. December 18. |
 | Engine idle: five simulated hours on a clock running 3,600 times faster | No reconnects, receipts, history requests, picture lookups or presence work; three disappearing messages went within 10 simulated minutes of their time; a two-day one stayed. December 18. |
+| Reconnect catch-up: 1,500 offline stanzas (1,000 messages across 300 chats, 400 receipts, 20 history pages, chat state and contacts) over an archive of 60,000 messages, 3,000 contacts and 2,000 aliases, release build | Before, with the library on the engine's thread: the library drained in 30 to 106 s over four runs, held back by the engine; each receipt scanned every message, about 140 ms each. After: receipts use an index, and push names, aliases and contacts patch the cached names instead of rereading them. On the engine's thread the backlog takes 3.5 to 4.4 s. On the library's own runtime the library drains in 0.03 to 0.04 s and the engine catches up in 3.6 to 4.0 s. December 21. |
 | Engine outage: 1.5 s unreachable while both sides send | 6 to 20 reconnect attempts as the backoff caps at 120 ms; 50 incoming and 20 queued outgoing messages each arrive once, in order. December 18. |
 
-The engine checks live in `crates/sup-engine/tests/soak.rs`. The mock server used to drop events once a client fell 256 behind; it now buffers them per connection, as a network buffer would.
+The engine checks live in `crates/sup-engine/tests/soak.rs` and `catchup.rs`. `catchup.rs` stands in for whatsapp-rust with a few blocking-pool trips per stanza; `SUP_CATCHUP_SHARED=1` runs that stand-in on the engine's thread, as sup-wa did before. The mock server used to drop events once a client fell 256 behind; it now buffers them per connection, as a network buffer would.
 
 ## Power and diagnostics
 
