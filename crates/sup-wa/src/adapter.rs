@@ -2,7 +2,7 @@ use crate::map::{self, End, Origin};
 use diesel::RunQueryDsl;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use sup_protocol::{
     Answer, BusinessProfile, ChatChange, Command, Connector, Contact, Event, GroupInfo, Link,
@@ -133,13 +133,41 @@ impl WhatsApp {
     }
 }
 
+/// Worker threads of the library's runtime.
+const LIBRARY_THREADS: usize = 2;
+
+/// The runtime whatsapp-rust and the adapter run on, apart from the
+/// engine's. The engine runs on one thread and does its archive work
+/// there, and a task on that thread waits whenever the engine works. On a
+/// reconnect the library decrypts the offline backlog under permits it
+/// expects back within seconds; sharing the engine's thread, each stanza
+/// waited behind the engine and the catch-up stalled for minutes. Built
+/// once and never dropped.
+fn library_runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(LIBRARY_THREADS)
+            .thread_name("sup-wa")
+            .enable_all()
+            .build()
+            .expect("whatsapp runtime")
+    })
+}
+
 impl Connector for WhatsApp {
     fn connect(&self, _token: Option<String>) -> Link {
         let (cmd_tx, cmd_rx) = mpsc::channel(64);
         let (ev_tx, ev_rx) = mpsc::channel(256);
         let session = self.session.to_string_lossy().into_owned();
         let key = self.key_hex.clone();
-        tokio::spawn(run(session, key, self.shared.clone(), cmd_rx, ev_tx));
+        let task = run(session, key, self.shared.clone(), cmd_rx, ev_tx);
+        // Hand over once the engine's task yields. The engine queues poll
+        // keys right after this call, before it yields, so they wait in the
+        // command queue when the adapter starts.
+        tokio::spawn(async move {
+            library_runtime().spawn(task);
+        });
         Link {
             commands: cmd_tx,
             events: ev_rx,
@@ -405,10 +433,10 @@ impl Adapter {
     ) {
         let gate = self.gate.clone();
         let stop = 'run: {
-            // The engine queues poll keys as it opens the link. Its runtime
-            // runs one task at a time, so they are queued before this task
-            // starts. Reading them before any library event lets votes in the
-            // offline backlog open.
+            // The engine queues poll keys as it opens the link, before
+            // `connect` hands this task to the library's runtime, so they are
+            // queued before it starts. Reading them before any library event
+            // lets votes in the offline backlog open.
             while let Ok(command) = commands.try_recv() {
                 if let Some(stop) = self.command(command).await {
                     break 'run stop;

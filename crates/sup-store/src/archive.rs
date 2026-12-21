@@ -306,6 +306,11 @@ pub const STEPS: &[&str] = &[
         PRIMARY KEY (remote_id, jid, status)
      ) STRICT, WITHOUT ROWID;
      CREATE INDEX early_receipts_by_ts ON early_receipts (ts);",
+    // Our messages by their WhatsApp ID. Receipts and acks name only that
+    // ID, and each one scanned every message without this index. On
+    // reconnect, hundreds of receipts arrive at once; with 60,000 messages
+    // each took about 140 ms and the catch-up stalled.
+    "CREATE INDEX messages_by_remote ON messages (remote_id) WHERE from_me = 1;",
 ];
 
 /// The archive version that refolds rows and rebuilds the search index.
@@ -1491,8 +1496,23 @@ impl Archive {
         Ok(names)
     }
 
-    fn forget_names(&self) {
+    /// Drop the cached names, so the next read rebuilds them.
+    #[cfg(test)]
+    pub(crate) fn forget_names(&self) {
         *self.names.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Apply a change to the cached names in place. A rebuild reads every
+    /// contact and alias, and a reconnect can bring hundreds of new push
+    /// names and aliases one by one. `change` returns false when it cannot
+    /// match what a rebuild would give; the cache then goes.
+    fn patch_names(&self, change: impl FnOnce(&mut Names) -> bool) {
+        let mut cached = self.names.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(names) = cached.as_mut()
+            && !change(Arc::make_mut(names))
+        {
+            *cached = None;
+        }
     }
 
     fn attach_reactions(&self, rows: &mut [StoredMessage]) -> Result<()> {
@@ -2414,7 +2434,10 @@ impl Archive {
              ON CONFLICT(jid) DO UPDATE SET name = excluded.name",
             params![jid, name],
         )?;
-        self.forget_names();
+        self.patch_names(|n| {
+            n.set_book(jid, name);
+            true
+        });
         Ok(())
     }
 
@@ -2464,16 +2487,21 @@ impl Archive {
                         continue;
                     }
                     if set.execute(params![jid, name])? > 0 {
-                        changed.push(jid.clone());
+                        changed.push((jid.clone(), name));
                     }
                 }
             }
             tx.commit()?;
         }
         if !changed.is_empty() {
-            self.forget_names();
+            self.patch_names(|n| {
+                for (jid, name) in &changed {
+                    n.set_push(jid, name);
+                }
+                true
+            });
         }
-        Ok(changed)
+        Ok(changed.into_iter().map(|(jid, _)| jid).collect())
     }
 
     /// Link LIDs to phone-number JIDs, as `(lid, pn)` pairs. Pairs in any
@@ -2500,7 +2528,17 @@ impl Archive {
             tx.commit()?;
         }
         if !changed.is_empty() {
-            self.forget_names();
+            // A rebuild settles a moved alias or a number with two LIDs by
+            // table order, so only pairs new on both sides apply in place.
+            self.patch_names(|n| {
+                for (lid, pn) in &changed {
+                    if n.counterpart(lid).is_some() || n.counterpart(pn).is_some() {
+                        return false;
+                    }
+                    n.alias(lid, pn);
+                }
+                true
+            });
         }
         Ok(changed)
     }
