@@ -1,5 +1,13 @@
-//! The chat details panel: profile, chat state, members and what was
-//! shared in the loaded messages.
+//! The details panel, one for each chat. A group shows its description,
+//! members and what was shared. A direct chat shows the person: their
+//! about text near the top, business details, chat actions, groups in
+//! common, blocking, then what was shared. It replaces the separate
+//! "Contact info" sheet for the open chat; that sheet still opens for
+//! other people, such as a group member.
+//!
+//! Opening the panel on a direct chat asks the engine for the person's
+//! card once. The engine serves the archive at once and looks the person
+//! up only when its copy is a day old, paced with the picture lookups.
 
 use super::{Inbox, list, plural, profile};
 use crate::{App, Member, Shared, history::sender_color, media::After};
@@ -28,14 +36,6 @@ const SHARED: usize = 300;
 /// Members whose pictures are asked for when the panel opens, about one
 /// screen.
 const MEMBER_PICTURES: usize = 12;
-
-/// A phone number from a WhatsApp address, such as `+20 100…` from
-/// `20100…@s.whatsapp.net`. Other addresses have none.
-pub fn phone_of(jid: &str) -> Option<String> {
-    let number = jid.strip_suffix("@s.whatsapp.net")?;
-    let number = number.split(':').next()?;
-    (!number.is_empty() && number.chars().all(|c| c.is_ascii_digit())).then(|| format!("+{number}"))
-}
 
 /// The first link in a message, without trailing punctuation.
 pub fn first_link(text: &str) -> Option<&str> {
@@ -74,11 +74,125 @@ pub(super) fn restate(
 }
 
 impl Inbox {
+    /// The open direct chat's person: their card, asked for once while the
+    /// panel is open, and what the panel shows for it.
+    fn render_card(&self, app: &App) {
+        let (jid, name, avatar) = {
+            let c = self.chats[self.current].borrow();
+            if c.is_group() {
+                return;
+            }
+            (c.jid.clone(), c.name.clone(), c.avatar.clone())
+        };
+        if !jid.is_empty()
+            && app.get_details_open()
+            && self.card_asked.borrow().as_deref() != Some(jid.as_str())
+            && let Some(backend) = &self.backend
+            && backend.request(Request::OpenProfile(jid.clone()))
+        {
+            *self.card_asked.borrow_mut() = Some(jid.clone());
+        }
+        let card = self.card_for(&jid);
+        let name = card
+            .map(|c| c.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(name);
+        let (view, groups) = self.card_view(
+            card,
+            &name,
+            !jid.is_empty(),
+            Some(self.current),
+            "",
+            &avatar,
+        );
+        app.set_details_card(view);
+        app.set_details_groups(list(groups));
+        app.set_details_confirm(self.card_confirm);
+    }
+
+    /// The card for a direct chat's person, when the engine sent it.
+    pub(super) fn card_for(&self, jid: &str) -> Option<&sup_engine::ProfileCard> {
+        self.chat_card
+            .as_ref()
+            .filter(|c| !jid.is_empty() && (c.jid == jid || c.chat == jid))
+    }
+
+    /// Whether `jid` is the person in the open direct chat.
+    pub(super) fn is_chat_person(&self, jid: &str, name: &str) -> bool {
+        let c = self.chats[self.current].borrow();
+        if c.is_group() {
+            return false;
+        }
+        if jid.is_empty() {
+            return c.jid.is_empty() && !name.is_empty() && c.name == name;
+        }
+        c.jid == jid
+            || self
+                .card_for(&c.jid)
+                .is_some_and(|k| k.jid == jid || k.chat == jid)
+    }
+
+    /// Show the open chat's details: the person for a direct chat.
+    pub(super) fn show_chat_details(&mut self, app: &App) {
+        if self.profile.take().is_some() {
+            app.set_profile_open(false);
+        }
+        self.forget_message_info(app);
+        if app.get_details_open() {
+            self.render_details(app);
+        } else {
+            app.invoke_toggle_info();
+        }
+    }
+
+    /// The panel closed: the next opening asks for the card again.
+    pub fn details_closed(&mut self) {
+        *self.card_asked.borrow_mut() = None;
+        self.card_confirm = false;
+    }
+
+    /// A card arrived. It is kept when it belongs to the open direct chat.
+    pub(super) fn chat_card_arrived(&mut self, app: &App, card: &sup_engine::ProfileCard) {
+        let current = self.current_jid();
+        if self.card_asked.borrow().as_deref() != Some(card.jid.as_str())
+            || (current != card.jid && current != card.chat)
+        {
+            return;
+        }
+        let was = self
+            .chat_card
+            .as_ref()
+            .filter(|c| c.jid == card.jid)
+            .map(|c| c.blocked);
+        self.chat_card = Some(card.clone());
+        match was {
+            Some(b) if b != card.blocked && card.blocked => {
+                self.notify(app, &format!("Blocked {}", card.name));
+            }
+            Some(b) if b != card.blocked => {
+                self.notify(app, &format!("Unblocked {}", card.name));
+            }
+            _ => {}
+        }
+        if app.get_details_open() {
+            self.render_details(app);
+        }
+    }
+
     /// Fill the details panel for the open chat.
     pub(super) fn render_details(&self, app: &App) {
+        self.render_card(app);
         let chat = self.chats[self.current].borrow();
         let group = chat.is_group();
         app.set_details_group(group);
+        app.set_details_key(
+            if chat.jid.is_empty() {
+                chat.name.as_str()
+            } else {
+                chat.jid.as_str()
+            }
+            .into(),
+        );
         let me = chat
             .members
             .iter()
@@ -121,11 +235,11 @@ impl Inbox {
                     plural(chat.members.len(), "member", "members")
                 )
             } else {
-                phone_of(&chat.jid).unwrap_or_else(|| {
+                sup_store::names::phone(&chat.jid).unwrap_or_else(|| {
                     if chat.jid.is_empty() {
                         "On this PC only".into()
                     } else {
-                        "Contact".into()
+                        "Phone number hidden".into()
                     }
                 })
             }
@@ -517,9 +631,81 @@ impl Inbox {
             }
             "pick" => self.pick_action(app, what, raw),
             pick if pick.starts_with("pick-") => self.pick_action(app, what, raw),
+            "notify" => self.open_chat_notify(app, current),
+            "block" | "block-cancel" | "block-confirm" | "group" | "website" | "email" => {
+                self.card_action(app, what, raw);
+            }
             _ => return false,
         }
         true
+    }
+
+    /// The person's actions in a direct chat's panel.
+    fn card_action(&mut self, app: &App, what: &str, raw: i32) {
+        let jid = self.current_jid();
+        let Some(card) = self.card_for(&jid).cloned() else {
+            return;
+        };
+        match what {
+            "block" if card.blocked => {
+                if let Some(backend) = &self.backend {
+                    backend.request(Request::Block {
+                        jid: card.jid,
+                        block: false,
+                    });
+                }
+            }
+            "block" => {
+                self.card_confirm = true;
+                self.render_details(app);
+            }
+            "block-cancel" => {
+                self.card_confirm = false;
+                self.render_details(app);
+            }
+            "block-confirm" => {
+                self.card_confirm = false;
+                if let Some(backend) = &self.backend {
+                    backend.request(Request::Block {
+                        jid: card.jid,
+                        block: true,
+                    });
+                }
+                self.render_details(app);
+            }
+            "group" => {
+                let group = card.groups.get(raw.max(0) as usize).map(|(g, _)| g.clone());
+                if let Some(i) =
+                    group.and_then(|g| self.chats.iter().position(|c| c.borrow().jid == g))
+                {
+                    self.open(app, i);
+                    self.render_details(app);
+                }
+            }
+            _ => {
+                let business = card.info.business.unwrap_or_default();
+                let value = if what == "email" {
+                    business.email
+                } else {
+                    business
+                        .websites
+                        .get(raw.max(0) as usize)
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                if !value.is_empty() {
+                    let ok = arboard::Clipboard::new()
+                        .and_then(|mut c| c.set_text(value))
+                        .is_ok();
+                    let text = match (ok, what) {
+                        (false, _) => "Clipboard unavailable",
+                        (true, "email") => "Email address copied",
+                        _ => "Website copied",
+                    };
+                    self.notify(app, text);
+                }
+            }
+        }
     }
 }
 
@@ -528,17 +714,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn phones_roles_and_links() {
-        assert_eq!(
-            phone_of("201001234567@s.whatsapp.net").as_deref(),
-            Some("+201001234567")
-        );
-        assert_eq!(
-            phone_of("201001234567:12@s.whatsapp.net").as_deref(),
-            Some("+201001234567")
-        );
-        assert_eq!(phone_of("12345@lid"), None, "LID addresses hide the number");
-        assert_eq!(phone_of("123-456@g.us"), None);
+    fn links() {
         assert_eq!(
             first_link("see https://example.com/a, ok"),
             Some("https://example.com/a")

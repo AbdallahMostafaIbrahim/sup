@@ -97,6 +97,11 @@ impl Inbox {
         if !jid.is_empty() && jid == self.account {
             return;
         }
+        // The open chat's own person shows in the details panel.
+        if self.is_chat_person(&jid, &name) {
+            self.show_chat_details(app);
+            return;
+        }
         if !jid.is_empty() {
             if let Some(backend) = &self.backend {
                 backend.request(Request::OpenProfile(jid.clone()));
@@ -126,6 +131,7 @@ impl Inbox {
     /// The engine sent a card. It replaces the open one when it is the same
     /// person.
     pub(super) fn profile_arrived(&mut self, app: &App, card: ProfileCard) {
+        self.chat_card_arrived(app, &card);
         let Some(state) = self.profile.as_mut().filter(|s| s.jid == card.jid) else {
             return;
         };
@@ -185,19 +191,21 @@ impl Inbox {
         Some(i)
     }
 
-    pub(super) fn render_profile(&mut self, app: &App) {
-        let chat = self.profile_chat();
-        let in_group = self.profile_group();
-        let Some(state) = self.profile.as_mut() else {
-            return;
-        };
-        let card = state.card.clone().unwrap_or_default();
-        let synced = !state.jid.is_empty();
-        let name = if card.name.is_empty() {
-            state.name.clone()
-        } else {
-            card.name.clone()
-        };
+    /// What the profile sheet and the details panel show for a person.
+    /// `card` is `None` until the engine answers; `synced` is false for
+    /// demo people without an address.
+    pub(super) fn card_view(
+        &self,
+        card: Option<&ProfileCard>,
+        name: &str,
+        synced: bool,
+        chat: Option<usize>,
+        in_group: &str,
+        photo_key: &str,
+    ) -> (ProfileView, Vec<CommonGroup>) {
+        let answered = card.is_some();
+        let blank = ProfileCard::default();
+        let card = card.unwrap_or(&blank);
         // The chosen name shows only when it adds something.
         let push = card
             .push
@@ -212,7 +220,7 @@ impl Inbox {
         let now = sup_protocol::now_ms();
         let status = if !synced {
             String::new()
-        } else if card.loading || state.card.is_none() {
+        } else if card.loading || !answered {
             "Checking WhatsApp".into()
         } else if card.checked > 0 {
             checked_line(card.checked, now)
@@ -231,15 +239,9 @@ impl Inbox {
             }
             None => (false, 0),
         };
-        let photo_key = if synced {
-            sup_core::picture_key(&state.jid)
-        } else {
-            chat.map(|i| self.chats[i].borrow().avatar.clone())
-                .unwrap_or_else(|| name.split(' ').next().unwrap_or("").to_lowercase())
-        };
         let view = ProfileView {
-            in_group: in_group.as_str().into(),
-            name: name.as_str().into(),
+            in_group: in_group.into(),
+            name: name.into(),
             push: push.into(),
             phone: card.phone.clone().unwrap_or_default().into(),
             username: info
@@ -249,7 +251,7 @@ impl Inbox {
                 .unwrap_or_default()
                 .into(),
             // Demo people are saved; synced ones need an address book name.
-            saved: !synced || card.book.is_some() || state.card.is_none(),
+            saved: !synced || card.book.is_some() || !answered,
             business: business.is_some(),
             verified: info.verified_name.clone().unwrap_or_default().into(),
             about: info.about.clone().unwrap_or_default().into(),
@@ -259,7 +261,7 @@ impl Inbox {
                 .unwrap_or_default()
                 .into(),
             status: status.into(),
-            loading: synced && (card.loading || state.card.is_none()),
+            loading: synced && (card.loading || !answered),
             biz_description: business
                 .as_ref()
                 .map(|b| b.description.clone())
@@ -295,10 +297,10 @@ impl Inbox {
             media: if synced { card.media } else { media_here } as i32,
             muted,
             blocked: card.blocked,
-            can_block: synced && self.backend.is_some() && state.card.is_some(),
-            photo: self.photos.get(&photo_key),
-            initials: initials(&name).into(),
-            tint: sender_color(&name),
+            can_block: synced && self.backend.is_some() && answered,
+            photo: self.photos.get(photo_key),
+            initials: initials(name).into(),
+            tint: sender_color(name),
         };
         let groups: Vec<CommonGroup> = card
             .groups
@@ -323,6 +325,40 @@ impl Inbox {
                 }
             })
             .collect();
+        (view, groups)
+    }
+
+    pub(super) fn render_profile(&mut self, app: &App) {
+        let chat = self.profile_chat();
+        let in_group = self.profile_group();
+        let Some(state) = self.profile.as_ref() else {
+            return;
+        };
+        let card = state.card.clone().unwrap_or_default();
+        let synced = !state.jid.is_empty();
+        let name = if card.name.is_empty() {
+            state.name.clone()
+        } else {
+            card.name.clone()
+        };
+        let photo_key = if synced {
+            sup_core::picture_key(&state.jid)
+        } else {
+            chat.map(|i| self.chats[i].borrow().avatar.clone())
+                .unwrap_or_else(|| name.split(' ').next().unwrap_or("").to_lowercase())
+        };
+        let (view, groups) = self.card_view(
+            state.card.as_ref(),
+            &name,
+            synced,
+            chat,
+            &in_group,
+            &photo_key,
+        );
+        let business = card.info.business.clone();
+        let Some(state) = self.profile.as_mut() else {
+            return;
+        };
         // Keyboard order follows the layout.
         let mut targets: Vec<String> = ["back", "close"].map(String::from).to_vec();
         if view.photo.size().width > 0 {

@@ -75,6 +75,15 @@ export component App inherits Window {
     out property <bool> details-open: info;
     in property <string> details-line;
     in property <bool> details-group;
+    // The person in a direct chat. See details.slint.
+    in property <ProfileView> details-card;
+    in property <[CommonGroup]> details-groups;
+    in property <bool> details-confirm;
+    // Changes with the chat, so the panel starts at the top.
+    in property <string> details-key;
+    // Where the first row of the details list starts, in window
+    // coordinates, for tests.
+    out property <length> details-list-top;
     in property <[Member]> details-members;
     in property <int> details-member-count;
     in property <[Shared]> details-media;
@@ -592,6 +601,14 @@ export component App inherits Window {
         return x >= main.x + history.x && x < main.x + history.x + history.width
             && y >= main.y + history.y && y < main.y + history.y + history.height;
     }
+    // True when the window point (x, y) is over the open details panel or
+    // the sheet over it, with no menu open: middle-button autoscroll works
+    // there too.
+    public pure function in-side-panel(x: length, y: length) -> bool {
+        return root.info && root.info-t >= 1 && root.modal == "" && !Locker.locked
+            && x >= root.width - root.details-w && x < root.width
+            && y >= root.bar-h + 64px && y < root.height;
+    }
     // A hold may start here: over the history, with no menu or drag open.
     public pure function hold-target(x: length, y: length) -> bool {
         return root.modal == "" && !root.dragging && !Locker.locked && in-history(x, y);
@@ -1041,8 +1058,10 @@ export component App inherits Window {
                         Image { width: 11px; height: 11px; source: @image-url("../../../assets/icons/timer.svg"); colorize: Theme.panel; }
                     }
                 }
-                name-label := Label { x: 61px; y: 5px; height: 22px; width: parent.width - self.x - 8px; text: root.person.name; font-weight: 600; font-size: 16px; }
-                // Groups list their members, as WhatsApp does.
+                // The name sits in the middle when there is no line under it.
+                name-label := Label { x: 61px; y: root.detail == "" ? 15px : 5px; height: 22px; width: parent.width - self.x - 8px; text: root.person.name; font-weight: 600; font-size: 16px; }
+                // Typing, online or last seen, or a group's members, as
+                // WhatsApp shows them.
                 detail-label := Label { x: 61px; y: 27px; height: 18px; width: parent.width - self.x - 8px; text: root.detail; color: root.detail-live ? Theme.mint : Theme.muted; font-size: 12px; }
             }
             KeyButton { x: 0; width: parent.width - 120px; activate => { root.action("header", -1); } }
@@ -1487,6 +1506,9 @@ export component App inherits Window {
         y: root.bar-h; height: root.height - root.bar-h;
         drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: Theme.shadow;
         person: root.person; line: root.details-line; group: root.details-group;
+        card: root.details-card; groups: root.details-groups; confirm-block: root.details-confirm;
+        key: root.details-key;
+        list-moved(y) => { root.details-list-top = self.y + y; }
         members: root.details-members; member-count: root.details-member-count;
         media: root.details-media; files: root.details-files; links: root.details-links;
         muted: root.details-muted; pinned: root.details-pinned; archived: root.details-archived;

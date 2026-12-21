@@ -745,6 +745,20 @@ fn middle_button_autoscroll_starts_steers_and_stops() {
     assert!(!app.get_autoscroll(), "Esc stops");
     assert!(g.release(Middle));
     assert!(!g.release(Middle), "only the consumed release is swallowed");
+
+    // The details panel on the right scrolls the same way.
+    app.invoke_toggle_info();
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(400));
+    assert!(
+        g.press(Middle, 1000.0, 400.0),
+        "the panel takes the middle click"
+    );
+    assert!(app.get_autoscroll());
+    assert!(g.release(Middle));
+    g.moved(1000.0, 520.0);
+    assert_eq!(app.get_autoscroll_dir(), 1);
+    assert!(g.escape());
+    assert!(!app.get_autoscroll());
 }
 
 #[test]
@@ -1088,18 +1102,53 @@ fn profiles_open_from_senders_members_and_the_header() {
     assert!(!app.get_profile_open());
     assert!(app.get_details_open());
 
-    // The header of a direct chat opens that person's profile.
+    // A direct chat's details show the person in the same panel: the
+    // card is asked for once, and its about text shows near the top.
     let mira = state.borrow().index_of(MIRA).unwrap();
     app.invoke_open_chat(mira as i32);
-    app.invoke_action("header".into(), -1);
-    assert!(app.get_profile_open());
+    assert!(app.get_details_open());
+    assert!(!app.get_details_group());
     assert!(asked(
         &|r| matches!(r, Request::OpenProfile(j) if j == MIRA)
     ));
-    // Message opens the direct chat and closes the panel.
-    app.invoke_action("profile-message".into(), 0);
+    apply(Update::Profile(ProfileCard {
+        jid: MIRA.into(),
+        chat: MIRA.into(),
+        name: "Mira (mock)".into(),
+        book: Some("Mira (mock)".into()),
+        phone: Some("+1 555 0100".into()),
+        info: sup_core::ProfileInfo {
+            about: Some("في العمل · at work".into()),
+            ..Default::default()
+        },
+        checked: sup_protocol::now_ms(),
+        groups: vec![(GROUP.into(), "Mock group".into())],
+        ..Default::default()
+    }));
+    let card = app.get_details_card();
+    assert_eq!(card.about, "في العمل · at work");
+    assert_eq!(card.phone, "+1 555 0100");
+    assert_eq!(app.get_details_groups().row_count(), 1);
+    assert!(!app.get_profile_open(), "no separate contact sheet");
+    // A name or photo of that person in the chat opens the same panel.
+    app.invoke_action("header".into(), -1);
+    assert!(!app.get_details_open(), "the header closes the open panel");
+    state
+        .borrow_mut()
+        .open_profile(&app, MIRA.into(), "Mira (mock)".into());
+    assert!(app.get_details_open());
     assert!(!app.get_profile_open());
-    assert_eq!(state.borrow().current_jid(), MIRA);
+    // Blocking from the panel asks first.
+    app.invoke_action("details-block".into(), 0);
+    assert!(app.get_details_confirm());
+    app.invoke_action("details-block-cancel".into(), 0);
+    assert!(!app.get_details_confirm());
+    assert!(!asked(
+        &|r| matches!(r, Request::Block { jid, .. } if jid == MIRA)
+    ));
+    // A group in common opens that group.
+    app.invoke_action("details-group".into(), 0);
+    assert_eq!(state.borrow().current_jid(), GROUP);
 }
 
 #[test]
@@ -3655,6 +3704,13 @@ fn right_click_on_text_opens_the_message_menu_and_keeps_the_selection() {
     assert_eq!(pasted(&app), sup_core::demo::MIXED);
 }
 
+/// The top left corner of the first photo tile in the details panel. The
+/// panel is 360 px wide on a 1120 px window; tiles sit 1 px past its edge
+/// line and 16 px in, under the person, the tabs and the Select row.
+fn first_tile(app: &App) -> (f32, f32) {
+    (1120.0 - 360.0 + 17.0, app.get_details_list_top())
+}
+
 #[test]
 fn ctrl_and_shift_clicks_pick_shared_tiles_and_esc_clears_them() {
     use slint::platform::PointerEventButton::Left;
@@ -3677,8 +3733,8 @@ fn ctrl_and_shift_clicks_pick_shared_tiles_and_esc_clears_them() {
     wait(600);
     let media = app.get_details_media();
     assert!(media.row_count() >= 3, "three tiles to pick");
-    let (left, top) = (1120.0 - 360.0 + 16.0, 38.0 + 406.0);
-    let cell = (360.0 - 32.0 - 8.0) / 3.0;
+    let (left, top) = first_tile(&app);
+    let cell = (359.0 - 32.0 - 8.0) / 3.0;
     let click = |k: usize| {
         let x = left + (k % 3) as f32 * (cell + 4.0) + cell / 2.0;
         let y = top + (k / 3) as f32 * (cell + 4.0) + cell / 2.0;
@@ -3757,11 +3813,8 @@ fn the_chat_button_on_a_media_tile_stays_under_the_pointer_and_jumps() {
     assert!(media.row_count() > 0, "the panel lists the photos");
     let tile = media.row_data(0).unwrap();
     assert!(tile.msg >= 0, "a loaded message");
-    // The panel is 360 px wide on a 1120 px window, under the 38 px title
-    // bar. Tiles start 406 px down, under the Select row, 16 px in, three
-    // to a row.
-    let (left, top) = (1120.0 - 360.0 + 16.0, 38.0 + 406.0);
-    let cell = (360.0 - 32.0 - 8.0) / 3.0;
+    let (left, top) = first_tile(&app);
+    let cell = (359.0 - 32.0 - 8.0) / 3.0;
     let move_to = |x: f32, y: f32| {
         app.window().dispatch_event(WindowEvent::PointerMoved {
             position: slint::LogicalPosition::new(x, y),

@@ -1,6 +1,8 @@
-// A person's profile. It slides over the chat details panel when the user
-// opens a sender, a member or the header of a direct chat. Tab and
-// Shift+Tab move through its controls, Enter runs one, Esc goes back.
+// A person's profile. It slides over the details panel when the user
+// opens someone other than the open chat's person, such as a group
+// member or sender. The open direct chat's person shows in the details
+// panel itself. Tab and Shift+Tab move through its controls, Enter runs
+// one, Esc goes back.
 import {Label, Avatar, Theme, Motion, Ease, IconBtn, Copyable} from "controls.slint";
 
 export struct ProfileView {
@@ -57,7 +59,7 @@ export component UnsavedTag inherits Rectangle {
     }
 }
 
-component Pill inherits Rectangle {
+export component Pill inherits Rectangle {
     in property <string> text;
     in property <image> icon;
     in property <color> ink: Theme.mint;
@@ -69,7 +71,7 @@ component Pill inherits Rectangle {
 }
 
 // A focus ring for keyboard use.
-component Ring inherits Rectangle {
+export component Ring inherits Rectangle {
     in property <bool> on;
     border-radius: 12px; border-width: root.on ? 2px : 0px; border-color: Theme.mint;
     background: transparent;
@@ -101,7 +103,7 @@ component Tile inherits Rectangle {
 }
 
 // One line of details: an icon, the text and an optional second line.
-component Line inherits Rectangle {
+export component InfoLine inherits Rectangle {
     in property <image> icon;
     in property <string> text;
     in property <string> note;
@@ -129,7 +131,7 @@ component Line inherits Rectangle {
 }
 
 // Text inside a card, lined up with its title.
-component Para inherits VerticalLayout {
+export component Para inherits VerticalLayout {
     in property <string> text;
     in property <color> ink: Theme.text;
     in property <length> size: 14px;
@@ -141,7 +143,7 @@ component Para inherits VerticalLayout {
     if root.copy: Copyable { text: root.text; what: root.what; ink: root.ink; size: root.size; }
 }
 
-component Card inherits Rectangle {
+export component Card inherits Rectangle {
     in property <string> title;
     in property <string> trailing;
     border-radius: 14px; background: Theme.well;
@@ -285,7 +287,7 @@ export component ProfileSheet inherits Rectangle {
             }
 
             Card {
-                Line {
+                InfoLine {
                     icon: @image-url("../../../assets/icons/bell.svg"); text: "Notification settings"; note: "Which messages notify, and their sound";
                     link: true; focused: root.lit("notify"); fired => { root.act("notify", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }
@@ -309,16 +311,16 @@ export component ProfileSheet inherits Rectangle {
             if root.view.business: Card {
                 title: root.view.verified != "" ? root.view.verified : "Business";
                 if root.view.biz-description != "": Para { text: root.view.biz-description; size: 13.5px; what: "Description"; }
-                if root.view.biz-category != "": Line { icon: @image-url("../../../assets/icons/briefcase.svg"); text: root.view.biz-category; what: "Category"; }
-                for w[i] in root.view.biz-websites: Line {
+                if root.view.biz-category != "": InfoLine { icon: @image-url("../../../assets/icons/briefcase.svg"); text: root.view.biz-category; what: "Category"; }
+                for w[i] in root.view.biz-websites: InfoLine {
                     icon: @image-url("../../../assets/icons/globe.svg"); text: w; link: true;
                     focused: root.lit("website:" + i); fired => { root.act("website", i); } reveal(t, b) => { root.reveal(t, b); }
                 }
-                if root.view.biz-email != "": Line {
+                if root.view.biz-email != "": InfoLine {
                     icon: @image-url("../../../assets/icons/mail.svg"); text: root.view.biz-email; link: true;
                     focused: root.lit("email"); fired => { root.act("email", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }
-                if root.view.biz-address != "": Line { icon: @image-url("../../../assets/icons/map-pin.svg"); text: root.view.biz-address; what: "Address"; }
+                if root.view.biz-address != "": InfoLine { icon: @image-url("../../../assets/icons/map-pin.svg"); text: root.view.biz-address; what: "Address"; }
                 if root.view.biz-hours.length > 0: Rectangle {
                     min-height: hours.preferred-height + 24px;
                     Image { x: 12px; y: 12px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/clock.svg"); colorize: Theme.muted; }
@@ -335,19 +337,19 @@ export component ProfileSheet inherits Rectangle {
             }
 
             Card {
-                Line {
+                InfoLine {
                     icon: @image-url("../../../assets/icons/image.svg"); link: true;
                     text: root.view.media == 0 ? "No photos, videos or files yet" : root.view.media == 1 ? "1 photo, video or file" : root.view.media + " photos, videos and files";
                     note: "Media, files and links";
                     focused: root.lit("media"); fired => { root.act("media", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }
-                if root.view.in-group != "": Line {
+                if root.view.in-group != "": InfoLine {
                     icon: @image-url("../../../assets/icons/funnel.svg"); link: true;
                     text: "Messages from this person";
                     note: "In " + root.view.in-group;
                     focused: root.lit("sender"); fired => { root.act("sender", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }
-                if root.view.phone != "": Line {
+                if root.view.phone != "": InfoLine {
                     icon: @image-url("../../../assets/icons/copy.svg"); link: true; text: "Copy phone number";
                     focused: root.lit("copy"); fired => { root.act("copy", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }

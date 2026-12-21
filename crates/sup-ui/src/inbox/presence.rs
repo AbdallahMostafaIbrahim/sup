@@ -7,6 +7,9 @@
 //! - The composer reports typing at most every [`TYPING_RENEW`] and goes
 //!   idle [`TYPING_IDLE`] after the last keystroke. The engine sends nothing
 //!   unless the user turned on sending typing.
+//! - Without typing or presence, the header shows a group's members, or
+//!   a person's number when their name does not already show it. It never
+//!   shows the message count.
 //! - Read receipts follow what the user can see: the chat on screen, in a
 //!   focused and unlocked window, scrolled to the newest message.
 
@@ -25,6 +28,38 @@ use sup_engine::{Activity as Kind, Request, Update};
 pub const TYPING_RENEW: i64 = 5_000;
 /// The composer counts as idle this long after the last keystroke.
 pub const TYPING_IDLE: Duration = Duration::from_secs(3);
+
+/// The header line for a direct chat when presence is unknown: the
+/// person's number, unless the name already is that number. Empty for a
+/// hidden number or a chat on this PC only.
+pub fn direct_fallback(jid: &str, name: &str) -> String {
+    let Some(phone) = sup_store::names::phone(jid) else {
+        return String::new();
+    };
+    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+    if digits(name) == digits(&phone) {
+        String::new()
+    } else {
+        phone
+    }
+}
+
+/// The line under a chat's name: typing first, then "online" or "last
+/// seen …" for a person, then `fallback`.
+pub fn subtitle(
+    activity: &activity::Activity,
+    chat: &str,
+    group: bool,
+    now: i64,
+    fallback: impl FnOnce() -> String,
+) -> Line {
+    activity
+        .header(chat, group, now, |ts| activity::last_seen_text(ts, now))
+        .unwrap_or_else(|| Line {
+            text: fallback(),
+            live: false,
+        })
+}
 
 impl Inbox {
     /// A typing or presence update from the engine.
@@ -94,19 +129,15 @@ impl Inbox {
             .into()
     }
 
-    /// The line under the chat name: typing, online or last seen, and
-    /// otherwise the members or message count.
+    /// The line under the chat name. See [`subtitle`].
     pub(super) fn render_detail(&self, app: &App) {
         let now = sup_protocol::now_ms();
-        let line = {
+        let (jid, group) = {
             let chat = self.chats[self.current].borrow();
-            self.activity.header(&chat.jid, chat.is_group(), now, |ts| {
-                activity::last_seen_text(ts, now)
-            })
+            (chat.jid.clone(), chat.is_group())
         };
-        let Line { text, live } = line.unwrap_or_else(|| Line {
-            text: self.detail_of(self.current),
-            live: false,
+        let Line { text, live } = subtitle(&self.activity, &jid, group, now, || {
+            self.detail_of(self.current)
         });
         app.set_detail(text.into());
         app.set_detail_live(live);
@@ -336,5 +367,116 @@ impl Inbox {
                 (c.unread > 0 || c.marked_unread) && !c.muted(now) && !c.archived
             })
             .count()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::activity::Activity;
+
+    const MIRA: &str = "201001234567@s.whatsapp.net";
+
+    fn line(a: &Activity, chat: &str, group: bool, now: i64, fallback: &str) -> (String, bool) {
+        let l = subtitle(a, chat, group, now, || fallback.to_owned());
+        (l.text, l.live)
+    }
+
+    #[test]
+    fn a_person_shows_typing_then_presence_then_their_number() {
+        use chrono::{Local, TimeZone};
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 22, 23, 30, 0)
+            .unwrap()
+            .timestamp_millis();
+        let at = |d: u32, h: u32, m: u32| {
+            Local
+                .with_ymd_and_hms(2026, 12, d, h, m, 0)
+                .unwrap()
+                .timestamp_millis()
+        };
+        let mut a = Activity::default();
+        let phone = direct_fallback(MIRA, "Mira Haddad");
+        assert_eq!(phone, "+20 100 123 4567");
+        // Unknown presence: the number, never a message count.
+        assert_eq!(line(&a, MIRA, false, now, &phone), (phone.clone(), false));
+
+        a.presence(MIRA, false, Some(at(22, 23, 1)));
+        assert_eq!(
+            line(&a, MIRA, false, now, &phone).0,
+            "last seen today at 23:01"
+        );
+        a.presence(MIRA, false, Some(at(21, 8, 15)));
+        assert_eq!(
+            line(&a, MIRA, false, now, &phone).0,
+            "last seen yesterday at 08:15"
+        );
+        a.presence(MIRA, false, Some(at(3, 19, 40)));
+        assert_eq!(
+            line(&a, MIRA, false, now, &phone).0,
+            "last seen 3 Dec at 19:40"
+        );
+        a.presence(MIRA, true, None);
+        assert_eq!(line(&a, MIRA, false, now, &phone), ("online".into(), false));
+
+        a.typing(MIRA, MIRA, "Mira Haddad", sup_engine::Activity::Typing, now);
+        assert_eq!(line(&a, MIRA, false, now, &phone), ("typing…".into(), true));
+        a.typing(
+            MIRA,
+            MIRA,
+            "Mira Haddad",
+            sup_engine::Activity::Recording,
+            now,
+        );
+        assert_eq!(
+            line(&a, MIRA, false, now, &phone),
+            ("recording audio…".into(), true)
+        );
+        // Typing runs out; presence shows again.
+        let later = now + crate::activity::TYPING_TTL;
+        assert_eq!(line(&a, MIRA, false, later, &phone).0, "online");
+    }
+
+    #[test]
+    fn groups_show_who_types_then_their_members() {
+        let now = 1_800_000_000_000;
+        let g = "120363000000000001@g.us";
+        let mut a = Activity::default();
+        let members = "Nadia, ليلى, Omar and 4 more";
+        assert_eq!(line(&a, g, true, now, members), (members.into(), false));
+        // Presence never shows for a group.
+        a.presence(g, true, None);
+        assert_eq!(line(&a, g, true, now, members).0, members);
+        a.typing(
+            g,
+            "n@s.whatsapp.net",
+            "ليلى حسن",
+            sup_engine::Activity::Typing,
+            now,
+        );
+        assert_eq!(
+            line(&a, g, true, now, members),
+            ("ليلى is typing…".into(), true)
+        );
+        a.typing(
+            g,
+            "o@s.whatsapp.net",
+            "Omar",
+            sup_engine::Activity::Recording,
+            now,
+        );
+        assert_eq!(
+            line(&a, g, true, now, members).0,
+            "ليلى and Omar are recording audio…"
+        );
+    }
+
+    #[test]
+    fn the_number_shows_only_when_the_name_hides_it() {
+        assert_eq!(direct_fallback(MIRA, "مِيرا Haddad"), "+20 100 123 4567");
+        assert_eq!(direct_fallback(MIRA, "+20 100 123 4567"), "");
+        assert_eq!(direct_fallback(MIRA, "+201001234567"), "");
+        assert_eq!(direct_fallback("12345678901234@lid", "~ Karim"), "");
+        assert_eq!(direct_fallback("", "Notes"), "");
     }
 }
