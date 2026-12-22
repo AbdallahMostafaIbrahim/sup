@@ -1,3 +1,22 @@
+# Sup 0.1.3
+
+Released December 22, 2026. Windows 10 and 11, 64-bit. 0.1.1 and later update themselves.
+
+Everything below is **tested** against the mock server with synthetic data and **unverified live**.
+
+## What's new
+
+- **A + button sends every message type.** The composer's + opens Photos and videos, Document, Contact, Location, Poll, Event and Sticker. Document sends any file as it is. Events now work in direct chats too.
+- **Polls name their voters.** Votes resolve to contact names, a person who voted by number and by LID counts once, and "View votes" lists who picked what.
+- **One details panel.** Chat details and contact info are one panel: photo, names, number, username, about near the top, business details, actions, groups in common, then media, files and links. Save or rename a contact from it. Middle-click scrolls it.
+- **Presence in the header.** It shows online, typing, recording or last seen instead of a message count. WhatsApp likely sends presence only while **Appear online while Sup is focused** is on.
+- **Your profile and privacy in Settings.** Account edits your name, about and photo. Privacy reads and sets WhatsApp's privacy settings, the default message timer and the blocked list.
+- **More syncs with your phone.** Lists and Favorites, quick replies (Business accounts), recent sticker removals and contact names travel both ways. Local folders sync only when you turn on "Sync with phone".
+- **GIFs and stickers.** GIFs loop in their bubble and a click replays them; "Open full size" is in the menu. Stickers with sound play it. A click on a sticker opens its pack, emojis and a favorite toggle.
+- **Mentions in replies show names**, not numbers.
+- **Smoother chat list.** A click always opens a chat; a drag starts only after 8 px of movement. A dragged chat follows the pointer with a lift and a spring. Alt+1 to Alt+9 open the chats in the list. The whole Archived header goes back.
+- **Message interactions.** Reaction and emoji pickers open where you clicked. Right-click anywhere on a message's row opens its menu. On your own messages, swipe left for info and right to reply. Switching chats fades the new one in. The image viewer's header and strip now close with the image.
+
 # Sup 0.1.2
 
 Released December 21, 2026. Windows 10 and 11, 64-bit. If you run 0.1.0, install this one by hand once; 0.1.1 updates itself.
