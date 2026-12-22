@@ -131,6 +131,9 @@ pub struct Inbox {
     card_asked: RefCell<Option<String>>,
     /// Asking before blocking from the details panel.
     card_confirm: bool,
+    /// The person the contact dialog saves, from the profile sheet or
+    /// the details panel.
+    contact_target: Option<String>,
     /// The details panel's photo grid and file list. Rows follow their
     /// download state as it changes.
     details_media: Rc<VecModel<crate::Shared>>,
@@ -457,6 +460,7 @@ impl Inbox {
             chat_card: None,
             card_asked: Default::default(),
             card_confirm: false,
+            contact_target: None,
             details_media,
             details_files,
             details_links: Default::default(),

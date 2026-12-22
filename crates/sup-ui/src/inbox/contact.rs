@@ -22,9 +22,20 @@ impl Inbox {
         let Some(state) = self.profile.as_ref() else {
             return;
         };
-        let Some(card) = state.card() else {
+        let Some(card) = state.card().cloned() else {
             return;
         };
+        let jid = state.jid.clone();
+        self.open_contact_dialog(app, jid, &card);
+    }
+
+    /// Open the contact dialog for `jid`, filled from its card.
+    pub(super) fn open_contact_dialog(
+        &mut self,
+        app: &App,
+        jid: String,
+        card: &sup_engine::ProfileCard,
+    ) {
         let g = app.global::<ContactEdit>();
         let (first, last) = split_name(card.book.as_deref().unwrap_or_default());
         g.set_title(
@@ -39,6 +50,7 @@ impl Inbox {
         g.set_first(first.into());
         g.set_last(last.into());
         g.set_error("".into());
+        self.contact_target = Some(jid);
         self.open_modal(app, "contact");
     }
 
@@ -50,7 +62,11 @@ impl Inbox {
             g.set_error("Give the contact a name".into());
             return;
         }
-        let Some(jid) = self.profile.as_ref().map(|s| s.jid.clone()) else {
+        let Some(jid) = self
+            .contact_target
+            .clone()
+            .or_else(|| self.profile.as_ref().map(|s| s.jid.clone()))
+        else {
             return;
         };
         if jid.is_empty() || self.backend.is_none() {
@@ -61,6 +77,7 @@ impl Inbox {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
+        self.contact_target = None;
         self.ask(app, Request::SaveContact { jid, first, last });
         app.set_modal("".into());
         self.notify(app, &format!("Saved {name} to contacts"));

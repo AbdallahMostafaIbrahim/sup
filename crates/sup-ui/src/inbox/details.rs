@@ -632,7 +632,8 @@ impl Inbox {
             "pick" => self.pick_action(app, what, raw),
             pick if pick.starts_with("pick-") => self.pick_action(app, what, raw),
             "notify" => self.open_chat_notify(app, current),
-            "block" | "block-cancel" | "block-confirm" | "group" | "website" | "email" => {
+            "block" | "block-cancel" | "block-confirm" | "group" | "website" | "email"
+            | "contact" => {
                 self.card_action(app, what, raw);
             }
             _ => return false,
@@ -647,6 +648,10 @@ impl Inbox {
             return;
         };
         match what {
+            "contact" => {
+                let jid = card.jid.clone();
+                self.open_contact_dialog(app, jid, &card);
+            }
             "block" if card.blocked => {
                 if let Some(backend) = &self.backend {
                     backend.request(Request::Block {

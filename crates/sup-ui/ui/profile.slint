@@ -356,7 +356,7 @@ export component ProfileSheet inherits Rectangle {
                     icon: @image-url("../../../assets/icons/copy.svg"); link: true; text: "Copy phone number";
                     focused: root.lit("copy"); fired => { root.act("copy", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }
-                if root.view.can-save: Line {
+                if root.view.can-save: InfoLine {
                     icon: @image-url("../../../assets/icons/user-plus.svg"); link: true;
                     text: root.view.saved ? "Edit contact name" : "Save to contacts";
                     note: "Syncs with your phone's contacts";

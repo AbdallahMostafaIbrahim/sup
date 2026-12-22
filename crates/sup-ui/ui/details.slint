@@ -681,6 +681,13 @@ export component Details inherits Rectangle {
                     link: true; fired => { root.act("notify", -1); }
                     KeyButton { radius: 10px; activate => { root.act("notify", -1); } }
                 }
+                if !root.group && root.card.can-save: InfoLine {
+                    icon: @image-url("../../../assets/icons/user-plus.svg"); link: true;
+                    text: root.card.saved ? "Edit contact name" : "Save to contacts";
+                    note: "Syncs with your phone's contacts";
+                    fired => { root.act("contact", 0); }
+                    KeyButton { radius: 10px; activate => { root.act("contact", 0); } }
+                }
             }
 
             if !root.group && root.groups.length > 0: Card {
