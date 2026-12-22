@@ -69,8 +69,14 @@ impl Inbox {
     }
 
     /// Pictures from the engine. Empty bytes remove a picture.
-    pub(super) fn pictures_arrived(&mut self, pictures: Vec<(String, Vec<u8>)>) {
+    pub(super) fn pictures_arrived(&mut self, pictures: Vec<(String, Vec<u8>)>) -> bool {
+        let own = self
+            .account_card
+            .as_ref()
+            .map(|c| sup_core::picture_key(&c.jid));
+        let mut mine = false;
         for (jid, bytes) in pictures {
+            mine |= own.as_deref() == Some(sup_core::picture_key(&jid).as_str());
             let key = sup_core::picture_key(&jid);
             match crate::media::pixels(&bytes, EDGE).filter(|_| !bytes.is_empty()) {
                 Some(pixels) => self.photos.insert(key, Image::from_rgba8(pixels)),
@@ -83,5 +89,6 @@ impl Inbox {
         for w in &self.windows {
             w.view.changed_all();
         }
+        mine
     }
 }

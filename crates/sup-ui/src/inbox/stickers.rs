@@ -57,6 +57,8 @@ pub enum Done {
     },
     /// Library stickers decoded for their tiles.
     Looks(Vec<Decoded>),
+    /// A profile photo cropped and encoded, or why it failed.
+    Avatar(Result<Vec<u8>, String>),
 }
 
 /// One decoded library sticker: its hash, first frame and animation.
@@ -522,6 +524,7 @@ impl Inbox {
                 };
                 self.notify(app, &notice);
             }
+            Done::Avatar(jpeg) => self.account_photo_ready(app, jpeg),
             Done::Looks(list) => {
                 for (hash, first, animation) in list {
                     self.stickers.decoding.remove(&hash);
@@ -771,6 +774,30 @@ impl Inbox {
     }
 
     /// The editor finished a sticker: render it at 512 px and save it.
+    /// Render the cropped profile photo as a square JPEG off the UI thread.
+    pub(super) fn save_avatar(&mut self, app: &App, file: attach::Staged) {
+        self.sticker_job(app, move || {
+            let edits = file.session.edits.clone();
+            Done::Avatar(crate::edit::decode(&file.bytes).and_then(|image| {
+                let out = crate::edit::render(
+                    &image.into_rgba8(),
+                    &edits,
+                    crate::edit::Target {
+                        limit: super::account::PHOTO_EDGE,
+                        crop: true,
+                        overlays: true,
+                    },
+                );
+                let rgb = image::DynamicImage::ImageRgba8(out).to_rgb8();
+                let mut bytes = std::io::Cursor::new(vec![]);
+                let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90);
+                rgb.write_with_encoder(encoder)
+                    .map_err(|_| "The photo could not be prepared".to_string())?;
+                Ok(bytes.into_inner())
+            }))
+        });
+    }
+
     pub(super) fn save_edited_sticker(&mut self, app: &App, file: attach::Staged) {
         self.stickers.busy += 1;
         self.notify(app, "Saving the sticker");

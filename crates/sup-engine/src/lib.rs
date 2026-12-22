@@ -39,7 +39,12 @@
 //!   switch. See [`presence`].
 //! - Favorite sticker changes go to the phone only when the user makes
 //!   them, one at a time and paced. See [`stickers`].
+//! - This account's profile, privacy settings and blocklist are read only
+//!   when the user opens their section in Settings, cached for
+//!   [`Config::account_refresh`], and changed only on request, one at a
+//!   time. See [`account`].
 
+pub mod account;
 mod polls;
 mod presence;
 pub mod preview;
@@ -216,6 +221,11 @@ pub struct Config {
     pub sticker_gap: Duration,
     /// Minimum gap between chat changes sent to WhatsApp.
     pub state_gap: Duration,
+    /// Minimum gap between account, privacy and blocklist requests.
+    pub account_gap: Duration,
+    /// How long this session trusts the last account, privacy and
+    /// blocklist answers before opening a section reads them again.
+    pub account_refresh: Duration,
     /// Builds link previews when the user turns them on. Tests replace it.
     pub preview: preview::Fetcher,
     /// An archive upgrade reports progress once it has run this long.
@@ -259,6 +269,8 @@ impl Config {
             online_gap: Duration::from_secs(5),
             sticker_gap: Duration::from_secs(2),
             state_gap: Duration::from_secs(1),
+            account_gap: Duration::from_secs(1),
+            account_refresh: Duration::from_secs(5 * 60),
             preview: Arc::new(preview::fetch),
             upgrade_quiet: UPGRADE_QUIET,
         }
@@ -589,6 +601,9 @@ pub enum Request {
     Connect,
     /// Ask the phone to send the full history again. Once per session.
     ResyncHistory,
+    /// The Account and Privacy sections in Settings: open, close and
+    /// change. See [`account`].
+    Account(account::Ask),
     /// Unlink this PC from WhatsApp. Needs a connection.
     Logout,
     /// Delete this account's archive, media cache, session and keys, then
@@ -870,6 +885,9 @@ pub enum Update {
     /// The account's local data was deleted, as the user asked after
     /// unlinking. The engine stopped.
     Erased,
+    /// This account's name, about, privacy settings and blocked people, as
+    /// the Account and Privacy sections show them.
+    Account(account::Card),
 }
 
 /// A sender's new display name.
@@ -1113,6 +1131,8 @@ struct Worker<P> {
     /// Favorite sticker sync pacing and downloads.
     stickers: stickers::Sync,
     state: state::Sync,
+    /// Account, privacy and blocklist requests and their pacing.
+    account: account::Sync,
 }
 
 /// Whether WhatsApp knows message `m`: not a send still waiting or refused.
@@ -1320,6 +1340,7 @@ impl<P: Fn(Update)> Worker<P> {
             votes: Default::default(),
             stickers: Default::default(),
             state: Default::default(),
+            account: Default::default(),
         }
     }
 
@@ -2092,6 +2113,7 @@ impl<P: Fn(Update)> Worker<P> {
                 _ = wait_until(self.transfer_due), if self.transfer_due.is_some() => self.check_transfers().await,
                 _ = wait_until(self.stickers.due), if self.sticker_wait() => self.pump_stickers().await,
                 _ = wait_until(self.state.due), if self.state_wait() => self.pump_state().await,
+                _ = wait_until(self.account.due), if self.account_wait() => self.pump_account().await,
                 msg = next_move(&mut self.mover) => self.moved(msg).await,
                 Some((id, result)) = self.copies.1.recv() => self.copied(id, result).await,
                 _ = sweep.tick() => self.sweep(),
@@ -2136,6 +2158,7 @@ impl<P: Fn(Update)> Worker<P> {
         self.link = None;
         self.online = false;
         self.votes_lost();
+        self.account_dropped();
         // Downloads in flight start again after the next connect.
         for mut job in self.active.drain(..).rev() {
             job.started = None;
@@ -2839,7 +2862,10 @@ impl<P: Fn(Update)> Worker<P> {
                 self.store.archive.set_account(&account);
                 self.online = true;
                 self.connected_at = Some(Instant::now());
-                (self.publish)(Update::Status(Status::Online { account, name }));
+                (self.publish)(Update::Status(Status::Online {
+                    account,
+                    name: name.clone(),
+                }));
                 // A lookup lost with the last connection runs again.
                 if let Some(jid) = self.picture_busy.take() {
                     self.pictures.push_front(jid);
@@ -2855,6 +2881,7 @@ impl<P: Fn(Update)> Worker<P> {
                 self.presence_connected().await;
                 self.stickers_online();
                 self.state_online();
+                self.account_online(&name).await;
             }
             Event::Blocked { reason } => {
                 // Never retry on our own: repeated reconnects after a ban or
@@ -3028,7 +3055,18 @@ impl<P: Fn(Update)> Worker<P> {
                 self.invite_answer(group, link);
                 self.pump_lookups().await;
             }
-            Event::BlockChanged { jid, blocked, ok } => self.block_changed(jid, blocked, ok),
+            Event::BlockChanged { jid, blocked, ok } => {
+                self.block_changed(jid.clone(), blocked, ok);
+                self.account_block_changed(&jid, blocked, ok).await;
+            }
+            e @ (Event::Account(_)
+            | Event::AccountSet { .. }
+            | Event::AccountChanged(_)
+            | Event::Privacy(_)
+            | Event::PrivacySet { .. }
+            | Event::PrivacyChanged(_)
+            | Event::Blocklist(_)
+            | Event::BlocklistChanged { .. }) => self.account_event(e).await,
             Event::GroupInfo { jid, info } => {
                 self.report(self.store.archive.set_group_info(&jid, &info));
                 self.publish_group_info(&jid);
@@ -3833,6 +3871,7 @@ impl<P: Fn(Update)> Worker<P> {
             Request::OpenProfile(jid) => self.open_profile(jid).await,
             Request::FullPicture(jid) => self.want_full_picture(jid).await,
             Request::InviteLink(group) => self.want_invite(group).await,
+            Request::Account(ask) => self.account_ask(ask).await,
             Request::Block { .. } if self.refuse_locked() => {}
             Request::Block { jid, block } => self.block(jid, block).await,
             Request::Prefetch(ids) => {

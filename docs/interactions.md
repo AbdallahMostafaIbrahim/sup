@@ -354,6 +354,16 @@ Save (S) writes straight to the save folder, `Downloads\Sup` by default, under a
 
 A download that gets no bytes for 15 seconds is marked slow; bytes arriving clear the mark. One that gets none for two minutes fails with "The download timed out" and frees its slot; a file that arrives later still lands. A large file that keeps moving never times out. A cache write that would leave less than 256 MiB free fails the download with a clear reason, checked again as the file grows. A cached file whose size or hash no longer matches is dropped and downloads again.
 
+### Account and privacy
+
+Settings → Account comes first in the section list. It shows the profile photo, name, about, phone number and username. Change photo picks a picture and opens the photo editor with a square crop; the check mark sends a 640 px JPEG and Settings opens again. Esc or discard returns to Settings too. Remove photo asks for a second press within 4 seconds.
+
+Name and about edit in place. Enter or Save sends; Esc or Cancel puts the saved text back. A counter shows the characters left while the field has focus. While a change is on its way, the row says "Saving…". A change from the phone replaces the text unless the field has focus. Both fields take Arabic and English, and mixed text keeps each run's direction.
+
+Settings → Privacy keeps Sup's switches first, then the app lock, then WhatsApp's settings: who can see last seen, online, profile photo and about, who can add the user to groups, the default message timer and Silence unknown callers. Left and Right move a choice; Space or Enter toggles a switch. A value only the phone can set, such as "My contacts except…", shows as the current choice but cannot be picked; the other choices still change it. Status audience is read-only. Blocked contacts list with an Unblock button each.
+
+Opening either section reads from WhatsApp only when the last answer is over 5 minutes old. Until the first answer the rows say what Sup is waiting for. The line under each group says when WhatsApp last answered. In the offline demo the sections say there is no account.
+
 ### Storage and diagnostics
 
 Settings → Storage shows the archive and cache sizes, a cache limit slider from 1 GB to 50 GB (5 GB by default), and buttons for "Review by chat", "Remove duplicates", "Clear cache" and Downloads. Clear cache asks for a second press and keeps saved, opened and sent files. Identical files are stored once, so a photo forwarded to five chats costs one file.

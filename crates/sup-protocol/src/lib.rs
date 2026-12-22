@@ -2,8 +2,14 @@
 //! translate them to a real protocol library; [`mock`] simulates a server
 //! for tests and the offline mock mode. No library type crosses this line.
 
+pub mod account;
 pub mod mock;
 pub mod progress;
+
+pub use account::{
+    AccountChange, AccountEdit, AccountField, AccountInfo, PrivacyKey, PrivacySettings,
+    PrivacyValue, Setting, StatusAudience,
+};
 
 pub use progress::{Sink, SinkWriter, Throttle};
 use tokio::sync::mpsc;
@@ -518,6 +524,24 @@ pub enum Command {
         chat: Jid,
         change: StateChange,
     },
+    /// Look up this account's about text and username. Runs only when the
+    /// user opens their own profile in Settings. The answer is
+    /// [`Event::Account`].
+    Account,
+    /// Change this account's name, about text or photo, on the user's
+    /// request. The answer is [`Event::AccountSet`].
+    SetAccount(AccountEdit),
+    /// Read WhatsApp's privacy settings and the default disappearing
+    /// timer. Runs only when the user opens Privacy in Settings. The answer
+    /// is [`Event::Privacy`].
+    Privacy,
+    /// Change one privacy setting or the default timer, on the user's
+    /// request. The answer is [`Event::PrivacySet`].
+    SetPrivacy(Setting),
+    /// Read the people this account blocked, from any device. Runs only
+    /// when the user opens Privacy in Settings. The answer is
+    /// [`Event::Blocklist`].
+    Blocklist,
     Logout,
 }
 
@@ -861,6 +885,35 @@ pub enum Event {
     ContactRemoved(Jid),
     /// The account is a WhatsApp Business account, as pairing reported.
     Business,
+    /// The answer to [`Command::Account`].
+    Account(Answer<AccountInfo>),
+    /// The answer to [`Command::SetAccount`]. A photo change answers with
+    /// the new picture's ID; other changes with an empty string.
+    AccountSet {
+        edit: AccountEdit,
+        answer: Answer<String>,
+    },
+    /// Another device changed this account's profile.
+    AccountChanged(AccountChange),
+    /// The answer to [`Command::Privacy`].
+    Privacy(Answer<PrivacySettings>),
+    /// The answer to [`Command::SetPrivacy`].
+    PrivacySet {
+        setting: Setting,
+        answer: Answer<()>,
+    },
+    /// Another device changed privacy settings, the default timer or who
+    /// sees status updates.
+    PrivacyChanged(Vec<Setting>),
+    /// The answer to [`Command::Blocklist`]: every blocked address.
+    Blocklist(Answer<Vec<Jid>>),
+    /// Another device blocked or unblocked people. `stale` means WhatsApp
+    /// said the list changed without naming who, so the next look needs a
+    /// fresh [`Command::Blocklist`].
+    BlocklistChanged {
+        changes: Vec<(Jid, bool)>,
+        stale: bool,
+    },
 }
 
 /// One connection. When `events` closes, the connection is gone.

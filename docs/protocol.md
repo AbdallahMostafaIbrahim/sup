@@ -106,18 +106,18 @@ Status on December 21, 2026: mapping tests on hand-built library receipts, archi
 20. Report a failed download once. Prefetch never retries it; only the user's tap does. A file the server deleted is marked as gone.
 21. Store a media send with its file in the cache first, then send it like text: paced, held while sending is locked, retried after a restart from the cache. Voice notes go as ptt audio with their length and 64-value waveform. Voice notes have no thumbnail, so the archive keeps the waveform in `media_thumb`. Stickers go as WebP sticker messages with their size and animated flag. `Request::Stickers` lists recent stickers, one row per size and dimensions, the packs their cached files name and the library. See [stickers](#stickers).
 22. Look up a profile's about text, username and business details, a full-size picture or a group's invite link only when the user opens it. Opening the details panel on a direct chat counts as opening that person's profile: one `Request::OpenProfile` per opening and chat. Serve the cache when it is under a day old. Run one lookup at a time, a second apart, and each at most once a session. A rate limit pauses these and picture lookups for at least five minutes. Blocking needs the user's confirmation and waits while sending is locked.
-
-22. Apply a poll vote only when it is newer than the voter's stored one. An empty vote withdraws it. A voter may arrive as their LID or their phone number: a vote replaces the one stored under the other form when the alias is known, and reads merge the two, newest first. Each vote reads with the voter's display name, resolved like a sender's.
-23. A download the user cancels leaves the queue. A file already on its way is dropped when it arrives, and its slot frees at once.
-24. Notices name people when the archive is read, like senders.
-25. A send names the people its text mentions: each `@123` that matches a group member's number or anonymous ID, or the other person in a direct chat. Other numbers stay plain text.
-26. A forward copies each eligible message (text, files, link previews) into each chosen chat, at most 5, in order, with the forward label. Copies queue and pace like any send. A file still on WhatsApp's servers goes again by its handle, without an upload; a file Sup sent goes from the cache. The answer reports each chat.
-27. Link previews load only on the user's setting, one at a time. The composer's link goes ahead of received links; at most 32 wait. Each URL loads once per session. Only `https` pages on public hosts load. A send with a preview stores it on the row, so a retry after a restart still carries it.
-28. A tap on a poll option applies our vote at once and sends it with the poll's key from the archive. A single-choice poll swaps the choice; others add or drop the option; tapping our choice withdraws it. A refused vote, or one lost with the connection, puts the earlier choice back and shows "Your vote didn't send. Try again". Of several taps on one poll, only the newest reverts. Votes need a connection and stop while sending is locked. A poll without a stored key cannot take a vote from Sup.
-29. Each new connection first gets the keys of the newest 2,000 polls and events (`Command::PollKeys`), so votes and answers on them from earlier sessions open. The engine queues them right after `connect`, and the adapter starts on its own runtime only once the engine's task yields, so it reads them before any library event.
-30. A poll, an event, shared contacts or a static location the user creates (`Request::SendRich`) is stored as pending with a fresh 32-byte secret for a poll or an event, then sent like text: paced, held while sending is locked, retried with the same ID and the same secret. Our own poll shows at once and takes our vote. Events go to groups and direct chats: whatsapp-rust's `events().create` takes any chat, and an answer names the author as participant only in groups.
-31. A tap on an event answer applies it at once and sends it with the event's key (`Request::Respond`). The same answer again sends nothing. A refusal or a lost connection puts the earlier answer back and shows "Your answer didn't send. Try again". Answers need a connection and stop while sending is locked.
-32. `Request::AddressBook` lists address book names with a phone number for the contact picker. An LID entry counts under its phone number when an alias names it.
+23. Read this account's profile, privacy settings and blocklist only when the user opens Account or Privacy in Settings and the last answer is over 5 minutes old. Change them only on request, one at a time, a second apart. A rate limit pauses them for at least five minutes. See [account, privacy and blocked contacts](#account-privacy-and-blocked-contacts).
+24. Apply a poll vote only when it is newer than the voter's stored one. An empty vote withdraws it. A voter may arrive as their LID or their phone number: a vote replaces the one stored under the other form when the alias is known, and reads merge the two, newest first. Each vote reads with the voter's display name, resolved like a sender's.
+25. A download the user cancels leaves the queue. A file already on its way is dropped when it arrives, and its slot frees at once.
+26. Notices name people when the archive is read, like senders.
+27. A send names the people its text mentions: each `@123` that matches a group member's number or anonymous ID, or the other person in a direct chat. Other numbers stay plain text.
+28. A forward copies each eligible message (text, files, link previews) into each chosen chat, at most 5, in order, with the forward label. Copies queue and pace like any send. A file still on WhatsApp's servers goes again by its handle, without an upload; a file Sup sent goes from the cache. The answer reports each chat.
+29. Link previews load only on the user's setting, one at a time. The composer's link goes ahead of received links; at most 32 wait. Each URL loads once per session. Only `https` pages on public hosts load. A send with a preview stores it on the row, so a retry after a restart still carries it.
+30. A tap on a poll option applies our vote at once and sends it with the poll's key from the archive. A single-choice poll swaps the choice; others add or drop the option; tapping our choice withdraws it. A refused vote, or one lost with the connection, puts the earlier choice back and shows "Your vote didn't send. Try again". Of several taps on one poll, only the newest reverts. Votes need a connection and stop while sending is locked. A poll without a stored key cannot take a vote from Sup.
+31. Each new connection first gets the keys of the newest 2,000 polls and events (`Command::PollKeys`), so votes and answers on them from earlier sessions open. The engine queues them right after `connect`, and the adapter starts on its own runtime only once the engine's task yields, so it reads them before any library event.
+32. A poll, an event, shared contacts or a static location the user creates (`Request::SendRich`) is stored as pending with a fresh 32-byte secret for a poll or an event, then sent like text: paced, held while sending is locked, retried with the same ID and the same secret. Our own poll shows at once and takes our vote. Events go to groups and direct chats: whatsapp-rust's `events().create` takes any chat, and an answer names the author as participant only in groups.
+33. A tap on an event answer applies it at once and sends it with the event's key (`Request::Respond`). The same answer again sends nothing. A refusal or a lost connection puts the earlier answer back and shows "Your answer didn't send. Try again". Answers need a connection and stop while sending is locked.
+34. `Request::AddressBook` lists address book names with a phone number for the contact picker. An LID entry counts under its phone number when an alias names it.
 
 ## Presence and typing
 
@@ -280,6 +280,50 @@ The sticker message proto carries no pack ID. Sticker apps write the pack into t
 | 60 stickers per pack | whatsapp-rust `sticker_pack.rs`, `MAX_STICKERS` | My stickers holds 60 |
 | Static under 100 KB, animated under 500 KB | WhatsApp's public sticker guidelines, not the protocol sources | Lossless first, then lower quality until it fits. Animations keep 48 frames |
 | Favorites count | Not in the sources. `favorites_limit` (100) is the favorite chats list | Sup's own cap: 300 added on this PC. Favorites from the phone always apply |
+
+## Account, privacy and blocked contacts
+
+Status on December 22, 2026: engine tests on the mock server, adapter unit tests on hand-built stanzas and UI tests with synthetic cards. None are live results.
+
+Settings → Account shows this account's photo, name, about, phone number and username. Settings → Privacy adds WhatsApp's own privacy settings and the blocked list under Sup's local switches. The engine keeps the last answers in the encrypted session store, so both sections show them offline.
+
+| Item | Read from WhatsApp | Changed in Sup | From the phone |
+| --- | --- | --- | --- |
+| Name | Connect (`push_name`) | `set_push_name`, synced to other devices | `SelfPushNameUpdated` |
+| About | usync `text_status`, then `status` | MEX text status, what phones show. Empty clears it | `UserAboutUpdate` for this account |
+| Photo | The picture lookup | `set_profile_picture` with a 640 px square JPEG cropped in the photo editor, or `remove_profile_picture` | `PictureUpdate` for this account. The next look at Account reads it |
+| Phone number | The session | No | No |
+| Username | usync `username` | No. "Change it on your phone" | Next read |
+| Last seen, profile photo, about, groups | Privacy IQ | Everyone, My contacts, Nobody | `account_sync` `<privacy>` |
+| My contacts except… | Privacy IQ, value only | No. The list and its hash are not in the answer | `account_sync` `<privacy>` |
+| Online | Privacy IQ | Everyone, Same as last seen | `account_sync` `<privacy>` |
+| Read receipts | Privacy IQ | Everyone or Nobody, with Sup's switch | `account_sync` `<privacy>`. Nobody turns Sup's switch off |
+| Silence unknown callers | Privacy IQ `calladd` | `known` or `all` | `account_sync` `<privacy>` |
+| Default message timer | usync `disappearing_mode` for this account | Off, 24 hours, 7 days, 90 days | `DisappearingModeChanged` for this account |
+| Who sees status | The phone's synced app state | No. "Change on your phone" | `StatusPrivacyUpdate` |
+| Blocked contacts | Blocklist IQ. LIDs map to phone numbers when known | Unblock, and block from a profile | `account_sync` `<blocklist>` with items. Without items, the list is read again when Privacy is open, or on its next look |
+
+whatsapp-rust reads `account_sync` notifications for the push name, devices and the default timer only. A stanza interceptor in the adapter reads their `<privacy>` and `<blocklist>` children and leaves the stanza to the library.
+
+Traffic rules:
+
+- **Reads.** Opening Account reads the profile. Opening Privacy reads the privacy settings, then the blocklist. Each read runs only when its answer is older than 5 minutes this session. A connection that comes up while a section is open runs what it still needs. Nothing runs on a timer.
+- **Changes.** Only on the user's request. A newer change of the same thing replaces a queued one.
+- **Pacing.** One request at a time, at least a second apart.
+- **Refusal.** "WhatsApp did not change your about. Try again later", naming the setting. Nothing retries on its own.
+- **Rate limit.** A 429 pauses account requests for at least 5 minutes, drops queued changes and says "WhatsApp asked Sup to slow down. Try again in 5 minutes". A change asked during the pause gets the same answer.
+- **Offline or locked.** Changes are refused with a message. Reads wait for the connection.
+- **Input.** Names of 1 to 25 characters, about texts up to 139. Values WhatsApp would reject never leave Sup.
+
+Read receipts: WhatsApp's setting is account-wide, and WhatsApp still sends receipts in groups with it off. Sup's switch stops every receipt Sup sends, in every chat. Turning the switch on or off sets both. When WhatsApp's setting reads Nobody, Sup's switch turns off. Sup's switch can stay off while WhatsApp's is on, and the note under it says so.
+
+Tests: [the account tests](../crates/sup-engine/tests/account.rs), the adapter's `account_sync_carries_privacy_and_blocklist_changes`, `a_blocklist_without_items_is_stale_and_other_notifications_pass` and `privacy_names_match_the_library`, the mock's `settings_change_on_one_device_and_reach_the_other` and the UI's account tests.
+
+Unverified live:
+
+- The shape of `account_sync` `<privacy>` and `<blocklist>`, taken from WhatsApp Web's handlers. The library does not parse them.
+- That phones show an about set through the MEX text status, as whatsapp-rust documents.
+- What the blocklist IQ returns for people blocked by LID before Sup knew their number.
 
 ## Mock server
 
