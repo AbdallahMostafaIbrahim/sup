@@ -678,7 +678,7 @@ fn refold(conn: &Connection, id: i64, text: &str) -> rusqlite::Result<Fields> {
 /// Searchable words of structured content. Notices name people by phone
 /// number here; display names resolve when read. A link preview's address
 /// goes to the link field instead.
-fn rich_words(rich: &Rich) -> String {
+pub(crate) fn rich_words(rich: &Rich) -> String {
     match rich {
         Rich::Location(l) => format!("{} {}", l.name, l.address),
         Rich::Contacts(cards) => cards
@@ -1152,6 +1152,17 @@ enum Check<'a> {
 enum Bound {
     /// Rows before this one, such as the last result of the previous page.
     Below(i64),
+}
+
+/// A filter without its words, as SQL on `messages m`. Every argument
+/// belongs to `index`, which comes first.
+#[derive(Clone, Debug, Default)]
+pub struct Scope {
+    /// Chat, sender and date: an index answers them without reading rows.
+    pub(crate) index: String,
+    /// The rest, which reads each row.
+    pub(crate) row: String,
+    pub(crate) args: Vec<rusqlite::types::Value>,
 }
 
 /// The parts of a search every query plan shares: the words with their
@@ -2119,77 +2130,16 @@ impl Archive {
         words.extend(f.link_words().into_iter().map(|w| (w, &FIELDS[2..3])));
         // Conditions every plan shares. Deleted and view-once rows keep no
         // text, so filters alone must skip them too.
-        let mut filters = String::from(" AND m.deleted = 0 AND m.view_once = 0");
-        let mut args: Vec<Value> = vec![];
-        if f.starred {
-            filters.push_str(" AND m.starred = 1");
-        }
-        if let Some(chat) = &f.chat {
-            filters.push_str(" AND m.chat = ?");
-            args.push(chat.clone().into());
-        }
-        // Senders and chats resolve to addresses first. A name that matches
-        // nobody matches no message.
-        let mut senders = None;
-        if let Some(from) = f.from.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
-            if means_me(from) {
-                filters.push_str(" AND m.from_me = 1");
-            } else {
-                senders = Some(self.names()?.people_named(&search_key(from)));
-            }
-        }
-        let chats = match f.chat_name.as_deref().map(str::trim) {
-            Some(name) if !name.is_empty() => Some(self.chats_named(name)?),
-            _ => None,
-        };
-        if senders.as_ref().is_some_and(Vec::is_empty) || chats.as_ref().is_some_and(Vec::is_empty)
-        {
+        let Some(Scope { index, row, args }) = self.scope(f)? else {
             return Ok(vec![]);
-        }
-        if let Some(jids) = &senders {
-            filters.push_str(" AND m.from_me = 0 AND m.sender IN (SELECT value FROM json_each(?))");
-            args.push(json_list(jids).into());
-        }
-        if let Some(jids) = &chats {
-            filters.push_str(" AND m.chat IN (SELECT value FROM json_each(?))");
-            args.push(json_list(jids).into());
-        }
-        // Media rows carry their kind. Rows stored before media details
-        // existed kept a text label such as `Photo: caption` instead.
-        match f.kind {
-            Some(Kind::Image) => filters.push_str(
-                " AND (m.media_kind = 'photo' OR (m.media_kind IS NULL
-                   AND (m.text = 'Photo' OR substr(m.text, 1, 7) = 'Photo: ')))",
-            ),
-            Some(Kind::Video) => filters.push_str(
-                " AND (m.media_kind IN ('video', 'gif') OR (m.media_kind IS NULL
-                   AND (m.text = 'Video' OR substr(m.text, 1, 7) = 'Video: ')))",
-            ),
-            Some(Kind::Document) => filters.push_str(
-                " AND (m.media_kind = 'document' OR (m.media_kind IS NULL
-                   AND (m.text = 'Document' OR substr(m.text, 1, 10) = 'Document: ')))",
-            ),
-            Some(Kind::Voice) => filters.push_str(
-                " AND (m.media_kind IN ('voice', 'audio')
-                   OR (m.media_kind IS NULL AND m.text = 'Voice message'))",
-            ),
-            Some(Kind::Link) => filters.push_str(" AND m.search_link != ''"),
-            None => {}
-        }
-        if f.file.is_some() {
-            filters.push_str(" AND m.search_file != ''");
-        }
-        if f.link.is_some() {
-            filters.push_str(" AND m.search_link != ''");
-        }
-        if let Some(after) = f.after {
-            filters.push_str(" AND m.ts >= ?");
-            args.push(after.into());
-        }
-        if let Some(end) = f.before {
-            filters.push_str(" AND m.ts < ?");
-            args.push(end.into());
-        }
+        };
+        let filters = format!(" AND m.deleted = 0 AND m.view_once = 0{index}{row}");
+        let senders = f
+            .from
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|n| !n.is_empty() && !means_me(n));
+        let chats = f.chat_name.as_deref().is_some_and(|n| !n.trim().is_empty());
         let plan = Plan {
             words: &words,
             filters: &filters,
@@ -2202,9 +2152,9 @@ impl Archive {
         // Without such words, one chat, a few chats or a few senders read
         // their own rows; starred rows and date ranges walk their time
         // indexes; anything else walks rows newest first.
-        let by_rows = if f.chat.is_some() || chats.is_some() {
+        let by_rows = if f.chat.is_some() || chats {
             Some(Drive::Chat)
-        } else if senders.is_some() {
+        } else if senders {
             Some(Drive::Senders)
         } else if f.after.is_some() || f.before.is_some() {
             Some(Drive::Days)
@@ -2294,6 +2244,91 @@ impl Archive {
         )?;
         rows.extend(rest);
         Ok(rows)
+    }
+
+    /// Which messages a filter allows, words aside. `None` when a name in
+    /// it matches nobody, so nothing can match.
+    pub fn scope(&self, f: &SearchFilter) -> Result<Option<Scope>> {
+        use rusqlite::types::Value;
+        let (mut index, mut row) = (String::new(), String::new());
+        let mut args: Vec<Value> = vec![];
+        if f.starred {
+            row.push_str(" AND m.starred = 1");
+        }
+        if let Some(chat) = &f.chat {
+            index.push_str(" AND m.chat = ?");
+            args.push(chat.clone().into());
+        }
+        // Senders and chats resolve to addresses first. A name that matches
+        // nobody matches no message.
+        let mut senders = None;
+        if let Some(from) = f.from.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            if means_me(from) {
+                row.push_str(" AND m.from_me = 1");
+            } else {
+                senders = Some(self.names()?.people_named(&search_key(from)));
+            }
+        }
+        let chats = match f.chat_name.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() => Some(self.chats_named(name)?),
+            _ => None,
+        };
+        if senders.as_ref().is_some_and(Vec::is_empty) || chats.as_ref().is_some_and(Vec::is_empty)
+        {
+            return Ok(None);
+        }
+        if let Some(jids) = &senders {
+            index.push_str(" AND m.sender IN (SELECT value FROM json_each(?))");
+            row.push_str(" AND m.from_me = 0");
+            args.push(json_list(jids).into());
+        }
+        if let Some(jids) = &chats {
+            index.push_str(" AND m.chat IN (SELECT value FROM json_each(?))");
+            args.push(json_list(jids).into());
+        }
+        // Media rows carry their kind. Rows stored before media details
+        // existed kept a text label such as `Photo: caption` instead.
+        match f.kind {
+            Some(Kind::Image) => row.push_str(
+                " AND (m.media_kind = 'photo' OR (m.media_kind IS NULL
+                   AND (m.text = 'Photo' OR substr(m.text, 1, 7) = 'Photo: ')))",
+            ),
+            Some(Kind::Video) => row.push_str(
+                " AND (m.media_kind IN ('video', 'gif') OR (m.media_kind IS NULL
+                   AND (m.text = 'Video' OR substr(m.text, 1, 7) = 'Video: ')))",
+            ),
+            Some(Kind::Document) => row.push_str(
+                " AND (m.media_kind = 'document' OR (m.media_kind IS NULL
+                   AND (m.text = 'Document' OR substr(m.text, 1, 10) = 'Document: ')))",
+            ),
+            Some(Kind::Voice) => row.push_str(
+                " AND (m.media_kind IN ('voice', 'audio')
+                   OR (m.media_kind IS NULL AND m.text = 'Voice message'))",
+            ),
+            Some(Kind::Link) => row.push_str(" AND m.search_link != ''"),
+            None => {}
+        }
+        if f.file.is_some() {
+            row.push_str(" AND m.search_file != ''");
+        }
+        if f.link.is_some() {
+            row.push_str(" AND m.search_link != ''");
+        }
+        if let Some(after) = f.after {
+            index.push_str(" AND m.ts >= ?");
+            args.push(after.into());
+        }
+        if let Some(end) = f.before {
+            index.push_str(" AND m.ts < ?");
+            args.push(end.into());
+        }
+        Ok(Some(Scope { index, row, args }))
+    }
+
+    /// Rows this connection changed since it opened. Equal numbers mean
+    /// nothing was written in between.
+    pub fn changes(&self) -> u64 {
+        self.write().total_changes()
     }
 
     /// One search query: `drive` picks the index and `check` how words
