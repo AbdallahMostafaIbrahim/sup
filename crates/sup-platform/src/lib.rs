@@ -96,6 +96,11 @@ pub fn power() -> Power {
     win::power()
 }
 
+/// Let other threads run before this one, as background work should.
+pub fn background_thread() {
+    win::background_thread();
+}
+
 /// Encrypt `data` so only the current Windows user can decrypt it.
 pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
     win::protect(data)
@@ -144,6 +149,14 @@ mod win {
         matches!(kind, NetworkCostType::Fixed | NetworkCostType::Variable)
             || cost.Roaming().unwrap_or(false)
             || cost.OverDataLimit().unwrap_or(false)
+    }
+
+    pub fn background_thread() {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        };
+        // SAFETY: the handle names the calling thread and needs no closing.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
     }
 
     pub fn power() -> super::Power {
@@ -243,6 +256,7 @@ mod win {
     pub fn animations_disabled() -> bool {
         false
     }
+    pub fn background_thread() {}
     pub fn power() -> super::Power {
         super::Power::default()
     }

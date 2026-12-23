@@ -50,6 +50,8 @@ pub enum Error {
     Invalid(String),
     /// A local file could not be read or written.
     Io(String),
+    /// The caller stopped the download.
+    Stopped,
 }
 
 impl std::fmt::Display for Error {
@@ -62,6 +64,7 @@ impl std::fmt::Display for Error {
             Error::Mismatch(what) => write!(f, "The download did not match the release ({what})"),
             Error::Invalid(what) => write!(f, "The release could not be read ({what})"),
             Error::Io(e) => write!(f, "Could not save the update ({e})"),
+            Error::Stopped => write!(f, "The download was stopped"),
         }
     }
 }

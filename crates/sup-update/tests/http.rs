@@ -599,3 +599,29 @@ fn the_worker_reports_an_install_that_did_not_happen() {
     std::thread::sleep(Duration::from_millis(200));
     assert!(r.server.seen().is_empty());
 }
+
+#[test]
+fn a_stopped_download_keeps_its_part_and_resumes() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let server = Server::start();
+    let bytes = payload(900_000);
+    server.route("/setup.exe", ok(bytes.clone()));
+    let inst = installer_for(&server, &bytes, "/setup.exe");
+    let dir = tempfile::tempdir().unwrap();
+    let stop = AtomicBool::new(false);
+    let err = client()
+        .download_until(&inst, dir.path(), &stop, &mut |got, _| {
+            stop.store(got > 200_000, Ordering::Relaxed);
+        })
+        .unwrap_err();
+    assert_eq!(err, Error::Stopped);
+    let part = dir.path().join("Sup-0.2.0-offline-setup.exe.part");
+    let kept = std::fs::metadata(&part).unwrap().len();
+    assert!(kept > 200_000 && kept < 900_000, "{kept}");
+    let path = client()
+        .download(&inst, dir.path(), &mut |_, _| {})
+        .unwrap();
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    let range = &server.seen()[1].headers;
+    assert!(range.contains(&("range".into(), format!("bytes={kept}-"))));
+}
