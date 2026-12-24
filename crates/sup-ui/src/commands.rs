@@ -3,6 +3,7 @@
 //! shortcut, a test for when it applies and a place in the guide. The
 //! inbox runs actions by ID.
 
+use crate::os;
 use std::collections::HashMap;
 use sup_core::search_key;
 
@@ -391,7 +392,7 @@ pub static ACTIONS: &[Action] = &[
     alias(
         act(
             "unlink",
-            "Unlink this PC",
+            os::keys("Unlink this PC", "Unlink this Mac"),
             Group::General,
             "",
             Scope::Global,
@@ -511,7 +512,7 @@ pub static ACTIONS: &[Action] = &[
         "back",
         "Go back",
         Group::Navigation,
-        "Alt+Left",
+        os::keys("Alt+Left", "Ctrl+["),
         Scope::Global,
         |c| c.can_back,
     ),
@@ -519,7 +520,7 @@ pub static ACTIONS: &[Action] = &[
         "forward",
         "Go forward",
         Group::Navigation,
-        "Alt+Right",
+        os::keys("Alt+Right", "Ctrl+]"),
         Scope::Global,
         |c| c.can_forward,
     ),
@@ -527,7 +528,7 @@ pub static ACTIONS: &[Action] = &[
         "next-chat",
         "Next chat",
         Group::Navigation,
-        "Alt+Down",
+        os::keys("Alt+Down", "Ctrl+Alt+Down"),
         Scope::Global,
         |c| c.chats > 1,
     ),
@@ -535,7 +536,7 @@ pub static ACTIONS: &[Action] = &[
         "previous-chat",
         "Previous chat",
         Group::Navigation,
-        "Alt+Up",
+        os::keys("Alt+Up", "Ctrl+Alt+Up"),
         Scope::Global,
         |c| c.chats > 1,
     ),
@@ -755,7 +756,7 @@ pub static ACTIONS: &[Action] = &[
             "filter-next",
             "Next chat filter",
             Group::Chats,
-            "Ctrl+]",
+            os::keys("Ctrl+]", "Ctrl+Alt+Right"),
             Scope::Global,
             always,
         ),
@@ -766,7 +767,7 @@ pub static ACTIONS: &[Action] = &[
             "filter-previous",
             "Previous chat filter",
             Group::Chats,
-            "Ctrl+[",
+            os::keys("Ctrl+[", "Ctrl+Alt+Left"),
             Scope::Global,
             always,
         ),
@@ -1537,6 +1538,8 @@ pub fn combo(text: &str, ctrl: bool, alt: bool, shift: bool) -> Option<String> {
         return None;
     }
     let (key, letter) = match key_name(text) {
+        // The key above Return deletes on a Mac, and laptops have no other.
+        Some("Backspace") if os::MAC => ("Delete".into(), true),
         Some(name) => (name.to_string(), true),
         None if text == " " => ("Space".into(), true),
         None => {
@@ -1572,7 +1575,7 @@ pub fn combo(text: &str, ctrl: bool, alt: bool, shift: bool) -> Option<String> {
 
 /// How a shortcut reads in menus: `Delete` shows as `Del`.
 pub fn display(keys: &str) -> String {
-    keys.replace("Delete", "Del")
+    os::text(&keys.replace("Delete", "Del"))
 }
 
 /// One piece of a shortcut drawn as keycaps.
@@ -1629,6 +1632,24 @@ pub fn parts(keys: &str) -> Vec<Part> {
         if n > 0 {
             out.push(Part::Gap);
         }
+        if os::MAC
+            && let Some(([ctrl, alt, shift], key)) = os::mac_text::split(alternative)
+        {
+            let caps = os::mac_text::keys(ctrl, alt, shift, key);
+            let word = key.starts_with("click");
+            for (i, cap) in caps.iter().enumerate() {
+                out.push(match key {
+                    _ if i + 1 < caps.len() => Part::Key(cap.clone()),
+                    "Left" => Part::Arrow(0.0),
+                    "Up" => Part::Arrow(90.0),
+                    "Right" => Part::Arrow(180.0),
+                    "Down" => Part::Arrow(270.0),
+                    _ if word => Part::Word(cap.clone()),
+                    _ => Part::Key(cap.clone()),
+                });
+            }
+            continue;
+        }
         let tokens: Vec<&str> = alternative.split('+').collect();
         for (i, token) in tokens.iter().enumerate() {
             let last = i + 1 == tokens.len();
@@ -1644,7 +1665,7 @@ pub fn parts(keys: &str) -> Vec<Part> {
                 "Up" => Part::Arrow(90.0),
                 "Right" => Part::Arrow(180.0),
                 "Down" => Part::Arrow(270.0),
-                "Delete" => Part::Key("Del".into()),
+                "Delete" => Part::Key(os::keys("Del", "⌫").into()),
                 t if is_key(t) => Part::Key(t.into()),
                 t => Part::Word(t.into()),
             };

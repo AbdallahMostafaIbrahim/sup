@@ -14,6 +14,8 @@ pub enum TrayEvent {
     /// Windows locked or unlocked this session.
     SessionLocked,
     SessionUnlocked,
+    /// The system asked Sup to quit: the Dock menu or a logout on macOS.
+    Quit,
     /// A second launch asked this instance to come forward.
     Activate,
 }
@@ -442,7 +444,10 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use crate::mac::tray as imp;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use super::{MenuItem, TrayEvent};
     use std::io;

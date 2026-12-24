@@ -5,6 +5,7 @@
 //! supplies the drop source, which follows the left button and Esc.
 //! [`files`] runs the system's drag loop and returns once the drop is done.
 
+#[cfg(not(target_os = "macos"))]
 use std::path::Path;
 
 /// How a drag ended.
@@ -23,7 +24,10 @@ pub fn files(path: &Path) -> Result<Dropped, String> {
     win::drag(path).map_err(|e| e.message())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub use crate::mac::drag::{files, left_button_down};
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn files(_path: &Path) -> Result<Dropped, String> {
     Err("Dragging files out needs Windows".into())
 }
@@ -49,7 +53,7 @@ pub fn left_button_down() -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn left_button_down() -> bool {
     false
 }

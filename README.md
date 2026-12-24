@@ -23,6 +23,8 @@ Press Ctrl+K to find a chat or Ctrl+F to search the open conversation. Right-cli
 
 Sup renders with Skia. `SUP_RENDERER=skia-software` keeps Skia on the CPU and `SUP_RENDERER=software` uses Slint's software renderer. `SUP_MEASURE=<file>` runs a scripted timing session and writes Markdown. `SUP_SNAPSHOT=<file>` saves a screenshot and quits. `SUP_REDUCE_MOTION=1` turns animations off.
 
+On a Mac with Apple silicon, `scripts/package-macos.sh` builds Sup.app. See [Sup on macOS](docs/macos.md).
+
 ## Checks
 
 ```powershell
@@ -41,6 +43,7 @@ cargo bench -p sup-bench --bench inbox
 | [Engineering](docs/engineering.md) | Account isolation, local storage and performance targets |
 | [Protocol](docs/protocol.md) | Storage, the engine, the mock server and the whatsapp-rust adapter |
 | [Live test](docs/live-test.md) | How the owner links their own account for a manual test, and the risks |
+| [macOS](docs/macos.md) | Building Sup.app, what works on a Mac and what is missing |
 | [Roadmap](docs/roadmap.md) | First prototype, release scope and open decisions |
 | [Checklist](docs/checklist.md) | Implementation status and verification |
 

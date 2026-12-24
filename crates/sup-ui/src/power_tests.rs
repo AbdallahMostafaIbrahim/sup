@@ -144,7 +144,12 @@ fn keyboard_selection_and_clipboard_use_the_native_editor() {
     with(&app, &[Key::Shift], Key::LeftArrow);
     assert_eq!(selection(&app), "o");
     with(&app, &[Key::Control], "c");
-    key(&app, Key::End);
+    // Macs move the caret with Command and the arrows, not Home and End.
+    if cfg!(target_os = "macos") {
+        with(&app, &[Key::Control], Key::RightArrow);
+    } else {
+        key(&app, Key::End);
+    }
     with(&app, &[Key::Control], "v");
     assert_eq!(app.get_draft(), "helloo");
     with(&app, &[Key::Control], "a");
@@ -233,10 +238,15 @@ fn long_draft_scrolls_with_the_caret_and_the_wheel() {
         delta_y: 40.,
     });
     assert!(app.get_composer_scroll() < bottom);
-    with(&app, &[Key::Control], Key::Home);
+    let (start, end) = if cfg!(target_os = "macos") {
+        (Key::UpArrow, Key::DownArrow)
+    } else {
+        (Key::Home, Key::End)
+    };
+    with(&app, &[Key::Control], start);
     assert_eq!(app.get_composer_cursor(), 0);
     assert_eq!(app.get_composer_scroll(), 0.);
-    with(&app, &[Key::Control, Key::Shift], Key::End);
+    with(&app, &[Key::Control, Key::Shift], end);
     assert_eq!(selection(&app), text);
     assert!(app.get_composer_scroll() > 0.);
 }

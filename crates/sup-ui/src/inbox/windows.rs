@@ -96,6 +96,13 @@ impl Inbox {
             win.set_draft(out.into());
             win.invoke_select(a as i32, b as i32);
         });
+        let weak = window.as_weak();
+        window.on_close_window(move || {
+            if let Some(win) = weak.upgrade() {
+                win.window()
+                    .dispatch_event(slint::platform::WindowEvent::CloseRequested);
+            }
+        });
         window.on_text_rtl(|text| crate::compose::rtl(&text));
         let (me, main) = (self.me.clone(), app.as_weak());
         window.on_jump_pin(move || {
@@ -198,6 +205,12 @@ impl Inbox {
         for w in &self.windows {
             self.render_window(&w.window, w.chat);
         }
+    }
+
+    /// Open chat windows, for the Mac menu bar.
+    #[cfg(target_os = "macos")]
+    pub fn chat_windows(&self) -> impl Iterator<Item = &ChatWindow> {
+        self.windows.iter().map(|w| &w.window)
     }
 
     /// Open chat windows, for screenshots and tests.

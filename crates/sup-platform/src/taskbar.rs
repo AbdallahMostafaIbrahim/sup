@@ -196,7 +196,14 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod imp {
+    pub fn set(_hwnd: isize, count: usize) {
+        crate::mac::tray::set_badge(count);
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     pub fn set(_hwnd: isize, _count: usize) {}
 }

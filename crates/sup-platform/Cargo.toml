@@ -45,3 +45,23 @@ windows = { version = "0.62", features = [
 windows-future = "0.3"
 # The `implement` macro for the drag source. Same version `windows` uses.
 windows-core = "0.62"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Apple's frameworks through the objc2 bindings winit and cpal already link.
+# Zlib, Apache-2.0 or MIT.
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-location = "0.3"
+objc2-local-authentication = "0.3"
+objc2-service-management = "0.3"
+objc2-user-notifications = "0.3"
+block2 = "0.6"
+dispatch2 = "0.3"
+libc = "0.2"
+# The login keychain holds one key; key files are AES-256-GCM under it.
+security-framework = "3.7"
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+getrandom = "0.4"

@@ -2,7 +2,7 @@
 # licenses as packaging/about.toml, which builds THIRD_PARTY_NOTICES.html.
 # Change both together. See docs/licenses.md.
 [graph]
-targets = ["x86_64-pc-windows-msvc"]
+targets = ["x86_64-pc-windows-msvc", "aarch64-apple-darwin"]
 all-features = true
 exclude-dev = true
 

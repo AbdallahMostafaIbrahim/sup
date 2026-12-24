@@ -535,7 +535,10 @@ fn process_age() -> Option<Duration> {
     (ok != 0).then(|| Duration::from_nanos(ticks(now).saturating_sub(ticks(created)) * 100))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use crate::mac::process_age;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn process_age() -> Option<Duration> {
     None
 }

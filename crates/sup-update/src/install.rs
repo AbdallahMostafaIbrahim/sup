@@ -42,6 +42,9 @@ pub fn arguments(log: &Path, relaunch: Option<&str>) -> Vec<String> {
 
 /// Start the installer and let it outlive Sup.
 pub fn launch(installer: &Path, args: &[String]) -> io::Result<()> {
+    if cfg!(target_os = "macos") {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
     let spawn = |flags: u32| {
         let mut cmd = Command::new(installer);
         cmd.args(args)

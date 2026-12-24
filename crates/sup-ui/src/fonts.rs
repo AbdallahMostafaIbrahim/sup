@@ -5,15 +5,25 @@
 //!
 //! WhatsApp's own emoji art belongs to Meta, so Sup does not use it.
 //! `SUP_SYSTEM_EMOJI=1` keeps Segoe UI Emoji, for comparison.
+//!
+//! A Mac draws emoji with Apple Color Emoji. Skia reads fonts through Core
+//! Text there, which leaves Noto's COLRv1 glyphs blank.
 
+/// Fontique already falls back to Apple Color Emoji.
+#[cfg(target_os = "macos")]
+pub fn install() {}
+
+#[cfg(not(target_os = "macos"))]
 use slint::fontique_012::fontique;
 
 /// Noto Color Emoji 2.051 in COLRv1, 4.8 MiB. Skia draws its vector
 /// gradients at any size.
+#[cfg(not(target_os = "macos"))]
 static NOTO: &[u8] = include_bytes!("../../../assets/fonts/NotoColorEmoji.ttf");
 
 /// Register the font and put it first for emoji. Call once the platform
 /// runs, for example after creating the first window, and before it renders.
+#[cfg(not(target_os = "macos"))]
 pub fn install() {
     if std::env::var_os("SUP_SYSTEM_EMOJI").is_some() {
         return;

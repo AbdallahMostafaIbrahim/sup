@@ -80,7 +80,8 @@ pub fn bind(app: &App) {
 /// Start updates for a real run. `mode_flag` is `--live`, `--mock` or
 /// empty. Does no disk or network work now.
 pub fn start(resident: bool, mode_flag: &str) {
-    let key = sup_update::key::release_key();
+    // Releases hold Windows installers only. See docs/macos.md.
+    let key = sup_update::key::release_key().filter(|_| cfg!(windows));
     let feed = std::env::var("SUP_UPDATE_FEED").unwrap_or_else(|_| sup_update::FEED.into());
     UI.with(|u| {
         let mut u = u.borrow_mut();
@@ -302,6 +303,9 @@ fn card_key(u: &Ui) -> String {
 
 /// The status line in Settings, About.
 fn status_text(u: &Ui) -> String {
+    if !u.configured && cfg!(target_os = "macos") {
+        return "Sup does not update itself on a Mac yet. To update, replace Sup.app with a newer one.".into();
+    }
     if !u.configured {
         return "Updates are not set up in this build.".into();
     }

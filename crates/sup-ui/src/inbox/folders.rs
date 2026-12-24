@@ -26,7 +26,7 @@ pub struct Edit {
 }
 
 /// The folder that keeps favorites the phone does not have.
-const FAVORITES_HERE: &str = "Favorites on this PC";
+const FAVORITES_HERE: &str = crate::os::keys("Favorites on this PC", "Favorites on this Mac");
 
 /// A chat's state before a change, so Undo can put it back.
 #[derive(Clone, Debug, PartialEq)]

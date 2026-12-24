@@ -1,6 +1,7 @@
 // The second chat in split view, and chat windows. Both show a chat's
 // history with Sup's message rows. The split pane is a view: a click makes
 // it the working pane, where menus, selection and the composer live.
+import {Os} from "os.slint";
 import {ListView} from "std-widgets.slint";
 import {KeyButton, Label, Avatar, Theme, Motion, IconBtn, Wall, Wallpaper} from "controls.slint";
 import {Bubble, Row} from "bubble.slint";
@@ -169,6 +170,8 @@ export component ChatWindow inherits Window {
     out property <int> cursor: input.cursor;
     callback send();
     callback show-in-main();
+    // Command+W on a Mac. Windows closes with Alt+F4 itself.
+    callback close-window();
     // Wrap the selection in a WhatsApp marker. See src/compose.rs.
     callback format(string);
     pure callback text-rtl(string) -> bool;
@@ -211,7 +214,10 @@ export component ChatWindow inherits Window {
             format(m) => { root.format(m); }
             paste-image => { return false; }
             emoji-backspace(t, i) => { return -1; }
-            key(e) => { return reject; }
+            key(e) => {
+                if Os.mac && e.modifiers.control && e.text == "w" { root.close-window(); return accept; }
+                return reject;
+            }
         }
     }
     if root.locked: Rectangle {

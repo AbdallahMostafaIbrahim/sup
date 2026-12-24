@@ -52,7 +52,8 @@ pub fn engine(remote: Option<Remote>) {
 /// the saved settings turn it on.
 pub fn install(app: &App, inbox: Rc<RefCell<Inbox>>, mode: &str) {
     let mode = mode.trim_start_matches('-');
-    if !matches!(mode, "mock" | "live") {
+    // The server needs a named pipe, so it runs only on Windows for now.
+    if !cfg!(windows) || !matches!(mode, "mock" | "live") {
         return;
     }
     let data = sup_platform::data_dir();

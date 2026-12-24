@@ -245,7 +245,9 @@ impl Stack {
     }
 
     pub fn push(&self, text: &str, action: Option<Action>) {
-        self.toasts.borrow_mut().push(text, action, Instant::now());
+        self.toasts
+            .borrow_mut()
+            .push(&crate::os::text(text), action, Instant::now());
         self.sync();
     }
 

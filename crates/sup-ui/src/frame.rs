@@ -11,7 +11,8 @@ use std::{cell::RefCell, time::Instant};
 
 /// Whether Sup draws its own frame.
 pub fn custom() -> bool {
-    std::env::var_os("SUP_NATIVE_FRAME").is_none()
+    // On macOS the window keeps its native buttons over Sup's bar.
+    !cfg!(target_os = "macos") && std::env::var_os("SUP_NATIVE_FRAME").is_none()
 }
 
 thread_local! {
@@ -31,6 +32,8 @@ struct Frame {
 pub fn install(app: &App) {
     FRAME.with(|f| f.borrow_mut().app = Some(app.as_weak()));
     sync(app);
+    #[cfg(target_os = "macos")]
+    crate::mac_window::install(app);
     if custom() {
         #[cfg(windows)]
         windows::install(app);
@@ -43,6 +46,8 @@ const BUTTON: (f32, f32) = (46.0, 38.0);
 /// Keep the maximize icon in step with the window, and tell the hit test
 /// where the maximize button is, so Windows shows snap layouts over it.
 pub fn sync(app: &App) {
+    #[cfg(target_os = "macos")]
+    crate::mac_window::place_buttons(app);
     app.set_win_maximized(app.window().is_maximized());
     let width = app
         .window()
@@ -67,6 +72,9 @@ pub fn press(app: &App, x: f32, y: f32) {
         double
     });
     if double {
+        #[cfg(target_os = "macos")]
+        crate::mac_window::title_double_click(app);
+        #[cfg(not(target_os = "macos"))]
         toggle_max(app);
         return;
     }
@@ -103,7 +111,9 @@ pub fn system_menu(app: &App, x: f32, y: f32) {
 fn double_click_time() -> std::time::Duration {
     #[cfg(windows)]
     let ms = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let ms = crate::mac_window::double_click_ms();
+    #[cfg(not(any(windows, target_os = "macos")))]
     let ms = 500;
     std::time::Duration::from_millis(ms as u64)
 }

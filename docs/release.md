@@ -2,6 +2,8 @@
 
 How to build, install, upgrade and remove Sup on Windows, and what to check before a release.
 
+For macOS, see [Sup on macOS](macos.md).
+
 ## Flavors
 
 | Flavor | Build | Installer | "Sup" shortcut opens |

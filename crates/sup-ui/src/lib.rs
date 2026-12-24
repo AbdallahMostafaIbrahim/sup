@@ -26,10 +26,15 @@ mod history;
 mod idle;
 mod inbox;
 mod lock;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(target_os = "macos")]
+mod mac_window;
 mod mcp;
 pub mod measure;
 mod media;
 mod notify;
+mod os;
 mod pdf;
 mod perf;
 mod place;
@@ -516,9 +521,16 @@ pub fn flavor() -> &'static str {
 /// THIRD_PARTY_NOTICES.html beside sup.exe, as the installer puts it, or
 /// in the repository for a development build.
 pub fn notices_path() -> Option<std::path::PathBuf> {
+    #[cfg(not(target_os = "macos"))]
     let installed = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("THIRD_PARTY_NOTICES.html")));
+    // An app bundle keeps them in Contents/Resources, beside MacOS.
+    #[cfg(target_os = "macos")]
+    let installed = std::env::current_exe().ok().and_then(|exe| {
+        let contents = exe.parent()?.parent()?;
+        Some(contents.join("Resources/THIRD_PARTY_NOTICES.html"))
+    });
     let repo =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../THIRD_PARTY_NOTICES.html");
     installed.into_iter().chain([repo]).find(|p| p.is_file())
@@ -740,10 +752,25 @@ fn choose_renderer() {
     }
     let renderer = std::env::var("SUP_RENDERER").unwrap_or_else(|_| "skia".into());
     let select = |name: &str| {
-        slint::BackendSelector::new()
+        let backend = slint::BackendSelector::new()
             .backend_name("winit".into())
-            .renderer_name(name.into())
-            .select()
+            .renderer_name(name.into());
+        #[cfg(target_os = "macos")]
+        let backend = {
+            use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
+            // Sup's bar runs under the traffic lights of the main window,
+            // which comes first. Chat windows keep the native title bar.
+            let first = std::cell::Cell::new(true);
+            backend.with_winit_window_attributes_hook(move |w| {
+                if !first.replace(false) {
+                    return w;
+                }
+                w.with_titlebar_transparent(true)
+                    .with_title_hidden(true)
+                    .with_fullsize_content_view(true)
+            })
+        };
+        backend.select()
     };
     if select(&renderer).is_err() {
         let _ = select("software");
@@ -759,6 +786,12 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let stress = std::env::args().any(|s| s == "--stress");
     let mock = std::env::args().any(|s| s == "--mock");
     let live = std::env::args().any(|s| s == "--live");
+    // Finder passes no arguments, so Sup.app names its mode in Info.plist.
+    #[cfg(target_os = "macos")]
+    let (mock, live) = match sup_platform::mac::info("SupMode").as_deref() {
+        Some(mode) if !(mock || live || stress) => (mode == "mock", mode == "live"),
+        _ => (mock, live),
+    };
     // Screenshots and measurements run without the tray or notifications.
     let resident = ["SUP_SNAPSHOT", "SUP_MEASURE", "SUP_STAGE"]
         .iter()
@@ -836,10 +869,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     update::start(resident, mode);
     idle::install(&app, hidden);
     app.set_custom_frame(frame::custom());
-    if !hidden {
+    // Whether macOS opened Sup at login is known once the event loop runs,
+    // so a normal Mac launch shows the window then.
+    #[cfg(target_os = "macos")]
+    let later = resident && !hidden;
+    #[cfg(not(target_os = "macos"))]
+    let later = false;
+    if !hidden && !later {
         app.show()?;
     }
     frame::install(&app);
+    #[cfg(target_os = "macos")]
+    mac_window::start(&app, &state, later);
     perf::mark("shown");
     // SUP_OPEN=<chat index> opens a chat at launch, for screenshots.
     if let Some(chat) = std::env::var("SUP_OPEN").ok().and_then(|v| v.parse().ok()) {

@@ -567,6 +567,8 @@ impl Inbox {
         let keys = self.keymap.keys("palette");
         app.set_palette_keys(display(keys).into());
         app.set_palette_caps(caps(keys));
+        #[cfg(target_os = "macos")]
+        crate::mac_window::menus(&self.keymap);
     }
 
     fn end_capture(&mut self, app: &App, note: &str) {
@@ -608,10 +610,10 @@ impl Inbox {
                 self.end_capture(app, &format!("{label}: {}", display(&combo)));
             }
             Err(Refusal::NeedsModifier) => app.set_guide_note(
-                format!(
+                crate::os::text(&format!(
                     "{} would fire while typing. Add Ctrl or Alt. Single keys work only in the message history.",
                     display(&combo)
-                )
+                ))
                 .into(),
             ),
             Err(Refusal::Taken(other)) => {

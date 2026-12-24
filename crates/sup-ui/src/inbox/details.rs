@@ -237,7 +237,7 @@ impl Inbox {
             } else {
                 sup_store::names::phone(&chat.jid).unwrap_or_else(|| {
                     if chat.jid.is_empty() {
-                        "On this PC only".into()
+                        crate::os::text("On this PC only")
                     } else {
                         "Phone number hidden".into()
                     }

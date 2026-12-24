@@ -3,6 +3,7 @@
 // See src/frame.rs for the native side and src/tabs.rs for tab order.
 import {KeyButton, Label, Avatar, Theme, Motion, Ease, Tip} from "controls.slint";
 import {KeyCombo, Cap} from "keys.slint";
+import {Os} from "os.slint";
 
 // One tab. `other-*` is the second chat of a split tab.
 export struct TabItem {
@@ -119,6 +120,7 @@ export component TitleBar inherits Rectangle {
     in property <bool> can-forward;
     // Window buttons. False keeps the native frame.
     in property <bool> controls: true;
+    in property <bool> fullscreen;
     in property <bool> maximized;
     in property <bool> max-hover;
     in property <bool> max-pressed;
@@ -147,10 +149,13 @@ export component TitleBar inherits Rectangle {
     accessible-role: groupbox;
     accessible-label: "Title bar";
 
+    // Where the buttons start: after the logo, or after the traffic lights
+    // that macOS draws over the bar.
+    private property <length> lead: !Os.mac ? 46px : root.fullscreen ? 10px : 80px;
     private property <length> buttons-w: root.controls ? 3 * 46px : 0px;
     private property <bool> wide-search: root.width >= 980px;
     private property <length> search-w: root.bare ? 0px : root.wide-search ? clamp(root.width * 0.22, 244px, 300px) : 32px;
-    private property <length> strip-x: root.bare ? 0px : 46px + 2 * 34px + 6px + root.search-w + 12px;
+    private property <length> strip-x: root.bare ? 0px : root.lead + 2 * 34px + 6px + root.search-w + 12px;
     // Leave at least 48 px of empty bar to grab the window.
     private property <length> strip-room: root.width - root.strip-x - root.buttons-w - 48px - 34px;
     private property <length> tab-w: root.tabs.length == 0 ? 0px : clamp((root.strip-room - (root.tabs.length - 1) * 2px) / root.tabs.length, 40px, 200px);
@@ -174,24 +179,24 @@ export component TitleBar inherits Rectangle {
     }
     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; opacity: 0.6; }
 
-    Image {
+    if !Os.mac: Image {
         x: 15px; width: 18px; height: 18px; source: @image-url("../../../assets/icon-small.svg");
         opacity: root.window-active ? 1 : 0.6;
         accessible-role: none;
     }
     if !root.bare: NavBtn {
-        x: 46px; icon: @image-url("../../../assets/icons/chevron-left.svg"); label: "Back (Alt+Left)";
+        x: root.lead; icon: @image-url("../../../assets/icons/chevron-left.svg"); label: "Back (Alt+Left)";
         enabled: root.can-back; fired => { root.back(); }
     }
     if !root.bare: NavBtn {
-        x: 46px + 34px; icon: @image-url("../../../assets/icons/chevron-right.svg"); label: "Forward (Alt+Right)";
+        x: root.lead + 34px; icon: @image-url("../../../assets/icons/chevron-right.svg"); label: "Forward (Alt+Right)";
         enabled: root.can-forward; fired => { root.forward(); }
     }
-    if root.bare: Label { x: 42px; text: "Sup"; font-size: 13px; font-weight: 600; color: root.window-active ? Theme.text : Theme.muted; }
+    if root.bare && !Os.mac: Label { x: 42px; text: "Sup"; font-size: 13px; font-weight: 600; color: root.window-active ? Theme.text : Theme.muted; }
 
     // The command field opens the command menu.
     if !root.bare: Rectangle {
-        x: 46px + 2 * 34px + 6px; width: root.search-w; height: 28px; border-radius: 8px;
+        x: root.lead + 2 * 34px + 6px; width: root.search-w; height: 28px; border-radius: 8px;
         background: field.has-hover ? Theme.hover : Theme.well;
         border-width: 1px; border-color: field.has-hover ? Theme.edge : Theme.edge-soft;
         animate background, border-color { duration: Motion.hover; }

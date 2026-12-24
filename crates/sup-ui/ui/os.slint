@@ -1,0 +1,5 @@
+// The system Sup runs on. build.rs sets `mac` in the copy it compiles on
+// macOS, along with Mac wording in every string. See src/mac_text.rs.
+export global Os {
+    out property <bool> mac: false;
+}

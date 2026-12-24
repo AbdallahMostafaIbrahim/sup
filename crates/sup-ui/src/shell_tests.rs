@@ -196,6 +196,21 @@ fn tab_shortcuts_open_switch_and_close() {
     assert_eq!(app.get_notice(), "");
 }
 
+/// Command+W closes the window once every tab is closed.
+#[cfg(target_os = "macos")]
+#[test]
+fn command_w_closes_tabs_then_the_window() {
+    let (app, _) = demo();
+    let kinds: Rc<RefCell<Vec<String>>> = Rc::default();
+    let log = kinds.clone();
+    app.on_window_frame(move |kind, _, _| log.borrow_mut().push(kind.into()));
+    ctrl(&app, "w");
+    assert!(app.get_home());
+    assert!(!kinds.borrow().contains(&"close".to_string()));
+    ctrl(&app, "w");
+    assert!(kinds.borrow().contains(&"close".to_string()), "{kinds:?}");
+}
+
 #[test]
 fn tabs_reorder_and_merge_into_split_view() {
     let (app, state) = demo();

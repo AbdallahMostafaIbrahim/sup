@@ -235,6 +235,8 @@ impl Drop for Recorder {
 /// Open the device and stream its samples into `take`.
 fn capture(mic: Option<&str>, take: Arc<Mutex<Take>>) -> Result<cpal::Stream, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    #[cfg(target_os = "macos")]
+    crate::mac::microphone()?;
     let host = cpal::default_host();
     let device = match mic {
         Some(id) => id

@@ -19,6 +19,7 @@ import {LockScreen, Locker} from "lock.slint";
 import {AttachTray, Attachment} from "media.slint";
 import {TitleBar, TabItem} from "titlebar.slint";
 import {Cap} from "keys.slint";
+import {Os} from "os.slint";
 import {PinBar, SplitPane, ChatWindow} from "pane.slint";
 import {Onboarding} from "onboarding.slint";
 import {Details, Member, Shared, PickBar} from "details.slint";
@@ -63,6 +64,8 @@ export component App inherits Window {
     in property <bool> custom-frame: true;
     no-frame: root.custom-frame;
     in-out property <bool> win-maximized;
+    // macOS hides the traffic lights in full screen.
+    in property <bool> win-fullscreen;
     in-out property <bool> max-hover;
     in-out property <bool> max-pressed;
     in property <[TabItem]> tabs;
@@ -869,7 +872,13 @@ export component App inherits Window {
             // Ctrl++ on keyboards where + needs Shift, and the number pad.
             if e.text == "+" { root.action("zoom-in", -1); return accept; }
         }
-        if root.shortcut(e.text, e.modifiers.control, e.modifiers.alt, e.modifiers.shift, history-focused) { return accept; }
+        // Command+W closes the window on a Mac once no tab is open.
+        if Os.mac && root.tabs.length == 0 && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && e.text == "w" { root.window-frame("close", 0, 0); return accept; }
+        // On a Mac, control is Command and meta is Control. Command+Tab and
+        // Option+digit are taken, so Control stands in for both.
+        if root.shortcut(e.text, e.modifiers.control || (Os.mac && e.modifiers.meta && (e.text == Key.Tab || e.text == Key.Backtab)),
+            e.modifiers.alt || (Os.mac && e.modifiers.meta && e.text != Key.Tab && e.text != Key.Backtab),
+            e.modifiers.shift, history-focused) { return accept; }
         return reject;
     }
     function close-search() { root.search-open = false; restore-focus(); }
@@ -900,8 +909,8 @@ export component App inherits Window {
             hint: "Search";
             visible: !slim && (root.bulk.count == 0 || root.search-open);
             shortcut(e) => {
-                if e.modifiers.control && e.text == Key.Tab { return root.keys(e); }
-                if e.modifiers.alt && (e.text == Key.LeftArrow || e.text == Key.RightArrow) && e.modifiers.shift {
+                if (e.modifiers.control || (Os.mac && e.modifiers.meta)) && e.text == Key.Tab { return root.keys(e); }
+                if e.modifiers.alt && (!Os.mac || e.modifiers.control) && (e.text == Key.LeftArrow || e.text == Key.RightArrow) && e.modifiers.shift {
                     root.search-mode(e.text == Key.RightArrow); return accept;
                 }
                 if root.search-open {
@@ -1968,7 +1977,7 @@ export component App inherits Window {
         chat-x: root.chat-dragging && root.chat-y >= 0px && root.chat-y < root.bar-h ? root.chat-x : -1px;
         tabs: root.tabs; active: root.tab-active;
         can-back: root.can-back; can-forward: root.can-forward;
-        controls: root.custom-frame;
+        controls: root.custom-frame; fullscreen: root.win-fullscreen;
         maximized: root.win-maximized; max-hover: root.max-hover; max-pressed: root.max-pressed;
         window-active: root.window-active;
         bare: root.onboarding-up || Locker.locked;

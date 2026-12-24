@@ -1,5 +1,6 @@
 //! Windows integration: key protection, settings, folders, the tray, the
-//! taskbar badge, notifications, Windows Hello and session events.
+//! taskbar badge, notifications, Windows Hello and session events. On macOS
+//! the same interfaces use the code in `mac`.
 
 use std::{
     io,
@@ -10,7 +11,11 @@ pub mod drag;
 pub mod hello;
 pub mod ipc;
 pub mod location;
+#[cfg(target_os = "macos")]
+pub mod mac;
+#[cfg_attr(target_os = "macos", path = "mac/spell.rs")]
 pub mod spell;
+#[cfg_attr(target_os = "macos", path = "mac/startup.rs")]
 pub mod startup;
 pub mod taskbar;
 pub mod toast;
@@ -20,6 +25,10 @@ pub mod tray;
 pub fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("SUP_DATA_DIR") {
         return dir.into();
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        return PathBuf::from(home).join("Library/Application Support/Sup");
     }
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -97,7 +106,8 @@ pub fn power() -> Power {
     win::power()
 }
 
-/// Encrypt `data` so only the current Windows user can decrypt it.
+/// Encrypt `data` so only the current user can decrypt it: with DPAPI on
+/// Windows, with a key in the login keychain on macOS.
 pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
     win::protect(data)
 }
@@ -232,7 +242,15 @@ mod win {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod win {
+    pub use crate::mac::{
+        keys::{protect, unprotect},
+        system::{animations_disabled, free_space, metered, power},
+    };
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod win {
     use std::io;
     pub fn free_space(_: &std::path::Path) -> Option<u64> {
@@ -261,7 +279,7 @@ mod win {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 mod tests {
     #[test]
     fn free_space_reads_the_volume_of_a_missing_path() {
@@ -269,6 +287,7 @@ mod tests {
         assert!(super::free_space(&dir).is_some_and(|b| b > 0));
     }
 
+    #[cfg(windows)]
     #[test]
     fn protected_keys_round_trip_and_hide_bytes() {
         let key = [7u8; 32];
