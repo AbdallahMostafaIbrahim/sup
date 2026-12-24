@@ -987,8 +987,8 @@ fn bursts_are_limited_across_programs_and_reconnects() {
 
 // Drive paths exist only on Windows. Elsewhere the host refuses every path,
 // and the app never starts it.
-#[cfg(windows)]
 #[test]
+#[cfg_attr(not(windows), ignore = "needs a drive path")]
 fn files_come_only_from_plain_local_paths_outside_sup() {
     let w = World::new(
         Level::Write,
