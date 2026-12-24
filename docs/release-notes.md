@@ -1,6 +1,23 @@
-# Unreleased
+# Sup 0.1.5
 
-- **Assistants work on a Mac.** Claude Code, Claude Desktop, Codex and other MCP clients can use Sup there as on Windows. It is off by default. Turn it on in Settings, Assistants. Tested with the mock server and synthetic data. Claude Code read a synthetic chat; Claude Desktop, Codex and a real account have not been tried. See [the MCP server](mcp.md).
+Released December 24, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. Macs with Apple silicon and macOS 13 or later.
+
+Everything below is **tested** against the mock server with synthetic data and **unverified live**.
+
+## What's new
+
+- **Assistants work on a Mac.** Claude Code, Claude Desktop, Codex and other MCP clients can use Sup there as on Windows. It is off by default. Turn it on in Settings, Assistants, and pick read only, read and write, or full access. Sup does not ask before each action. Claude Code read a synthetic chat on a Mac. Claude Desktop, a chat with Codex and a real account have not been tried there. See [the MCP server](mcp.md).
+
+Windows has no new features in this version.
+
+## Update on a Mac
+
+Sup does not update itself on a Mac.
+
+1. Quit Sup from its menu bar icon.
+2. Unzip `Sup-0.1.5-live-macos-arm64.zip` and replace Sup.app in Applications. Your chats and settings stay.
+3. Open it. macOS blocks it because it is not notarized. Open System Settings, Privacy & Security, and choose **Open Anyway**.
+4. macOS may ask for your login password, because each version has a new signature. Choose **Always Allow**.
 
 # Sup 0.1.4
 
