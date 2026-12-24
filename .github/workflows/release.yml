@@ -135,7 +135,9 @@ jobs:
           Get-ChildItem artifacts -Recurse -Filter "Sup-$version-*-setup.exe" | Copy-Item -Destination dist
           Get-ChildItem artifacts -Recurse -Filter "Sup-$version-*-macos-arm64.zip" | Copy-Item -Destination dist
           $lines = Get-ChildItem artifacts -Recurse -Filter "Sup-$version-SHA256SUMS.txt" | Get-Content
-          $lines | Sort-Object { ($_ -split '\s+', 2)[1] } -Unique | Set-Content -Encoding ascii "dist/Sup-$version-SHA256SUMS.txt"
+          # LF only: shasum -c on a Mac reads a CR as part of the file name.
+          $lines = $lines | Sort-Object { ($_ -split '\s+', 2)[1] } -Unique
+          Set-Content -NoNewline -Encoding ascii "dist/Sup-$version-SHA256SUMS.txt" (($lines -join "`n") + "`n")
           Get-ChildItem dist
       - name: Write and sign the update manifest
         shell: pwsh
