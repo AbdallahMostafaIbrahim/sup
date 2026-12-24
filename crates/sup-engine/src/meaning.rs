@@ -255,10 +255,14 @@ impl<P: Fn(Update)> Worker<P> {
             .any(|(k, v)| k == ON_KEY && v == "1");
         if on {
             self.meaning_start();
-        } else if self.meaning_files().disk_bytes() > 0 {
+            return;
+        }
+        if self.meaning_files().disk_bytes() > 0 {
             // Turning it off did not finish last time.
             self.meaning_clear(false);
         }
+        // Settings can name the download's size from its first frame.
+        self.meaning_report();
     }
 
     fn meaning_files(&self) -> MeaningFiles {

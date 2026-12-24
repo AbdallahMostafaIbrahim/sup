@@ -115,11 +115,15 @@ impl Client {
         dir: &Path,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<PathBuf, Error> {
+        if !crate::manifest::plain_file_name(&installer.file) {
+            return Err(Error::Invalid("installer file name".into()));
+        }
         self.download_until(installer, dir, &AtomicBool::new(false), progress)
     }
 
     /// [`Client::download`] that ends with [`Error::Stopped`] soon after
-    /// `stop` is set. The part stays, so the next call resumes it.
+    /// `stop` is set. The part stays, so the next call resumes it. The file
+    /// may be something else than an installer.
     pub fn download_until(
         &self,
         installer: &Installer,
@@ -127,8 +131,8 @@ impl Client {
         stop: &AtomicBool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<PathBuf, Error> {
-        if !crate::manifest::plain_file_name(&installer.file) {
-            return Err(Error::Invalid("installer file name".into()));
+        if !crate::manifest::safe_file_name(&installer.file) {
+            return Err(Error::Invalid("file name".into()));
         }
         self.allowed(&installer.url)?;
         fs::create_dir_all(dir)?;

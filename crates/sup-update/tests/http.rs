@@ -625,3 +625,33 @@ fn a_stopped_download_keeps_its_part_and_resumes() {
     let range = &server.seen()[1].headers;
     assert!(range.contains(&("range".into(), format!("bytes={kept}-"))));
 }
+
+#[test]
+fn a_model_file_downloads_but_never_as_an_installer() {
+    use std::sync::atomic::AtomicBool;
+    let server = Server::start();
+    let bytes = payload(90_000);
+    server.route("/model.onnx", ok(bytes.clone()));
+    let mut file = installer_for(&server, &bytes, "/model.onnx");
+    file.file = "model.onnx".into();
+    let dir = tempfile::tempdir().unwrap();
+    let go = AtomicBool::new(false);
+    let err = client()
+        .download(&file, dir.path(), &mut |_, _| {})
+        .unwrap_err();
+    assert_eq!(err, Error::Invalid("installer file name".into()));
+    let path = client()
+        .download_until(&file, dir.path(), &go, &mut |_, _| {})
+        .unwrap();
+    assert_eq!(path, dir.path().join("model.onnx"));
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    for bad in ["../model.onnx", "a/b", "C:model", ".hidden", ""] {
+        file.file = bad.into();
+        let err = client().download_until(&file, dir.path(), &go, &mut |_, _| {});
+        assert_eq!(
+            err.unwrap_err(),
+            Error::Invalid("file name".into()),
+            "{bad}"
+        );
+    }
+}
