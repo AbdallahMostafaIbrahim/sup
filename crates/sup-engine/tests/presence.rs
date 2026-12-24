@@ -231,7 +231,10 @@ fn the_presence_switch_stops_subscriptions_and_hides_typing() {
 fn typing_is_off_by_default_and_paced_when_on() {
     let root = tempfile::tempdir().unwrap();
     let server = server();
-    let c = start(root.path(), &server, |_| {});
+    // Long enough that a slow machine finishes the burst below well inside
+    // it.
+    let renew = Duration::from_secs(2);
+    let c = start(root.path(), &server, |cfg| cfg.typing_renew = renew);
     c.pair(&server);
     let mine = |server: &MockServer| -> Vec<(String, Activity)> {
         server
@@ -268,7 +271,7 @@ fn typing_is_off_by_default_and_paced_when_on() {
     }
     settle(150);
     assert_eq!(mine(&server), vec![(B.into(), Activity::Typing)]);
-    settle(400);
+    std::thread::sleep(renew);
     c.request(Request::Typing {
         chat: B.into(),
         activity: Activity::Typing,
