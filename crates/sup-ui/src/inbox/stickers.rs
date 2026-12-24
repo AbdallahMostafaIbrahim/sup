@@ -778,23 +778,7 @@ impl Inbox {
     pub(super) fn save_avatar(&mut self, app: &App, file: attach::Staged) {
         self.sticker_job(app, move || {
             let edits = file.session.edits.clone();
-            Done::Avatar(crate::edit::decode(&file.bytes).and_then(|image| {
-                let out = crate::edit::render(
-                    &image.into_rgba8(),
-                    &edits,
-                    crate::edit::Target {
-                        limit: super::account::PHOTO_EDGE,
-                        crop: true,
-                        overlays: true,
-                    },
-                );
-                let rgb = image::DynamicImage::ImageRgba8(out).to_rgb8();
-                let mut bytes = std::io::Cursor::new(vec![]);
-                let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90);
-                rgb.write_with_encoder(encoder)
-                    .map_err(|_| "The photo could not be prepared".to_string())?;
-                Ok(bytes.into_inner())
-            }))
+            Done::Avatar(crate::edit::avatar(&file.bytes, Some(&edits)))
         });
     }
 

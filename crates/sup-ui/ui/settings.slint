@@ -8,6 +8,7 @@ import { Updater } from "update.slint";
 import { Storage, StoragePane, ReviewPane, DiagnosticsPane, Heading, Group, Note } from "storage.slint";
 import { QuickRepliesPage } from "quick.slint";
 import { Account, AccountPane, WhatsAppPrivacy } from "account.slint";
+import { Assistants, AssistantActivity, SetupText } from "mcp.slint";
 
 export global Prefs {
     in-out property <bool> notifications: true;
@@ -566,11 +567,11 @@ export component SettingsPanel inherits Rectangle {
     private property <bool> shown;
     // The focus ring shows once the keyboard moves through the list.
     private property <bool> keyed;
-    private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "Diagnostics", "About", "Appearance", "Quick replies", "Account"];
+    private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "Diagnostics", "About", "Appearance", "Quick replies", "Account", "Assistants"];
     // The order sections show in. New sections take the next ID so saved
     // section numbers stay valid.
-    private property <[int]> order: [9, 0, 7, 1, 2, 3, 4, 8, 5, 6];
-    private property <int> place: root.section == 9 ? 0 : root.section == 0 ? 1 : root.section == 7 ? 2 : root.section == 8 ? 7 : root.section <= 4 ? root.section + 2 : root.section + 3;
+    private property <[int]> order: [9, 0, 7, 1, 2, 10, 3, 4, 8, 5, 6];
+    private property <int> place: root.section == 9 ? 0 : root.section == 0 ? 1 : root.section == 7 ? 2 : root.section == 8 ? 8 : root.section == 10 ? 5 : root.section <= 2 ? root.section + 2 : root.section <= 4 ? root.section + 3 : root.section + 4;
     private property <length> nav-w: clamp(self.width * 0.26, 190px, 240px);
     init => {
         root.shown = true;
@@ -625,6 +626,7 @@ export component SettingsPanel inherits Rectangle {
                     : i == 7 ? @image-url("../../../assets/icons/palette.svg")
                     : i == 8 ? @image-url("../../../assets/icons/message-circle.svg")
                     : i == 9 ? @image-url("../../../assets/icons/user.svg")
+                    : i == 10 ? @image-url("../../../assets/icons/sparkle.svg")
                     : @image-url("../../../assets/icons/info.svg");
                 picked => { root.section = i; root.keyed = false; root.setting-code = false; keys.focus(); }
             }
@@ -851,6 +853,42 @@ export component SettingsPanel inherits Rectangle {
             }
 
             if root.section == 9: AccountPane {}
+
+            if root.section == 10: VerticalLayout {
+                spacing: 4px;
+                Heading { text: "Access"; }
+                Group {
+                    ToggleRow {
+                        label: "Let assistants use Sup"; note: "Programs on this PC connect over MCP";
+                        on: Assistants.on; enabled: Assistants.available;
+                        toggled => { Prefs.set("mcp", Assistants.on ? "off" : "on"); }
+                    }
+                }
+                Note { text: "An assistant acts as you, on your account. What it reads goes to the company that runs it. Messages from others can try to mislead it. Turning this off disconnects every program at once."; }
+                Heading { text: "Access level"; }
+                Group {
+                    RadioRow { label: "Read only"; on: Assistants.level == 0; picked => { Prefs.set("mcp-level", "read"); } }
+                    RadioRow { label: "Read and write"; on: Assistants.level == 1; picked => { Prefs.set("mcp-level", "write"); } }
+                    RadioRow { label: "Full"; on: Assistants.level == 2; picked => { Prefs.set("mcp-level", "full"); } }
+                }
+                Note {
+                    text: Assistants.level == 0 ? "Assistants can read chats, search and download files. They change nothing, and nobody gets a receipt."
+                        : Assistants.level == 1 ? "Assistants can also send, reply, react, edit and sort chats, and send any file you can open. Sup does not ask before each action."
+                        : "Assistants can also delete for everyone, clear chats, block people and change your profile, privacy and Sup's settings. Sup does not ask before each action.";
+                }
+                if Assistants.available: Heading { text: "Set up"; }
+                if Assistants.available: Group {
+                    ChoiceRow {
+                        label: "Assistant";
+                        note: Assistants.setup == 0 ? "Run this command in a terminal" : Assistants.setup == 1 ? "Add this to claude_desktop_config.json, then restart Claude" : "Add this to .codex\\config.toml in your user folder";
+                        options: ["Claude Code", "Claude Desktop", "Codex"];
+                        current: Assistants.setup;
+                        pick(i) => { Assistants.setup = i; }
+                    }
+                    SetupText {}
+                }
+                AssistantActivity {}
+            }
 
             if root.section == 2: VerticalLayout {
                 spacing: 4px;

@@ -138,6 +138,8 @@ pub struct Background {
     badge: Cell<usize>,
     due: Timer,
     idle: Timer,
+    /// The saved settings arrived from the archive.
+    loaded: Cell<bool>,
 }
 
 thread_local! {
@@ -195,6 +197,13 @@ pub fn chat_notify(app: &App, jid: &str, name: &str, group: bool, muted: bool) {
         p.set_chat_muted_phone(muted);
         bg.sync_chat();
     });
+}
+
+/// Do something an assistant asked for, on the UI thread.
+pub fn assistant(action: sup_mcp::Ui) -> Result<serde_json::Value, String> {
+    let mut out = Err("The Sup window is not ready".into());
+    with(|bg| out = bg.assist(action));
+    out
 }
 
 /// Screenshot stages that need the mock chats, run after `SUP_STAGE_DELAY`.
@@ -317,6 +326,7 @@ pub fn install(
         badge: Cell::new(0),
         due: Timer::default(),
         idle: Timer::default(),
+        loaded: Cell::new(false),
     });
     BG.with(|b| *b.borrow_mut() = Some(bg.clone()));
     let prefs = app.global::<Prefs>();
@@ -438,6 +448,9 @@ impl Background {
                 self.apply_settings();
                 // A saved passcode means Sup starts locked.
                 self.lock_now();
+                crate::mcp::restore(&values);
+                self.sync_mcp();
+                self.loaded.set(true);
             }
             Seen::Message(m) => {
                 let (name, group) = self
@@ -726,6 +739,7 @@ impl Background {
         if !self.lock.borrow_mut().lock(&self.settings.borrow()) {
             return;
         }
+        self.sync_mcp();
         // Withdraw toasts that show names or text.
         self.notes.borrow_mut().clear();
         // Voice notes stop and the viewer forgets its photo. Nothing on
@@ -750,6 +764,7 @@ impl Background {
     }
 
     fn unlocked(&self) {
+        self.sync_mcp();
         let Some(app) = self.app() else { return };
         let locker = app.global::<Locker>();
         locker.set_locked(false);
@@ -905,6 +920,8 @@ impl Background {
             "power" => s.power = crate::perf::PowerMode::decode(value),
             "reply-swipe" => s.reply_swipe = on(value),
             "reply-double" => s.reply_double = on(value),
+            "mcp" => s.mcp = on(value),
+            "mcp-level" => s.mcp_level = sup_mcp::Level::parse(value),
             "close-to-tray" => s.close_to_tray = on(value),
             "lock-with-windows" => s.lock_with_windows = on(value),
             "hello" => s.hello = on(value) && s.lock_enabled() && self.hello_available.get(),
@@ -1004,6 +1021,98 @@ impl Background {
             }
         }
         self.apply_settings();
+        self.sync_mcp();
+    }
+
+    /// Tell the MCP server its settings and whether Sup is locked.
+    fn sync_mcp(&self) {
+        let s = self.settings.borrow();
+        crate::mcp::sync(s.mcp, s.mcp_level, self.locked());
+    }
+
+    /// Something an assistant asks of the window.
+    fn assist(&self, action: sup_mcp::Ui) -> Result<serde_json::Value, String> {
+        use sup_mcp::Ui;
+        let busy = || "The Sup window is busy. Try again".to_string();
+        let app = self.app().ok_or_else(busy)?;
+        if self.locked() {
+            return Err("Sup is locked".into());
+        }
+        match action {
+            Ui::Open { chat, message } => {
+                self.show_window();
+                if let Some(jid) = chat {
+                    self.inbox
+                        .try_borrow_mut()
+                        .map_err(|_| busy())?
+                        .show_message(&app, &jid, message)?;
+                    self.opened(&jid);
+                }
+            }
+            Ui::Draft { chat, text } => self
+                .inbox
+                .try_borrow_mut()
+                .map_err(|_| busy())?
+                .put_draft(&app, &chat, &text)?,
+            Ui::Settings => return Ok(self.app_settings()),
+            Ui::Set { key, value } => {
+                let value = match (key.as_str(), value.as_str()) {
+                    ("preview", "full" | "sender" | "none") => value.as_str(),
+                    ("power", "on") => "save",
+                    ("power", "off") => "full",
+                    ("power", "auto") => "auto",
+                    ("preview" | "power", _) | (_, "full" | "sender" | "none" | "auto") => {
+                        return Err(format!("{key} does not take {value}"));
+                    }
+                    // Until the user turns it off again.
+                    ("dnd", "on") => {
+                        let old = self.settings.borrow().clone();
+                        let new = Settings {
+                            dnd_until: -1,
+                            ..old.clone()
+                        };
+                        self.dnd_step.set(DND_STEPS - 1);
+                        self.commit(old, new);
+                        return Ok(self.app_settings());
+                    }
+                    (k, v) if sup_mcp::catalog::APP_SETTINGS.contains(&k) => v,
+                    _ => return Err("Assistants cannot change this setting".into()),
+                };
+                self.set(&key, value);
+                return Ok(self.app_settings());
+            }
+        }
+        Ok(serde_json::Value::Null)
+    }
+
+    /// The settings assistants may read and change. Never the app lock.
+    fn app_settings(&self) -> serde_json::Value {
+        let s = self.settings.borrow();
+        serde_json::json!({
+            "notifications": s.notifications,
+            "preview": match s.preview {
+                Preview::Full => "full",
+                Preview::Sender => "sender",
+                Preview::Nothing => "none",
+            },
+            "dnd": s.dnd(self.system.now_ms()),
+            "quiet": s.quiet.on,
+            "read-receipts": s.receipts,
+            "presence": s.presence,
+            "send-typing": s.send_typing,
+            "appear-online": s.appear_online,
+            "privacy": s.privacy,
+            "spellcheck": s.spellcheck,
+            "link-previews": s.link_previews,
+            "received-previews": s.received_previews,
+            "reply-swipe": s.reply_swipe,
+            "reply-double": s.reply_double,
+            "power": match s.power.encode() {
+                "save" => "on",
+                "full" => "off",
+                other => other,
+            },
+        })
     }
 
     fn apply_settings(&self) {
@@ -1075,6 +1184,9 @@ impl Background {
         p.set_power(s.power as i32);
         p.set_reply_swipe(s.reply_swipe);
         p.set_reply_double(s.reply_double);
+        let a = app.global::<crate::Assistants>();
+        a.set_on(s.mcp);
+        a.set_level(s.mcp_level as i32);
         p.set_close_to_tray(s.close_to_tray);
         p.set_autostart(self.system.autostart());
         p.set_tray(self.tray.borrow().is_some());
@@ -1129,6 +1241,23 @@ impl Background {
                 app.set_modal("settings".into());
             }
             "veiled" => self.set("privacy", "on"),
+            // `mcp-read`, `mcp-write` and `mcp-full` turn the MCP server on,
+            // with the mock server only. Tests start Sup this way.
+            _ if name.starts_with("mcp-") && crate::mcp::mock() => {
+                if !self.loaded.get() {
+                    // The saved settings would replace it.
+                    let name = name.to_owned();
+                    Timer::single_shot(Duration::from_millis(100), move || stage_late(&name));
+                    return;
+                }
+                // `mcp-off` only starts Sup hidden, to test that.
+                self.set("mcp-level", &name[4..]);
+                self.set("mcp", if name == "mcp-off" { "off" } else { "on" });
+            }
+            "assistants" => {
+                app.set_settings_section(10);
+                app.set_modal("settings".into());
+            }
             "activity-settings" => {
                 app.set_settings_section(2);
                 app.set_modal("settings".into());

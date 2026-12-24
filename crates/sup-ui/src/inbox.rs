@@ -272,6 +272,8 @@ enum Ask {
 }
 
 mod account;
+pub(crate) use account::PHOTO_EDGE;
+mod assist;
 mod batch;
 mod composer;
 mod contact;

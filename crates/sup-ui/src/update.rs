@@ -253,6 +253,8 @@ pub fn finish() {
     }
     saved.pending = Some((offer.version.clone(), unix_now()));
     let _ = saved.save(&dir);
+    // Bridges that assistants started hold the executable open.
+    sup_platform::ipc::signal(&sup_mcp::wire::exit_event());
     match install::launch(&path, &args) {
         Ok(()) => log::info!("Started the installer for Sup {}", offer.version),
         Err(e) => {

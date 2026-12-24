@@ -269,6 +269,7 @@ const SLICE: Duration = Duration::from_millis(12);
 /// together apply as one batch, so the side list renders once per batch
 /// instead of once per update.
 fn deliver(update: Update) {
+    crate::mcp::observe(&update);
     if matches!(update, Update::State(_)) {
         crate::perf::mark("engine_state");
     }
@@ -415,6 +416,7 @@ pub fn start_live(app: &App, state: &Rc<RefCell<Inbox>>) {
     // without retrying when WhatsApp blocks or replaces the session.
     config.locked = false;
     let engine = Engine::start(config, Arc::new(connector), deliver);
+    crate::mcp::engine(engine.remote());
     state.borrow_mut().set_backend(Box::new(engine));
 }
 
@@ -919,6 +921,7 @@ pub fn launch_mock() -> Engine {
 /// before the event loop apply once it runs.
 pub fn start_mock(app: &App, state: &Rc<RefCell<Inbox>>, engine: Engine) {
     UI.with(|ui| *ui.borrow_mut() = Some((app.as_weak(), state.clone())));
+    crate::mcp::engine(engine.remote());
     state.borrow_mut().set_backend(Box::new(engine));
     slint::Timer::single_shot(Duration::ZERO, drain);
 }
