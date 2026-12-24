@@ -181,6 +181,9 @@ pub fn focused() {
         {
             t.remove(notify::CATCHUP);
         }
+        // The user may be back from System Settings.
+        #[cfg(target_os = "macos")]
+        bg.sync_ui();
     });
 }
 
@@ -237,6 +240,36 @@ fn dnd_until(step: usize, now: i64, minute: u16) -> i64 {
 /// Rebuild the tray menu, such as when an update becomes ready.
 pub fn refresh_tray() {
     with(|bg| bg.refresh_tray());
+}
+
+/// Finish starting on macOS, once the event loop runs: answer the Dock and
+/// a logout, and stay hidden when macOS opened Sup at login. Returns
+/// whether to show the window.
+#[cfg(target_os = "macos")]
+pub fn launched() -> bool {
+    let show = !sup_platform::startup::opened_at_login();
+    with(|bg| {
+        if let Some(tray) = &*bg.tray.borrow() {
+            tray.handle_app_events();
+        }
+        if !show {
+            bg.visible.set(false);
+            crate::idle::in_tray(true);
+        }
+    });
+    show
+}
+
+/// Bring the window back, for a menu entry chosen while it is closed.
+#[cfg(target_os = "macos")]
+pub fn show() {
+    with(|bg| bg.show_window());
+}
+
+/// Quit Sup from the app menu.
+#[cfg(target_os = "macos")]
+pub fn quit() {
+    with(|bg| bg.quit());
 }
 
 /// Remove the tray icon and toasts. Call after the event loop ends.
@@ -582,7 +615,7 @@ impl Background {
                 let on = self.settings.borrow().dnd(self.system.now_ms());
                 self.set("dnd", if on { "off" } else { "1h" });
             }
-            TrayEvent::Command(QUIT) => self.quit(),
+            TrayEvent::Command(QUIT) | TrayEvent::Quit => self.quit(),
             TrayEvent::Command(UPDATE) => crate::update::restart(),
             TrayEvent::SessionLocked if self.settings.borrow().lock_with_windows => {
                 self.lock_now();
@@ -652,7 +685,9 @@ impl Background {
                     tag: HINT.into(),
                     chat: String::new(),
                     title: "Sup is still running".into(),
-                    lines: vec!["Find it in the notification area. Quit from its menu.".into()],
+                    lines: vec![crate::os::text(
+                        "Find it in the notification area. Quit from its menu.",
+                    )],
                     reply: false,
                     mark_read: false,
                     silent: true,
@@ -809,8 +844,9 @@ impl Background {
                 with(|bg| {
                     if !ok {
                         if let Some(app) = bg.app() {
-                            app.global::<Locker>()
-                                .set_error("Windows Hello did not confirm it is you".into());
+                            app.global::<Locker>().set_error(
+                                crate::os::text("Windows Hello did not confirm it is you").into(),
+                            );
                         }
                         return;
                     }
@@ -1077,6 +1113,11 @@ impl Background {
         p.set_reply_double(s.reply_double);
         p.set_close_to_tray(s.close_to_tray);
         p.set_autostart(self.system.autostart());
+        #[cfg(target_os = "macos")]
+        {
+            p.set_can_autostart(sup_platform::startup::available());
+            p.set_notify_problem(crate::mac_window::notify_problem(self.toaster.is_some()).into());
+        }
         p.set_tray(self.tray.borrow().is_some());
         p.set_passcode_set(s.lock_enabled());
         p.set_lock_after(lock_text(s.lock_after).into());
@@ -1158,7 +1199,10 @@ impl Background {
 /// The logo for toasts and the tray fallback, rendered at build time.
 #[cfg(windows)]
 const ICON_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/sup-256.png"));
-#[cfg(not(windows))]
+/// A black template image, which macOS tints for the menu bar.
+#[cfg(target_os = "macos")]
+const ICON_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/menu-bar.png"));
+#[cfg(not(any(windows, target_os = "macos")))]
 const ICON_PNG: &[u8] = &[];
 
 /// What a notification says about a message: its text, a media label, or
@@ -1217,6 +1261,8 @@ fn hwnd(app: &App) -> Option<isize> {
     app.window()
         .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
             RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+            // The Dock badge and Touch ID need no window handle.
+            RawWindowHandle::AppKit(_) => Some(0),
             _ => None,
         })
         .flatten()

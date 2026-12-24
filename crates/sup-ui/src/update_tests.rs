@@ -153,6 +153,7 @@ fn a_ready_update_shows_a_card_that_restarts_into_the_installer() {
     press(&app, "Restart to update");
     assert!(update::test_restart());
     let (path, args) = update::exit_plan().unwrap();
+    let path = path.to_string_lossy();
     assert!(path.ends_with("Sup-0.2.0-offline-setup.exe"));
     for flag in [
         "/VERYSILENT",
@@ -244,7 +245,12 @@ fn a_build_without_a_release_key_makes_no_requests() {
     about(&app);
     let g = app.global::<Updater>();
     assert!(!g.get_configured());
-    assert_eq!(g.get_status(), "Updates are not set up in this build.");
+    let status = if cfg!(target_os = "macos") {
+        "Sup does not update itself on a Mac yet. To update, replace Sup.app with a newer one."
+    } else {
+        "Updates are not set up in this build."
+    };
+    assert_eq!(g.get_status(), status);
     update::act("check", "");
     assert!(update::test_sent().is_empty());
     update::apply(ready("0.2.0"));

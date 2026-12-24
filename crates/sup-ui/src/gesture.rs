@@ -111,6 +111,9 @@ fn double_click() -> Duration {
             return Duration::from_millis(ms.into());
         }
     }
+    #[cfg(target_os = "macos")]
+    return Duration::from_millis(crate::mac_window::double_click_ms());
+    #[cfg(not(target_os = "macos"))]
     Duration::from_millis(500)
 }
 
@@ -1045,6 +1048,10 @@ pub fn install(app: &App, gestures: Rc<Gestures>, on_focus: impl Fn(bool) + 'sta
         },
     };
     app.window().on_winit_window_event(move |window, event| {
+        #[cfg(target_os = "macos")]
+        if crate::mac_window::translate(window, event) {
+            return EventResult::PreventDefault;
+        }
         let scale = window.scale_factor() as f64;
         let consumed = match event {
             WindowEvent::CursorMoved { position, .. } => {

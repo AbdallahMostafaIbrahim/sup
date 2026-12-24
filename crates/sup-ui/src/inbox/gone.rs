@@ -103,7 +103,8 @@ impl Inbox {
         app.set_confirm_title("Sup could not open your messages".into());
         app.set_confirm_text(
             format!(
-                "{advice} Sup changed nothing in {}. Details: {reason}.",
+                "{} Sup changed nothing in {}. Details: {reason}.",
+                crate::os::text(advice),
                 folder.display()
             )
             .into(),
@@ -121,10 +122,12 @@ impl Inbox {
         if self.backend.is_none() {
             return self.notify(app, "The offline demo is not linked to WhatsApp");
         }
-        app.set_confirm_title("Unlink this PC?".into());
+        app.set_confirm_title(crate::os::text("Unlink this PC?").into());
         app.set_confirm_text(
-            "Sup signs out of WhatsApp on this PC. Your phone keeps your chats. Next, you choose whether to keep the messages on this PC."
-                .into(),
+            crate::os::text(
+                "Sup signs out of WhatsApp on this PC. Your phone keeps your chats. Next, you choose whether to keep the messages on this PC.",
+            )
+            .into(),
         );
         app.set_confirm_label("Unlink".into());
         app.set_confirm_cancel_label("Cancel".into());
@@ -136,10 +139,12 @@ impl Inbox {
 
     /// WhatsApp unlinked this PC: keep or delete the history on it.
     pub(super) fn ask_erase(&mut self, app: &App) {
-        app.set_confirm_title("This PC was unlinked".into());
+        app.set_confirm_title(crate::os::text("This PC was unlinked").into());
         app.set_confirm_text(
-            "Your messages, files and keys stay on this PC unless you delete them. Restart Sup to link again either way."
-                .into(),
+            crate::os::text(
+                "Your messages, files and keys stay on this PC unless you delete them. Restart Sup to link again either way.",
+            )
+            .into(),
         );
         app.set_confirm_label("Delete history".into());
         app.set_confirm_cancel_label("Keep history".into());

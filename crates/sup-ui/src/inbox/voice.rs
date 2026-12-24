@@ -569,7 +569,9 @@ impl Inbox {
             Source::Device => voice::microphones(),
         };
         let saved = self.voice.mic.clone();
-        let mut names = vec![slint::SharedString::from("Windows default")];
+        let mut names = vec![slint::SharedString::from(crate::os::text(
+            "Windows default",
+        ))];
         let mut ids = vec![None];
         for m in mics {
             names.push(m.name.as_str().into());

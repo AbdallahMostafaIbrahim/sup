@@ -1,3 +1,4 @@
+import {Os} from "os.slint";
 import {ListView, ScrollView} from "std-widgets.slint";
 import {SingleLine, Theme, Label, MenuItem, Motion, Ease, IconBtn, Tip} from "controls.slint";
 
@@ -384,7 +385,7 @@ export component EmojiPicker inherits Rectangle {
     }
     // Alt+T, with the letter T on English and Arabic keyboards.
     function tone-key(e: KeyEvent) -> bool {
-        return e.modifiers.alt && !e.modifiers.control && (e.text == "t" || e.text == "T" || e.text == "ف");
+        return e.modifiers.alt && !e.modifiers.control && (e.text == "t" || e.text == "T" || e.text == "ف" || (Os.mac && e.text == "†"));
     }
     function keys(e: KeyEvent) -> EventResult {
         if EmojiPane.tone-for > -2 {

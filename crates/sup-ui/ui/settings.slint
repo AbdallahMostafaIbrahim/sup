@@ -5,6 +5,7 @@ import { SingleLine, Label, Theme, Motion, Ease, IconBtn, Tip, Density } from "c
 import { KeyCombo, Cap } from "keys.slint";
 import { AboutInfo } from "about.slint";
 import { Updater } from "update.slint";
+import { Os } from "os.slint";
 import { Storage, StoragePane, ReviewPane, DiagnosticsPane, Heading, Group, Note } from "storage.slint";
 import { QuickRepliesPage } from "quick.slint";
 import { Account, AccountPane, WhatsAppPrivacy } from "account.slint";
@@ -49,6 +50,10 @@ export global Prefs {
     in-out property <bool> reply-swipe: true;
     in-out property <bool> reply-double: true;
     in-out property <bool> autostart;
+    // Off for a Mac build that runs outside an app bundle.
+    in-out property <bool> can-autostart: true;
+    // Why the system shows no notifications from Sup, on macOS.
+    in-out property <string> notify-problem;
     // A tray icon exists, so Sup can keep running with the window closed.
     in-out property <bool> tray;
     // Settings are saved in the archive. The offline demo has none.
@@ -659,7 +664,7 @@ export component SettingsPanel inherits Rectangle {
                     }
                     ToggleRow {
                         label: "Start with Windows"; note: "Sup starts in the tray";
-                        on: Prefs.autostart; enabled: Prefs.tray;
+                        on: Prefs.autostart; enabled: Prefs.tray && Prefs.can-autostart;
                         toggled => { Prefs.set("autostart", Prefs.autostart ? "off" : "on"); }
                     }
                 }
@@ -824,6 +829,7 @@ export component SettingsPanel inherits Rectangle {
                         pick(i) => { Prefs.set("preview", i == 0 ? "full" : i == 1 ? "sender" : "none"); }
                     }
                 }
+                if Prefs.notify-problem != "": Note { text: Prefs.notify-problem; }
                 Heading { text: "Quiet hours"; }
                 Group {
                     ToggleRow {
@@ -1040,7 +1046,7 @@ export component SettingsPanel inherits Rectangle {
                     }
                     if Updater.has-notes: Action { label: Updater.phase == "manual" ? "Open release page" : "Release notes"; fired => { Updater.act("notes", ""); } }
                 }
-                Note { text: "Update checks ask GitHub for the list of Sup releases and send nothing about you or your account. Installers are checked against a signature before they run."; }
+                if !Os.mac: Note { text: "Update checks ask GitHub for the list of Sup releases and send nothing about you or your account. Installers are checked against a signature before they run."; }
             }
         }
     }

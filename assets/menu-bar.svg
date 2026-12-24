@@ -1,0 +1,16 @@
+<!-- The menu bar icon on macOS: the logo's bubble with the hand cut out.
+     macOS reads only its transparency and picks the color. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+  <mask id="hand" maskUnits="userSpaceOnUse" x="0" y="0" width="128" height="128">
+    <rect width="128" height="128" fill="#ffffff"/>
+    <g transform="translate(4 4) rotate(-8 64 64)" fill="#000000" stroke="#000000" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M58 68 L33 45" stroke-width="17"/>
+      <path d="M77 60 L85 24" stroke-width="17"/>
+      <path d="M46 50 H82 L80 78 L72 88 H55 L47 78 Z" stroke-width="13"/>
+    </g>
+  </mask>
+  <g fill="#000000" stroke="#000000" stroke-linejoin="round" mask="url(#hand)">
+    <rect x="4" y="4" width="120" height="108" rx="30" stroke="none"/>
+    <path d="M88 104 L118 122 L110 90 Z" stroke-width="8"/>
+  </g>
+</svg>

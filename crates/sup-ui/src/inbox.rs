@@ -359,8 +359,8 @@ fn entry(label: &str, hint: &str, action: &str, icon_name: &str) -> MenuEntry {
     MenuEntry {
         disabled: false,
         action: action.into(),
-        label: label.into(),
-        hint: hint.into(),
+        label: crate::os::text(label).into(),
+        hint: crate::os::text(hint).into(),
         icon: icon(icon_name),
     }
 }
@@ -1325,7 +1325,7 @@ impl Inbox {
                 match status {
                     Status::Pairing(code) if self.live => {
                         app.set_pairing_qr(crate::backend::qr_image(&code));
-                        app.set_pairing_note("The code refreshes on its own. You can unlink this PC from your phone at any time.".into());
+                        app.set_pairing_note(crate::os::text("The code refreshes on its own. You can unlink this PC from your phone at any time.").into());
                         app.set_onboarding("pairing".into());
                     }
                     Status::Online { .. } if app.get_onboarding() == "pairing" => {

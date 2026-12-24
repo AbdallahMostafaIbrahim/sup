@@ -117,7 +117,12 @@ fn mixed_direction_cursor_and_selection() {
     let text = "abc مرحبا def";
     key(&app, text);
     assert_eq!(app.get_composer_cursor() as usize, text.len());
-    key(&app, Key::Home);
+    // Macs move the caret with Command and the arrows, not Home and End.
+    if cfg!(target_os = "macos") {
+        with(&app, Key::Control, Key::LeftArrow);
+    } else {
+        key(&app, Key::Home);
+    }
     assert_eq!(app.get_composer_cursor(), 0);
     for _ in 0..5 {
         key(&app, Key::RightArrow);
@@ -125,7 +130,17 @@ fn mixed_direction_cursor_and_selection() {
     // Arrow keys move through the text in logical order, one character at
     // a time, across the change of direction.
     assert_eq!(app.get_composer_cursor() as usize, "abc م".len());
-    with(&app, Key::Shift, Key::End);
+    if cfg!(target_os = "macos") {
+        app.window().dispatch_event(WindowEvent::KeyPressed {
+            text: Key::Shift.into(),
+        });
+        with(&app, Key::Control, Key::RightArrow);
+        app.window().dispatch_event(WindowEvent::KeyReleased {
+            text: Key::Shift.into(),
+        });
+    } else {
+        with(&app, Key::Shift, Key::End);
+    }
     key(&app, "ر");
     assert_eq!(app.get_draft(), "abc مر", "typing replaces the selection");
     key(&app, Key::Backspace);
@@ -3565,10 +3580,10 @@ fn chat_row_drop_inserts_at_the_marker_and_click_still_opens() {
     let chat = app.get_chats().row_data(1).unwrap();
     pointer(&app, 120., 291., Left, true);
     app.window().dispatch_event(WindowEvent::PointerMoved {
-        position: slint::LogicalPosition::new(400., 18.),
+        position: slint::LogicalPosition::new(434., 18.),
     });
     assert_eq!(app.get_chat_slot(), 0);
-    pointer(&app, 400., 18., Left, false);
+    pointer(&app, 434., 18., Left, false);
     assert_eq!(app.get_tabs().row_count(), 2);
     assert_eq!(app.get_tab_active(), 0);
     assert_eq!(app.get_person().id, chat.id);
