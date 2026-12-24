@@ -125,6 +125,8 @@ For Arabizi, such as `ma3ad el doctor`, Sup also searches with the query rewritt
 | Indexing | 92 short messages per second without rests |
 | Executable without `live` | 87,337,472 bytes, 3,305,984 (3.9%) more than 0.1.3 |
 
+While the feature is off, Sup costs the same as version 0.1.3. Two runs of each with `--mock`, idle for 30 seconds: 32.2 and 32.3 MB of private memory against 32.0, 15 threads in both, and 94 and 125 ms of processor time in both.
+
 Searches at scale use made-up vectors: mixes of real ones plus noise. Times leave out turning the query into numbers. Recall is the share of the exact best 20 that the two-step search finds.
 
 | Measure | 200,000 messages | 1,000,000 messages |
