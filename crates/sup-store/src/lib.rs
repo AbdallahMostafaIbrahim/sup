@@ -125,9 +125,20 @@ pub(crate) fn opening_error(e: StoreError) -> StoreError {
     }
 }
 
+/// Finish SQLite's one-time setup before any database opens. SQLite reports
+/// itself ready before SQLCipher's part of the setup has run, so a second
+/// thread that opened its first database in between could not set its key.
+fn set_up() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // The first open runs the setup and returns when all of it is done. If
+    // it fails, the open that follows reports why.
+    ONCE.call_once(|| drop(Connection::open_in_memory()));
+}
+
 /// Open a database and apply its key before any other statement runs.
 /// A wrong key fails here, before migrations can touch the file.
 pub fn open_keyed(path: &Path, key: &Key) -> Result<Connection> {
+    set_up();
     let conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
