@@ -4,7 +4,7 @@
 
 Start with one Rust process. The UI thread handles input and rendering. Slint draws with Skia and falls back to Slint's software renderer. See [the Day 3 decision](prototype.md#decision). A separate async runtime handles WhatsApp. Workers handle database queries, media and cache cleanup. Bound queues and caches. Redraw only when something changes.
 
-Use separate Rust crates for message types and rules, WhatsApp, storage, media, UI, platform integration and benchmarks. The desktop app connects them. Keep optional AI and MCP components outside the default runtime.
+Use separate Rust crates for message types and rules, WhatsApp, storage, media, UI, platform integration and benchmarks. The desktop app connects them. Keep optional AI and MCP components outside the default runtime. The [MCP server](mcp.md) starts its thread and pipe only when the user turns it on.
 
 ## Protocol and storage
 

@@ -76,6 +76,9 @@ All values live in the archive through `Request::SaveState`.
 | `settings.lock-after` | idle minutes, `0` for never |
 | `settings.passcode` | the Argon2id hash, absent without a passcode |
 | `settings.mute.<chat ID>` | `on` for "Nothing", absent otherwise |
+| `settings.mcp` | `on` or `off`, absent for off. See [the MCP server](mcp.md) |
+| `settings.mcp-level` | `read`, `write` or `full`, absent for `read` |
+| `mcp.activity` | the newest 200 calls: time, program, tool and result |
 
 ## Dependencies
 

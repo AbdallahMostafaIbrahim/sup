@@ -1,0 +1,89 @@
+// Settings → Assistants: setup text, connected programs and what they did.
+// The switch and the access level are rows in settings.slint. Rust owns the
+// values. See src/mcp.rs and docs/mcp.md.
+import { Label, Theme } from "controls.slint";
+import { Heading, Group, Note, Btn } from "storage.slint";
+
+export struct ClientRow { name: string, detail: string }
+export struct ActivityRow { time: string, client: string, tool: string, result: string, failed: bool }
+
+export global Assistants {
+    // A mock or live engine runs. The offline demo has none.
+    in-out property <bool> available;
+    in-out property <bool> on;
+    // 0 read only, 1 read and write, 2 full.
+    in-out property <int> level;
+    // Why programs cannot connect.
+    in-out property <string> problem;
+    in-out property <[ClientRow]> clients;
+    in-out property <[ActivityRow]> activity;
+    in-out property <string> claude-code;
+    in-out property <string> claude-desktop;
+    in-out property <string> codex;
+    // The assistant whose setup shows.
+    in-out property <int> setup;
+    // "open", "clear", or "copy-" and the setup's index.
+    callback act(string);
+}
+
+component Empty inherits Rectangle {
+    in property <string> text;
+    height: 44px;
+    Label { x: 12px; width: parent.width - 24px; text: root.text; color: Theme.muted; }
+}
+
+// The setup text for the chosen assistant, with a button that copies it.
+export component SetupText inherits Rectangle {
+    private property <string> body: Assistants.setup == 0 ? Assistants.claude-code : Assistants.setup == 1 ? Assistants.claude-desktop : Assistants.codex;
+    height: box.height + 54px;
+    box := Rectangle {
+        x: 12px; y: 6px; width: parent.width - 24px; height: code.preferred-height + 20px;
+        border-radius: 9px; background: Theme.base; clip: true;
+        accessible-role: text;
+        accessible-label: root.body;
+        code := Text {
+            x: 12px; y: 10px; width: parent.width - 24px;
+            text: root.body; font-family: "Consolas"; font-size: 12px; color: Theme.text-soft; wrap: char-wrap;
+        }
+    }
+    Btn {
+        x: 12px; y: box.y + box.height + 8px;
+        label: "Copy"; fired => { Assistants.act("copy-" + Assistants.setup); }
+    }
+}
+
+export component AssistantActivity inherits VerticalLayout {
+    spacing: 4px;
+    init => { Assistants.act("open"); }
+    Heading { text: "Connected"; }
+    Group {
+        if Assistants.clients.length == 0: Empty { text: Assistants.on ? "No assistant is connected" : "Assistants are off"; }
+        for c in Assistants.clients: Rectangle {
+            height: 52px;
+            accessible-role: text;
+            accessible-label: c.name + ". " + c.detail;
+            Rectangle { x: 14px; width: 8px; height: 8px; border-radius: 4px; background: Theme.mint; }
+            Label { x: 34px; y: 7px; height: 20px; width: parent.width - 46px; text: c.name; overflow: elide; }
+            Label { x: 34px; y: 27px; height: 18px; width: parent.width - 46px; text: c.detail; font-size: 12px; color: Theme.muted; }
+        }
+    }
+    if Assistants.problem != "": Note { text: Assistants.problem; }
+    Heading { text: "Recent activity"; }
+    Group {
+        if Assistants.activity.length == 0: Empty { text: "Nothing yet"; }
+        for a in Assistants.activity: Rectangle {
+            height: 48px;
+            accessible-role: text;
+            accessible-label: a.tool + ", " + a.result + ". " + a.client + ", " + a.time;
+            Label { x: 12px; y: 5px; height: 20px; width: parent.width * 0.55 - 12px; text: a.tool; overflow: elide; }
+            Label { x: 12px; y: 25px; height: 18px; width: parent.width * 0.55 - 12px; text: a.client; font-size: 12px; color: Theme.muted; overflow: elide; }
+            Label { x: parent.width * 0.55; y: 5px; height: 20px; width: parent.width * 0.45 - 12px; text: a.result; horizontal-alignment: right; overflow: elide; font-size: 13px; color: a.failed ? Theme.danger-ink : Theme.text-soft; }
+            Label { x: parent.width * 0.55; y: 25px; height: 18px; width: parent.width * 0.45 - 12px; text: a.time; horizontal-alignment: right; font-size: 12px; color: Theme.muted; }
+        }
+    }
+    Note { text: "Sup keeps the last 200 calls on this PC. The list never holds message text or chat names."; }
+    if Assistants.activity.length > 0: HorizontalLayout {
+        padding-left: 12px; padding-top: 6px; alignment: start;
+        Btn { label: "Clear activity"; fired => { Assistants.act("clear"); } }
+    }
+}

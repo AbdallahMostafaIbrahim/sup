@@ -26,6 +26,7 @@ mod history;
 mod idle;
 mod inbox;
 mod lock;
+mod mcp;
 pub mod measure;
 mod media;
 mod notify;
@@ -750,6 +751,10 @@ fn choose_renderer() {
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // An assistant started this process to reach the running Sup.
+    if let Some(done) = mcp::bridge() {
+        return Ok(done?);
+    }
     let start = std::time::Instant::now();
     let stress = std::env::args().any(|s| s == "--stress");
     let mock = std::env::args().any(|s| s == "--mock");
@@ -780,7 +785,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     perf::mark("renderer");
     media::clean_open_dir();
     // `--tray` starts hidden, as Start with Windows does.
-    let hidden = resident && std::env::args().any(|s| s == "--tray");
+    let served = std::env::var("SUP_STAGE").is_ok_and(|s| s.starts_with("mcp-"));
+    let hidden = (resident || served) && std::env::args().any(|s| s == "--tray");
     let app = App::new()?;
     perf::mark("window");
     perf::prepare(&app);
@@ -823,6 +829,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+    mcp::install(&app, state.clone(), mode);
     background::start(&app, state.clone(), resident, &instance, mode, hidden);
     perf::mark("background");
     // Deferred: the first check runs two minutes in. See src/update.rs.
@@ -901,6 +908,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     video::shutdown();
     state.borrow_mut().save_window(&app);
     state.borrow_mut().save_open_draft(&app);
+    mcp::stop();
     // The engine finishes queued saves, then stops.
     state.borrow_mut().shutdown();
     background::stop();

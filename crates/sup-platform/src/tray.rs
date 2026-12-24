@@ -52,14 +52,16 @@ mod imp {
     use super::{MenuItem, TrayEvent};
     use std::{cell::RefCell, io, ptr::null};
     use windows_sys::Win32::{
-        Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM},
+        Foundation::{
+            CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, LRESULT, WPARAM,
+        },
         System::{
             LibraryLoader::GetModuleHandleW,
             RemoteDesktop::{
                 NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
                 WTSUnRegisterSessionNotification,
             },
-            Threading::CreateMutexW,
+            Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE},
         },
         UI::{
             Shell::{
@@ -400,6 +402,21 @@ mod imp {
     pub struct Instance(#[allow(dead_code)] HANDLE);
 
     impl Instance {
+        /// Whether some process holds `name`, without claiming it or
+        /// bringing that process forward.
+        pub fn running(name: &str) -> bool {
+            // SAFETY: plain Win32 calls with a NUL-terminated name.
+            unsafe {
+                let name = wide(&format!("Local\\{name}"));
+                let mutex = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, 0, name.as_ptr());
+                if mutex.is_null() {
+                    return false;
+                }
+                CloseHandle(mutex);
+                true
+            }
+        }
+
         /// Claim `name` for this process. When another process holds it,
         /// ask that one to come forward and return None.
         pub fn claim(name: &str) -> Option<Self> {
@@ -456,6 +473,9 @@ mod imp {
     pub struct Instance;
 
     impl Instance {
+        pub fn running(_name: &str) -> bool {
+            false
+        }
         pub fn claim(_name: &str) -> Option<Self> {
             Some(Self)
         }

@@ -88,7 +88,7 @@ impl Card {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Section {
+pub(crate) enum Section {
     Profile,
     Privacy,
 }
@@ -263,7 +263,7 @@ pub(crate) struct Sync {
     pub due: Option<Instant>,
     /// WhatsApp asked for fewer requests until then.
     pause: Option<Instant>,
-    open: Option<Section>,
+    pub(crate) open: Option<Section>,
     /// When each read last answered this session.
     profile_at: Option<Instant>,
     privacy_at: Option<Instant>,

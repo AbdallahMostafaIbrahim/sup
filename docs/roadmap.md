@@ -37,10 +37,9 @@ Release order remains open.
 
 **Sup Wrapped.** Plan for a 2027 recap with sent and received counts, frequent contacts and groups, favorite emoji and stickers, and activity by day. Show the dates covered by the local archive. Let the user reset or disable statistics. Respect deletions and expiry.
 
-**Local MCP server.** Consider read-only access to selected chats. Decide permissions before exposing any messages or files to another app.
-
 ## Decided
 
+- Local MCP server: built, off by default. The owner replaced the earlier read-only idea with three access levels: read only, read and write, and full. See [the MCP server](mcp.md).
 - Emoji: WhatsApp's artwork is proprietary. Sup bundles Noto Color Emoji (SIL OFL 1.1) as its emoji font. See [interactions](interactions.md#layout-and-motion).
 
 ## Open decisions

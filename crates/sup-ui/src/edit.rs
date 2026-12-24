@@ -525,6 +525,26 @@ pub struct Target {
     pub overlays: bool,
 }
 
+/// This account's photo: `edits` applied to an image file, as a JPEG.
+/// Without edits, the middle square.
+pub fn avatar(bytes: &[u8], edits: Option<&Edits>) -> Result<Vec<u8>, String> {
+    let image = decode(bytes)?.into_rgba8();
+    let mut middle = Edits::default();
+    middle.set_aspect(Aspect::Square, image.width() as f32, image.height() as f32);
+    let target = Target {
+        limit: crate::inbox::PHOTO_EDGE,
+        crop: true,
+        overlays: true,
+    };
+    let out = render(&image, edits.unwrap_or(&middle), target);
+    let rgb = DynamicImage::ImageRgba8(out).to_rgb8();
+    let mut jpeg = Cursor::new(vec![]);
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90);
+    rgb.write_with_encoder(encoder)
+        .map_err(|_| "The photo could not be prepared".to_string())?;
+    Ok(jpeg.into_inner())
+}
+
 /// Turn and flip pixels as the edits say.
 pub fn orient(image: &RgbaImage, turns: u8, flip: bool) -> RgbaImage {
     let flipped;

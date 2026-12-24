@@ -12,12 +12,13 @@ live = ["dep:sup-wa", "sup-wa/whatsapp", "dep:qrcode"]
 [dependencies]
 sup-core.workspace = true
 sup-engine.workspace = true
+sup-mcp.workspace = true
 sup-platform.workspace = true
 sup-protocol.workspace = true
 sup-store.workspace = true
 sup-update.workspace = true
 slint.workspace = true
-tokio = { version = "1.54", features = ["rt", "time"] }
+tokio = { version = "1.54", features = ["rt", "sync", "time"] }
 sup-wa = { path = "../sup-wa", optional = true }
 qrcode = { version = "0.15", default-features = false, optional = true }
 # The diagnostics log. See src/diagnostics.rs.
@@ -25,6 +26,7 @@ log = { version = "0.4", features = ["std"] }
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rfd = "0.17"
+serde_json = "1"
 png = "0.18"
 # Media: decode photos and stickers (WebP) and make thumbnails. Slint already
 # links this crate; the features add WebP decoding and JPEG encoding.

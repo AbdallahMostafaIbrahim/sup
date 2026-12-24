@@ -165,6 +165,9 @@ pub struct Settings {
     pub reply_swipe: bool,
     /// A double-click beside a message or on its edges replies.
     pub reply_double: bool,
+    /// Let local assistants connect over MCP. See docs/mcp.md.
+    pub mcp: bool,
+    pub mcp_level: sup_mcp::Level,
 }
 
 impl Default for Settings {
@@ -194,6 +197,8 @@ impl Default for Settings {
             power: crate::perf::PowerMode::Auto,
             reply_swipe: true,
             reply_double: true,
+            mcp: false,
+            mcp_level: sup_mcp::Level::Read,
         }
     }
 }
@@ -254,6 +259,8 @@ impl Settings {
                 "power" => s.power = crate::perf::PowerMode::decode(value),
                 "reply-swipe" => s.reply_swipe = on,
                 "reply-double" => s.reply_double = on,
+                "mcp" => s.mcp = on,
+                "mcp-level" => s.mcp_level = sup_mcp::Level::parse(value),
                 _ => {}
             }
         }
@@ -287,6 +294,8 @@ impl Settings {
             ("power", self.power.encode().into()),
             ("reply-swipe", flag(self.reply_swipe)),
             ("reply-double", flag(self.reply_double)),
+            ("mcp", flag(self.mcp)),
+            ("mcp-level", self.mcp_level.as_str().into()),
         ]
         .into_iter()
         .map(|(k, v)| (format!("{PREFIX}{k}"), v))
