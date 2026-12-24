@@ -56,8 +56,11 @@ impl Client {
                     if let Some(t) = pick(&u) {
                         return t;
                     }
+                    if let Update::StoreFailed { reason, .. } = u {
+                        panic!("the store failed while waiting for {what}: {reason}");
+                    }
                 }
-                Err(_) => panic!("timed out waiting for {what}"),
+                Err(e) => panic!("no {what}: {e}"),
             }
         }
     }
