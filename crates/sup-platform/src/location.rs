@@ -15,6 +15,12 @@ pub enum Failure {
 impl Failure {
     pub fn text(self) -> &'static str {
         match self {
+            Failure::Denied if cfg!(target_os = "macos") => {
+                "Location is off for Sup. Turn it on under Privacy & Security in System Settings, or enter coordinates"
+            }
+            Failure::Unavailable if cfg!(target_os = "macos") => {
+                "This Mac could not find your location. Try again, or enter coordinates"
+            }
             Failure::Denied => {
                 "Location is off for Sup. Turn on location for desktop apps in Windows Settings, or enter coordinates"
             }
@@ -67,7 +73,10 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use crate::mac::location as imp;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     use super::Failure;
 

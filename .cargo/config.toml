@@ -1,0 +1,5 @@
+# The oldest macOS Sup runs on. C dependencies would otherwise target the
+# version of the Mac that builds them. Windows ignores this. Keep it equal
+# to LSMinimumSystemVersion in scripts/package-macos.sh.
+[env]
+MACOSX_DEPLOYMENT_TARGET = "13.0"

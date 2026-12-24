@@ -56,7 +56,10 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+use crate::mac::hello as imp;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     pub fn available() -> bool {
         false
