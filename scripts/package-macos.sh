@@ -43,7 +43,7 @@ if [ "$checks" = 1 ]; then
     cargo fmt --all --check
     cargo clippy --release --locked --workspace --all-targets -- -D warnings
     case "$flavors" in *live*) cargo clippy --release --locked -p sup --features live -- -D warnings ;; esac
-    cargo nextest run --release --workspace --locked
+    cargo nextest run --release --workspace --locked --no-fail-fast
 fi
 
 # The committed notices list the Windows crates, so a Mac build makes its own.

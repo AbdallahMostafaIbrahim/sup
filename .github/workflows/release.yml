@@ -7,17 +7,24 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Which packages to build
+        type: choice
+        options: [all, windows, macos]
+        default: all
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}-${{ inputs.platform || 'all' }}
   cancel-in-progress: false
 
 jobs:
   package:
     name: Package ${{ matrix.flavor }}
+    if: inputs.platform != 'macos'
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -66,9 +73,8 @@ jobs:
   # The apps are signed ad hoc and not notarized; see docs/macos.md.
   package-macos:
     name: Package ${{ matrix.flavor }} for macOS
+    if: inputs.platform != 'windows'
     runs-on: macos-15
-    env:
-      NEXTEST_NO_FAIL_FAST: '1'
     strategy:
       fail-fast: false
       matrix:
