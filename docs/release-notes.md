@@ -1,3 +1,23 @@
+# Sup 0.1.4
+
+Released December 24, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. The first release for Macs with Apple silicon and macOS 13 or later.
+
+Everything below is **tested** against the mock server with synthetic data and **unverified live**.
+
+## What's new
+
+- **Search by meaning.** Sup can find messages that share your idea but none of your words, in English, Arabic and Arabizi. It is off by default. Turn it on in Settings, Search. Sup then downloads a 223 MB model once and does the rest on your computer. Arabic searches are weaker: on the test set, the right Arabic message was in the first five results about half the time. See [search by meaning](semantic-search.md).
+- **Assistants can use Sup.** On Windows, Claude Code, Claude Desktop, Codex and other MCP clients can read, search, send and manage chats. It is off by default. Turn it on in Settings, Assistants, and pick read only, read and write, or full access. Sup does not ask before each action. No real assistant has been tried with it yet. See [the MCP server](mcp.md).
+- **Sup for Mac.** The same app with Mac menus and shortcuts, and database keys in the keychain. See [Sup on macOS](macos.md).
+
+## On a Mac
+
+- `Sup-0.1.4-offline-macos-arm64.zip` opens the mock server with synthetic chats. `Sup-0.1.4-live-macos-arm64.zip` links your account after the warning screen. Nobody has linked an account from a Mac yet.
+- The apps are not notarized, so macOS blocks the first launch. Open System Settings, Privacy & Security, and choose **Open Anyway**.
+- Sup does not update itself on a Mac, and assistants cannot use it there.
+- Sup used 322 MB while idle in our measurement. The target is 100 MB.
+- Notifications, Touch ID, the microphone and location still need a check by a person.
+
 # Sup 0.1.3
 
 Released December 22, 2026. Windows 10 and 11, 64-bit. 0.1.1 and later update themselves.

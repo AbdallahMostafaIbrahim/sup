@@ -1,5 +1,5 @@
 name: Release
-# Builds both installers on a version tag or by hand. On a v* tag it also
+# Builds both installers and both Mac apps on a version tag or by hand. On a v* tag it also
 # writes the update manifest, signs it with the SUP_UPDATE_KEY secret and
 # publishes the GitHub release that installed copies update from. The push
 # workflow in windows.yml stays fast and never builds the live flavor.
@@ -62,13 +62,48 @@ jobs:
           path: THIRD_PARTY_NOTICES.html
           if-no-files-found: error
 
-  # Runs only for v* tags. Collects both installers, writes sup-update.json
-  # for them, signs it when the SUP_UPDATE_KEY secret is set (the private
+  # GitHub's Apple silicon runner, so the binaries name no one's home folder.
+  # The apps are signed ad hoc and not notarized; see docs/macos.md.
+  package-macos:
+    name: Package ${{ matrix.flavor }} for macOS
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [offline, live]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-release-${{ matrix.flavor }}
+          cache-on-failure: true
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.154,cargo-about
+      - name: Package
+        run: scripts/package-macos.sh --flavor ${{ matrix.flavor }}
+      - name: Write the hash file
+        working-directory: dist
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' ../Cargo.toml | head -1)
+          shasum -a 256 Sup-*-macos-arm64.zip | tee "Sup-$version-SHA256SUMS.txt"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sup-${{ matrix.flavor }}-macos
+          path: |
+            dist/Sup-*-macos-arm64.zip
+            dist/Sup-*-SHA256SUMS.txt
+          if-no-files-found: error
+
+  # Runs only for v* tags. Collects the installers and Mac apps, writes sup-update.json
+  # for the installers, signs it when the SUP_UPDATE_KEY secret is set (the private
   # key file, base64), and creates or updates the release. Tags with a
   # hyphen, such as v0.2.0-alpha.1, become pre-releases.
   publish:
     name: Publish the release
-    needs: package
+    needs: [package, package-macos]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     permissions:
@@ -84,12 +119,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
-      - name: Collect installers and hashes
+      - name: Collect installers, Mac apps and hashes
         shell: pwsh
         run: |
           $version = '${{ github.ref_name }}'.TrimStart('v')
           New-Item -ItemType Directory -Force dist | Out-Null
           Get-ChildItem artifacts -Recurse -Filter "Sup-$version-*-setup.exe" | Copy-Item -Destination dist
+          Get-ChildItem artifacts -Recurse -Filter "Sup-$version-*-macos-arm64.zip" | Copy-Item -Destination dist
           $lines = Get-ChildItem artifacts -Recurse -Filter "Sup-$version-SHA256SUMS.txt" | Get-Content
           $lines | Sort-Object { ($_ -split '\s+', 2)[1] } -Unique | Set-Content -Encoding ascii "dist/Sup-$version-SHA256SUMS.txt"
           Get-ChildItem dist
@@ -129,7 +165,7 @@ jobs:
           $version = $tag.TrimStart('v')
           $repo = $env:GITHUB_REPOSITORY
           $files = @(Get-ChildItem dist -File | Where-Object { $_.Name -like 'Sup-*' -or $_.Name -like 'sup-update.json*' } | ForEach-Object FullName)
-          $notes = "Sup $version for Windows 10 and 11, 64-bit. Check each installer against Sup-$version-SHA256SUMS.txt before you run it. Release notes: https://github.com/$repo/blob/$tag/docs/release-notes.md"
+          $notes = "Sup $version for Windows 10 and 11, 64-bit, and Macs with Apple silicon and macOS 13 or later. Check each download against Sup-$version-SHA256SUMS.txt before you open it. Release notes: https://github.com/$repo/blob/$tag/docs/release-notes.md"
           gh release view $tag --repo $repo *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag @files --repo $repo --clobber

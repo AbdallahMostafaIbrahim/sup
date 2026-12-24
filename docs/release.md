@@ -56,7 +56,7 @@ If the notices change, commit the new file.
 
 ### CI
 
-[release.yml](../.github/workflows/release.yml) runs the script for both flavors on a `v*` tag or a manual run. It uploads each installer with its hash file and the notices as workflow artifacts. On a `v*` tag, a last job collects both installers, writes `sup-update.json`, signs it with the `SUP_UPDATE_KEY` secret and creates or updates the GitHub release with the installers, `Sup-<version>-SHA256SUMS.txt`, `sup-update.json` and `sup-update.json.sig`. A tag with a hyphen, such as `v0.2.0-alpha.1`, becomes a pre-release. Without the secret the manifest stays unsigned and the job warns; installed copies then ignore the release. The push workflow, [windows.yml](../.github/workflows/windows.yml), stays fast and never builds the live flavor.
+[release.yml](../.github/workflows/release.yml) runs the script for both flavors on a `v*` tag or a manual run. It also runs `scripts/package-macos.sh` for both flavors on an Apple silicon runner. It uploads each installer and Mac app with its hash file, and the notices, as workflow artifacts. On a `v*` tag, a last job collects them, writes `sup-update.json`, signs it with the `SUP_UPDATE_KEY` secret and creates or updates the GitHub release with the installers, the Mac zip files, `Sup-<version>-SHA256SUMS.txt`, `sup-update.json` and `sup-update.json.sig`. A tag with a hyphen, such as `v0.2.0-alpha.1`, becomes a pre-release. Without the secret the manifest stays unsigned and the job warns; installed copies then ignore the release. The push workflow, [windows.yml](../.github/workflows/windows.yml), stays fast and never builds the live flavor.
 
 ## Install
 
@@ -165,7 +165,7 @@ Copies built before the real key was pasted make no update checks. Install the f
 
 1. Change the workspace version in [Cargo.toml](../Cargo.toml), for example to `0.2.0-alpha.1`. Update [the release notes](release-notes.md).
 2. Commit, then tag and push: `git tag v0.2.0-alpha.1` and `git push origin v0.2.0-alpha.1`.
-3. The release workflow builds both installers, signs the manifest and publishes the release. Check that it lists both installers, the hash file, `sup-update.json` and `sup-update.json.sig`.
+3. The release workflow builds both installers and both Mac apps, signs the manifest and publishes the release. Check that it lists both installers, both Mac zip files, the hash file, `sup-update.json` and `sup-update.json.sig`.
 4. Installed copies find it within six hours, or at once with **Check for updates**.
 
 To build and sign on your own PC instead, run `.\scripts\package.ps1 -Flavor both -UpdateKey "$env:USERPROFILE\.sup-release\update-key"`, then upload everything in `dist` that starts with `Sup-<version>` or `sup-update.json` to a release for the tag. `cargo run -p sup-update --bin sup-release -- verify dist\sup-update.json` checks the signature against the built-in key.

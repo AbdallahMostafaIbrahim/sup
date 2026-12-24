@@ -8,6 +8,8 @@ Sup is a native Rust desktop prototype for Windows. It runs offline with nine sa
 
 Run `Sup-<version>-offline-setup.exe` for the demo or `Sup-<version>-live-setup.exe` for the live test. Both install per user to `%LOCALAPPDATA%\Programs\Sup` without administrator rights. Uninstalling keeps your data unless you tick the box to delete it. The installers are unsigned, so SmartScreen may warn you. [Release](docs/release.md) covers building, upgrading and signing.
 
+On a Mac with Apple silicon, unzip `Sup-<version>-offline-macos-arm64.zip` or `Sup-<version>-live-macos-arm64.zip`. macOS blocks the first launch, because the app is not notarized. [Sup on macOS](docs/macos.md#install) has the steps.
+
 ## Run the demo
 
 Install stable Rust through rustup, the Visual Studio C++ desktop tools with the Windows SDK, and Strawberry Perl. The SQLCipher build compiles OpenSSL, which needs a full Perl. Run these commands in the repository root.

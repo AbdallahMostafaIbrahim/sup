@@ -2,6 +2,14 @@
 
 Sup runs on Macs with Apple silicon and macOS 13 or later. This port is new. It has been tested with synthetic data and the mock server on one Mac. The live flavor compiles, but nobody has run it on a Mac.
 
+## Install
+
+1. Download `Sup-<version>-offline-macos-arm64.zip` for synthetic chats, or `Sup-<version>-live-macos-arm64.zip` to link your account, from [the releases page](https://github.com/AbdallahMostafaIbrahim/sup/releases). Check it against the release's `SHA256SUMS.txt`.
+2. Unzip it and move Sup.app to Applications. The two flavors have the same name, so one replaces the other.
+3. Open it. macOS blocks it because it is not notarized. Open System Settings, Privacy & Security, and choose **Open Anyway**.
+
+To upgrade, quit Sup and replace the app. Your data stays. macOS may ask for your login password, because each version has a new ad-hoc signature. Choose **Always Allow**.
+
 ## Build
 
 You need the Xcode Command Line Tools, rustup and CMake. CMake builds libopus. The scripts also use two cargo tools.
@@ -52,7 +60,7 @@ open --env SUP_DATA_DIR=/tmp/sup-mock dist/macos/offline/Sup.app
 
 An app you built on the same Mac opens without a warning. A copy downloaded or sent from another Mac is quarantined, and macOS blocks it because it is not notarized. Open System Settings, Privacy & Security, and choose **Open Anyway**.
 
-The binary names the folders it was built in, including your home folder, in its panic messages. Build on a neutral account or a CI runner before you share the app.
+The binary names the folders it was built in, including your home folder, in its panic messages. [release.yml](../.github/workflows/release.yml) builds the published apps on a GitHub runner. Do not share one you built yourself.
 
 ## Data and keys
 
@@ -151,7 +159,7 @@ Most of the footprint is graphics memory: 225 of 337 MB in one sample, plus 39 M
 
 Proposal: ask Slint for a cache limit, or for a way to free GPU memory when the window closes. Its Skia renderer already has a function that frees it, but Slint does not expose it to apps.
 
-## What a public Mac release needs
+## What a signed Mac release needs
 
 ### Signing and notarization
 
@@ -176,4 +184,6 @@ The Sparkle framework covers steps 2 to 5, but uses its own feed and key. That c
 
 ### CI
 
-Proposal: add a macOS job that runs the same checks as [windows.yml](../.github/workflows/windows.yml), then `scripts/package-macos.sh --skip-checks`, on an Apple silicon runner.
+[release.yml](../.github/workflows/release.yml) runs `scripts/package-macos.sh` for both flavors on an Apple silicon runner, for a `v*` tag or a manual run. Pushes are checked on Windows only.
+
+Proposal: check pushes on macOS too.
