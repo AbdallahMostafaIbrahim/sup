@@ -146,7 +146,25 @@ While off there is no pipe, thread or runtime. An engine update costs one atomic
 
 The send and change limits cover all programs together, and a new connection does not reset them. Restarting Sup does.
 
-@@MEASURED@@
+### Measured
+
+On December 24, 2026, on one Windows 11 PC, with a release build, the mock server and synthetic data. Each range covers two runs of the tests, one alone and one inside the full suite.
+
+| What | Result |
+| --- | --- |
+| Read 20,000 messages in pages of 200 | 0.7 to 1.4 s |
+| Search the same chat | 6 to 7 ms |
+| 150 reads at once from 6 programs | 112 to 144 ms in all, slowest 107 to 130 ms |
+| 30 searches at once through the bridge | 14 to 17 ms |
+| Send through the bridge, until the mock server took it | 6 to 7 ms |
+| Send 64,000 Arabic characters | 38 to 40 ms |
+| New message until a waiting program hears of it | 2 to 3 ms |
+| Turn the server off until programs are cut off | under 1 ms |
+| Slowest read while 10 sends go out, with a test pace of 150 ms | 5 to 9 ms |
+
+Two mock copies of each, hidden and idle for 30 seconds: off used 0.0 ms of CPU per second and no pipe, on used 0.5 ms, one more thread and about 0.5 MB. Windows counts CPU in steps of about 15.6 ms, so 0.5 ms is one step.
+
+A real account is slower to send, because WhatsApp answers over the network. That has not been measured.
 
 ## Activity list
 
@@ -154,7 +172,7 @@ Settings shows the last 50 calls and Sup keeps 200: time, program, tool and resu
 
 ## Known limits
 
-- Reads share the engine's thread with sends. A read waits while a paced send holds it: see the table above.
+- Reads share the engine's thread with sends, so a read can wait for a send in progress. See the table above.
 - `list_media` covers a chat's newest 5,000 files.
 - An update replaces `sup.exe`, so Sup asks running bridges to exit first. The assistant must reconnect. If an assistant restarts the bridge within that moment, the installer may ask to close it. Installing by hand while an assistant runs can hit the same.
 - An assistant cannot tell a person's edited message from the original. It sees the latest text and an `edited` mark.
