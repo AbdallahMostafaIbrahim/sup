@@ -2,7 +2,10 @@
 //! updates only: no model runs here.
 
 use super::*;
-use slint::Model;
+use slint::{
+    Model,
+    platform::{Key, WindowEvent},
+};
 use std::time::Duration;
 use sup_core::query::SearchFilter;
 use sup_engine::{
@@ -70,6 +73,12 @@ impl Setup {
             model_bytes: 200 << 20,
             download_bytes: 200 << 20,
         }));
+    }
+
+    fn key(&self, text: impl Into<slint::SharedString>) {
+        let (text, window) = (text.into(), self.app.window());
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
     }
 
     fn requests(&self) -> Vec<Request> {
@@ -283,14 +292,30 @@ fn an_unfinished_index_says_so() {
 fn settings_show_the_state_and_send_the_choices() {
     let s = setup(false);
     let ui = s.app.global::<Meaning>();
-    s.app.set_settings_section(11);
+    s.app.global::<Prefs>().set_persists(true);
+    s.app.set_settings_section(3);
     s.app.set_modal("settings".into());
+    // Events lay out the panel, as frames do in the app.
+    s.key(Key::DownArrow);
+    assert_eq!(s.app.get_settings_section(), 11, "below Storage");
+    s.key(Key::Shift);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
+    assert!(
+        s.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Meaning(Ask::Status))),
+        "opening the page asks for the state"
+    );
     s.apply(Update::Meaning(Status {
         download_bytes: 200 << 20,
         ..Default::default()
     }));
     assert!(!ui.get_on() && !ui.get_stored());
     assert_eq!(ui.get_note(), "Downloads a 200.0 MB model once");
+    // Tab goes from the sections to the switch, and Space turns it on.
+    s.key(Key::Tab);
+    s.key(" ");
+    assert!(matches!(s.requests()[..], [Request::Meaning(Ask::On)]));
     s.status(Phase::Downloading {
         got: 50 << 20,
         total: 200 << 20,

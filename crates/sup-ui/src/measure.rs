@@ -1004,7 +1004,7 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             app.set_modal("".into());
             s.open_search(app);
             let query = std::env::var("SUP_STAGE_QUERY");
-            app.set_search_query(query.unwrap_or("where do we eat".into()).into());
+            app.set_search_query(query.unwrap_or("cycling trip".into()).into());
             s.search_changed(app);
         }
         // File name and link matches, marked with their icons.
