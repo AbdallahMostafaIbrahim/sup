@@ -52,6 +52,8 @@ open --env SUP_DATA_DIR=/tmp/sup-mock dist/macos/offline/Sup.app
 
 An app you built on the same Mac opens without a warning. A copy downloaded or sent from another Mac is quarantined, and macOS blocks it because it is not notarized. Open System Settings, Privacy & Security, and choose **Open Anyway**.
 
+The binary names the folders it was built in, including your home folder, in its panic messages. Build on a neutral account or a CI runner before you share the app.
+
 ## Data and keys
 
 | What | Where |
