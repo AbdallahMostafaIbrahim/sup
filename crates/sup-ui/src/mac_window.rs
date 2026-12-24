@@ -3,13 +3,20 @@
 //! shortcuts. Slint reads Command as Ctrl and Control as Meta.
 
 use crate::{App, Locker, Prefs, commands::Keymap, inbox::Inbox, os::mac_text};
+use block2::RcBlock;
 use objc2::{
     rc::Retained,
     runtime::{AnyObject, Bool, Imp, Sel},
     sel,
 };
-use objc2_app_kit::{NSEvent, NSView, NSWindow, NSWindowButton, NSWindowStyleMask};
-use objc2_foundation::{NSPoint, NSUserDefaults, ns_string};
+use objc2_app_kit::{
+    NSApplication, NSEvent, NSView, NSWindow, NSWindowButton,
+    NSWindowDidEnterFullScreenNotification, NSWindowDidExitFullScreenNotification,
+    NSWindowStyleMask,
+};
+use objc2_foundation::{
+    MainThreadMarker, NSNotificationCenter, NSPoint, NSUserDefaults, ns_string,
+};
 use slint::{
     ComponentHandle, SharedString,
     platform::{Key, PointerEventButton, WindowEvent as Input},
@@ -76,8 +83,8 @@ pub fn start(app: &App, inbox: &Rc<RefCell<Inbox>>, show: bool) {
     });
 }
 
-fn view(app: &App) -> Option<Retained<NSView>> {
-    app.window()
+fn view(window: &slint::Window) -> Option<Retained<NSView>> {
+    window
         .with_winit_window(|w| match w.window_handle().ok()?.as_raw() {
             // SAFETY: winit's view, alive while the window is.
             RawWindowHandle::AppKit(h) => unsafe {
@@ -89,12 +96,19 @@ fn view(app: &App) -> Option<Retained<NSView>> {
 }
 
 fn window(app: &App) -> Option<Retained<NSWindow>> {
-    view(app)?.window()
+    view(app.window())?.window()
+}
+
+/// The window with the keyboard: Sup's main window or a chat window.
+fn key_window() -> Option<Retained<NSWindow>> {
+    NSApplication::sharedApplication(MainThreadMarker::new()?).keyWindow()
 }
 
 /// Prepare a new window. Runs again each time the window shows.
 pub fn install(app: &App) {
-    let Some(view) = view(app) else { return };
+    let Some(view) = view(app.window()) else {
+        return;
+    };
     // AppKit moves the window for any press near its top edge unless the
     // view declines. Sup starts the drag itself, so tabs stay draggable.
     extern "C-unwind" fn no(_: *const AnyObject, _: Sel) -> Bool {
@@ -111,14 +125,43 @@ pub fn install(app: &App) {
             c"B@:".as_ptr(),
         );
     }
+    watch_full_screen();
     place_buttons(app);
+}
+
+/// The bar makes room for the traffic lights again after full screen.
+fn watch_full_screen() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let center = NSNotificationCenter::defaultCenter();
+        // SAFETY: AppKit posts these on the main thread. The observers live
+        // as long as the process.
+        unsafe {
+            for name in [
+                NSWindowDidEnterFullScreenNotification,
+                NSWindowDidExitFullScreenNotification,
+            ] {
+                let observer = center.addObserverForName_object_queue_usingBlock(
+                    Some(name),
+                    None,
+                    None,
+                    &RcBlock::new(|_| {
+                        slint::Timer::single_shot(std::time::Duration::ZERO, restore);
+                    }),
+                );
+                std::mem::forget(observer);
+            }
+        }
+    });
 }
 
 /// Center the traffic lights in Sup's bar. AppKit puts them back whenever
 /// it lays out the title bar, so this runs after each resize.
 pub fn place_buttons(app: &App) {
     let Some(window) = window(app) else { return };
-    if window.styleMask().contains(NSWindowStyleMask::FullScreen) {
+    let full = window.styleMask().contains(NSWindowStyleMask::FullScreen);
+    app.set_win_fullscreen(full);
+    if full {
         return;
     }
     let buttons = [
@@ -405,29 +448,36 @@ fn choose(id: &str) {
     let (Some(app), Some(inbox)) = (app, inbox) else {
         return;
     };
+    // Command+W closes a chat window at once, and the main window once no
+    // tab is open. AppKit sends it here when Sup has no key window.
+    let own = view(app.window()).and_then(|v| v.window());
+    let id = match id {
+        "tab-close" if key_window().is_some_and(|w| Some(&w) != own.as_ref()) => "close",
+        "tab-close"
+            if slint::Model::row_count(&app.get_tabs()) == 0 && app.window().is_visible() =>
+        {
+            return crate::frame::close(&app);
+        }
+        id => id,
+    };
     match id {
         "quit" => return crate::background::quit(),
-        "close" if app.window().is_visible() => return crate::frame::close(&app),
-        "close" => return,
-        "minimize" => return crate::frame::minimize(&app),
-        "zoom" => {
-            if let Some(w) = window(&app) {
-                w.performZoom(None);
+        "close" | "minimize" | "zoom" | "full-screen" => {
+            if let Some(w) = key_window() {
+                match id {
+                    "close" => w.performClose(None),
+                    "minimize" => w.performMiniaturize(None),
+                    "zoom" => w.performZoom(None),
+                    _ => w.toggleFullScreen(None),
+                }
             }
             return;
         }
-        "full-screen" => {
-            if let Some(w) = window(&app) {
-                w.toggleFullScreen(None);
-            }
-            return;
-        }
+        // Nothing to close behind a closed window.
+        "tab-close" if !app.window().is_visible() => return,
         _ => {}
     }
-    if !app.window().is_visible() || app.window().is_minimized() {
-        crate::background::show();
-    }
-    if let Some((key, shift)) = match id {
+    let edit = match id {
         "undo" => Some(("z", false)),
         "redo" => Some(("z", true)),
         "cut" => Some(("x", false)),
@@ -435,8 +485,23 @@ fn choose(id: &str) {
         "paste" => Some(("v", false)),
         "select-all" => Some(("a", false)),
         _ => None,
-    } {
+    };
+    if let Some((key, shift)) = edit {
+        // The field with the caret can be in a chat window.
+        let target = key_window();
+        let chat = inbox.try_borrow().ok().and_then(|inbox| {
+            inbox
+                .chat_windows()
+                .find(|w| target.is_some() && view(w.window()).and_then(|v| v.window()) == target)
+                .map(|w| w.clone_strong())
+        });
+        if let Some(chat) = chat {
+            return press(chat.window(), key, shift);
+        }
         return press(app.window(), key, shift);
+    }
+    if !app.window().is_visible() || app.window().is_minimized() {
+        crate::background::show();
     }
     // The lock screen, onboarding and open dialogs take no commands.
     let busy = app.global::<Locker>().get_locked()

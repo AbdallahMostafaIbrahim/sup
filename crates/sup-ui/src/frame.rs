@@ -47,10 +47,7 @@ const BUTTON: (f32, f32) = (46.0, 38.0);
 /// where the maximize button is, so Windows shows snap layouts over it.
 pub fn sync(app: &App) {
     #[cfg(target_os = "macos")]
-    {
-        app.set_win_fullscreen(app.window().is_fullscreen());
-        crate::mac_window::place_buttons(app);
-    }
+    crate::mac_window::place_buttons(app);
     app.set_win_maximized(app.window().is_maximized());
     let width = app
         .window()

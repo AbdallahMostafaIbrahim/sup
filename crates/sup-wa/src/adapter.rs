@@ -362,11 +362,15 @@ async fn run(
     };
     let gate = Arc::new(Gate::default());
     let (wa_tx, wa_rx) = mpsc::unbounded_channel();
-    // Identify as a browser on Windows, like WhatsApp Web. The library's
+    // Identify as a browser on this system, like WhatsApp Web. The library's
     // default ("rust", platform UNKNOWN) would show oddly in the phone's
     // Linked devices list and is fixed at pairing.
     let props = wacore::store::device::DevicePropsOverride::new()
-        .with_os("Windows")
+        .with_os(if cfg!(target_os = "macos") {
+            "Mac OS"
+        } else {
+            "Windows"
+        })
         .with_platform_type(whatsapp_rust::waproto::whatsapp::device_props::PlatformType::CHROME);
     let built = Bot::builder()
         .with_backend(database.store(1))

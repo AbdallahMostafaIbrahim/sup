@@ -757,8 +757,13 @@ fn choose_renderer() {
         #[cfg(target_os = "macos")]
         let backend = {
             use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
-            // Sup's bar runs under the traffic lights.
-            backend.with_winit_window_attributes_hook(|w| {
+            // Sup's bar runs under the traffic lights of the main window,
+            // which comes first. Chat windows keep the native title bar.
+            let first = std::cell::Cell::new(true);
+            backend.with_winit_window_attributes_hook(move |w| {
+                if !first.replace(false) {
+                    return w;
+                }
                 w.with_titlebar_transparent(true)
                     .with_title_hidden(true)
                     .with_fullsize_content_view(true)
