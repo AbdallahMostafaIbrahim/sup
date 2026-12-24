@@ -45,6 +45,7 @@
 //!   time. See [`account`].
 
 pub mod account;
+pub mod ask;
 mod polls;
 mod presence;
 pub mod preview;
@@ -604,6 +605,8 @@ pub enum Request {
     /// The Account and Privacy sections in Settings: open, close and
     /// change. See [`account`].
     Account(account::Ask),
+    /// A job from the MCP host. See [`ask`].
+    Ask(ask::Ask),
     /// Unlink this PC from WhatsApp. Needs a connection.
     Logout,
     /// Delete this account's archive, media cache, session and keys, then
@@ -974,6 +977,7 @@ impl Engine {
         connector: Arc<dyn Connector>,
         publish: impl Fn(Update) + Send + 'static,
     ) -> Self {
+        let publish = ask::tap(publish);
         let (tx, rx) = mpsc::channel(256);
         let thread = std::thread::Builder::new()
             .name("sup-engine".into())
@@ -1014,6 +1018,11 @@ impl Engine {
         self.tx
             .as_ref()
             .is_some_and(|tx| tx.try_send(request).is_ok())
+    }
+
+    /// A handle for the MCP host. `None` once the engine stopped.
+    pub fn remote(&self) -> Option<ask::Remote> {
+        self.tx.as_ref().map(ask::Remote::new)
     }
 
     pub fn shutdown(mut self) {
@@ -3872,6 +3881,7 @@ impl<P: Fn(Update)> Worker<P> {
             Request::FullPicture(jid) => self.want_full_picture(jid).await,
             Request::InviteLink(group) => self.want_invite(group).await,
             Request::Account(ask) => self.account_ask(ask).await,
+            Request::Ask(ask) => self.ask(ask).await,
             Request::Block { .. } if self.refuse_locked() => {}
             Request::Block { jid, block } => self.block(jid, block).await,
             Request::Prefetch(ids) => {

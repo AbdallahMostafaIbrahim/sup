@@ -80,7 +80,7 @@ impl<P: Fn(Update)> Worker<P> {
     }
 
     /// Build the card for `jid` from the archive.
-    fn card(&self, jid: &str) -> Option<ProfileCard> {
+    pub(crate) fn card(&self, jid: &str) -> Option<ProfileCard> {
         let archive = &self.store.archive;
         let names = self.report(archive.names())?;
         let key = self.profile_key(jid);
