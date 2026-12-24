@@ -12,7 +12,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use std::{
-    path::{Component, Path, PathBuf, Prefix},
+    path::{Path, PathBuf},
     time::Duration,
 };
 use sup_core::{Delivery, MediaKind, Rich, Rsvp, create};
@@ -339,10 +339,36 @@ async fn send_contacts(ctx: &Ctx, a: &Args) -> Outcome<Done> {
     send_rich(ctx, a, Rich::Contacts(cards)).await
 }
 
+/// Check a path the assistant gave and return its real location. Devices,
+/// forks of a file and folders that contact a server when opened do not
+/// pass. Sup's own folder, with its keys, never passes.
+#[cfg(target_os = "macos")]
+pub(crate) fn local_file(path: &str, sup: &Path) -> Result<PathBuf, String> {
+    use sup_platform::mac::files::{self, Refused};
+    let given = Path::new(path);
+    if !given.is_absolute() {
+        return Err("Give an absolute path, such as /Users/me/photo.jpg".into());
+    }
+    let real = files::resolve(given).map_err(|e| match e {
+        Refused::Missing => "Sup could not find this file",
+        Refused::Special => "This path is not a plain file",
+    })?;
+    if !real.is_file() {
+        return Err("This path is not a file".into());
+    }
+    // Without an answer the file may be Sup's own.
+    if files::inside(&real, sup).unwrap_or(true) {
+        return Err("Assistants cannot read Sup's own data folder".into());
+    }
+    Ok(real)
+}
+
 /// Check a path the assistant gave and return its real location. Only
 /// drive paths pass: a network path would send the user's Windows sign-in
 /// to that server. Sup's own folder, with its keys, never passes.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn local_file(path: &str, sup: &Path) -> Result<PathBuf, String> {
+    use std::path::{Component, Prefix};
     let given = Path::new(path);
     let mut parts = given.components();
     let drive =
@@ -1064,5 +1090,141 @@ mod tests {
         ] {
             assert!(try_path(&bad).is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::{fs, os::unix::fs::symlink, path::Path};
+
+    /// A folder with Sup's own folder and a file next to it.
+    fn place() -> (tempfile::TempDir, PathBuf) {
+        // The real path, so tests can spell it in other ways.
+        let dir = tempfile::tempdir_in("/private/tmp").unwrap();
+        let sup = dir.path().join("Süp");
+        fs::create_dir_all(sup.join("mock")).unwrap();
+        fs::write(sup.join("mock/session.key"), "secret").unwrap();
+        (dir, sup)
+    }
+
+    #[test]
+    fn plain_files_pass_through_links_and_odd_names() {
+        let (dir, sup) = place();
+        let base = dir.path();
+        // A colon is a plain character here, unlike on Windows.
+        for name in ["صورة.txt", "a b.txt", "a:b.txt", "..txt", "a\\b.txt"] {
+            let file = base.join(name);
+            fs::write(&file, "hi").unwrap();
+            let real = local_file(file.to_str().unwrap(), &sup).unwrap();
+            assert_eq!(real, file, "{name}");
+        }
+        let file = base.join("a b.txt");
+        symlink(&file, base.join("link")).unwrap();
+        symlink("link", base.join("again")).unwrap();
+        let base = base.display();
+        for same in [
+            format!("{base}/again"),
+            format!("{base}/A B.TXT"),
+            format!("{base}//./Süp/../a b.txt"),
+            format!("/System/Volumes/Data{base}/a b.txt"),
+            // /tmp is a link to /private/tmp.
+            format!("{base}/a b.txt").replacen("/private", "", 1),
+        ] {
+            let real = local_file(&same, &sup).unwrap_or_else(|e| panic!("{same}: {e}"));
+            assert_eq!(fs::read(real).unwrap(), b"hi", "{same}");
+        }
+    }
+
+    #[test]
+    fn sups_own_folder_is_refused_however_it_is_spelled() {
+        let (dir, sup) = place();
+        let base = dir.path().display();
+        symlink(&sup, dir.path().join("folder")).unwrap();
+        symlink(sup.join("mock/session.key"), dir.path().join("file")).unwrap();
+        let spelled = [
+            format!("{base}/Süp/mock/session.key"),
+            format!("{base}/SÜP/Mock/SESSION.key"),
+            // The ü as a u and a combining mark.
+            format!("{base}/Su\u{308}p/mock/session.key"),
+            format!("{base}/Süp/../Süp//mock/./session.key"),
+            format!("{base}/folder/mock/session.key"),
+            format!("{base}/file"),
+            format!("/System/Volumes/Data{base}/Süp/mock/session.key"),
+            format!("{base}/Süp/mock/session.key").replacen("/private", "", 1),
+        ];
+        // However Sup itself was told its folder.
+        let link = dir.path().join("folder");
+        let firm = PathBuf::from(format!("/System/Volumes/Data{base}/Süp/"));
+        for sup in [&sup, &link, &firm] {
+            for p in &spelled {
+                let e = local_file(p, sup).unwrap_err();
+                assert!(e.contains("own data folder"), "{p} in {sup:?}: {e}");
+            }
+        }
+        // Nor does anything pass when Sup's folder cannot be checked.
+        let other = dir.path().join("other.txt");
+        fs::write(&other, "hi").unwrap();
+        assert!(local_file(other.to_str().unwrap(), Path::new("/missing/Sup")).is_err());
+    }
+
+    #[test]
+    fn devices_forks_and_automounts_are_refused() {
+        use std::os::fd::AsRawFd;
+        let (dir, sup) = place();
+        let base = dir.path().display();
+        let ok = dir.path().join("ok.txt");
+        fs::write(&ok, "hi").unwrap();
+        // Sup's own open database, by its number.
+        let open = fs::File::open(sup.join("mock/session.key")).unwrap();
+        let fd = open.as_raw_fd();
+        symlink(format!("/dev/fd/{fd}"), dir.path().join("fd")).unwrap();
+        symlink("/net/sup-test.invalid/a", dir.path().join("mount")).unwrap();
+        symlink("loop", dir.path().join("loop")).unwrap();
+        let id = |p: &Path| {
+            use std::os::unix::fs::MetadataExt;
+            let m = p.metadata().unwrap();
+            format!("/.vol/{}/{}", m.dev(), m.ino())
+        };
+        for bad in [
+            format!("/dev/fd/{fd}"),
+            format!("/DEV/FD/{fd}"),
+            format!("/Users/../dev/fd/{fd}"),
+            format!("{base}/fd"),
+            "/dev/null".into(),
+            "/dev/stdin".into(),
+            id(&ok),
+            id(&sup.join("mock/session.key")),
+            format!("{base}/ok.txt/..namedfork/data"),
+            format!("{base}/ok.txt/..namedfork/rsrc"),
+            format!("{base}/ok.txt/..NAMEDFORK/rsrc"),
+            "/net/sup-test.invalid/a".into(),
+            "/Users/../net/sup-test.invalid/a".into(),
+            "/Network/Servers/a".into(),
+            "/System/Volumes/Data/net/sup-test.invalid/a".into(),
+            format!("{base}/mount"),
+            format!("/.nofollow{base}/ok.txt"),
+        ] {
+            let e = local_file(&bad, &sup).unwrap_err();
+            assert!(e.contains("not a plain file"), "{bad}: {e}");
+        }
+        for bad in [
+            "".into(),
+            "ok.txt".into(),
+            "~/ok.txt".into(),
+            r"C:\Windows\win.ini".into(),
+            "file:///etc/hosts".into(),
+            base.to_string(),
+            format!("{base}/loop"),
+            format!("{base}/missing.txt"),
+            format!("{base}/ok.txt\0"),
+        ] {
+            assert!(local_file(&bad, &sup).is_err(), "{bad}");
+        }
+        // Opening a pipe would wait for a writer.
+        let pipe = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        assert!(local_file(pipe.to_str().unwrap(), &sup).is_err());
     }
 }

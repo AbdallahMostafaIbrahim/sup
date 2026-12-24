@@ -1299,6 +1299,10 @@ impl Background {
                 app.set_settings_section(10);
                 app.set_modal("settings".into());
             }
+            // The setup text for Claude Code, Claude Desktop or Codex.
+            "setup-0" | "setup-1" | "setup-2" => app
+                .global::<crate::Assistants>()
+                .set_setup(name[6..].parse().unwrap_or(0)),
             // Scroll the open page: `scroll-600` moves it 600 px.
             _ if name.starts_with("scroll-") => {
                 let size = app.window().size().to_logical(app.window().scale_factor());

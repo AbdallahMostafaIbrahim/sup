@@ -2,12 +2,12 @@
 //! process that runs the mock server. The client is plain JSON-RPC over
 //! stdio, so nothing from Sup's own MCP code hides a mistake. Synthetic
 //! data in a temporary folder only.
-#![cfg(windows)]
+#![cfg(any(windows, target_os = "macos"))]
 
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc,
     time::{Duration, Instant},
@@ -16,20 +16,27 @@ use std::{
 const SUP: &str = env!("CARGO_BIN_EXE_sup");
 const MIRA: &str = "mock-mira@s.whatsapp.net";
 
-/// A process that ends with the test.
-struct Running(Child);
+/// A process that ends with the test. A killed Sup leaves its socket on a
+/// Mac, so that goes too.
+struct Running(Child, Option<PathBuf>);
 
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.0.kill();
         let _ = self.0.wait();
+        if let Some(socket) = self.1.take().filter(|_| cfg!(target_os = "macos")) {
+            let _ = std::fs::remove_file(&socket);
+            let _ = std::fs::remove_file(socket.with_extension("lock"));
+        }
     }
 }
 
 fn sup(data: &Path, stage: &str) -> Running {
+    let mut app = Command::new(SUP);
+    #[cfg(target_os = "macos")]
+    throwaway_keychain(&mut app, data);
     Running(
-        Command::new(SUP)
-            .args(["--mock", "--tray"])
+        app.args(["--mock", "--tray"])
             .env("SUP_DATA_DIR", data)
             .env("SUP_STAGE", stage)
             .env("SUP_RENDERER", "software")
@@ -38,7 +45,43 @@ fn sup(data: &Path, stage: &str) -> Running {
             .stderr(Stdio::null())
             .spawn()
             .unwrap(),
+        Some(sup_mcp::wire::pipe_name("mock", data).into()),
     )
+}
+
+/// Give `app` a home folder and a keychain of its own. `security` may add a
+/// new keychain to the user's search list, so it runs with that home too
+/// and in a sandbox that cannot write the real preferences.
+#[cfg(target_os = "macos")]
+fn throwaway_keychain(app: &mut Command, data: &Path) {
+    let home = data.join("test-home");
+    let chain = home.join("test.keychain-db");
+    if !chain.exists() {
+        for folder in ["Library/Preferences", "Library/Keychains"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let rules = format!(
+            r#"(version 1)(allow default)
+            (deny file-write* (subpath "{}/Library"))
+            (deny mach-lookup (global-name "com.apple.cfprefsd.agent")
+                (global-name "com.apple.cfprefsd.daemon"))"#,
+            std::env::var("HOME").unwrap()
+        );
+        let security = |arguments: &[&str]| {
+            let done = Command::new("sandbox-exec")
+                .args(["-p", &rules, "security"])
+                .args(arguments)
+                .arg(&chain)
+                .env("HOME", &home)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        security(&["create-keychain", "-p", "synthetic"]);
+        // Without a timeout, so it stays unlocked during the test.
+        security(&["set-keychain-settings"]);
+    }
+    app.env("HOME", &home).env("SUP_KEYCHAIN", &chain);
 }
 
 /// An MCP client over the bridge's stdin and stdout.
@@ -74,7 +117,7 @@ impl Mcp {
         });
         let mut m = Self {
             stdin: child.stdin.take(),
-            child: Running(child),
+            child: Running(child, None),
             lines,
             next: 0,
             modern,
@@ -419,6 +462,7 @@ fn read_only_shows_and_allows_only_reads() {
     );
 }
 
+#[cfg(windows)]
 #[test]
 fn sup_with_the_server_off_opens_no_pipe() {
     let data = tempfile::tempdir().unwrap();
@@ -432,4 +476,46 @@ fn sup_with_the_server_off_opens_no_pipe() {
         .collect::<Vec<_>>();
     let mine = sup_mcp::wire::pipe_name("mock", data.path());
     assert!(!sid.iter().any(|n| mine.ends_with(n.as_str())), "{sid:?}");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn sup_with_the_server_off_has_no_socket_and_the_bridge_says_why() {
+    let data = tempfile::tempdir().unwrap();
+    let _app = sup(data.path(), "mcp-off");
+    std::thread::sleep(Duration::from_secs(4));
+    let socket = PathBuf::from(sup_mcp::wire::pipe_name("mock", data.path()));
+    assert!(socket.is_absolute() && !socket.exists(), "{socket:?}");
+
+    // A stage does not claim the instance, so this lock stands in for it.
+    let mut m = Mcp::start(data.path(), true);
+    assert_eq!(m.code("get_status", json!({})), "closed");
+    let lock = std::fs::File::create(data.path().join("Sup.Desktop.mock.lock")).unwrap();
+    lock.try_lock().unwrap();
+    assert_eq!(m.code("get_status", json!({})), "off");
+    drop(lock);
+    assert_eq!(m.code("get_status", json!({})), "closed");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_bridge_finds_sup_again_after_a_crash_by_another_spelling_of_the_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path().join("Sup Data بيانات");
+    let link = root.path().join("link");
+    std::os::unix::fs::symlink(&data, &link).unwrap();
+    // Neither the folder nor Sup is there yet.
+    let mut m = Mcp::start(&link, false);
+    assert_eq!(m.code("get_status", json!({})), "closed");
+    let mut app = sup(&data, "mcp-read");
+    m.online();
+
+    // Killed, Sup cannot clean up.
+    app.0.kill().unwrap();
+    app.0.wait().unwrap();
+    let socket = app.1.take().unwrap();
+    assert!(socket.exists());
+    assert_eq!(m.code("get_status", json!({})), "closed");
+    let _app = sup(&data, "mcp-read");
+    m.online();
 }

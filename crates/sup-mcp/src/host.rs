@@ -2,7 +2,8 @@
 //! and the checks every call passes. Nothing here trusts the bridge.
 //!
 //! While the server is off there is no thread, runtime or pipe, only this
-//! struct. Turning it off stops the runtime, which closes every pipe.
+//! struct. Turning it off stops the runtime, which closes every pipe. On
+//! macOS the pipe is a Unix domain socket.
 
 use crate::{
     Fail, Outcome,
@@ -106,6 +107,7 @@ pub struct Info {
     pub version: String,
     /// `mock` or `live`.
     pub mode: String,
+    /// Where programs connect. See [`wire::pipe_name`].
     pub pipe: String,
     /// Sup's data folder. No tool reads files in it.
     pub data: PathBuf,
@@ -698,9 +700,43 @@ async fn listen(shared: &Arc<Shared>) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 async fn listen(shared: &Arc<Shared>) {
-    *lock(&shared.problem) = Some("This needs Windows".into());
+    use std::io::ErrorKind;
+    use sup_platform::mac::socket;
+    loop {
+        let failed: std::io::Result<()> = async {
+            // The claim removes the socket when this ends or is dropped.
+            let (server, _claim) = socket::claim(Path::new(&shared.info.pipe))?;
+            server.set_nonblocking(true)?;
+            let server = tokio::net::UnixListener::from_std(server)?;
+            if lock(&shared.problem).take().is_some() {
+                shared.app.changed();
+            }
+            loop {
+                let stream = match server.accept().await {
+                    Ok((stream, _)) => stream,
+                    Err(e) if e.kind() == ErrorKind::ConnectionAborted => continue,
+                    Err(e) => return Err(e),
+                };
+                // Nothing is read from another user's program.
+                if socket::same_user(&stream).unwrap_or(false) {
+                    tokio::spawn(serve(shared.clone(), stream));
+                }
+            }
+        }
+        .await;
+        if let Err(e) = failed {
+            *lock(&shared.problem) = Some(format!("Programs cannot connect: {e}"));
+            shared.app.changed();
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+async fn listen(shared: &Arc<Shared>) {
+    *lock(&shared.problem) = Some("This needs Windows or macOS".into());
     std::future::pending::<()>().await;
 }
 

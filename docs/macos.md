@@ -75,9 +75,9 @@ The keychain holds one random 256-bit key. Sup encrypts each database key with i
 
 macOS ties the item to the app's signature. An ad-hoc signature changes with every build, so macOS may ask for your login password after you rebuild Sup. Choose **Always Allow**. A Developer ID signature ends this.
 
-`SUP_KEYCHAIN=<path>` uses another keychain file. Use it for development runs. Automated tests use the test protector and never open a keychain.
+`SUP_KEYCHAIN=<path>` uses another keychain file. Use it for development runs. Most automated tests use the test protector and never open a keychain. The [end-to-end tests](../apps/desktop/tests/mcp.rs) start the real app, so each makes a keychain file in its temporary folder. `security create-keychain` may add a new file to your search list. The tests run it with a temporary home folder, in a sandbox that cannot write to your Library.
 
-To remove Sup, turn off **Open at login**, quit Sup, then delete the app, the data folder and its item in Keychain Access.
+To remove Sup, turn off **Open at login**, quit Sup, then delete the app, the data folder and its item in Keychain Access. If an assistant uses Sup, remove it there too.
 
 ## What works
 
@@ -98,6 +98,7 @@ Checked by hand means the packaged or release app was driven on a Mac and its sc
 | Emoji | Apple Color Emoji. Skia draws Sup's bundled Noto font blank on a Mac, so the Mac app leaves it out | Checked by hand |
 | Arabic | System fonts, mixed with English in one message | Checked by hand |
 | Lock screen | Passcode | Screenshot |
+| Assistants | [The MCP server](mcp.md) over a private socket, with setup text for zsh, Claude Desktop and Codex | Unit and end-to-end tests. Claude Code read a synthetic chat. See below |
 
 Command+Tab, Option+digit and Command+H belong to macOS, so a few shortcuts differ:
 
@@ -107,6 +108,18 @@ Command+Tab, Option+digit and Command+H belong to macOS, so a few shortcuts diff
 | Open a chat by number | Control+1 to Control+9 |
 | Next or previous chat | Option+Command+Down, Option+Command+Up |
 | Back and forward | Command+[ and Command+] |
+
+### Assistants
+
+Checked on December 24, 2026, on the Mac under [measurements](#measurements), with the release binary, `--mock` and synthetic data:
+
+- `sup --mcp --mock` listed chats, read, searched, sent a message and sent a file. It refused Sup's own files, `/dev/fd`, `/net` and `..namedfork`.
+- Claude Code 2.1.358 listed the chats and read one, with Sup in a folder whose name has a space and Arabic letters.
+- `claude mcp add` and Codex accepted the setup text for that path, each with a temporary config folder.
+- The bridge answered `off` with the server off and `closed` after Sup quit. Quitting removed the socket.
+- The bridge opened no window and did not register as an app.
+
+Not checked: Claude Desktop, a chat with Codex, a second user on the same Mac, a real app that macOS runs from a temporary folder, a file on a network share, and a real account.
 
 ## Built but not tested on a real Mac session
 
@@ -126,7 +139,6 @@ These compile and follow Apple's documented calls. Each needs a person, a permis
 ## Disabled or missing
 
 - **Updates.** Sup never checks for updates on a Mac. Settings, About says so and offers no update buttons. The installer code refuses to run there.
-- **Assistants.** [The MCP server](mcp.md) uses a Windows named pipe, so its switch is disabled on a Mac.
 - **Intel Macs.** The script builds for Apple silicon only.
 - **Dock progress.** The Dock shows an unread badge, but no upload progress.
 - **Notifications and login item outside the app.** Both need Sup.app. A binary started from `target` explains that and disables **Open at login**.

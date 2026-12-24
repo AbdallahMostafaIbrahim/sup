@@ -10,6 +10,11 @@ export struct ActivityRow { time: string, client: string, tool: string, result: 
 export global Assistants {
     // A mock or live engine runs. The offline demo has none.
     in-out property <bool> available;
+    // Why it is not available.
+    in-out property <string> missing: "Not available in this build of Sup";
+    // macOS runs this copy from a place that does not last, so no setup
+    // text shows.
+    in-out property <bool> temporary;
     in-out property <bool> on;
     // 0 read only, 1 read and write, 2 full.
     in-out property <int> level;

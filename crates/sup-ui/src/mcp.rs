@@ -52,8 +52,13 @@ pub fn engine(remote: Option<Remote>) {
 /// the saved settings turn it on.
 pub fn install(app: &App, inbox: Rc<RefCell<Inbox>>, mode: &str) {
     let mode = mode.trim_start_matches('-');
-    // The server needs a named pipe, so it runs only on Windows for now.
-    if !cfg!(windows) || !matches!(mode, "mock" | "live") {
+    let a = app.global::<Assistants>();
+    // Windows has a named pipe for this and macOS a private socket.
+    if !cfg!(any(windows, target_os = "macos")) {
+        a.set_missing("Assistants can use Sup only on Windows and Mac".into());
+        return;
+    }
+    if !matches!(mode, "mock" | "live") {
         return;
     }
     let data = sup_platform::data_dir();
@@ -70,11 +75,18 @@ pub fn install(app: &App, inbox: Rc<RefCell<Inbox>>, mode: &str) {
         )
     });
     UI.with(|u| *u.borrow_mut() = Some((app.as_weak(), inbox)));
-    let a = app.global::<Assistants>();
     a.set_available(true);
     let exe = std::env::current_exe().unwrap_or_default();
     let dir = std::env::var("SUP_DATA_DIR").ok();
-    let setup = Setup::new(&exe.display().to_string(), mode, dir.as_deref());
+    #[cfg(target_os = "macos")]
+    let dir = {
+        // This path would stop working soon, so Settings does not offer it.
+        a.set_temporary(sup_platform::mac::translocated(&exe));
+        // An assistant starts the bridge in a folder of its own.
+        dir.map(|d| std::path::absolute(&d).map_or(d, |p| p.display().to_string()))
+    };
+    let mac = cfg!(target_os = "macos");
+    let setup = Setup::new(&exe.display().to_string(), mode, dir.as_deref(), mac);
     a.set_claude_code(setup.claude_code.into());
     a.set_claude_desktop(setup.claude_desktop.into());
     a.set_codex(setup.codex.into());
@@ -265,7 +277,8 @@ struct Setup {
 }
 
 impl Setup {
-    fn new(exe: &str, mode: &str, data: Option<&str>) -> Self {
+    /// `mac` writes the command for zsh. The other two are the same.
+    fn new(exe: &str, mode: &str, data: Option<&str>, mac: bool) -> Self {
         let name = if mode == "live" { "sup" } else { "sup-mock" };
         let args = ["--mcp".to_string(), format!("--{mode}")];
         // JSON escapes are also valid in TOML's basic strings.
@@ -278,6 +291,18 @@ impl Setup {
         // PowerShell drops a bare `--`, so it is quoted. That works in cmd
         // and Bash too.
         let env = data.map_or(String::new(), |d| format!("--env \"SUP_DATA_DIR={d}\" "));
+        let windows =
+            format!("claude mcp add {env}--scope user {name} \"--\" \"{exe}\" --mcp --{mode}");
+        // Single quotes keep everything as it is in zsh and Bash, `$` and
+        // `!` too.
+        let sh = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+        let env = data.map_or(String::new(), |d| {
+            format!("--env {} ", sh(&format!("SUP_DATA_DIR={d}")))
+        });
+        let zsh = format!(
+            "claude mcp add {env}--scope user {name} -- {} --mcp --{mode}",
+            sh(exe)
+        );
         let mut codex = format!(
             "[mcp_servers.{name}]\ncommand = {}\nargs = [\"--mcp\", \"--{mode}\"]",
             quoted(exe)
@@ -286,9 +311,7 @@ impl Setup {
             codex += &format!("\nenv = {{ SUP_DATA_DIR = {} }}", quoted(d));
         }
         Self {
-            claude_code: format!(
-                "claude mcp add {env}--scope user {name} \"--\" \"{exe}\" --mcp --{mode}"
-            ),
+            claude_code: if mac { zsh } else { windows },
             claude_desktop: serde_json::to_string_pretty(&desktop).unwrap_or_default(),
             codex,
         }
@@ -403,7 +426,7 @@ mod tests {
     #[test]
     fn setup_text_escapes_paths_and_names_the_mode() {
         let exe = r"C:\Program Files\Sup\sup.exe";
-        let s = Setup::new(exe, "live", None);
+        let s = Setup::new(exe, "live", None, false);
         assert_eq!(
             s.claude_code,
             r#"claude mcp add --scope user sup "--" "C:\Program Files\Sup\sup.exe" --mcp --live"#
@@ -416,7 +439,7 @@ mod tests {
                 .contains(r#"command = "C:\\Program Files\\Sup\\sup.exe""#)
         );
 
-        let s = Setup::new(exe, "mock", Some(r"C:\tmp\صوب"));
+        let s = Setup::new(exe, "mock", Some(r"C:\tmp\صوب"), false);
         assert!(
             s.claude_code
                 .contains(r#"--env "SUP_DATA_DIR=C:\tmp\صوب" --scope"#)
@@ -426,6 +449,57 @@ mod tests {
             s.codex
                 .contains(r#"env = { SUP_DATA_DIR = "C:\\tmp\\صوب" }"#)
         );
+    }
+
+    #[test]
+    fn mac_setup_text_quotes_paths_for_zsh() {
+        let exe = "/Applications/Sup.app/Contents/MacOS/sup";
+        let s = Setup::new(exe, "live", None, true);
+        assert_eq!(
+            s.claude_code,
+            "claude mcp add --scope user sup -- '/Applications/Sup.app/Contents/MacOS/sup' --mcp --live"
+        );
+        let s = Setup::new("/Users/me/It's صوب/sup", "mock", Some("/tmp/a $b!"), true);
+        assert_eq!(
+            s.claude_code,
+            r"claude mcp add --env 'SUP_DATA_DIR=/tmp/a $b!' --scope user sup-mock -- '/Users/me/It'\''s صوب/sup' --mcp --mock"
+        );
+        let v: serde_json::Value = serde_json::from_str(&s.claude_desktop).unwrap();
+        let server = &v["mcpServers"]["sup-mock"];
+        assert_eq!(server["command"], "/Users/me/It's صوب/sup");
+        assert_eq!(server["env"]["SUP_DATA_DIR"], "/tmp/a $b!");
+        assert!(s.codex.contains(r#"command = "/Users/me/It's صوب/sup""#));
+        assert!(s.codex.contains(r#"SUP_DATA_DIR = "/tmp/a $b!""#));
+    }
+
+    /// The real shell takes the command apart as meant.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn zsh_reads_the_command_back() {
+        for (exe, data) in [
+            ("/Applications/Sup.app/Contents/MacOS/sup", None),
+            ("/Users/me/My Apps/صوب/sup", Some("/tmp/بيانات Sup")),
+            (r#"/a'b "c" $HOME `id` \ *!/sup"#, Some("/tmp/$(id) 'x'!!")),
+        ] {
+            let s = Setup::new(exe, "mock", data, true);
+            let out = std::process::Command::new("/bin/zsh")
+                .args(["-f", "-c"])
+                .arg(format!(
+                    "claude() {{ printf '%s\\0' \"$@\" }}\n{}",
+                    s.claude_code
+                ))
+                .output()
+                .unwrap();
+            let out = String::from_utf8(out.stdout).unwrap();
+            let env = data.map(|d| format!("SUP_DATA_DIR={d}"));
+            let mut want = vec!["mcp", "add"];
+            if let Some(e) = &env {
+                want.extend(["--env", e]);
+            }
+            want.extend(["--scope", "user", "sup-mock", "--", exe, "--mcp", "--mock"]);
+            let got: Vec<&str> = out.split_terminator('\0').collect();
+            assert_eq!(got, want);
+        }
     }
 
     #[test]

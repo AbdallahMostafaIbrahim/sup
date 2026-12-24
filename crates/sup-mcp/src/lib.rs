@@ -1,12 +1,13 @@
 //! Sup's local MCP server. An assistant such as Claude Code starts
 //! `sup --mcp`, a small stdio program ([`bridge`]). It speaks MCP to the
 //! assistant and a private JSON-lines protocol ([`wire`]) over a named pipe
-//! to the running Sup process ([`host`]).
+//! to the running Sup process ([`host`]). On macOS the pipe is a Unix domain
+//! socket.
 //!
 //! Sup owns the archive and the WhatsApp connection, so every decision is
 //! made there: whether the server is on, the access level, the app lock and
 //! the rate limits. The bridge holds no data and can be replaced by any
-//! program the same Windows user runs. See docs/mcp.md.
+//! program the same user runs. See docs/mcp.md.
 
 pub mod bridge;
 pub mod catalog;

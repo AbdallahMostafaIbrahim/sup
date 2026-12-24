@@ -420,6 +420,19 @@ fn a_locked_sup_refuses_reads_and_writes_and_hides_running_reads() {
     });
 }
 
+/// Open the real endpoint, as the bridge does.
+#[cfg(windows)]
+fn reach(pipe: &str) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeClient> {
+    tokio::net::windows::named_pipe::ClientOptions::new().open(pipe)
+}
+
+#[cfg(target_os = "macos")]
+fn reach(pipe: &str) -> std::io::Result<tokio::net::UnixStream> {
+    let stream = sup_platform::mac::socket::connect(Path::new(pipe))?;
+    stream.set_nonblocking(true)?;
+    tokio::net::UnixStream::from_std(stream)
+}
+
 #[test]
 fn turning_it_off_disconnects_running_clients_at_once() {
     let w = World::new(Level::Full, open_rates(), vec![]);
@@ -427,13 +440,12 @@ fn turning_it_off_disconnects_running_clients_at_once() {
     w.host.stop();
     assert!(!w.host.on());
     w.host.start();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     rt().block_on(async {
-        use tokio::net::windows::named_pipe::ClientOptions;
         let pipe = wire::pipe_name("test", w.root.path());
         let mut open = None;
         wait(Duration::from_secs(5), async || {
-            open = ClientOptions::new().open(&pipe).ok();
+            open = reach(&pipe).ok();
             open.is_some()
         })
         .await;
@@ -464,11 +476,75 @@ fn turning_it_off_disconnects_running_clients_at_once() {
         assert!(w.host.clients().is_empty());
         // Nothing listens any more.
         assert_eq!(
-            ClientOptions::new().open(&pipe).unwrap_err().raw_os_error(),
+            reach(&pipe).map(|_| ()).unwrap_err().raw_os_error(),
             Some(2)
         );
         // The call that was cut off is in the log.
         assert_eq!(w.host.activity()[0].result, "cancelled");
+    });
+}
+
+/// The socket's own rules are tested in sup-platform. This is the host's
+/// side: what Settings shows, and turning the server on and off.
+#[cfg(target_os = "macos")]
+#[test]
+fn one_host_serves_a_socket_and_it_comes_and_goes_with_the_switch() {
+    use std::os::unix::fs::MetadataExt;
+    let root = tempfile::tempdir().unwrap();
+    let host = |pipe: String| {
+        let host = Host::new(
+            Arc::new(Shared(Arc::default())),
+            Info {
+                version: "test".into(),
+                mode: "mock".into(),
+                pipe,
+                data: root.path().into(),
+                rates: open_rates(),
+            },
+        );
+        host.set_locked(false);
+        host
+    };
+    let pipe = wire::pipe_name("test", root.path());
+    let socket = Path::new(&pipe);
+    let (first, second) = (host(pipe.clone()), host(pipe.clone()));
+    assert!(!socket.exists(), "nothing is there while off");
+    rt().block_on(async {
+        let soon = Duration::from_secs(5);
+        first.start();
+        wait(soon, async || reach(&pipe).is_ok()).await;
+        let made = socket.symlink_metadata().unwrap().ino();
+        assert_eq!(socket.metadata().unwrap().mode() & 0o777, 0o600);
+        assert_eq!(
+            socket.parent().unwrap().metadata().unwrap().mode() & 0o777,
+            0o700
+        );
+
+        // A second Sup says why and leaves the first alone.
+        second.start();
+        wait(soon, async || second.problem().is_some()).await;
+        assert!(second.problem().unwrap().contains("another Sup"));
+        second.stop();
+        assert_eq!(second.problem(), None);
+        assert_eq!(socket.symlink_metadata().unwrap().ino(), made);
+        assert!(reach(&pipe).is_ok() && first.problem().is_none());
+
+        // Off removes it before `stop` returns. On again works at once.
+        for _ in 0..50 {
+            first.stop();
+            assert!(!socket.exists());
+            first.start();
+        }
+        wait(soon, async || reach(&pipe).is_ok()).await;
+        assert_eq!(first.problem(), None);
+        drop(first);
+        assert!(!socket.exists());
+
+        // An unusable address is reported, not a panic.
+        let long = host(format!("/tmp/{}/a.sock", "x".repeat(120)));
+        long.start();
+        wait(soon, async || long.problem().is_some()).await;
+        assert!(long.problem().unwrap().contains("too long"));
     });
 }
 
@@ -985,10 +1061,9 @@ fn bursts_are_limited_across_programs_and_reconnects() {
     });
 }
 
-// Drive paths exist only on Windows. Elsewhere the host refuses every path,
-// and the app never starts it.
+// Elsewhere the host refuses every path, and the app never starts it.
 #[test]
-#[cfg_attr(not(windows), ignore = "needs a drive path")]
+#[cfg_attr(not(any(windows, target_os = "macos")), ignore = "needs a drive path")]
 fn files_come_only_from_plain_local_paths_outside_sup() {
     let w = World::new(
         Level::Write,
@@ -1012,6 +1087,8 @@ fn files_come_only_from_plain_local_paths_outside_sup() {
         for bad in [
             secret.display().to_string(),
             r"\\127.0.0.1\c$\a.txt".into(),
+            "/dev/fd/0".into(),
+            "/net/sup-test.invalid/a.txt".into(),
             "report.txt".into(),
             other.path().display().to_string(),
         ] {

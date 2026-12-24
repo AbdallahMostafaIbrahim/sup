@@ -230,23 +230,27 @@ export component RadioRow inherits FocusScope {
     accessible-checkable: true;
     accessible-checked: root.on;
     accessible-label: root.label;
-    accessible-action-default => { root.picked(); }
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.picked(); } }
     key-pressed(e) => {
-        if e.text == " " || e.text == Key.Return { root.picked(); return accept; }
+        if root.enabled && (e.text == " " || e.text == Key.Return) { root.picked(); return accept; }
         return reject;
     }
-    Plate { focused: root.has-focus; pressed: area.pressed && root.enabled; hovered: area.has-hover; }
+    Plate { focused: root.has-focus; pressed: area.pressed && root.enabled; hovered: area.has-hover && root.enabled; }
     Rectangle {
         x: 12px; width: 18px; height: 18px; border-radius: 9px;
-        border-width: 2px; border-color: root.on ? Theme.mint : Theme.badge-muted;
+        border-width: 2px; border-color: root.on && root.enabled ? Theme.mint : Theme.badge-muted;
         animate border-color { duration: Motion.hover; }
         Rectangle {
-            width: root.on ? 8px : 0px; height: self.width; border-radius: 4px; background: Theme.mint;
+            width: root.on ? 8px : 0px; height: self.width; border-radius: 4px; background: root.enabled ? Theme.mint : Theme.badge-muted;
             animate width { duration: Motion.hover; easing: Ease.settle; }
         }
     }
-    Label { x: 42px; width: parent.width - 54px; text: root.label; }
-    area := TouchArea { mouse-cursor: pointer; clicked => { root.picked(); } }
+    Label { x: 42px; width: parent.width - 54px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
+    area := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { if root.enabled { root.picked(); } }
+    }
 }
 
 // A value changed with arrows: Left and Right, or the buttons.
@@ -867,7 +871,7 @@ export component SettingsPanel inherits Rectangle {
                 Heading { text: "Access"; }
                 Group {
                     ToggleRow {
-                        label: "Let assistants use Sup"; note: Assistants.available ? "Programs on this PC connect over MCP" : "Not available in this build of Sup";
+                        label: "Let assistants use Sup"; note: Assistants.available ? "Programs on this PC connect over MCP" : Assistants.missing;
                         on: Assistants.on; enabled: Assistants.available;
                         toggled => { Prefs.set("mcp", Assistants.on ? "off" : "on"); }
                     }
@@ -875,9 +879,9 @@ export component SettingsPanel inherits Rectangle {
                 Note { text: "An assistant acts as you, on your account. What it reads goes to the company that runs it. Messages from others can try to mislead it. Turning this off disconnects every program at once."; }
                 Heading { text: "Access level"; }
                 Group {
-                    RadioRow { label: "Read only"; on: Assistants.level == 0; picked => { Prefs.set("mcp-level", "read"); } }
-                    RadioRow { label: "Read and write"; on: Assistants.level == 1; picked => { Prefs.set("mcp-level", "write"); } }
-                    RadioRow { label: "Full"; on: Assistants.level == 2; picked => { Prefs.set("mcp-level", "full"); } }
+                    RadioRow { label: "Read only"; enabled: Assistants.available; on: Assistants.level == 0; picked => { Prefs.set("mcp-level", "read"); } }
+                    RadioRow { label: "Read and write"; enabled: Assistants.available; on: Assistants.level == 1; picked => { Prefs.set("mcp-level", "write"); } }
+                    RadioRow { label: "Full"; enabled: Assistants.available; on: Assistants.level == 2; picked => { Prefs.set("mcp-level", "full"); } }
                 }
                 Note {
                     text: Assistants.level == 0 ? "Assistants can read chats, search and download files. They change nothing, and nobody gets a receipt."
@@ -885,7 +889,8 @@ export component SettingsPanel inherits Rectangle {
                         : "Assistants can also delete for everyone, clear chats, block people and change your profile, privacy and Sup's settings. Sup does not ask before each action.";
                 }
                 if Assistants.available: Heading { text: "Set up"; }
-                if Assistants.available: Group {
+                if Assistants.available && Assistants.temporary: Note { text: "macOS runs this copy of Sup from a temporary folder, so assistants would soon lose it. Quit Sup, move it to Applications and open it from there. Then come back here."; }
+                if Assistants.available && !Assistants.temporary: Group {
                     ChoiceRow {
                         label: "Assistant";
                         note: Assistants.setup == 0 ? "Run this command in a terminal" : Assistants.setup == 1 ? "Add this to claude_desktop_config.json, then restart Claude" : "Add this to .codex\\config.toml in your user folder";

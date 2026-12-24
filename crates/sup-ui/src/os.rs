@@ -60,6 +60,16 @@ mod tests {
     fn wording_names_mac_features_and_leaves_other_text_alone() {
         assert_eq!(mac("Unlink this PC?"), "Unlink this Mac?");
         assert_eq!(mac("Unlock with Windows Hello"), "Unlock with Touch ID");
+        // As the .slint source spells it, before its escapes are read.
+        assert_eq!(
+            mac(r"Add this to .codex\\config.toml in your user folder"),
+            "Add this to ~/.codex/config.toml"
+        );
+        assert_eq!(
+            mac("Add this to claude_desktop_config.json, then restart Claude"),
+            "Add this to ~/Library/Application Support/Claude/claude_desktop_config.json, then restart Claude"
+        );
+        assert_eq!(mac("Consolas"), "Menlo");
         for same in [
             "",
             "Ctrl",

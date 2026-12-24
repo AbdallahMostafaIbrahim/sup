@@ -53,6 +53,16 @@ const PHRASES: &[(&str, &str)] = &[
         "Sup could not unlock the key files. Unlock the login keychain and allow Sup to use it,",
     ),
     ("Could not open Explorer", "Could not open Finder"),
+    // Setting up an assistant. The .slint source writes one backslash as two.
+    (
+        "this to claude_desktop_config.json, then",
+        "this to ~/Library/Application Support/Claude/claude_desktop_config.json, then",
+    ),
+    (
+        ".codex\\\\config.toml in your user folder",
+        "~/.codex/config.toml",
+    ),
+    ("Consolas", "Menlo"),
     ("this PC", "this Mac"),
     ("This PC", "This Mac"),
 ];

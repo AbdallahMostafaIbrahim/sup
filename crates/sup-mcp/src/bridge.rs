@@ -22,7 +22,7 @@ use rmcp::{
 use serde_json::{Map, Value, json};
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
@@ -110,8 +110,12 @@ impl Unreachable {
 /// The connection to Sup, made on the first request and again after it
 /// drops.
 struct Link {
-    pipe: String,
-    /// The mutex Sup holds while it runs in this mode.
+    /// `mock` or `live`.
+    mode: String,
+    /// That Sup's data folder.
+    data: PathBuf,
+    /// The mutex Sup holds while it runs in this mode, or its lock file on
+    /// macOS.
     instance: String,
     conn: tokio::sync::Mutex<Option<Conn>>,
     /// What Sup offers. Every tool until Sup says which are allowed.
@@ -123,10 +127,11 @@ struct Link {
 }
 
 impl Link {
-    fn new(pipe: String, instance: String) -> Arc<Self> {
+    fn new(mode: &str, data: &Path, instance: &str) -> Arc<Self> {
         Arc::new(Self {
-            pipe,
-            instance,
+            mode: mode.into(),
+            data: data.into(),
+            instance: instance.into(),
             conn: Default::default(),
             tools: Mutex::new(catalog::allowed(Level::Full)),
             news: broadcast::Sender::new(256),
@@ -154,10 +159,16 @@ impl Link {
         Ok(conn)
     }
 
+    /// Where Sup listens. Asked each time: on macOS the name follows the
+    /// data folder, which Sup may make after this program starts.
+    fn pipe(&self) -> String {
+        wire::pipe_name(&self.mode, &self.data)
+    }
+
     #[cfg(windows)]
     fn open(&self) -> Result<impl AsyncRead + AsyncWrite + Send + use<>, Unreachable> {
         let stream = tokio::net::windows::named_pipe::ClientOptions::new()
-            .open(&self.pipe)
+            .open(self.pipe())
             .map_err(|e| match e.raw_os_error() {
                 // ERROR_ACCESS_DENIED
                 Some(5) => Unreachable::new("refused", "Windows did not allow the connection to Sup."),
@@ -181,10 +192,38 @@ impl Link {
         Ok(stream)
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    fn open(&self) -> Result<tokio::net::UnixStream, Unreachable> {
+        use std::io::ErrorKind;
+        // Checks who serves the socket before it returns.
+        sup_platform::mac::socket::connect(Path::new(&self.pipe()))
+            .and_then(|stream| {
+                stream.set_nonblocking(true)?;
+                tokio::net::UnixStream::from_std(stream)
+            })
+            .map_err(|e| match e.kind() {
+                ErrorKind::PermissionDenied | ErrorKind::InvalidInput => Unreachable::new(
+                    "refused",
+                    format!("The connection to Sup is not safe, so nothing was sent: {e}."),
+                ),
+                ErrorKind::WouldBlock => {
+                    Unreachable::new("busy", "Sup is busy. Try again in a moment.")
+                }
+                _ if sup_platform::tray::Instance::running(&self.instance) => Unreachable::new(
+                    "off",
+                    "The MCP server is off in Sup. Ask the user to turn it on in Sup under Settings, Assistants.",
+                ),
+                _ => Unreachable::new(
+                    "closed",
+                    "Sup is not running, or it uses another data folder. Ask the user to start Sup, then try again.",
+                ),
+            })
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn open(&self) -> Result<tokio::io::DuplexStream, Unreachable> {
-        let _ = (&self.pipe, &self.instance);
-        Err(Unreachable::new("closed", "Sup needs Windows."))
+        let _ = (self.pipe(), &self.instance);
+        Err(Unreachable::new("closed", "Sup needs Windows or macOS."))
     }
 
     /// Say hello, then keep reading and writing in the background.
@@ -604,7 +643,7 @@ impl ServerHandler for Bridge {
 }
 
 /// Run the bridge until the assistant closes stdin. `mode` is `mock` or
-/// `live`, `data` that Sup's data folder and `instance` its mutex name.
+/// `live`, `data` that Sup's data folder and `instance` the name it claims.
 pub fn run(mode: &str, data: &Path, instance: &str) -> std::io::Result<()> {
     // An update replaces this executable, so it asks bridges to go.
     std::thread::spawn(|| {
@@ -613,7 +652,7 @@ pub fn run(mode: &str, data: &Path, instance: &str) -> std::io::Result<()> {
         }
     });
     let bridge = Bridge {
-        link: Link::new(wire::pipe_name(mode, data), instance.into()),
+        link: Link::new(mode, data, instance),
         wanted: Default::default(),
     };
     let rt = tokio::runtime::Builder::new_current_thread()

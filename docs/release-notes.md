@@ -1,3 +1,7 @@
+# Unreleased
+
+- **Assistants work on a Mac.** Claude Code, Claude Desktop, Codex and other MCP clients can use Sup there as on Windows. It is off by default. Turn it on in Settings, Assistants. Tested with the mock server and synthetic data. Claude Code read a synthetic chat; Claude Desktop, Codex and a real account have not been tried. See [the MCP server](mcp.md).
+
 # Sup 0.1.4
 
 Released December 24, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. The first release for Macs with Apple silicon and macOS 13 or later.

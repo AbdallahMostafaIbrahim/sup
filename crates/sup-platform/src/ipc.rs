@@ -1,6 +1,6 @@
 //! Windows pieces for the local MCP endpoint: who owns a pipe, who may
 //! open it, and how an update asks running bridges to let go of the
-//! executable.
+//! executable. On macOS the endpoint is a socket; see `mac/socket.rs`.
 
 #[cfg(windows)]
 pub use imp::serves_same_user;

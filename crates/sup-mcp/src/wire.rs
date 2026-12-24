@@ -1,5 +1,5 @@
 //! The private protocol between the bridge and the running Sup: one JSON
-//! object per line over a named pipe. Both ends come from the same
+//! object per line over a named pipe, or a Unix domain socket on macOS. Both ends come from the same
 //! executable, so a version mismatch only happens around an update.
 
 use serde::{Deserialize, Serialize};
@@ -146,20 +146,35 @@ pub async fn write(
     to.flush().await
 }
 
-/// A short stable name for a path. FNV-1a, 64 bits.
+/// FNV-1a, 64 bits.
+fn hash(bytes: &[u8]) -> String {
+    let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ *b as u64).wrapping_mul(0x100_0000_01b3)
+    });
+    format!("{hash:016x}")
+}
+
+/// A short stable name for a path.
 fn short(path: &std::path::Path) -> String {
     let text = path.to_string_lossy().to_lowercase().replace('/', "\\");
-    let hash = text
-        .trim_end_matches('\\')
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
-            (h ^ b as u64).wrapping_mul(0x100_0000_01b3)
-        });
-    format!("{hash:016x}")
+    hash(text.trim_end_matches('\\').as_bytes())
+}
+
+/// The socket of the Sup that runs in `mode` with this data folder, for the
+/// current user. Every spelling of the folder gives the same one.
+#[cfg(target_os = "macos")]
+pub fn pipe_name(mode: &str, data: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    use sup_platform::mac::socket;
+    let data = socket::spelling(data);
+    socket::address(&format!("{mode}-{}", hash(data.as_os_str().as_bytes())))
+        .to_string_lossy()
+        .into_owned()
 }
 
 /// The pipe of the Sup that runs in `mode` with this data folder, for the
 /// current Windows user.
+#[cfg(not(target_os = "macos"))]
 pub fn pipe_name(mode: &str, data: &std::path::Path) -> String {
     let user = sup_platform::ipc::user_sid().unwrap_or_default();
     format!(r"\\.\pipe\sup-mcp.{mode}.{user}.{}", short(data))
@@ -170,4 +185,37 @@ pub fn pipe_name(mode: &str, data: &std::path::Path) -> String {
 pub fn exit_event() -> String {
     let exe = std::env::current_exe().unwrap_or_default();
     format!("Sup.Bridge.Exit.{}", short(&exe))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn windows_names_stay_as_they_are() {
+        // Installed copies and their bridges must keep finding each other.
+        let name = "3df469484fa1335a";
+        for same in [r"C:\Users\Me\Sup", "c:/users/me/sup/", r"C:\USERS\me\Sup\\"] {
+            assert_eq!(short(Path::new(same)), name, "{same}");
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn both_ends_find_one_socket_for_a_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let (data, link) = (dir.path().join("Sup Data"), dir.path().join("link"));
+        std::os::unix::fs::symlink(&data, &link).unwrap();
+        // The bridge may start before Sup has made the folder.
+        let before = pipe_name("mock", &data);
+        std::fs::create_dir(&data).unwrap();
+        let name = pipe_name("mock", &data);
+        assert_eq!(name, before);
+        assert_eq!(pipe_name("mock", &link), name);
+        assert_eq!(pipe_name("mock", &data.join("")), name);
+        assert_ne!(pipe_name("live", &data), name);
+        assert_ne!(pipe_name("mock", dir.path()), name);
+        assert!(name.len() <= 103, "{name}");
+    }
 }

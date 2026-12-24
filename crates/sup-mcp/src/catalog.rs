@@ -72,6 +72,18 @@ const DESTROY: Hints = Hints(true, true, true);
 
 pub const TEXT_MAX: u32 = 65_536;
 
+/// Words that differ on a Mac. Settings has its own list in mac_text.rs;
+/// this text goes to the assistant.
+const fn words(windows: &'static str, mac: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") {
+        mac
+    } else {
+        windows
+    }
+}
+
+const PC: &str = words("this PC", "this Mac");
+
 fn object(props: Value, required: &[&str]) -> Value {
     let mut v = json!({"type": "object", "properties": props, "additionalProperties": false});
     if !required.is_empty() {
@@ -235,7 +247,7 @@ fn build() -> Vec<Tool> {
                 "limit": number(1, 200, 30, "Messages per page."),
                 "before_id": message("Messages before this one. Pass `next_before_id` from the last page."),
                 "after_id": message("Messages after this one, oldest first."),
-                "fetch_older": flag("When this PC has nothing older, ask the phone for more and wait up to 15 seconds. Use it with before_id set to the oldest message."),
+                "fetch_older": flag(&format!("When {PC} has nothing older, ask the phone for more and wait up to 15 seconds. Use it with before_id set to the oldest message.")),
             }),
             &["chat"],
         ),
@@ -347,7 +359,9 @@ fn build() -> Vec<Tool> {
         FETCH,
         "get_media",
         "Get media",
-        "The file of a message: a photo or sticker as an image, a voice note as audio, a text file as text, anything else as binary data. Downloads it from WhatsApp when it is not on this PC.",
+        &format!(
+            "The file of a message: a photo or sticker as an image, a voice note as audio, a text file as text, anything else as binary data. Downloads it from WhatsApp when it is not on {PC}."
+        ),
         object(
             json!({
                 "message_id": message("A message with media."),
@@ -427,10 +441,15 @@ fn build() -> Vec<Tool> {
         SEND,
         "send_file",
         "Send file",
-        "Send a file from this PC as the owner. Photos are compressed like in Sup; `document` keeps the file as it is; `sticker` makes a sticker from an image.",
+        &format!(
+            "Send a file from {PC} as the owner. Photos are compressed like in Sup; `document` keeps the file as it is; `sticker` makes a sticker from an image."
+        ),
         send(
             json!({
-                "path": some(1000, "Absolute path on a local or mapped drive."),
+                "path": some(1000, words(
+                    "Absolute path on a local or mapped drive.",
+                    "Absolute path, such as /Users/me/photo.jpg. No `~`.",
+                )),
                 "as": one_of(&["auto", "document", "sticker"], "Default auto: by file type."),
                 "caption": text(TEXT_MAX, "Text under the file. Stickers take none."),
                 "hd": flag("Send a photo in high quality."),
@@ -755,7 +774,10 @@ fn build() -> Vec<Tool> {
         FETCH,
         "save_media",
         "Save media",
-        "Save a message's file to the user's Sup save folder, normally Downloads\\Sup, and return its path. Never overwrites a file.",
+        &format!(
+            "Save a message's file to the user's Sup save folder, normally {}, and return its path. Never overwrites a file.",
+            words("Downloads\\Sup", "Downloads/Sup")
+        ),
         object(
             json!({"message_id": message("A message with media.")}),
             &["message_id"],
@@ -863,7 +885,9 @@ fn build() -> Vec<Tool> {
         DESTROY,
         "clean_storage",
         "Clean storage",
-        "Remove downloaded files from this PC. Messages stay, and most files can download again. Files of messages waiting to send stay.",
+        &format!(
+            "Remove downloaded files from {PC}. Messages stay, and most files can download again. Files of messages waiting to send stay."
+        ),
         object(
             json!({
                 "chat": chat(),

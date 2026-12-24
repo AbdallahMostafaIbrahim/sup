@@ -16,7 +16,7 @@ use objc2_foundation::{
     NSAppleEventDescriptor, NSAppleEventManager, NSData, NSDistributedNotificationCenter,
     NSNotification, NSNotificationSuspensionBehavior, NSSize, NSString,
 };
-use std::{cell::RefCell, fs::File, io, os::fd::AsRawFd};
+use std::{cell::RefCell, fs::File, io, os::fd::AsRawFd, path::PathBuf};
 
 type Handler = Box<dyn Fn(TrayEvent)>;
 
@@ -260,12 +260,21 @@ fn activate_name(name: &str) -> String {
 pub struct Instance(#[allow(dead_code)] Option<File>);
 
 impl Instance {
+    fn lock_file(name: &str) -> PathBuf {
+        crate::data_dir().join(format!("{name}.lock"))
+    }
+
+    /// Whether some process holds `name` for this data folder, without
+    /// claiming it or bringing that process forward. Needs no AppKit.
+    pub fn running(name: &str) -> bool {
+        crate::mac::locked(&Self::lock_file(name))
+    }
+
     /// Claim `name` for this process and data folder. When another process
     /// holds it, ask that one to come forward and return None.
     pub fn claim(name: &str) -> Option<Self> {
-        let dir = crate::data_dir();
-        let file = std::fs::create_dir_all(&dir)
-            .and_then(|_| File::create(dir.join(format!("{name}.lock"))));
+        let file = std::fs::create_dir_all(crate::data_dir())
+            .and_then(|_| File::create(Self::lock_file(name)));
         let Ok(file) = file else {
             // Without a lock file, run anyway.
             return Some(Self(None));
