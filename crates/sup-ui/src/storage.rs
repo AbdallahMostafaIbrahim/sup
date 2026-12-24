@@ -229,7 +229,14 @@ pub fn memory() -> (u64, u64) {
     (c.WorkingSetSize as u64, c.PrivateUsage as u64)
 }
 
-#[cfg(not(windows))]
+/// Resident bytes and the footprint Activity Monitor shows as Memory.
+#[cfg(target_os = "macos")]
+pub fn memory() -> (u64, u64) {
+    let u = crate::mac::usage();
+    (u.ri_resident_size, u.ri_phys_footprint)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn memory() -> (u64, u64) {
     (0, 0)
 }
@@ -245,7 +252,17 @@ pub fn trim_memory() {
     unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
 }
 
-#[cfg(not(windows))]
+/// Hand the allocator's free pages back to macOS.
+#[cfg(target_os = "macos")]
+pub fn trim_memory() {
+    unsafe extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    // SAFETY: a null zone means every zone, and zero means all it can.
+    unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn trim_memory() {}
 
 #[cfg(test)]

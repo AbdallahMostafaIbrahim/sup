@@ -915,7 +915,14 @@ mod win {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+mod win {
+    pub fn apps_use_light() -> bool {
+        crate::mac::light_theme()
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod win {
     pub fn apps_use_light() -> bool {
         false

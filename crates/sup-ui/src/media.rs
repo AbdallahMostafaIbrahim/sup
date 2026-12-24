@@ -2726,7 +2726,16 @@ pub fn reveal(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-#[cfg(all(not(windows), not(test)))]
+#[cfg(all(target_os = "macos", not(test)))]
+pub fn reveal(path: &Path) -> std::io::Result<()> {
+    std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(path)
+        .spawn()?;
+    Ok(())
+}
+
+#[cfg(all(not(any(windows, target_os = "macos")), not(test)))]
 pub fn reveal(path: &Path) -> std::io::Result<()> {
     open_path(path.parent().unwrap_or(path))
 }
@@ -2777,7 +2786,7 @@ pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
     #[cfg(windows)]
     let opener = "explorer";
     #[cfg(target_os = "macos")]
-    let opener = "open";
+    let opener = "/usr/bin/open";
     #[cfg(all(unix, not(target_os = "macos")))]
     let opener = "xdg-open";
     std::process::Command::new(opener).arg(path).spawn()?;

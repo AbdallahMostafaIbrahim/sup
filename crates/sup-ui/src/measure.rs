@@ -356,7 +356,16 @@ pub(crate) mod process {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub(crate) mod process {
+    pub use crate::{mac::cpu, storage::memory};
+
+    pub fn cores() -> u32 {
+        std::thread::available_parallelism().map_or(1, |n| n.get() as u32)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub(crate) mod process {
     pub fn memory() -> (u64, u64) {
         (0, 0)

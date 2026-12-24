@@ -1,7 +1,7 @@
 //! The in-app video player.
 //!
-//! - Windows Media Foundation decodes the file from memory. The decrypted
-//!   bytes never touch the disk.
+//! - Windows Media Foundation decodes the file from memory, or VideoToolbox
+//!   and AudioToolbox on macOS. The decrypted bytes never touch the disk.
 //! - Two worker threads read the file: one turns video frames into RGBA,
 //!   the other turns sound into float samples. Each has its own reader, so
 //!   neither waits on the other's place in the file.
@@ -26,6 +26,11 @@ use std::{
 
 #[cfg(windows)]
 mod mf;
+#[cfg(target_os = "macos")]
+#[path = "video/av.rs"]
+mod mf;
+#[cfg(target_os = "macos")]
+mod mp4;
 
 /// Bytes of decoded frames kept ahead of the clock.
 const FRAME_BUDGET: usize = 96 << 20;
@@ -358,7 +363,7 @@ fn report(shared: &Shared, reason: String) {
 
 /// A still for a video's bubble and the filmstrip: the frame at about one
 /// second, or halfway through a shorter clip, fitted within `edge`.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn poster(bytes: &[u8], mime: &str, edge: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     let reader = mf::Reader::open(bytes, mime, mf::Kind::Video).ok()??;
     let mut format = reader.video_format().ok()?;
@@ -402,7 +407,7 @@ pub fn poster(bytes: &[u8], mime: &str, edge: u32) -> Option<SharedPixelBuffer<R
     ))
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn poster(_: &[u8], _: &str, _: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
     None
 }
@@ -421,7 +426,7 @@ const LOOP_SOUND_MAX: Duration = Duration::from_secs(60);
 /// Decode a GIF, which WhatsApp sends as an MP4, into at most `max` frames
 /// fitted within `edge`. A longer clip keeps evenly spaced frames. None
 /// when it has fewer than two frames or cannot be read.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn gif_loop(bytes: &[u8], mime: &str, edge: u32, max: usize) -> Option<GifLoop> {
     let reader = mf::Reader::open(bytes, mime, mf::Kind::Video).ok()??;
     let mut format = reader.video_format().ok()?;
@@ -463,7 +468,7 @@ pub fn gif_loop(bytes: &[u8], mime: &str, edge: u32, max: usize) -> Option<GifLo
 }
 
 /// The whole sound track of a short file, or None when it has none.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn loop_sound(bytes: &[u8], mime: &str) -> Option<crate::audio::Pcm> {
     let reader = mf::Reader::open(bytes, mime, mf::Kind::Audio).ok()??;
     let (channels, rate) = reader.audio_format().ok()?;
@@ -488,13 +493,13 @@ fn loop_sound(bytes: &[u8], mime: &str) -> Option<crate::audio::Pcm> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn gif_loop(_: &[u8], _: &str, _: u32, _: usize) -> Option<GifLoop> {
     None
 }
 
 /// A frame fitted within `edge` on its long side.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 fn fit(frame: SharedPixelBuffer<Rgba8Pixel>, edge: u32) -> SharedPixelBuffer<Rgba8Pixel> {
     let (w, h) = (frame.width(), frame.height());
     if w.max(h) <= edge {
@@ -513,19 +518,19 @@ fn fit(frame: SharedPixelBuffer<Rgba8Pixel>, edge: u32) -> SharedPixelBuffer<Rgb
     SharedPixelBuffer::clone_from_slice(small.as_raw(), small.width(), small.height())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn video_worker(shared: &Shared, _: &[u8], _: &str) {
     report(shared, "Video playback in Sup needs Windows".into());
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn sound_worker(shared: &Shared, _: &[u8], _: &str) {
     let mut s = shared.lock();
     s.audio = Some(None);
     s.audio_done = true;
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn video_worker(shared: &Shared, bytes: &[u8], mime: &str) {
     let reader = match mf::Reader::open(bytes, mime, mf::Kind::Video) {
         Ok(Some(r)) => r,
@@ -604,7 +609,7 @@ fn video_worker(shared: &Shared, bytes: &[u8], mime: &str) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn sound_worker(shared: &Shared, bytes: &[u8], mime: &str) {
     let silent = |shared: &Shared| {
         let mut s = shared.lock();
@@ -943,7 +948,7 @@ pub fn fail(app: &App, id: i64, reason: &str) {
 fn show_error(app: &App, reason: &str) {
     let p = app.global::<Player>();
     p.set_state("error".into());
-    p.set_error(reason.into());
+    p.set_error(crate::os::text(reason).into());
     p.set_playing(false);
     p.set_chrome(true);
 }
@@ -1413,7 +1418,7 @@ const GIF_MAX_SECONDS: f32 = 120.0;
 /// are fitted within [`GIF_EDGE`] with even sides, as H.264 needs, and
 /// drawn over white. The MP4 sink needs a file, so the video passes
 /// through `%TEMP%\Sup\synthetic` and is deleted once read.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn gif_to_mp4(frames: &[(image::RgbaImage, u32)]) -> Result<GifVideo, String> {
     let (first, _) = frames.first().ok_or("The GIF has no frames")?;
     let (fw, fh) = first.dimensions();
@@ -1495,13 +1500,13 @@ pub fn gif_to_mp4(frames: &[(image::RgbaImage, u32)]) -> Result<GifVideo, String
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn gif_to_mp4(_: &[(image::RgbaImage, u32)]) -> Result<GifVideo, String> {
     Err("Sending GIFs as videos needs Windows Media Foundation".into())
 }
 
 /// A synthetic MP4 with H.264 video and, when `sound` is set, AAC sound.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub fn sample_mp4(width: u32, height: u32, seconds: f32, sound: bool) -> Result<Vec<u8>, String> {
     let fps = 24;
     let frames = (seconds * fps as f32).round() as u32;
@@ -1526,7 +1531,7 @@ pub fn sample_mp4(width: u32, height: u32, seconds: f32, sound: bool) -> Result<
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn sample_mp4(_: u32, _: u32, _: f32, _: bool) -> Result<Vec<u8>, String> {
     Err("Synthetic videos need Windows Media Foundation".into())
 }
@@ -1534,11 +1539,11 @@ pub fn sample_mp4(_: u32, _: u32, _: f32, _: bool) -> Result<Vec<u8>, String> {
 /// Whether this PC can decode video. Tests skip without it.
 #[cfg(test)]
 pub fn supported() -> bool {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     {
         mf::available()
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         false
     }

@@ -1,6 +1,6 @@
 //! A PDF's first page as a picture, for the document bubble. Windows draws
-//! it through `Windows.Data.Pdf`, part of Windows 10 and later, so no PDF
-//! library ships with Sup. It runs on the media worker, never on the UI
+//! it through `Windows.Data.Pdf`, part of Windows 10 and later, and macOS
+//! through Core Graphics, so no PDF library ships with Sup. It runs on the media worker, never on the UI
 //! thread.
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
@@ -79,7 +79,73 @@ fn render(bytes: &[u8], width: u32) -> windows::core::Result<Option<Vec<u8>>> {
     Ok(Some(png))
 }
 
-#[cfg(not(windows))]
+/// Core Graphics draws the page into a bitmap that is then stored as PNG,
+/// which the shared path reads back.
+#[cfg(target_os = "macos")]
+fn render(bytes: &[u8], width: u32) -> Result<Option<Vec<u8>>, image::ImageError> {
+    use objc2_core_foundation::{CFData, CGPoint, CGRect, CGSize};
+    use objc2_core_graphics::{
+        CGBitmapContextCreate, CGColorSpace, CGContext, CGDataProvider, CGImageAlphaInfo, CGPDFBox,
+        CGPDFDocument, CGPDFPage,
+    };
+    let data = CFData::from_bytes(bytes);
+    let provider = CGDataProvider::with_cf_data(Some(&data));
+    let Some(document) = CGPDFDocument::with_provider(provider.as_deref()) else {
+        return Ok(None);
+    };
+    let Some(page) = CGPDFDocument::page(Some(&document), 1) else {
+        return Ok(None);
+    };
+    let area = CGPDFPage::box_rect(Some(&page), CGPDFBox::CropBox);
+    let turned = CGPDFPage::rotation_angle(Some(&page)).rem_euclid(180) == 90;
+    let (pw, ph) = if turned {
+        (area.size.height, area.size.width)
+    } else {
+        (area.size.width, area.size.height)
+    };
+    if !(pw >= 1.0 && ph >= 1.0) {
+        return Ok(None);
+    }
+    // Fit the width, and keep a very tall page within twice that.
+    let scale = (width as f64 / pw).min(2.0 * width as f64 / ph);
+    let w = ((pw * scale).round() as usize).max(1);
+    let h = ((ph * scale).round() as usize).max(1);
+    // White paper.
+    let mut pixels = vec![255u8; w * h * 4];
+    // SAFETY: the context draws into `pixels`, which has `h` rows of `w * 4`
+    // bytes and outlives it.
+    let context = unsafe {
+        CGBitmapContextCreate(
+            pixels.as_mut_ptr().cast(),
+            w,
+            h,
+            8,
+            w * 4,
+            CGColorSpace::new_device_rgb().as_deref(),
+            CGImageAlphaInfo::PremultipliedLast.0,
+        )
+    };
+    let Some(context) = context else {
+        return Ok(None);
+    };
+    // The page's own transform turns it but never enlarges it, so scale
+    // the context and fit the page at its own size.
+    CGContext::scale_ctm(Some(&context), w as f64 / pw, h as f64 / ph);
+    let full = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(pw, ph));
+    let fit = CGPDFPage::drawing_transform(Some(&page), CGPDFBox::CropBox, full, 0, true);
+    CGContext::concat_ctm(Some(&context), fit);
+    CGContext::clip_to_rect(Some(&context), area);
+    CGContext::draw_pdf_page(Some(&context), Some(&page));
+    drop(context);
+    let Some(image) = image::RgbaImage::from_raw(w as u32, h as u32, pixels) else {
+        return Ok(None);
+    };
+    let mut png = std::io::Cursor::new(vec![]);
+    image.write_to(&mut png, image::ImageFormat::Png)?;
+    Ok(Some(png.into_inner()))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn render(_: &[u8], _: u32) -> Result<Option<Vec<u8>>, ()> {
     Ok(None)
 }
@@ -132,7 +198,7 @@ mod tests {
         assert!(looks_like_pdf(&sample_pdf()));
         assert!(first_page(b"not a pdf", 480).is_none());
         assert!(first_page(b"%PDF-1.4 truncated", 480).is_none());
-        if !cfg!(windows) {
+        if !cfg!(any(windows, target_os = "macos")) {
             return;
         }
         let page = first_page(&sample_pdf(), 240).expect("a page");
