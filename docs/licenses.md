@@ -18,6 +18,8 @@ Review of what ships inside `sup.exe` and the installers, and what each license 
 
 `scripts/package.ps1` runs cargo-about with every feature, so one file covers both flavors. [packaging/about.toml](../packaging/about.toml) lists the accepted licenses and [packaging/about.hbs](../packaging/about.hbs) is the template. cargo-about skips build dependencies, so code compiled from C or C++ sources is listed by hand at the end of the template. [deny.toml](../deny.toml) holds the same accepted list for CI.
 
+`scripts/package-macos.sh` makes a separate file for the Mac crates and puts it inside Sup.app. deny.toml checks the crates of both platforms.
+
 Measured on December 18, 2026 with cargo-about 0.9.3:
 
 - Regenerating the notices exited 0 with no rejected license. Only warnings: the Slint crates name a `LicenseRef` without a license file, which the template covers with a copy of the text.

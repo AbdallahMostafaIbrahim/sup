@@ -92,7 +92,8 @@ This review follows [the timeline](timeline.md) in order. Done means the listed 
 | Later. Local AI | Open | [Timeline](timeline.md#after-v1) schedules a scope review. No feature decision recorded here. |
 | Later. Statistics | Open | [Roadmap](roadmap.md#ideas-to-revisit) proposes opt-in Sup Wrapped. Coverage, reset and deletion rules need tests. |
 | Later. MCP | Open | The roadmap proposes an access review before any selected conversation is exposed. |
-| Later. Platforms and accounts | Open | [Product scope](../PRODUCT.md) targets Windows and one active account. Reassess multiple accounts, outgoing live location, Linux and macOS later. |
+| Later. Platforms and accounts | Open | [Product scope](../PRODUCT.md) targets Windows and one active account. A macOS port runs on the mock server; see the row below. Reassess multiple accounts, outgoing live location and Linux later. |
+| Later. macOS port | Partial | [Sup on macOS](macos.md) lists what was checked, what still needs a person and what is missing. Memory misses its targets. Updates, Developer ID signing and notarization remain open. The live flavor compiles and has never run on a Mac. |
 
 ## Queued UI requests
 
@@ -245,3 +246,10 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 - Open: dragging dividers and chips with a real mouse, a screen reader pass, and a light theme saved in the archive draws dark for its first frames because settings load with the engine.
 
 - December 17, 2026. The composer keeps text selected across menu actions. Spelling suggestions are opt-in. Synthetic input tests cover selection, copy, cut, undo and scrolling.
+
+### December 24, 2026. macOS port
+
+- Evidence: mock and synthetic data only; nothing connected to WhatsApp. 774 workspace tests pass on macOS, and Clippy, formatting and the license check are clean. Screenshots of the release app cover both themes, settings, the lock screen, video, tabs, full screen and chat windows.
+- Built: Keychain key protection, a menu bar item, single instance, a login item, notifications, a Dock badge, Touch ID, spell checking, file drag out, location, AVFoundation video, Core Graphics PDF previews, a native menu bar, Mac shortcuts and wording, and `scripts/package-macos.sh`.
+- Changed: updates are off on macOS. The Mac app draws emoji with Apple Color Emoji.
+- Open: idle memory is about 320 MB against a 100 MB target. Notifications, Touch ID, the microphone, location and drag out need a person at a Mac. Signing, notarization and updates are described in [Sup on macOS](macos.md#what-a-public-mac-release-needs).

@@ -217,8 +217,8 @@ pub fn title_double_click(app: &App) {
     }
 }
 
-pub fn double_click_ms() -> u64 {
-    (NSEvent::doubleClickInterval() * 1000.0) as u64
+pub fn double_click_ms() -> u32 {
+    (NSEvent::doubleClickInterval() * 1000.0) as u32
 }
 
 /// Why macOS shows no notifications from Sup, or nothing.

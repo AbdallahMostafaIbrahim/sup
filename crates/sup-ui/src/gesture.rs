@@ -112,7 +112,7 @@ fn double_click() -> Duration {
         }
     }
     #[cfg(target_os = "macos")]
-    return Duration::from_millis(crate::mac_window::double_click_ms());
+    return Duration::from_millis(crate::mac_window::double_click_ms().into());
     #[cfg(not(target_os = "macos"))]
     Duration::from_millis(500)
 }

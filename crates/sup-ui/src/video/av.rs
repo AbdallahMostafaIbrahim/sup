@@ -410,6 +410,7 @@ struct Audio<'a> {
     /// Frames read since the start of the file.
     position: Cell<i64>,
     /// What the callbacks read. Boxed, so its address stays the same.
+    #[allow(clippy::redundant_allocation)]
     _bytes: Box<&'a [u8]>,
 }
 
@@ -434,7 +435,7 @@ unsafe extern "C-unwind" fn read_bytes(
     // SAFETY: `client` is the boxed slice in `Audio`, and `out` has room for
     // `wanted` bytes.
     unsafe {
-        let bytes: &[u8] = *client.cast::<&[u8]>().as_ref();
+        let bytes = client.cast::<&[u8]>().as_ref();
         let start = usize::try_from(at).unwrap_or(usize::MAX).min(bytes.len());
         let n = (wanted as usize).min(bytes.len() - start);
         std::ptr::copy_nonoverlapping(bytes[start..].as_ptr(), out.as_ptr().cast(), n);
