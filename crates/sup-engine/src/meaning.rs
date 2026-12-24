@@ -167,6 +167,9 @@ pub struct Hit {
     pub score: f32,
 }
 
+/// Something from the thread, with the number of its run.
+type Told = (u32, Out);
+
 struct Query {
     filter: SearchFilter,
     limit: usize,
@@ -201,8 +204,8 @@ pub(crate) struct Control {
     /// [`sup_store::Archive::changes`] when the thread last heard of one.
     changes: u64,
     pub out: (
-        async_mpsc::UnboundedSender<(u32, Out)>,
-        async_mpsc::UnboundedReceiver<(u32, Out)>,
+        async_mpsc::UnboundedSender<Told>,
+        async_mpsc::UnboundedReceiver<Told>,
     ),
     /// Counts threads, so late words from a stopped one are ignored.
     run: u32,
@@ -470,7 +473,7 @@ struct Indexer {
     root: PathBuf,
     files: MeaningFiles,
     tx: mpsc::Sender<Msg>,
-    out: async_mpsc::UnboundedSender<(u32, Out)>,
+    out: async_mpsc::UnboundedSender<Told>,
     run: u32,
     stop: Arc<AtomicBool>,
     clock: crate::Clock,
