@@ -6,22 +6,32 @@
 //! loaded messages, so "Search the whole chat" hands its words to the
 //! panel with the chat as a removable scope. Results page through the
 //! archive and open with the same jump and way back as global results.
+//!
+//! When search by meaning is on, its matches follow the last page of word
+//! matches under their own heading, without the ones already shown. Words
+//! never wait for it. A chip shows only matches by meaning.
 
 use super::Inbox;
 use crate::{App, FilterChip, SearchHit};
 use chrono::{Datelike, Local};
-use slint::{Model, ModelRc, VecModel};
-use std::rc::Rc;
+use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
+use std::{rc::Rc, time::Duration};
 use sup_core::{
     Media, MessageId, Rich,
     query::{Field, Fields, Kind, Query, SearchFilter, means_me, snippet},
     search_key,
 };
-use sup_engine::Request;
+use sup_engine::{Request, meaning::Coverage};
 use sup_store::StoredMessage;
 
 /// Results per page.
 pub(super) const PAGE: usize = 40;
+/// Matches by meaning, at most. Weak ones are left out before that.
+const NEAR: usize = 20;
+/// Typing rests this long before a search by meaning starts.
+const NEAR_IDLE: Duration = Duration::from_millis(250);
+/// The heading above the first match by meaning.
+const NEAR_HEAD: &str = "Similar meaning";
 /// The demo stops collecting here.
 const DEMO_LIMIT: usize = 2000;
 
@@ -35,6 +45,40 @@ pub(super) struct Hit {
     pub time: String,
     /// Where the words matched, when not in the text.
     pub field: Option<Field>,
+    /// Found by meaning, not by its words.
+    pub near: bool,
+}
+
+/// Matches by meaning for the current filter.
+#[derive(Default)]
+struct Near {
+    /// The index can answer.
+    on: bool,
+    /// Show nothing else.
+    only: bool,
+    loading: bool,
+    /// Arrived, and waiting for the last page of word matches.
+    hits: Vec<Hit>,
+    coverage: Option<Coverage>,
+    idle: Timer,
+}
+
+impl Near {
+    /// How much of the archive the index covers, while it is not all.
+    fn percent(&self) -> Option<u64> {
+        match self.coverage {
+            Some(Coverage::Partial { done, total }) => Some(done * 100 / total.max(1)),
+            _ => None,
+        }
+    }
+}
+
+/// Whether a filter has something to compare by meaning: a few letters of
+/// plain text, and no exact file name or link.
+fn has_meaning(f: &SearchFilter) -> bool {
+    f.file.is_none()
+        && f.link.is_none()
+        && f.text.chars().filter(|c| c.is_alphabetic()).count() >= 3
 }
 
 pub(super) struct Search {
@@ -50,6 +94,7 @@ pub(super) struct Search {
     query: Query,
     /// One chat to search through, by index. Shown as a removable chip.
     pub scope: Option<usize>,
+    near: Near,
     model: Rc<VecModel<SearchHit>>,
 }
 
@@ -64,6 +109,7 @@ impl Default for Search {
             more: false,
             query: Query::default(),
             scope: None,
+            near: Near::default(),
             model: Rc::new(VecModel::default()),
         }
     }
@@ -147,6 +193,10 @@ impl Inbox {
         self.search.loading = false;
         self.search.query = query.clone();
         self.search.filter = None;
+        self.search.near.idle.stop();
+        self.search.near.hits.clear();
+        self.search.near.loading = false;
+        self.search.near.coverage = None;
         app.set_search_index(0);
         if query.is_empty() {
             self.render_search(app);
@@ -154,6 +204,15 @@ impl Inbox {
         }
         self.search.filter = Some(filter.clone());
         if self.backend.is_some() {
+            if self.search.near.on && has_meaning(&filter) {
+                self.ask_meaning_soon(app);
+            } else {
+                self.search.near.only = false;
+            }
+            if self.search.near.only {
+                self.render_search(app);
+                return;
+            }
             self.search.loading = true;
             self.ask(
                 app,
@@ -171,6 +230,86 @@ impl Inbox {
             self.push_hits(all);
         }
         self.render_search(app);
+    }
+
+    /// Search by meaning once typing rests. Each one runs the model, so
+    /// letters in between would be wasted work.
+    fn ask_meaning_soon(&mut self, app: &App) {
+        self.search.near.loading = true;
+        let (me, weak) = (self.me.clone(), app.as_weak());
+        self.search
+            .near
+            .idle
+            .start(TimerMode::SingleShot, NEAR_IDLE, move || {
+                if let (Some(me), Some(app)) = (me.upgrade(), weak.upgrade())
+                    && let Ok(s) = me.try_borrow()
+                    && let Some(filter) = s.search.filter.clone()
+                {
+                    s.ask(
+                        &app,
+                        Request::SearchMeaning {
+                            filter,
+                            limit: NEAR,
+                        },
+                    );
+                }
+            });
+    }
+
+    /// The index can answer now, or no longer.
+    pub(super) fn meaning_ready(&mut self, app: &App, on: bool) {
+        if self.search.near.on == on {
+            return;
+        }
+        self.search.near.on = on;
+        if !on && self.search.near.only {
+            self.search.near.only = false;
+            self.search_changed(app);
+            return;
+        }
+        // A search on screen gets its matches by meaning too.
+        if on && self.search.filter.as_ref().is_some_and(has_meaning) {
+            self.ask_meaning_soon(app);
+        }
+        self.render_search(app);
+    }
+
+    /// Matches by meaning from the engine. Late ones are dropped.
+    pub(super) fn meaning_results(
+        &mut self,
+        app: &App,
+        filter: SearchFilter,
+        hits: Vec<sup_engine::meaning::Hit>,
+        coverage: Coverage,
+    ) {
+        if self.search.filter.as_ref() != Some(&filter) || !self.search.near.loading {
+            return;
+        }
+        self.search.near.loading = false;
+        self.search.near.coverage = Some(coverage);
+        self.search.near.hits = hits
+            .iter()
+            .map(|h| Hit {
+                near: true,
+                ..self.stored_hit(&h.message, None)
+            })
+            .collect();
+        self.show_near();
+        self.render_search(app);
+    }
+
+    /// Add the matches by meaning below the last word match, without those
+    /// already shown.
+    fn show_near(&mut self) {
+        if self.search.loading || self.search.more {
+            return;
+        }
+        let shown = &self.search.hits;
+        let near: Vec<Hit> = std::mem::take(&mut self.search.near.hits)
+            .into_iter()
+            .filter(|n| shown.iter().all(|h| h.store_id != n.store_id))
+            .collect();
+        self.push_hits(near);
     }
 
     /// The chat the panel searches, when it still exists.
@@ -240,7 +379,7 @@ impl Inbox {
         before: Option<i64>,
         messages: Vec<StoredMessage>,
     ) {
-        if self.search.filter.as_ref() != Some(&filter) {
+        if self.search.filter.as_ref() != Some(&filter) || !self.search.loading {
             return;
         }
         let expected = self.search.hits.last().and_then(|h| h.store_id);
@@ -252,42 +391,52 @@ impl Inbox {
         let hits: Vec<Hit> = messages
             .iter()
             .map(|m| {
-                let chat = self.chat_index(&m.chat, "", sup_protocol::is_group(&m.chat));
-                let sender = if m.from_me {
-                    sup_core::YOU.to_string()
-                } else if m.sender_name.is_empty() {
-                    m.sender.clone()
-                } else {
-                    m.sender_name.clone()
-                };
                 let file = m.media.as_ref().map(|i| i.file_name.as_str()).unwrap_or("");
                 let url = match &m.extra.rich {
                     Some(Rich::Link(l)) => l.url.as_str(),
                     _ => "",
                 };
                 let field = field_of(&filter, &Fields::new(&m.text, file, "", &[url]));
-                Hit {
-                    chat,
-                    store_id: Some(m.id),
-                    id: None,
-                    sender,
-                    // A file name match shows the file name.
-                    text: if field == Some(Field::File) && !file.trim().is_empty() {
-                        file.trim().to_string()
-                    } else {
-                        stored_text(m)
-                    },
-                    time: when(m.ts, ""),
-                    field,
-                }
+                self.stored_hit(m, field)
             })
             .collect();
         self.push_hits(hits);
+        self.show_near();
         self.render_search(app);
+    }
+
+    /// A stored message as a result.
+    fn stored_hit(&mut self, m: &StoredMessage, field: Option<Field>) -> Hit {
+        let file = m.media.as_ref().map_or("", |i| i.file_name.trim());
+        Hit {
+            chat: self.chat_index(&m.chat, "", sup_protocol::is_group(&m.chat)),
+            store_id: Some(m.id),
+            id: None,
+            sender: if m.from_me {
+                sup_core::YOU.to_string()
+            } else if m.sender_name.is_empty() {
+                m.sender.clone()
+            } else {
+                m.sender_name.clone()
+            },
+            // A file name match shows the file name.
+            text: if field == Some(Field::File) && !file.is_empty() {
+                file.to_string()
+            } else {
+                stored_text(m)
+            },
+            time: when(m.ts, ""),
+            field,
+            near: false,
+        }
     }
 
     /// Drop a result whose message was deleted or expired.
     pub(super) fn forget_hit(&mut self, app: &App, store_id: i64) {
+        self.search
+            .near
+            .hits
+            .retain(|h| h.store_id != Some(store_id));
         let Some(at) = self
             .search
             .hits
@@ -298,13 +447,23 @@ impl Inbox {
         };
         self.search.hits.remove(at);
         if at < self.search.model.row_count() {
-            self.search.model.remove(at);
+            let gone = self.search.model.remove(at);
+            // The heading moves to the next match by meaning.
+            if !gone.head.is_empty()
+                && let Some(mut next) = self.search.model.row_data(at)
+            {
+                next.head = gone.head;
+                self.search.model.set_row_data(at, next);
+            }
         }
         self.render_search(app);
     }
 
     fn push_hits(&mut self, hits: Vec<Hit>) {
+        let mut headed = self.search.hits.iter().any(|h| h.near);
         for h in &hits {
+            let head = if h.near && !headed { NEAR_HEAD } else { "" };
+            headed |= h.near;
             let (pre, hit, post) = snippet(&h.text, &self.search.words, 24);
             let chat = self.chats[h.chat].borrow();
             let sender = if chat.is_group() || h.sender == sup_core::YOU {
@@ -320,7 +479,9 @@ impl Inbox {
                 hit: hit.into(),
                 post: post.into(),
                 time: h.time.as_str().into(),
+                head: head.into(),
                 kind: match h.field {
+                    _ if h.near => "meaning",
                     Some(Field::File) => "file",
                     Some(Field::Link) => "link",
                     _ => "",
@@ -413,6 +574,7 @@ impl Inbox {
                     text,
                     time: when(m.ts, &m.time),
                     field,
+                    near: false,
                 });
                 if out.len() >= DEMO_LIMIT {
                     return out;
@@ -432,6 +594,7 @@ impl Inbox {
             "file" => q.file = None,
             "link" => q.link = None,
             "scope" => self.search.scope = None,
+            "meaning" => self.search.near.only = !self.search.near.only,
             "after" => q.after = None,
             "before" => q.before = None,
             other => {
@@ -464,6 +627,10 @@ impl Inbox {
             })
             .collect::<Vec<_>>();
         let mut extra = vec![chip("is:starred", "Starred", q.starred, false)];
+        let near = &self.search.near;
+        if near.on && self.search.filter.as_ref().is_some_and(has_meaning) {
+            extra.push(chip("meaning", "By meaning", near.only, false));
+        }
         let scope = self.scope().map(|c| self.chats[c].borrow().name.clone());
         if let Some(name) = &scope {
             extra.push(chip("scope", &format!("This chat: {name}"), true, true));
@@ -498,6 +665,12 @@ impl Inbox {
             }
         } else if self.search.loading && shown == 0 {
             "Searching…".into()
+        } else if near.loading && shown == 0 {
+            "Searching by meaning…".into()
+        } else if let (0, Some(done)) = (shown, near.percent()) {
+            format!(
+                "No messages found. Indexing for search by meaning is at {done}%, so older messages may be missing."
+            )
         } else if shown == 0 && q.starred {
             "No starred messages found.".into()
         } else if shown == 0 {
@@ -506,15 +679,20 @@ impl Inbox {
             String::new()
         };
         app.set_search_status(status.into());
-        app.set_search_count(
-            match (shown, self.search.more) {
-                (0, _) => String::new(),
-                (1, false) => "1 result".into(),
-                (n, false) => format!("{n} results"),
-                (n, true) => format!("{n}+ results"),
+        let similar = self.search.hits.iter().filter(|h| h.near).count();
+        let mut count = match (shown, self.search.more) {
+            (0, _) => String::new(),
+            (1, false) => "1 result".into(),
+            (n, false) => format!("{n} results"),
+            (n, true) => format!("{n}+ results"),
+        };
+        if similar > 0 {
+            count += &format!(", {similar} by meaning");
+            if let Some(done) = near.percent() {
+                count += &format!(" (index at {done}%)");
             }
-            .into(),
-        );
+        }
+        app.set_search_count(count.into());
         app.set_search_more(self.search.more);
     }
 

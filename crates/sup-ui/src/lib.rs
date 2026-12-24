@@ -57,6 +57,8 @@ mod editor_tests;
 #[cfg(test)]
 mod look_tests;
 #[cfg(test)]
+mod meaning_tests;
+#[cfg(test)]
 mod media_tests;
 #[cfg(test)]
 mod power_tests;
@@ -596,6 +598,12 @@ fn transfer_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
     app.global::<Storage>().on_act(move |action, value| {
         later(weak.clone(), data.clone(), move |app, s| {
             s.storage_act(app, &action, &value)
+        });
+    });
+    let (weak, data) = (app.as_weak(), Rc::downgrade(state));
+    app.global::<Meaning>().on_act(move |action| {
+        later(weak.clone(), data.clone(), move |app, s| {
+            s.meaning_act(app, &action)
         });
     });
     // Settings → Account and Privacy. The section opens while the panel

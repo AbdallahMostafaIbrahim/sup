@@ -1,0 +1,78 @@
+// Settings → Search: search by meaning. Rust fills the Meaning global and
+// handles Meaning.act. See src/inbox/meaning.rs.
+import { Label, Theme } from "controls.slint";
+import { Btn, Group, Heading, Note } from "storage.slint";
+
+export global Meaning {
+    in property <bool> on;
+    // The line under the switch: the download's size before it is on.
+    in property <string> note;
+    // What it does now, empty while off.
+    in property <string> status;
+    // How far the running step got, or below 0 without one.
+    in property <float> progress: -1;
+    in property <bool> downloading;
+    in property <bool> failed;
+    in property <string> index-size;
+    in property <string> model-size;
+    // Something is on disk that can be deleted.
+    in property <bool> stored;
+    // "status", "on", "off", "retry" or "remove".
+    callback act(string);
+}
+
+component Line inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    height: 36px;
+    accessible-role: text;
+    accessible-label: root.label + ": " + root.value;
+    Label { x: 12px; width: parent.width * 0.6; text: root.label; }
+    Label { x: parent.width * 0.6; width: parent.width * 0.4 - 12px; text: root.value; color: Theme.muted; horizontal-alignment: right; }
+}
+
+// Everything under the switch: progress, sizes and deletion.
+export component MeaningDetails inherits VerticalLayout {
+    private property <bool> confirm;
+    spacing: 4px;
+    init => { Meaning.act("status"); }
+    Timer { interval: 4s; running: root.confirm; triggered => { root.confirm = false; } }
+    if Meaning.status != "": Group {
+        Rectangle {
+            height: Meaning.progress >= 0 ? 58px : 46px;
+            Label {
+                x: 12px; y: 6px; height: 34px; width: parent.width - 24px - (Meaning.downloading || Meaning.failed ? 110px : 0px);
+                text: Meaning.status; color: Meaning.failed ? Theme.danger-ink : Theme.text;
+            }
+            if Meaning.downloading: Btn { x: parent.width - self.width - 8px; y: 6px; label: "Cancel"; fired => { Meaning.act("remove"); } }
+            if Meaning.failed: Btn { x: parent.width - self.width - 8px; y: 6px; label: "Try again"; fired => { Meaning.act("retry"); } }
+            if Meaning.progress >= 0: Rectangle {
+                x: 12px; y: 46px; width: parent.width - 24px; height: 6px; border-radius: 3px; background: Theme.base; clip: true;
+                accessible-role: progress-indicator;
+                accessible-label: Meaning.status;
+                accessible-value: round(Meaning.progress * 100) + "%";
+                Rectangle { x: 0; width: parent.width * clamp(Meaning.progress, 0, 1); background: Theme.mint; }
+            }
+        }
+    }
+    Note { text: "Finds messages that mean what you type, even in other words, in Arabic and English. It runs on this PC. Your messages and searches never leave it. The model comes from huggingface.co, which sees your IP address."; }
+    if Meaning.stored: VerticalLayout {
+        spacing: 4px;
+        Heading { text: "Storage"; }
+        Group {
+            Line { label: "Model"; value: Meaning.model-size; }
+            Line { label: "Encrypted index"; value: Meaning.index-size; }
+        }
+        HorizontalLayout {
+            padding-top: 6px; padding-left: 12px; alignment: start;
+            Btn {
+                danger: true;
+                label: root.confirm ? "Delete both now" : "Delete index and model";
+                fired => {
+                    if root.confirm { root.confirm = false; Meaning.act("remove"); } else { root.confirm = true; }
+                }
+            }
+        }
+        Note { text: "Turning the switch off deletes the index and keeps the model for next time. Your messages stay."; }
+    }
+}

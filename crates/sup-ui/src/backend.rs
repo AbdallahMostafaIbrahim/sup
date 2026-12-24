@@ -33,6 +33,12 @@ pub const KARIM: &str = "100200300400500@lid";
 /// Not in the address book, with a number.
 pub const OMAR: &str = "15550100177@s.whatsapp.net";
 
+/// Indexing for search by meaning waits on battery and in battery saver.
+fn on_battery() -> bool {
+    let power = sup_platform::power();
+    power.on_battery || power.saver
+}
+
 /// The chats mock mode starts with, before the archive loads.
 pub fn mock_chats() -> Vec<Chat> {
     let mut mira = Chat::new("Mira (mock)", &sup_core::picture_key(MIRA), &[]);
@@ -411,6 +417,7 @@ pub fn start_live(app: &App, state: &Rc<RefCell<Inbox>>) {
     config.send_gap = Duration::from_secs(1);
     // "Wi-Fi only" auto-download waits on metered connections.
     config.metered = Arc::new(sup_platform::metered);
+    config.meaning.pause = Arc::new(on_battery);
     // Sending is on. The engine still spaces sends a second apart and stops
     // without retrying when WhatsApp blocks or replaces the session.
     config.locked = false;
@@ -900,6 +907,7 @@ pub fn launch_mock() -> Engine {
     let root = sup_platform::data_dir().join("mock");
     let mut config = Config::new(root, "mock-you", Arc::new(sup_store::WindowsUser));
     config.metered = Arc::new(sup_platform::metered);
+    config.meaning.pause = Arc::new(on_battery);
     let engine = Engine::start(config, Arc::new(seeded), deliver);
     crate::perf::mark("engine");
     engine.request(Request::OpenChat {

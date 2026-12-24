@@ -7,6 +7,7 @@ import { AboutInfo } from "about.slint";
 import { Updater } from "update.slint";
 import { Storage, StoragePane, ReviewPane, DiagnosticsPane, Heading, Group, Note } from "storage.slint";
 import { QuickRepliesPage } from "quick.slint";
+import { Meaning, MeaningDetails } from "meaning.slint";
 import { Account, AccountPane, WhatsAppPrivacy } from "account.slint";
 
 export global Prefs {
@@ -566,11 +567,11 @@ export component SettingsPanel inherits Rectangle {
     private property <bool> shown;
     // The focus ring shows once the keyboard moves through the list.
     private property <bool> keyed;
-    private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "Diagnostics", "About", "Appearance", "Quick replies", "Account"];
+    private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "Diagnostics", "About", "Appearance", "Quick replies", "Account", "", "Search"];
     // The order sections show in. New sections take the next ID so saved
     // section numbers stay valid.
-    private property <[int]> order: [9, 0, 7, 1, 2, 3, 4, 8, 5, 6];
-    private property <int> place: root.section == 9 ? 0 : root.section == 0 ? 1 : root.section == 7 ? 2 : root.section == 8 ? 7 : root.section <= 4 ? root.section + 2 : root.section + 3;
+    private property <[int]> order: [9, 0, 7, 1, 2, 3, 11, 4, 8, 5, 6];
+    private property <int> place: root.section == 9 ? 0 : root.section == 0 ? 1 : root.section == 7 ? 2 : root.section == 11 ? 6 : root.section == 8 ? 8 : root.section <= 3 ? root.section + 2 : root.section == 4 ? 7 : root.section + 4;
     private property <length> nav-w: clamp(self.width * 0.26, 190px, 240px);
     init => {
         root.shown = true;
@@ -625,6 +626,7 @@ export component SettingsPanel inherits Rectangle {
                     : i == 7 ? @image-url("../../../assets/icons/palette.svg")
                     : i == 8 ? @image-url("../../../assets/icons/message-circle.svg")
                     : i == 9 ? @image-url("../../../assets/icons/user.svg")
+                    : i == 11 ? @image-url("../../../assets/icons/search.svg")
                     : @image-url("../../../assets/icons/info.svg");
                 picked => { root.section = i; root.keyed = false; root.setting-code = false; keys.focus(); }
             }
@@ -982,6 +984,19 @@ export component SettingsPanel inherits Rectangle {
 
             if root.section == 5: DiagnosticsPane {}
             if root.section == 8: QuickRepliesPage {}
+
+            if root.section == 11: VerticalLayout {
+                spacing: 4px;
+                Heading { text: "Search by meaning"; }
+                Group {
+                    ToggleRow {
+                        label: "Search by meaning"; note: Meaning.note;
+                        on: Meaning.on; enabled: Prefs.persists;
+                        toggled => { Meaning.act(Meaning.on ? "off" : "on"); }
+                    }
+                }
+                MeaningDetails {}
+            }
 
             if root.section == 6: VerticalLayout {
                 spacing: 4px;
