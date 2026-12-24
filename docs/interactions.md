@@ -282,6 +282,8 @@ Ctrl+Shift+F focuses Messages. With the field focused, Alt+Shift+Left selects Ch
 
 Use filter chips or type a query such as `from:ahmed has:image` and `in:"Work Group" after:2026-01-01 has:document`. Plain words match message text, file names and links. `file:plan` matches file names only, and `link:example.com` web addresses only. A result that matched a file name shows the name with a file icon; a link match shows a link icon. Chips cover photos, videos, documents, voice, links and starred messages. `from:` matches address book names, push names and phone numbers. `in:` matches chat names as the list shows them.
 
+Search by meaning adds messages that share the idea but not the words, in Arabic, English or both. It is off until the user turns it on in Settings → Search. Word matches come first, as before. Matches by meaning follow the last page of them under the heading "Similar meaning", each with a sparkle icon. The count says how many there are, and how far the index is while it is being built. The "By meaning" chip hides the word matches. The arrow keys and Enter work across both parts. The chat, sender and date filters apply to both. Queries with fewer than three letters, `file:` or `link:` search words only.
+
 Ctrl+F filters the loaded messages of the open chat with the same word rules. "Search whole chat" beside the filter, or the command of the same name, moves the words to the search panel and searches every message of that chat in the archive, older ones included. The panel shows a "This chat" chip; removing it searches every chat. The filter clears and the chat returns to where the reader was, so Back after opening a result comes back there.
 
 Search folds Arabic letter forms and digits: alef forms (أ إ آ ٱ) match ا, ta marbuta matches ha, alef maqsura and Persian ya match ya, Persian kaf matches kaf, and tatweel and diacritics drop out. Arabic-Indic digits match Western digits. Results show the original text. Words of three or more characters match anywhere in a word; shorter words match the start of a word.
@@ -373,6 +375,8 @@ Review by chat lists chats by cached size. One chat's screen ticks kinds to dele
 Auto-download has a rule each for photos (stickers follow), voice notes and audio, videos and documents: Always, Wi-Fi or Never. Wi-Fi means any connection Windows does not mark as metered. The defaults keep the old behavior: photos and audio always, videos and documents never. Two files download at a time; photos and audio over 4 MB and videos or documents over 16 MB wait for a click.
 
 The media cache can move to another folder. Downloads pause while it copies, with progress; files that arrive during the copy start it again.
+
+Settings → Search turns search by meaning on. The switch names the size of the download before it starts. The page then shows the download, the indexing progress, a wait for mains power, or an error with "Try again". Cancel stops the download. Turning the switch off deletes the index and keeps the model. "Delete index and model" asks for a second press.
 
 Settings → Diagnostics shows the version, connection, memory, decoded photos, downloads, cache and archive sizes, free space, damaged files found and the connection cost. "Open log folder" opens the live test's log folder. The log drops phone numbers, the user part of addresses and anything past 400 characters per line; Sup logs no message text.
 

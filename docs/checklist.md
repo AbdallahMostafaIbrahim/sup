@@ -89,7 +89,7 @@ This review follows [the timeline](timeline.md) in order. Done means the listed 
 | --- | --- | --- |
 | 9 to 10. Windows and library | Partial | Shell tests cover tabs, split view and separate chat windows. Windows send plain text. Cross-chat media, private bookmarks, collections and reminders remain open. |
 | 11 to 12. Productivity | Partial | [Editor tests](../crates/sup-ui/src/editor_tests.rs) cover crop, rotation and drawing. Appearance supports theme files. Snippets, smart folders, screenshots, video trimming, scheduling and a combined timeline remain open. |
-| Later. Local AI | Open | [Timeline](timeline.md#after-v1) schedules a scope review. No feature decision recorded here. |
+| Later. Local AI | Partial | [Search by meaning](semantic-search.md) is built and off by default, with store, engine and UI tests and a measured evaluation. Check a real archive, a laptop on battery and a slower processor. The rest waits for the [scope review](timeline.md#after-v1). |
 | Later. Statistics | Open | [Roadmap](roadmap.md#ideas-to-revisit) proposes opt-in Sup Wrapped. Coverage, reset and deletion rules need tests. |
 | Later. MCP | Open | The roadmap proposes an access review before any selected conversation is exposed. |
 | Later. Platforms and accounts | Open | [Product scope](../PRODUCT.md) targets Windows and one active account. Reassess multiple accounts, outgoing live location, Linux and macOS later. |
@@ -245,3 +245,9 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 - Open: dragging dividers and chips with a real mouse, a screen reader pass, and a light theme saved in the archive draws dark for its first frames because settings load with the engine.
 
 - December 17, 2026. The composer keeps text selected across menu actions. Spelling suggestions are opt-in. Synthetic input tests cover selection, copy, cut, undo and scrolling.
+
+### December 24, 2026. Search by meaning
+
+- Built: an opt-in local model with a checked download, an encrypted index beside the archive, background indexing that waits on battery, matches by meaning under the word results, and Settings → Search. Synthetic data only; nothing connected to WhatsApp. Numbers are in [search by meaning](semantic-search.md#results). Stages: `settings-search`, `meaning-on` and `search-meaning` with `--mock`.
+- Checked: the real download stopped, resumed after a restart, passed its hash check and indexed the mock chats.
+- Open: a real archive, a mouse and screen reader pass, and a slower processor.

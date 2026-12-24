@@ -33,7 +33,7 @@ Release order remains open.
 
 ## Ideas to revisit
 
-**Local AI.** Explore voice transcription, translation, image text recognition, document search, summaries and semantic search. Try an optional priority inbox that explains why it ranked a message. Keep chronological order available. Load models only when the user enables them.
+**Local AI.** [Search by meaning](semantic-search.md) is built and off by default. Explore voice transcription, translation, image text recognition, document search and summaries. Try an optional priority inbox that explains why it ranked a message. Keep chronological order available. Load models only when the user enables them.
 
 **Sup Wrapped.** Plan for a 2027 recap with sent and received counts, frequent contacts and groups, favorite emoji and stickers, and activity by day. Show the dates covered by the local archive. Let the user reset or disable statistics. Respect deletions and expiry.
 
