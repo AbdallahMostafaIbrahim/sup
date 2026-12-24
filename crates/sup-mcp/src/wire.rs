@@ -1,6 +1,7 @@
 //! The private protocol between the bridge and the running Sup: one JSON
-//! object per line over a named pipe, or a Unix domain socket on macOS. Both ends come from the same
-//! executable, so a version mismatch only happens around an update.
+//! object per line over a named pipe, or a Unix domain socket on macOS. Both
+//! ends come from the same executable, so a version mismatch only happens
+//! around an update.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
