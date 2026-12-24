@@ -17,7 +17,7 @@ use sup_core::{
     query::{Day, Kind, SearchFilter},
     search_key,
 };
-use sup_engine::{Request, account, ask::View};
+use sup_engine::{Request, account, ask::View, meaning::Coverage};
 use sup_protocol::PrivacyKey;
 use sup_store::{ChatRecord, StoredMessage};
 use tokio::time::Instant;
@@ -417,11 +417,8 @@ async fn get_message(ctx: &Ctx, a: &Args) -> Outcome<Done> {
 }
 
 /// One page of search results: messages, and where the next page starts.
-/// Keyword search is the only way today. Another one, such as search by
-/// meaning, plugs in here under its own `mode`.
 fn find(
     v: &View,
-    _mode: &str,
     filter: &SearchFilter,
     before: Option<i64>,
     limit: usize,
@@ -456,13 +453,21 @@ async fn search(ctx: &Ctx, a: &Args) -> Outcome<Done> {
         ));
     }
     let chat = text("chat");
-    let mode = a.str("mode").unwrap_or("keyword").to_owned();
     let (before, limit) = (a.int("before_id"), a.size("limit", 30));
+    if a.str("mode") == Some("meaning") {
+        if filter.text.trim().is_empty() || before.is_some() {
+            return Err(Fail::new(
+                "invalid_arguments",
+                "Search by meaning needs `text` and has one page. Leave out `before_id`.",
+            ));
+        }
+        return by_meaning(ctx, filter, chat, limit).await;
+    }
     ctx.read(move |v| {
         if let Some(chat) = chat {
             filter.chat = Some(resolve::chat(v, &chat)?.id);
         }
-        let (rows, mut next) = find(v, &mode, &filter, before, limit)?;
+        let (rows, mut next) = find(v, &filter, before, limit)?;
         let names = archive(v.archive.names())?;
         let shown = Shown {
             view: v,
@@ -477,6 +482,85 @@ async fn search(ctx: &Ctx, a: &Args) -> Outcome<Done> {
         let mut out = json!({"notice": NOTICE, "messages": list});
         if let Some(id) = next {
             out["next_before_id"] = id.into();
+        }
+        Ok(out.into())
+    })
+    .await
+}
+
+/// How long a search by meaning may take. The first one after a while
+/// loads the model.
+const MEANING_WAIT: Duration = Duration::from_secs(30);
+
+/// Search by meaning. The index answers from its own thread, so the result
+/// comes back as an update.
+async fn by_meaning(
+    ctx: &Ctx,
+    mut filter: SearchFilter,
+    chat: Option<String>,
+    limit: usize,
+) -> Outcome<Done> {
+    if let Some(chat) = chat {
+        filter.chat = Some(ctx.read(move |v| Ok(resolve::chat(v, &chat)?.id)).await?);
+    }
+    let mut rx = ctx.shared.signals.subscribe();
+    ctx.run(Request::SearchMeaning {
+        filter: filter.clone(),
+        limit,
+    })
+    .await?;
+    let until = Instant::now() + MEANING_WAIT;
+    let found = loop {
+        match wait::next(&mut rx, until).await {
+            Some(Signal::Meaning(f)) if f.limit == limit && f.filter == filter => break f,
+            Some(_) => {}
+            None => {
+                return Err(Fail::new(
+                    "busy",
+                    "Search by meaning did not answer in time. Try again.",
+                ));
+            }
+        }
+    };
+    let coverage = match found.coverage {
+        Coverage::Full => json!("full"),
+        Coverage::Partial { done, total } => json!({"indexed": done, "total": total}),
+        Coverage::Unavailable => {
+            return Err(Fail::new(
+                "not_ready",
+                "Search by meaning is not ready. Its model is downloading or failed. The user can see it in Sup under Settings, Search. Use keyword search meanwhile.",
+            ));
+        }
+        Coverage::Off => {
+            return Err(Fail::new(
+                "meaning_off",
+                "Search by meaning is off. The user can turn it on in Sup under Settings, Search. Use keyword search meanwhile.",
+            ));
+        }
+    };
+    ctx.read(move |v| {
+        let mut rows = vec![];
+        for (id, _) in &found.hits {
+            rows.extend(archive(v.archive.get(*id))?);
+        }
+        // A message may have gone since the index answered.
+        rows.retain(|m| render::readable(m, v.now));
+        let names = archive(v.archive.names())?;
+        let shown = Shown {
+            view: v,
+            names: &names,
+            text: 1000,
+        };
+        let (mut list, taken) = shown.page(&rows, false);
+        for (out, row) in list.iter_mut().zip(&rows) {
+            if let Some((_, score)) = found.hits.iter().find(|(id, _)| *id == row.id) {
+                out["score"] = ((f64::from(*score) * 100.0).round() / 100.0).into();
+            }
+        }
+        name_chats(v, &mut list)?;
+        let mut out = json!({"notice": NOTICE, "messages": list, "coverage": coverage});
+        if taken < rows.len() {
+            out["note"] = "More matches did not fit. Ask for fewer or narrow the search.".into();
         }
         Ok(out.into())
     })

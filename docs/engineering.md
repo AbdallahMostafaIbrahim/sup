@@ -20,6 +20,8 @@ Use SQLite with SQLCipher through rusqlite. Keep the FTS5 search index in the en
 
 Keep the original message text. Normalize Arabic diacritics and elongation marks for indexing and queries. Test whether searches for `محمد` find `مُحَمَّد`, `كتاب` finds `الكتاب` and `في` works as a short query. Compare index size and query time.
 
+[Search by meaning](semantic-search.md) keeps its vectors in a separate SQLCipher file with its own key. The archive only gains a small queue of changes, and only while the feature is on.
+
 ## Media and power
 
 Evaluate CPAL and Rodio for audio, Opus for voice notes, Symphonia for decoding and Windows Media Foundation or OpenH264 for video. Check image, libwebp and rasterlottie against the sticker samples. Native codecs are acceptable. Record licensing and binary size before shipping.

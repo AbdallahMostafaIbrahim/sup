@@ -407,7 +407,9 @@ pub(crate) mod process {
 /// `attach-focus`, `viewer-full` and, with `--mock`, `upload` and
 /// `upload-pause`. Structured messages: `attach-menu`, `create-poll`,
 /// `create-contacts`, `create-location`, `create-event` and, with `--mock`,
-/// `created`, `created-answers` and `missed-call`. `a+b` runs b two
+/// `created`, `created-answers` and `missed-call`. Search by meaning, with
+/// `--mock`: `settings-search`, `meaning-on` and `search-meaning`, which
+/// types `SUP_STAGE_QUERY`. `a+b` runs b two
 /// seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
 /// Appearance overrides from the environment, for screenshots.
@@ -996,6 +998,23 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             app.set_query("the".into());
             s.refresh(app);
             s.search_whole_chat(app);
+        }
+        // Search by meaning, with `--mock`: Settings → Search, turning it
+        // on, and a search in the panel.
+        "settings-search" | "meaning-on" => {
+            if name == "meaning-on" {
+                s.meaning_act(app, "on");
+            }
+            drop(s);
+            app.set_settings_section(11);
+            app.set_modal("settings".into());
+        }
+        "search-meaning" => {
+            app.set_modal("".into());
+            s.open_search(app);
+            let query = std::env::var("SUP_STAGE_QUERY");
+            app.set_search_query(query.unwrap_or("cycling trip".into()).into());
+            s.search_changed(app);
         }
         // File name and link matches, marked with their icons.
         "search-fields" => {

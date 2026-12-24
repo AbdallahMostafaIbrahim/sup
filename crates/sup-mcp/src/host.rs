@@ -24,10 +24,11 @@ use std::{
     thread::JoinHandle,
     time::{Duration, Instant},
 };
-use sup_core::{Delivery, MediaInfo};
+use sup_core::{Delivery, MediaInfo, query::SearchFilter};
 use sup_engine::{
     Request, Status, Update,
     ask::{Refused, Remote, View},
+    meaning::Coverage,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, BufReader},
@@ -143,6 +144,7 @@ pub(crate) enum Signal {
     Downloaded(i64),
     DownloadFailed(i64, String),
     Invite(String, Option<String>),
+    Meaning(Arc<Found>),
     /// An error the app showed. It may answer a call that is waiting.
     Error(String),
 }
@@ -154,6 +156,16 @@ pub(crate) struct Arrived {
     pub chat: String,
     pub id: i64,
     pub from_me: bool,
+}
+
+/// What a search by meaning found: message IDs with scores, best first.
+/// The filter and limit tell whose search it was.
+#[derive(Debug)]
+pub(crate) struct Found {
+    pub filter: SearchFilter,
+    pub limit: usize,
+    pub hits: Vec<(i64, f32)>,
+    pub coverage: Coverage,
 }
 
 struct Gate {
@@ -610,6 +622,17 @@ impl Host {
                 Signal::DownloadFailed(*id, "The download was cancelled in Sup".into())
             }
             Update::InviteLink { chat, link } => Signal::Invite(chat.clone(), link.clone()),
+            Update::MeaningResults {
+                filter,
+                limit,
+                hits,
+                coverage,
+            } => Signal::Meaning(Arc::new(Found {
+                filter: filter.clone(),
+                limit: *limit,
+                hits: hits.iter().map(|h| (h.message.id, h.score)).collect(),
+                coverage: *coverage,
+            })),
             Update::Error(e) => Signal::Error(e.clone()),
             Update::Status(Status::Offline | Status::LoggedOut | Status::Blocked(_)) => {
                 Signal::Error("Sup lost its connection to WhatsApp".into())

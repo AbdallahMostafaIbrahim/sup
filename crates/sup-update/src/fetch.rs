@@ -1,6 +1,6 @@
 //! HTTP for the update check and the installer download, over rustls with
-//! the ring provider. Every request carries `User-Agent: Sup/<version>` and
-//! nothing else about the user.
+//! the ring provider. Every request carries `User-Agent: Sup/<version>`, or
+//! `Sup` for a model download, and nothing else about the user.
 //!
 //! Downloads land in a `.part` file beside the final name. A dropped
 //! connection keeps the part, and the next attempt resumes it with a
@@ -13,7 +13,10 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -28,15 +31,21 @@ pub struct Client {
 impl Client {
     /// The client Sup uses: https only.
     pub fn new(app_version: &str) -> Self {
-        Self::build(app_version, false)
+        Self::build(&format!("Sup/{app_version}"), false)
+    }
+
+    /// Like [`Client::new`] without the version, for servers that have
+    /// nothing to do with Sup.
+    pub fn plain() -> Self {
+        Self::build("Sup", false)
     }
 
     /// Also allows plain http to this PC, for tests against a local server.
     pub fn local(app_version: &str) -> Self {
-        Self::build(app_version, true)
+        Self::build(&format!("Sup/{app_version}"), true)
     }
 
-    fn build(app_version: &str, allow_http: bool) -> Self {
+    fn build(user_agent: &str, allow_http: bool) -> Self {
         use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
         #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -48,7 +57,7 @@ impl Client {
             // A stalled download fails instead of hanging the worker.
             .timeout_per_read(Some(Duration::from_secs(60)))
             .max_redirects(5)
-            .user_agent(format!("Sup/{app_version}"))
+            .user_agent(user_agent)
             .tls_config(
                 TlsConfig::builder()
                     .provider(TlsProvider::Rustls)
@@ -109,6 +118,22 @@ impl Client {
         if !crate::manifest::plain_file_name(&installer.file) {
             return Err(Error::Invalid("installer file name".into()));
         }
+        self.download_until(installer, dir, &AtomicBool::new(false), progress)
+    }
+
+    /// [`Client::download`] that ends with [`Error::Stopped`] soon after
+    /// `stop` is set. The part stays, so the next call resumes it. The file
+    /// may be something else than an installer.
+    pub fn download_until(
+        &self,
+        installer: &Installer,
+        dir: &Path,
+        stop: &AtomicBool,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<PathBuf, Error> {
+        if !crate::manifest::safe_file_name(&installer.file) {
+            return Err(Error::Invalid("file name".into()));
+        }
         self.allowed(&installer.url)?;
         fs::create_dir_all(dir)?;
         let path = dir.join(&installer.file);
@@ -126,7 +151,7 @@ impl Client {
             have = 0;
         }
         if have < installer.size {
-            self.fetch_part(installer, &part, have, progress)?;
+            self.fetch_part(installer, &part, have, stop, progress)?;
         }
         if let Err(e) = verify_file(&part, installer) {
             let _ = fs::remove_file(&part);
@@ -141,6 +166,7 @@ impl Client {
         installer: &Installer,
         part: &Path,
         have: u64,
+        stop: &AtomicBool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<(), Error> {
         let mut request = self.agent.get(&installer.url);
@@ -179,6 +205,9 @@ impl Client {
         let mut body = r.body_mut().as_reader().take(installer.size - got + 1);
         let mut buf = vec![0u8; 64 * 1024];
         loop {
+            if stop.load(Ordering::Relaxed) {
+                return Err(Error::Stopped);
+            }
             // A dropped connection keeps the part for the next attempt.
             let n = body
                 .read(&mut buf)

@@ -2,8 +2,9 @@ import {ListView} from "std-widgets.slint";
 import {KeyButton, Label, Theme, Motion} from "controls.slint";
 
 // `kind` says where the words matched when not in the text: "file" for a
-// file name, "link" for a web address, empty otherwise.
-export struct SearchHit { chat:string, sender:string, pre:string, hit:string, post:string, time:string, rtl:bool, kind:string }
+// file name, "link" for a web address, "meaning" for a message found by
+// meaning, empty otherwise. `head` is a heading above the row.
+export struct SearchHit { chat:string, sender:string, pre:string, hit:string, post:string, time:string, rtl:bool, kind:string, head:string }
 export struct FilterChip { key:string, label:string, active:bool, removable:bool }
 
 // One line of message text with the match highlighted. Arabic lines run
@@ -155,22 +156,27 @@ export component SearchPanel inherits Rectangle {
         changed content-height => { root.near-end(); }
         for h[i] in root.hits: Rectangle {
             // Direct chats have no sender line.
-            height: h.sender == "" ? 58px : 76px;
+            property <length> head-h: h.head == "" ? 0px : 34px;
+            height: (h.sender == "" ? 58px : 76px) + self.head-h;
+            if h.head != "": Label {
+                x: 20px; y: 8px; height: 22px; width: parent.width - 40px;
+                text: h.head; font-size: 12px; font-weight: 700; color: Theme.mint;
+            }
             Rectangle {
-                x: 8px; width: parent.width - 22px; height: parent.height - 4px; y: 2px; border-radius: 10px;
+                x: 8px; width: parent.width - 22px; height: parent.height - parent.head-h - 4px; y: parent.head-h + 2px; border-radius: 10px;
                 background: i == root.index ? Theme.row-current : hot.has-hover ? Theme.row-hover : transparent;
                 animate background { duration: Motion.hover; }
                 accessible-role: list-item;
                 accessible-label: h.chat + ", " + h.sender + ": "
-                    + (h.kind == "file" ? "file name " : h.kind == "link" ? "link " : "")
+                    + (h.kind == "file" ? "file name " : h.kind == "link" ? "link " : h.kind == "meaning" ? "similar meaning, " : "")
                     + h.pre + h.hit + h.post + ", " + h.time;
                 Label { x: 12px; y: 8px; height: 20px; width: parent.width - 24px - when.preferred-width - 8px; text: h.chat; font-weight: 600; }
                 when := Label { x: parent.width - self.preferred-width - 12px; y: 8px; height: 20px; text: h.time; font-size: 11px; color: Theme.muted; }
                 Label { x: 12px; y: 29px; height: 18px; width: parent.width - 24px; text: h.sender; font-size: 12px; color: Theme.muted; }
-                // A file or link match leads with its icon.
+                // A file, link or meaning match leads with its icon.
                 if h.kind != "": Image {
                     x: 12px; y: (h.sender == "" ? 29px : 47px) + 3px; width: 14px; height: 14px;
-                    source: h.kind == "file" ? @image-url("../../../assets/icons/file.svg") : @image-url("../../../assets/icons/link.svg");
+                    source: h.kind == "file" ? @image-url("../../../assets/icons/file.svg") : h.kind == "meaning" ? @image-url("../../../assets/icons/sparkle.svg") : @image-url("../../../assets/icons/link.svg");
                     colorize: Theme.muted;
                 }
                 Snippet {

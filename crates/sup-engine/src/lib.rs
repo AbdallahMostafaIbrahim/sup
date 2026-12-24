@@ -43,9 +43,12 @@
 //!   when the user opens their section in Settings, cached for
 //!   [`Config::account_refresh`], and changed only on request, one at a
 //!   time. See [`account`].
+//! - Search by meaning is off until the user turns it on. It runs on its
+//!   own thread. See [`meaning`].
 
 pub mod account;
 pub mod ask;
+pub mod meaning;
 mod polls;
 mod presence;
 pub mod preview;
@@ -231,6 +234,8 @@ pub struct Config {
     pub preview: preview::Fetcher,
     /// An archive upgrade reports progress once it has run this long.
     pub upgrade_quiet: Duration,
+    /// What search by meaning runs on. See [`meaning`].
+    pub meaning: meaning::Setup,
 }
 
 impl Config {
@@ -274,6 +279,7 @@ impl Config {
             account_refresh: Duration::from_secs(5 * 60),
             preview: Arc::new(preview::fetch),
             upgrade_quiet: UPGRADE_QUIET,
+            meaning: meaning::Setup::default(),
         }
     }
 }
@@ -457,6 +463,15 @@ pub enum Request {
         before: Option<i64>,
         limit: usize,
     },
+    /// Find messages that mean the filter's text, best first, inside its
+    /// chat, sender, kind and dates. Always answers with one
+    /// [`Update::MeaningResults`]. See [`meaning`].
+    SearchMeaning {
+        filter: SearchFilter,
+        limit: usize,
+    },
+    /// Turn search by meaning on or off, or ask for its state.
+    Meaning(meaning::Ask),
     /// Save or clear a UI value, such as a draft or reading position.
     SaveState {
         key: String,
@@ -702,6 +717,17 @@ pub enum Update {
         before: Option<i64>,
         messages: Vec<StoredMessage>,
     },
+    /// The answer to [`Request::SearchMeaning`], best first. Weak matches
+    /// are left out, so it can be empty.
+    MeaningResults {
+        filter: SearchFilter,
+        limit: usize,
+        hits: Vec<meaning::Hit>,
+        coverage: meaning::Coverage,
+    },
+    /// The state of search by meaning, for [`Request::Meaning`] and as it
+    /// changes.
+    Meaning(meaning::Status),
     /// Queued messages older than a day wait for [`Request::ConfirmStale`].
     Stale(Vec<StoredMessage>),
     /// People whose display name changed. Loaded messages, quotes and
@@ -1142,6 +1168,7 @@ struct Worker<P> {
     state: state::Sync,
     /// Account, privacy and blocklist requests and their pacing.
     account: account::Sync,
+    meaning: meaning::Control,
 }
 
 /// Whether WhatsApp knows message `m`: not a send still waiting or refused.
@@ -1350,6 +1377,7 @@ impl<P: Fn(Update)> Worker<P> {
             stickers: Default::default(),
             state: Default::default(),
             account: Default::default(),
+            meaning: Default::default(),
         }
     }
 
@@ -2080,6 +2108,7 @@ impl<P: Fn(Update)> Worker<P> {
         self.publish_library();
         self.publish_lists(None);
         self.publish_quick_replies();
+        self.meaning_resume();
         let mut sweep = tokio::time::interval(self.config.sweep);
         sweep.tick().await;
         loop {
@@ -2125,6 +2154,7 @@ impl<P: Fn(Update)> Worker<P> {
                 _ = wait_until(self.account.due), if self.account_wait() => self.pump_account().await,
                 msg = next_move(&mut self.mover) => self.moved(msg).await,
                 Some((id, result)) = self.copies.1.recv() => self.copied(id, result).await,
+                Some((run, out)) = self.meaning.out.1.recv() => self.meaning_out(run, out),
                 _ = sweep.tick() => self.sweep(),
                 Some((url, preview)) = self.preview_done.1.recv() => {
                     self.preview_busy = false;
@@ -2136,6 +2166,7 @@ impl<P: Fn(Update)> Worker<P> {
                     self.next_preview();
                 }
             }
+            self.meaning_poke();
         }
     }
 
@@ -2145,6 +2176,7 @@ impl<P: Fn(Update)> Worker<P> {
     fn erase(mut self) {
         let chats = self.report(self.store.archive.chats()).unwrap_or_default();
         self.link = None;
+        self.meaning_erase();
         let dir = self.store.dir.clone();
         let media = self.store.media.path().to_path_buf();
         let Self { store, publish, .. } = self;
@@ -2910,6 +2942,7 @@ impl<P: Fn(Update)> Worker<P> {
                 self.link = None;
                 self.online = false;
                 self.reconnect_at = None;
+                self.meaning_logged_out();
                 (self.publish)(Update::Status(Status::LoggedOut));
             }
             Event::Message(m) => {
@@ -4161,6 +4194,8 @@ impl<P: Fn(Update)> Worker<P> {
                     });
                 }
             }
+            Request::SearchMeaning { filter, limit } => self.meaning_search(filter, limit),
+            Request::Meaning(ask) => self.meaning_ask(ask),
             Request::ChangeChats { chats, change } => {
                 if change == ChatChange::Pin(true) {
                     let pinned = self.report(self.store.archive.pinned_count()).unwrap_or(0);

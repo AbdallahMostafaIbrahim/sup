@@ -141,9 +141,13 @@ impl Manifest {
 /// A name like `Sup-0.2.0-live-setup.exe`: no folders, no drive, no dots
 /// that climb.
 pub fn plain_file_name(name: &str) -> bool {
+    name.ends_with(".exe") && safe_file_name(name)
+}
+
+/// The same rules for a file that is not an installer.
+pub fn safe_file_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
-        && name.ends_with(".exe")
         && !name.starts_with('.')
         && name
             .chars()

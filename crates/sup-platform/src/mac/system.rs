@@ -18,6 +18,12 @@ use std::{
     time::Duration,
 };
 
+/// Let other threads run before this one, as background work should.
+pub fn background_thread() {
+    // SAFETY: changes only the calling thread's scheduling class.
+    unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
+}
+
 pub fn free_space(path: &Path) -> Option<u64> {
     let path = CString::new(path.as_os_str().as_bytes()).ok()?;
     // SAFETY: zero is a valid bit pattern for this plain struct.

@@ -287,6 +287,7 @@ mod home;
 mod hooks;
 mod info;
 mod look;
+mod meaning;
 mod members;
 mod pick;
 mod pictures;
@@ -1355,6 +1356,13 @@ impl Inbox {
                 before,
                 messages,
             } => self.search_results(app, filter, before, messages),
+            Update::MeaningResults {
+                filter,
+                hits,
+                coverage,
+                ..
+            } => self.meaning_results(app, filter, hits, coverage),
+            Update::Meaning(status) => self.meaning_status(app, status),
             Update::Renamed(renames) => self.renamed(renames),
             Update::Starred(list) => self.set_starred(list),
             Update::AddressBook(book) => self.address_book(app, book),

@@ -261,7 +261,7 @@ fn build() -> Vec<Tool> {
         READ,
         "search_messages",
         "Search messages",
-        "Search all chats, newest first. Words match message text, file names and links, in Arabic and English. Every filter narrows the results; give at least one.",
+        "Search all chats, newest first. By default words match message text, file names and links, in Arabic and English. Every filter narrows the results; give at least one.",
         object(
             json!({
                 "text": text(500, "Words to find. All must match."),
@@ -274,7 +274,7 @@ fn build() -> Vec<Tool> {
                 "after": text(40, "On or after this date or time: YYYY-MM-DD in local time, or RFC 3339."),
                 "before": text(40, "Before this date or time."),
                 "starred": flag("Only starred messages."),
-                "mode": one_of(&["keyword"], "How to match. Default keyword."),
+                "mode": one_of(&["keyword", "meaning"], "How to match. Default keyword. `meaning` finds messages that say something similar in other words or another language, best first, with a `score`. It needs `text`, returns one page and works only when the user turned on search by meaning. Weak with Arabic dialect, so also try keyword."),
                 "limit": number(1, 100, 30, "Results per page."),
                 "before_id": message("Continue after this result. Pass `next_before_id` from the last page."),
             }),

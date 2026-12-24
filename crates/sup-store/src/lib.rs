@@ -5,6 +5,7 @@
 
 mod archive;
 mod keys;
+mod meaning;
 pub mod media;
 pub mod names;
 pub mod stats;
@@ -16,10 +17,12 @@ pub use archive::STEPS as ARCHIVE_STEPS;
 pub use archive::{
     Archive, ChatList, ChatRecord, Inserted, LibrarySticker, ListKind, ListRow, MAX_PINNED,
     MAX_STILL, ME, Member, Mention, NewMessage, NewSticker, OutboxRow, PackInfo, QuickReply,
-    QuotedPreview, ReceiptChange, ReceiptStatus, StoredMessage, StoredPicture, StoredProfile,
-    StoredReaction, StoredReceipt, VIEW_ONCE_TEXT, file_hash, pack_exif, pack_info, sticker_emojis,
+    QuotedPreview, ReceiptChange, ReceiptStatus, Scope, StoredMessage, StoredPicture,
+    StoredProfile, StoredReaction, StoredReceipt, VIEW_ONCE_TEXT, file_hash, pack_exif, pack_info,
+    sticker_emojis,
 };
 pub use keys::{Key, KeyFiles, Protector, Unprotected, WindowsUser};
+pub use meaning::{Batch, Cutoff, DIMS, MeaningFiles, MeaningHit, MeaningStore};
 pub use media::{CacheReader, CacheWriter, MediaCache};
 pub use stats::{Stats, Tally, TopChat};
 
@@ -90,6 +93,19 @@ impl StoreError {
                 "Sup could not open its archive. Start Sup again, or move the account folder \
                  aside to start fresh."
             }
+        }
+    }
+}
+
+impl StoreError {
+    /// Whether another connection or program held the database, so trying
+    /// again later can work.
+    pub fn busy(&self) -> bool {
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        match self {
+            Self::Locked => true,
+            Self::Sql(e) => matches!(e.sqlite_error_code(), Some(DatabaseBusy | DatabaseLocked)),
+            _ => false,
         }
     }
 }
@@ -258,6 +274,7 @@ pub struct AccountStore {
     pub media: std::sync::Arc<MediaCache>,
     session_key: Key,
     media_key: Key,
+    history_key: Key,
 }
 
 impl AccountStore {
@@ -299,6 +316,7 @@ impl AccountStore {
             session: Session::open(&dir.join("session.db"), &session_key)?,
             session_key,
             media_key,
+            history_key,
             dir,
         })
     }
@@ -339,6 +357,12 @@ impl AccountStore {
     /// The media cache's key, to reopen it after a move.
     pub fn media_key(&self) -> &Key {
         &self.media_key
+    }
+
+    /// Where the index for search by meaning lives. Nothing is made until
+    /// [`MeaningStore::open`].
+    pub fn meaning_files(&self, protector: std::sync::Arc<dyn Protector>) -> MeaningFiles {
+        MeaningFiles::new(&self.dir, self.history_key.clone(), protector)
     }
 
     pub fn session_path(&self) -> PathBuf {

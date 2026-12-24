@@ -51,7 +51,7 @@ Sup does not ask before each action. The level is the permission. Many assistant
 | `get_status` | Connection, account, access level, unread and queued counts, app settings |
 | `list_chats`, `get_chat` | Find chats; one chat with its members, draft, lists and pins |
 | `read_messages`, `get_message` | Page through history; one message with receipts, votes, answers and context |
-| `search_messages` | Keyword search in every chat, with filters |
+| `search_messages` | Search in every chat, with filters. Keyword by default; `mode: "meaning"` uses [search by meaning](semantic-search.md) when the user turned it on |
 | `list_contacts`, `get_profile` | People, their numbers, groups in common and business details |
 | `list_starred`, `list_media`, `get_media` | Starred messages, a chat's files, and a file itself |
 | `list_saved` | Chat lists, quick replies and stickers |
@@ -97,7 +97,6 @@ Sends answer `sent`, `queued`, `paused` or `failed`. Results come in pages with 
 | Voice notes and calls | Recording needs the microphone. Sup makes no calls. An audio file can go out as a file. |
 | Creating groups and changing members | Sup itself cannot do this yet. |
 | Full history sync, moving the file cache, connecting | Rare, slow and easy to do by hand. |
-| Search by meaning | Not built. `search_messages` has a `mode` argument ready for it. |
 
 ## Risks
 

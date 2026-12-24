@@ -9,7 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 use sup_core::{MediaInfo, MediaKind};
-use sup_engine::{Config, Engine, Status, Update, ask::Remote};
+use sup_engine::{
+    Config, Engine, Request, Status, Update,
+    ask::Remote,
+    meaning::{Ask, Setup},
+};
 use sup_mcp::{
     App, Host, Info, Level, Prepared, Rates, SendAs, Ui,
     host::{ACTIVITY_MAX, CLIENTS_MAX},
@@ -80,6 +84,43 @@ impl Drop for World {
     }
 }
 
+/// A made-up model for search by meaning: food words point one way, all
+/// other text another. Nothing downloads.
+struct Food;
+
+impl sup_embed::Embedder for Food {
+    fn embed(&mut self, texts: &[&str]) -> Result<Vec<Vec<f32>>, String> {
+        let one = |t: &&str| {
+            let food = ["koshary", "dinner", "مطعم"].iter().any(|w| t.contains(w));
+            let mut v = vec![0f32; sup_store::DIMS];
+            let half = v.len() / 2;
+            let at = if food { 0 } else { 100 };
+            v[at..at + 8].fill(1.0);
+            v[half + at..half + at + 8].fill(1.0);
+            sup_embed::normalize(&mut v);
+            v
+        };
+        Ok(texts.iter().map(one).collect())
+    }
+
+    fn dims(&self) -> usize {
+        sup_store::DIMS
+    }
+}
+
+fn food() -> Setup {
+    Setup {
+        model: sup_embed::model::Model {
+            id: "food".into(),
+            files: vec![],
+            min_score: 0.5,
+            margin: 1.0,
+        },
+        load: Arc::new(|_| Ok(Box::new(Food))),
+        ..Default::default()
+    }
+}
+
 /// Limits that never get in the way of a test about something else.
 fn open_rates() -> Rates {
     let mut r = Rates::default();
@@ -140,6 +181,7 @@ impl World {
         );
         config.backoff = Duration::from_millis(30);
         config.send_gap = gap;
+        config.meaning = food();
         let (tx, online) = std::sync::mpsc::channel();
         let heard: Arc<OnceLock<Arc<Host>>> = Arc::default();
         let _ = heard.set(host.clone());
@@ -479,6 +521,58 @@ fn names_never_guess_a_recipient() {
 }
 
 #[test]
+fn searching_by_meaning_follows_its_switch_and_finds_other_words() {
+    let w = World::new(Level::Read, open_rates(), vec![]);
+    rt().block_on(async {
+        let mut c = w.client().await;
+        let koshary = w.bo_says(&mut c, "koshary at eight?").await;
+        w.bo_says(&mut c, "the car is fixed").await;
+        let gone = w.bo_says(&mut c, "dinner is cancelled").await;
+        let ask = json!({"text": "مطعم", "mode": "meaning"});
+        let off = c.call("search_messages", ask.clone()).await;
+        assert_eq!(off.json["error"]["code"], "meaning_off");
+
+        assert!(
+            w.engine
+                .as_ref()
+                .unwrap()
+                .request(Request::Meaning(Ask::On))
+        );
+        let end = Instant::now() + Duration::from_secs(20);
+        let out = loop {
+            let out = c.call("search_messages", ask.clone()).await;
+            if out.json["coverage"] == "full" {
+                break out.json;
+            }
+            assert!(Instant::now() < end, "{}", out.json);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let mut ids: Vec<_> = out["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_i64().unwrap())
+            .collect();
+        ids.sort();
+        assert_eq!(ids, [koshary, gone]);
+        assert!(out["messages"][0]["score"].as_f64().unwrap() > 0.9);
+        assert!(out["notice"].is_string());
+
+        // Filters still hold, and nothing counts as read.
+        let mine = json!({"text": "مطعم", "mode": "meaning", "from": "me"});
+        assert_eq!(c.ok("search_messages", mine).await["messages"], json!([]));
+        let one = json!({"text": "مطعم", "mode": "meaning", "limit": 1, "chat": BO});
+        let one = c.ok("search_messages", one).await;
+        assert_eq!(one["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(w.server.read_commands(), 0);
+
+        w.host.set_locked(true);
+        let locked = c.call("search_messages", ask).await;
+        assert_eq!(locked.json["error"]["code"], "locked");
+    });
+}
+
+#[test]
 fn reading_sends_no_receipts_and_keeps_chats_unread() {
     let w = World::new(Level::Full, open_rates(), vec![]);
     rt().block_on(async {
@@ -655,6 +749,11 @@ fn malformed_input_is_answered_or_cut_off() {
             ("search_messages", json!({})),
             ("search_messages", json!({"text": "a", "after": "soon"})),
             ("search_messages", json!({"text": "a", "mode": "semantic"})),
+            ("search_messages", json!({"mode": "meaning", "from": "Bo"})),
+            (
+                "search_messages",
+                json!({"text": "a", "mode": "meaning", "before_id": 9}),
+            ),
             ("send_message", json!({"chat": BO, "text": "   "})),
             (
                 "send_message",

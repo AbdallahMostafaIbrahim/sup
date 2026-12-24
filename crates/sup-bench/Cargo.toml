@@ -12,6 +12,10 @@ sup-store.workspace = true
 [dev-dependencies]
 criterion = "0.7"
 egui = "0.38.1"
+# meaning_eval and meaning_scale: the real model and this process's memory.
+sup-embed.workspace = true
+tempfile = "3.27"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 [[bench]]
 name = "inbox"

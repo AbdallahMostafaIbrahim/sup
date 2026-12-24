@@ -1,0 +1,23 @@
+[package]
+name = "sup-embed"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Below-normal thread priority for indexing.
+sup-platform.workspace = true
+# The resumable, hash-checked download.
+sup-update.workspace = true
+# Runs the ONNX model on the CPU. Pure Rust, MIT or Apache-2.0.
+rten = "0.28"
+rten-tensor = "0.28"
+# The same thread pool rten runs on, to lower its threads' priority.
+rayon = "1"
+# Reads the model's tokenizer file.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3.27"

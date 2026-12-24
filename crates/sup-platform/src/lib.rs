@@ -106,6 +106,11 @@ pub fn power() -> Power {
     win::power()
 }
 
+/// Let other threads run before this one, as background work should.
+pub fn background_thread() {
+    win::background_thread();
+}
+
 /// Encrypt `data` so only the current user can decrypt it: with DPAPI on
 /// Windows, with a key in the login keychain on macOS.
 pub fn protect(data: &[u8]) -> io::Result<Vec<u8>> {
@@ -155,6 +160,14 @@ mod win {
         matches!(kind, NetworkCostType::Fixed | NetworkCostType::Variable)
             || cost.Roaming().unwrap_or(false)
             || cost.OverDataLimit().unwrap_or(false)
+    }
+
+    pub fn background_thread() {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL,
+        };
+        // SAFETY: the handle names the calling thread and needs no closing.
+        unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
     }
 
     pub fn power() -> super::Power {
@@ -246,7 +259,7 @@ mod win {
 mod win {
     pub use crate::mac::{
         keys::{protect, unprotect},
-        system::{animations_disabled, free_space, metered, power},
+        system::{animations_disabled, background_thread, free_space, metered, power},
     };
 }
 
@@ -262,6 +275,7 @@ mod win {
     pub fn animations_disabled() -> bool {
         false
     }
+    pub fn background_thread() {}
     pub fn power() -> super::Power {
         super::Power::default()
     }

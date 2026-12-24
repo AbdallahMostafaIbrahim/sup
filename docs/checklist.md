@@ -89,7 +89,7 @@ This review follows [the timeline](timeline.md) in order. Done means the listed 
 | --- | --- | --- |
 | 9 to 10. Windows and library | Partial | Shell tests cover tabs, split view and separate chat windows. Windows send plain text. Cross-chat media, private bookmarks, collections and reminders remain open. |
 | 11 to 12. Productivity | Partial | [Editor tests](../crates/sup-ui/src/editor_tests.rs) cover crop, rotation and drawing. Appearance supports theme files. Snippets, smart folders, screenshots, video trimming, scheduling and a combined timeline remain open. |
-| Later. Local AI | Open | [Timeline](timeline.md#after-v1) schedules a scope review. No feature decision recorded here. |
+| Later. Local AI | Partial | [Search by meaning](semantic-search.md) is built and off by default, with store, engine and UI tests and a measured evaluation. Check a real archive, a laptop on battery and a slower processor. The rest waits for the [scope review](timeline.md#after-v1). |
 | Later. Statistics | Open | [Roadmap](roadmap.md#ideas-to-revisit) proposes opt-in Sup Wrapped. Coverage, reset and deletion rules need tests. |
 | Later. MCP | Partial | [The server](mcp.md) is built and off by default. [Host tests](../crates/sup-mcp/tests/host.rs) cover levels, lock, turning it off, recipients, paging, limits and malformed input. [End-to-end tests](../apps/desktop/tests/mcp.rs) speak MCP over stdio to a mock Sup. Checks with Claude Desktop, Codex and a real account remain open. |
 | Later. Platforms and accounts | Open | [Product scope](../PRODUCT.md) targets Windows and one active account. A macOS port runs on the mock server; see the row below. Reassess multiple accounts, outgoing live location and Linux later. |
@@ -253,3 +253,9 @@ Each entry records the commit, evidence, open failures and the next task. Mock a
 - Built: Keychain key protection, a menu bar item, single instance, a login item, notifications, a Dock badge, Touch ID, spell checking, file drag out, location, AVFoundation video, Core Graphics PDF previews, a native menu bar, Mac shortcuts and wording, and `scripts/package-macos.sh`.
 - Changed: updates are off on macOS. The Mac app draws emoji with Apple Color Emoji.
 - Open: idle memory is about 320 MB against a 100 MB target. Notifications, Touch ID, the microphone, location and drag out need a person at a Mac. Signing, notarization and updates are described in [Sup on macOS](macos.md#what-a-public-mac-release-needs).
+
+### December 24, 2026. Search by meaning
+
+- Built: an opt-in local model with a checked download, an encrypted index beside the archive, background indexing that waits on battery, matches by meaning under the word results, and Settings → Search. Synthetic data only; nothing connected to WhatsApp. Numbers are in [search by meaning](semantic-search.md#results). Stages: `settings-search`, `meaning-on` and `search-meaning` with `--mock`.
+- Checked: the real download stopped, resumed after a restart, passed its hash check and indexed the mock chats.
+- Open: a real archive, a mouse and screen reader pass, and a slower processor.

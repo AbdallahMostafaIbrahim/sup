@@ -9,6 +9,10 @@ publish.workspace = true
 sup-core.workspace = true
 sup-store.workspace = true
 sup-protocol.workspace = true
+# Search by meaning, only when the user turns it on.
+sup-embed.workspace = true
+sup-platform.workspace = true
+sup-update.workspace = true
 tokio = { version = "1.54", features = ["rt", "sync", "time", "macros"] }
 # Link previews, only when the user turns them on. The same ureq, rustls
 # and ring that whatsapp-rust uses; image is the one Slint links.

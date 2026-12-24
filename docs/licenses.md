@@ -29,6 +29,8 @@ Measured on December 18, 2026 with cargo-about 0.9.3:
 
 Updated on December 24, 2026 for the [MCP server](mcp.md): the notices are regenerated. It adds rmcp 3.17.0 (Apache-2.0) and its schema crates, all MIT or Apache-2.0. `cargo deny` still passes with the same exception.
 
+Regenerated on December 24, 2026 for search by meaning. The notices gain 16 crates, all under Apache-2.0 or MIT, and `cargo deny --locked check licenses` still passes with the same exception.
+
 ## Findings
 
 | Component | License | What it asks | Status |
@@ -46,6 +48,8 @@ Updated on December 24, 2026 for the [MCP server](mcp.md): the notices are regen
 | libopus, built by opusic-sys | BSD-3-Clause | Reproduce the notice | In the notices with the Xiph.Org text. |
 | ring | Apache-2.0 AND ISC | Keep both | In the notices. |
 | Video and PDF | Windows Media Foundation and `Windows.Data.Pdf` | None for Sup | Part of Windows. Sup ships no FFmpeg, no PDF library and no video codec. |
+| rten 0.28, for search by meaning | MIT or Apache-2.0 | Keep the notice | In the notices, with the crates it adds. Pure Rust, no DLL. |
+| bekko-embedding-v1-a25m, the search model | MIT | Keep the notice when sharing copies | Sup does not ship it. The user's PC downloads it from its publisher after the user turns the feature on. See [search by meaning](semantic-search.md#model-and-runtime). |
 | Noto Color Emoji 2.051 | SIL OFL 1.1 | Ship the license with the font; do not sell the font alone | Embedded unmodified, with the OFL text in the notices and in [assets/fonts](../assets/fonts/OFL.txt). |
 | Phosphor icons 2.1.1 | MIT | Keep the notice | In the notices and [assets/icons/LICENSE](../assets/icons/LICENSE). |
 | Demo photos | Unsplash License | Nothing; attribution is optional | Listed in the notices and [the demo README](../assets/demo/README.md). |

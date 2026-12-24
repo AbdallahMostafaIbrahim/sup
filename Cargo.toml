@@ -15,6 +15,7 @@ sup-ui = { path = "crates/sup-ui" }
 sup-platform = { path = "crates/sup-platform" }
 sup-store = { path = "crates/sup-store" }
 sup-protocol = { path = "crates/sup-protocol" }
+sup-embed = { path = "crates/sup-embed" }
 sup-engine = { path = "crates/sup-engine" }
 sup-mcp = { path = "crates/sup-mcp" }
 sup-update = { path = "crates/sup-update" }
