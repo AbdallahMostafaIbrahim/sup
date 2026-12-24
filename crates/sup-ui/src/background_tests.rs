@@ -589,6 +589,56 @@ fn settings_open_from_the_keyboard_and_save_with_the_prefix() {
     );
 }
 
+#[test]
+fn assistants_are_off_until_chosen_and_work_from_the_keyboard() {
+    let r = rig();
+    let a = r.app.global::<crate::Assistants>();
+    assert!(!a.get_on());
+    assert_eq!(a.get_level(), 0, "read only first");
+    a.set_available(true);
+    r.app.set_settings_section(10);
+    press(&r.app, &[Key::Control], ",");
+    r.app.set_settings_section(10);
+    // Tab reaches the switch, then the levels.
+    press(&r.app, &[], &SharedString::from(Key::Tab));
+    press(&r.app, &[], " ");
+    assert!(a.get_on());
+    press(&r.app, &[], &SharedString::from(Key::Tab));
+    press(&r.app, &[], &SharedString::from(Key::Tab));
+    press(&r.app, &[], " ");
+    assert_eq!(a.get_level(), 1);
+    press(&r.app, &[], &SharedString::from(Key::Tab));
+    press(&r.app, &[], " ");
+    assert_eq!(a.get_level(), 2);
+    let keys = saved(&r);
+    assert!(keys.contains(&("settings.mcp".into(), Some("on".into()))));
+    assert!(keys.contains(&("settings.mcp-level".into(), Some("full".into()))));
+
+    // Tab goes on to the setup choice and the Copy button.
+    let done: Log<String> = Default::default();
+    let log = done.clone();
+    a.on_act(move |x| log.borrow_mut().push(x.into()));
+    a.set_activity(slint::ModelRc::new(slint::VecModel::from(vec![
+        crate::ActivityRow {
+            time: "14:05".into(),
+            client: "مساعد Code".into(),
+            tool: "Send message".into(),
+            result: "Sent".into(),
+            failed: false,
+        },
+    ])));
+    for _ in 0..12 {
+        press(&r.app, &[], &SharedString::from(Key::Tab));
+        press(&r.app, &[], &SharedString::from(Key::Return));
+        if done.borrow().iter().any(|x| x == "clear") {
+            break;
+        }
+    }
+    let done = done.borrow();
+    assert!(done.iter().any(|x| x.starts_with("copy-")), "{done:?}");
+    assert!(done.iter().any(|x| x == "clear"), "{done:?}");
+}
+
 fn row(r: &Rig, name: &str) -> crate::Entry {
     let chats = r.app.get_chats();
     (0..chats.row_count())

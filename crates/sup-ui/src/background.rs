@@ -1258,6 +1258,17 @@ impl Background {
                 app.set_settings_section(10);
                 app.set_modal("settings".into());
             }
+            // Scroll the open page: `scroll-600` moves it 600 px.
+            _ if name.starts_with("scroll-") => {
+                let size = app.window().size().to_logical(app.window().scale_factor());
+                let by = name[7..].parse().unwrap_or(0.0);
+                app.window()
+                    .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                        position: slint::LogicalPosition::new(size.width * 0.6, size.height * 0.5),
+                        delta_x: 0.0,
+                        delta_y: -by,
+                    });
+            }
             "activity-settings" => {
                 app.set_settings_section(2);
                 app.set_modal("settings".into());
