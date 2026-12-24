@@ -15,7 +15,12 @@ egui = "0.38.1"
 # meaning_eval and meaning_scale: the real model and this process's memory.
 sup-embed.workspace = true
 tempfile = "3.27"
+
+[target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"
 
 [[bench]]
 name = "inbox"

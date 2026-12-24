@@ -18,6 +18,7 @@ pub fn rows(text: &str) -> Vec<Vec<&str>> {
 }
 
 /// Memory only this process uses, in MB.
+#[cfg(windows)]
 pub fn private_mb() -> f64 {
     use windows_sys::Win32::System::{
         ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX},
@@ -29,6 +30,21 @@ pub fn private_mb() -> f64 {
         let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
         GetProcessMemoryInfo(GetCurrentProcess(), (&raw mut m).cast(), size);
         m.PrivateUsage as f64 / 1e6
+    }
+}
+
+/// The footprint Activity Monitor shows as Memory, in MB.
+#[cfg(target_os = "macos")]
+pub fn private_mb() -> f64 {
+    // SAFETY: zero is a valid bit pattern, and the flavor matches the struct.
+    unsafe {
+        let mut m: libc::rusage_info_v4 = std::mem::zeroed();
+        libc::proc_pid_rusage(
+            std::process::id() as i32,
+            libc::RUSAGE_INFO_V4,
+            (&raw mut m).cast(),
+        );
+        m.ri_phys_footprint as f64 / 1e6
     }
 }
 

@@ -67,6 +67,8 @@ jobs:
   package-macos:
     name: Package ${{ matrix.flavor }} for macOS
     runs-on: macos-15
+    env:
+      NEXTEST_NO_FAIL_FAST: '1'
     strategy:
       fail-fast: false
       matrix:
