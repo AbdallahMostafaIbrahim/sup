@@ -25,7 +25,7 @@ Keep the user's [logo](../assets/icon.svg). Use Impeccable and Design Taste for 
 | Week 7 | Packaged release candidate and manual review | All V1 workflows tested offline |
 | Week 8 | V1 decision and fixes | Review findings and any owner-run compatibility checks |
 | Weeks 9 to 12 | Optional productivity releases | Stable V1 |
-| Later | Local AI, Wrapped and MCP experiments | Separate scope and privacy decisions |
+| Later | Local AI and Wrapped experiments. The MCP server is [built](mcp.md) | Separate scope and privacy decisions |
 
 ## Week 1. Prove the desktop experience
 
@@ -121,7 +121,7 @@ Keep the user's [logo](../assets/icon.svg). Use Impeccable and Design Taste for 
 - [ ] Weeks 11 and 12. Add snippets, smart folders, screenshot annotation, image tools, video trimming and theme import or export. Evaluate individual scheduled messages with overdue confirmation and an optional combined timeline. Done: an image editor with crop, rotate, flip, pen, pixelate, text and emoji, and theme import and export. Open: snippets, smart folders, screenshot capture, video trimming and scheduled messages.
 - [ ] Revisit local AI on December 23, 2026. The reminder is scheduled. Decide separately on prioritization, transcription, translation, OCR, summaries and semantic search. Keep models optional, local and unloaded by default.
 - [ ] Prepare opt-in statistics once storage is stable. Respect deletion and expiry. Plan a 2027 Sup Wrapped with coverage dates, favorite contacts, groups and emoji, a reset control and a private sharing preview. Done: a home page with local statistics that skips deleted messages. Open: an opt-in switch, a reset control, Wrapped and its sharing preview.
-- [ ] Evaluate a disabled-by-default local MCP server with read-only access to explicitly selected conversations. Decide access controls before exposing data. Keep sending out of scope.
+- [x] Build a local MCP server that is off by default. The owner dropped the read-only scope and asked for everything a user can do in Sup. Settings sets the access level: read only, read and write, or full. See [the MCP server](mcp.md).
 - [ ] Reassess multiple active accounts, outgoing live location, Linux and macOS after Windows stabilizes.
 
 ## Handoff for each work session

@@ -91,7 +91,7 @@ This review follows [the timeline](timeline.md) in order. Done means the listed 
 | 11 to 12. Productivity | Partial | [Editor tests](../crates/sup-ui/src/editor_tests.rs) cover crop, rotation and drawing. Appearance supports theme files. Snippets, smart folders, screenshots, video trimming, scheduling and a combined timeline remain open. |
 | Later. Local AI | Open | [Timeline](timeline.md#after-v1) schedules a scope review. No feature decision recorded here. |
 | Later. Statistics | Open | [Roadmap](roadmap.md#ideas-to-revisit) proposes opt-in Sup Wrapped. Coverage, reset and deletion rules need tests. |
-| Later. MCP | Open | The roadmap proposes an access review before any selected conversation is exposed. |
+| Later. MCP | Partial | [The server](mcp.md) is built and off by default. [Host tests](../crates/sup-mcp/tests/host.rs) cover levels, lock, turning it off, recipients, paging, limits and malformed input. [End-to-end tests](../apps/desktop/tests/mcp.rs) speak MCP over stdio to a mock Sup. Checks with Claude Desktop, Codex and a real account remain open. |
 | Later. Platforms and accounts | Open | [Product scope](../PRODUCT.md) targets Windows and one active account. Reassess multiple accounts, outgoing live location, Linux and macOS later. |
 
 ## Queued UI requests

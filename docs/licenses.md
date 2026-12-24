@@ -25,6 +25,8 @@ Measured on December 18, 2026 with cargo-about 0.9.3:
 - The notices list 413 crates. By the license cargo-about picked for each: Apache-2.0 297, MIT 69, Unicode-3.0 27, ISC 24, BSD-3-Clause 23, MPL-2.0 11, Zlib 3, BSL-1.0 2, BSD-2-Clause 1, CDLA-Permissive-2.0 1, MIT-0 1, plus Slint's royalty-free license.
 - `cargo deny --locked check licenses` passed with one scoped exception, below.
 
+Updated on December 24, 2026 for the [MCP server](mcp.md): the notices are regenerated. It adds rmcp 3.17.0 (Apache-2.0) and its schema crates, all MIT or Apache-2.0. `cargo deny` still passes with the same exception.
+
 ## Findings
 
 | Component | License | What it asks | Status |

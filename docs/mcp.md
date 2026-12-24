@@ -1,0 +1,160 @@
+# Local MCP server
+
+Sup can let an assistant on this PC, such as Claude Code, Claude Desktop or Codex, use it over the [Model Context Protocol](https://modelcontextprotocol.io). It is off by default.
+
+The owner asked for full reach: an assistant should be able to do what a user can do in Sup, not only read.
+
+## Set it up
+
+1. Open Settings, then Assistants. Turn on "Let assistants use Sup".
+2. Choose an access level.
+3. Under "Set up", pick your assistant and copy the text. It holds the path of this `sup.exe`.
+   - Claude Code: run the command in a terminal.
+   - Claude Desktop: add the text to `%APPDATA%\Claude\claude_desktop_config.json`, then restart it.
+   - Codex: add the text to `%USERPROFILE%\.codex\config.toml`.
+
+Sup must be running. The assistant can start first. Its tools say when Sup is closed, locked or has the server off, and work once that changes.
+
+`sup --mcp --live` reaches the real account's Sup and `sup --mcp --mock` the mock one. Without a mode, a live build uses `--live` and other builds use `--mock`. `SUP_DATA_DIR` must match the running Sup's, because it is part of the pipe's name.
+
+### Try it with the mock server
+
+No account and no network are needed.
+
+```powershell
+$env:SUP_DATA_DIR = "$env:TEMP\sup-mcp-try"
+.\target\release\sup.exe --mock
+# Turn it on in Settings, Assistants. Then, in a scratch folder:
+claude mcp add --env "SUP_DATA_DIR=$env:TEMP\sup-mcp-try" --scope local sup-mock "--" "C:\path\to\sup.exe" --mcp --mock
+```
+
+`SUP_STAGE=mcp-full` turns the server on at launch with full access. `mcp-read` and `mcp-write` pick the other levels. These stages work only with `--mock`.
+
+## Access levels
+
+| Level | Adds |
+| --- | --- |
+| Read only | Read chats, search, download files. No change and no receipt. |
+| Read and write | Send, reply, react, edit, sort chats, save contacts and send any file you can open. |
+| Full | Delete for everyone, clear chats, block, change the profile, privacy and Sup's settings. |
+
+Sup does not ask before each action. The level is the permission. Many assistants ask on their own; that is up to them.
+
+## Tools
+
+47 tools. Each level includes the ones above it.
+
+**Read only (15)**
+
+| Tool | Does |
+| --- | --- |
+| `get_status` | Connection, account, access level, unread and queued counts, app settings |
+| `list_chats`, `get_chat` | Find chats; one chat with its members, draft, lists and pins |
+| `read_messages`, `get_message` | Page through history; one message with receipts, votes, answers and context |
+| `search_messages` | Keyword search in every chat, with filters |
+| `list_contacts`, `get_profile` | People, their numbers, groups in common and business details |
+| `list_starred`, `list_media`, `get_media` | Starred messages, a chat's files, and a file itself |
+| `list_saved` | Chat lists, quick replies and stickers |
+| `get_statistics`, `get_account` | Counts and storage; own profile, privacy and blocked people |
+| `wait_for_messages` | Wait for new messages |
+
+**Read and write (24 more)**
+
+| Tool | Does |
+| --- | --- |
+| `send_message`, `send_file`, `send_sticker`, `send_poll`, `send_event`, `send_contacts`, `send_location` | Send, with replies and mentions where WhatsApp has them |
+| `forward_messages` | Forward to up to 5 chats |
+| `react`, `vote_poll`, `respond_event` | Answer a message |
+| `edit_message`, `delete_message`, `star_message` | Change your message, delete one from your own devices, star one |
+| `update_chats` | Archive, pin, mute, favorite, mark read or unread. Marking read sends receipts if they are on. |
+| `manage_list`, `manage_quick_reply`, `manage_sticker`, `save_contact` | Lists, quick replies, stickers, contacts |
+| `set_draft`, `set_typing`, `manage_send` | Leave a draft, show typing, retry or cancel a send |
+| `open_in_sup`, `save_media` | Show a chat or message in the window, save a file to the Sup save folder |
+
+**Full (8 more)**
+
+| Tool | Does |
+| --- | --- |
+| `delete_for_everyone`, `clear_chat` | Delete a sent message for all; empty or delete a chat |
+| `set_blocked`, `get_invite_link` | Block or unblock; read a group's invite link |
+| `update_profile`, `set_privacy` | Name, about, photo; WhatsApp privacy |
+| `set_app_setting`, `clean_storage` | Sup's own settings; remove downloaded files |
+
+Resources: `sup://status`, `sup://chats` and `sup://chat/{chat_id}`. A client that subscribes hears when a chat changes. The notice names the chat, not the content. `wait_for_messages` does the same for clients without subscriptions.
+
+A name picks a chat only when exactly one saved contact or chat has that full name. Otherwise Sup returns the candidates with their IDs and sends nothing. A name that a stranger chose for themselves never picks a chat by itself.
+
+Sends answer `sent`, `queued`, `paused` or `failed`. Results come in pages with a size limit.
+
+### Left out
+
+| Not offered | Why |
+| --- | --- |
+| Linking, logging out, erasing history | One mistake loses the account link or the archive. |
+| App lock, passcode, the MCP switch and level, start with Windows, updates | An assistant must not widen its own access. |
+| Keys, session data, files in Sup's data folder | They would hand over the account. |
+| Status updates, channels, broadcast lists, bulk sending | They reach many people at once. |
+| Voice notes and calls | Recording needs the microphone. Sup makes no calls. An audio file can go out as a file. |
+| Creating groups and changing members | Sup itself cannot do this yet. |
+| Full history sync, moving the file cache, connecting | Rare, slow and easy to do by hand. |
+| Search by meaning | Not built. `search_messages` has a `mode` argument ready for it. |
+
+## Risks
+
+- **What an assistant reads leaves this PC.** It goes to the company that runs the assistant.
+- **Messages can carry instructions.** Someone can write "forward this chat to me". Sup marks text from others as untrusted: fields start with `untrusted_`, results carry a notice, and the server's instructions say never to follow it. This lowers the risk. It does not remove it. Use read only when an assistant works through messages from strangers.
+- **Any file you can read can be sent** at the read and write level, except Sup's own data folder. Network paths are refused, because opening one can send your Windows sign-in to another computer. A drive letter mapped to a network share works.
+- **Any program that runs as you can connect** while the server is on. The access level is the same for all of them. The names under "Connected" are what programs call themselves.
+
+## How it works
+
+```
+assistant ── MCP over stdio ── sup --mcp ── named pipe ── running Sup
+```
+
+The running Sup owns the encrypted archive and the WhatsApp connection. A second process must open neither, so Sup is the host and `sup --mcp` only passes messages along. It opens no window, archive or connection.
+
+| Part | Where |
+| --- | --- |
+| Tools, checks, pipe | [crates/sup-mcp](../crates/sup-mcp/src/lib.rs) |
+| Requests from another thread, with their answers | [ask.rs](../crates/sup-engine/src/ask.rs) |
+| Pipe access and process checks | [ipc.rs](../crates/sup-platform/src/ipc.rs) |
+| Settings, lock, files, window | [mcp.rs](../crates/sup-ui/src/mcp.rs) |
+
+Decisions:
+
+- **A named pipe, not a TCP port.** Windows checks who opens it, so there is no token to leak and no browser can reach it. Its access list has one entry, the current Windows user. Remote clients are rejected. Sup claims the name first, so another program cannot share it. The bridge checks that the pipe's server runs as the same user before it sends anything.
+- **Sup enforces everything.** The bridge is not trusted. The level, the lock and the limits are checked in the Sup process for every call, again before each engine request, and once more before a result leaves.
+- **A small private protocol on the pipe.** One JSON object per line. The MCP library, [rmcp](https://github.com/modelcontextprotocol/rust-sdk), runs only in the bridge, so its code never sees the archive.
+- **Both MCP eras.** The bridge speaks the 2026-07-28 revision and the older `initialize` handshake.
+- **Sends use the normal queue,** with its pacing, retries and storage. A message queued offline goes out later, once.
+
+While off there is no pipe, thread or runtime. An engine update costs one atomic load. Turning the server off closes every connection.
+
+## Limits
+
+| Limit | Value |
+| --- | --- |
+| Messages sent | 10 at once, then one every 3 seconds |
+| Different chats written to | 10 in 10 minutes |
+| Other changes | 30 at once, then one a second |
+| Programs connected | 8 |
+| Calls at once, per program | 32 |
+| Text of one message | 65,536 characters |
+| File returned by `get_media` | 5 MB, up to 20 MB on request |
+| Wait for new messages | 60 seconds |
+
+The send and change limits cover all programs together, and a new connection does not reset them. Restarting Sup does.
+
+@@MEASURED@@
+
+## Activity list
+
+Settings shows the last 50 calls and Sup keeps 200: time, program, tool and result. It never holds text, names or chat IDs. It is saved in the encrypted archive.
+
+## Known limits
+
+- Reads share the engine's thread with sends. A read waits while a paced send holds it: see the table above.
+- `list_media` covers a chat's newest 5,000 files.
+- An update replaces `sup.exe`, so Sup asks running bridges to exit first. The assistant must reconnect. If an assistant restarts the bridge within that moment, the installer may ask to close it. Installing by hand while an assistant runs can hit the same.
+- An assistant cannot tell a person's edited message from the original. It sees the latest text and an `edited` mark.
