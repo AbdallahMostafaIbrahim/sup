@@ -73,7 +73,7 @@ impl Case {
             return vec![];
         };
         store
-            .search(&[embed(text)], &scope, 10, 0.3, NOW)
+            .search(&[embed(text)], &scope, 10, over(0.3), NOW)
             .unwrap()
             .iter()
             .map(|h| h.id)
@@ -88,6 +88,13 @@ fn note<'a>() -> NewMessage<'a> {
         sender_name: "Bo Mock",
         ts: 1000,
         ..Default::default()
+    }
+}
+
+fn over(floor: f32) -> Cutoff {
+    Cutoff {
+        floor,
+        ..Cutoff::NONE
     }
 }
 
@@ -109,7 +116,7 @@ fn has_vector(store: &MeaningStore, id: i64) -> bool {
             .vectors
             .prepare(&format!("SELECT 1 FROM {table} WHERE id = ?1"))
             .unwrap()
-            .exists([id])
+            .exists([key(id)])
             .unwrap()
     })
 }
@@ -314,14 +321,29 @@ fn results_follow_the_filter_and_the_score() {
     assert_eq!(case.find(&mut store, q, &early), [half]);
     // The floor and the limit cut from the weak end.
     let scope = case.archive().scope(&all).unwrap().unwrap();
-    let hits = store.search(&[embed(q)], &scope, 10, 0.95, NOW).unwrap();
+    let hits = store
+        .search(&[embed(q)], &scope, 10, over(0.95), NOW)
+        .unwrap();
     assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [full]);
     assert!(hits[0].score > 0.99 && hits[0].ts == 1000);
-    let one = store.search(&[embed(q)], &scope, 1, 0.0, NOW).unwrap();
+    let one = store
+        .search(&[embed(q)], &scope, 1, over(0.0), NOW)
+        .unwrap();
     assert_eq!(one.len(), 1);
+    // So does the distance from the best match the filter lets through.
+    let near = Cutoff {
+        floor: 0.0,
+        margin: 0.05,
+    };
+    let hits = store.search(&[embed(q)], &scope, 10, near, NOW).unwrap();
+    assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [full]);
+    let scope = case.archive().scope(&me).unwrap().unwrap();
+    let hits = store.search(&[embed(q)], &scope, 10, near, NOW).unwrap();
+    assert_eq!(hits.iter().map(|h| h.id).collect::<Vec<_>>(), [mine]);
+    let scope = case.archive().scope(&all).unwrap().unwrap();
     // The closest of several queries counts.
     let two = [embed("unrelated words"), embed(q)];
-    let hits = store.search(&two, &scope, 1, 0.3, NOW).unwrap();
+    let hits = store.search(&two, &scope, 1, over(0.3), NOW).unwrap();
     assert_eq!(hits[0].id, full);
 }
 
@@ -350,7 +372,7 @@ fn many_vectors_still_rank_as_an_exact_search_does() {
     let scope = Scope::default();
     let query = embed("w3 x5 y7");
     let hits = store
-        .search(std::slice::from_ref(&query), &scope, 10, 0.0, NOW)
+        .search(std::slice::from_ref(&query), &scope, 10, over(0.0), NOW)
         .unwrap();
     let mut exact: Vec<f32> = texts
         .iter()

@@ -101,8 +101,13 @@ impl Tokenizer {
             merges: rules,
         } = file.model;
         let id = |s: &str| vocab.get(&Word(Cow::Borrowed(s))).copied();
+        // The tab has no byte token, because it is a token itself.
         let bytes = (0..=255u8)
-            .map(|b| id(&format!("<0x{b:02X}>")).ok_or("a byte token is missing"))
+            .map(|b| {
+                id(&format!("<0x{b:02X}>"))
+                    .or_else(|| id(&char::from(b).to_string()).filter(|_| b.is_ascii()))
+                    .ok_or("a byte token is missing")
+            })
             .collect::<Result<_, _>>()?;
         if id("<eos>") != Some(EOS as u32) || id("<bos>") != Some(BOS as u32) {
             return Err("the special tokens moved".into());

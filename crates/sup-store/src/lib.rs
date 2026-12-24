@@ -22,7 +22,7 @@ pub use archive::{
     sticker_emojis,
 };
 pub use keys::{Key, KeyFiles, Protector, Unprotected, WindowsUser};
-pub use meaning::{Batch, DIMS, MeaningFiles, MeaningHit, MeaningStore};
+pub use meaning::{Batch, Cutoff, DIMS, MeaningFiles, MeaningHit, MeaningStore};
 pub use media::{CacheReader, CacheWriter, MediaCache};
 pub use stats::{Stats, Tally, TopChat};
 

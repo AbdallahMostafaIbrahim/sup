@@ -26,13 +26,19 @@ use sup_core::Rich;
 
 /// Numbers per vector.
 pub const DIMS: usize = 256;
-/// Nearest vectors by their one-bit codes that get an exact score.
+/// Best vectors by their one-bit codes that get an exact score.
 const CANDIDATES: usize = 2000;
 /// Queue entries read at once.
 const QUEUE_PAGE: usize = 5000;
 
-type Code = [u64; DIMS / 64];
+type Code = [u8; DIMS / 8];
 
+fn key(id: i64) -> i64 {
+    -id
+}
+
+/// Rows are keyed by the negative message ID. The first pass goes from the
+/// newest message back, so its rows still append and fill their pages.
 const TABLES: &str =
     "CREATE TABLE IF NOT EXISTS vectors (id INTEGER PRIMARY KEY, vec BLOB NOT NULL) STRICT;
      CREATE TABLE IF NOT EXISTS codes (id INTEGER PRIMARY KEY, code BLOB NOT NULL) STRICT;
@@ -149,6 +155,23 @@ pub struct Batch {
     cursor: Option<i64>,
     /// Backfill rows this batch covers, with those that have no text.
     rows: u64,
+}
+
+/// Which matches are good enough to show.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cutoff {
+    /// Scores under this are weak.
+    pub floor: f32,
+    /// Scores this far under the best one are noise next to it.
+    pub margin: f32,
+}
+
+impl Cutoff {
+    /// Every match, for measuring.
+    pub const NONE: Self = Self {
+        floor: f32::MIN,
+        margin: f32::INFINITY,
+    };
 }
 
 /// A message found by meaning. `score` is the cosine, up to 1.
@@ -321,8 +344,8 @@ impl MeaningStore {
             let mut vec = tx.prepare_cached("DELETE FROM vectors WHERE id = ?1")?;
             let mut code = tx.prepare_cached("DELETE FROM codes WHERE id = ?1")?;
             for id in &ids {
-                removed |= vec.execute([id])? > 0;
-                removed |= code.execute([id])? > 0;
+                removed |= vec.execute([key(*id)])? > 0;
+                removed |= code.execute([key(*id)])? > 0;
             }
         }
         tx.commit()?;
@@ -386,7 +409,7 @@ impl MeaningStore {
             let done = self
                 .vectors
                 .prepare_cached("SELECT 1 FROM codes WHERE id = ?1")?
-                .exists([id])?;
+                .exists([key(id)])?;
             items.extend(text.filter(|_| !done).map(|t| (id, t)));
         }
         Ok(Some(Batch {
@@ -410,8 +433,8 @@ impl MeaningStore {
             let mut code = tx.prepare_cached("INSERT OR REPLACE INTO codes VALUES (?1, ?2)")?;
             for ((id, _), v) in batch.items.iter().zip(vectors) {
                 let c = code_of(v);
-                vec.execute(params![id, small(v)])?;
-                code.execute(params![id, code_bytes(&c)])?;
+                vec.execute(params![key(*id), small(v)])?;
+                code.execute(params![key(*id), c.as_slice()])?;
                 if let Some(all) = &mut self.codes {
                     all.ids.push(*id);
                     all.codes.push(c);
@@ -450,15 +473,15 @@ impl MeaningStore {
         Ok(())
     }
 
-    /// The closest messages to any of `queries`, best first, with a score
-    /// of at least `min_score`. Sweeps first. One-bit codes pick the
-    /// candidates and full vectors rank them.
+    /// The closest messages to any of `queries` that pass `cutoff`, best
+    /// first. Sweeps first. One-bit codes pick the candidates and full vectors
+    /// rank them.
     pub fn search(
         &mut self,
         queries: &[Vec<f32>],
         scope: &Scope,
         limit: usize,
-        min_score: f32,
+        cutoff: Cutoff,
         now: i64,
     ) -> Result<Vec<MeaningHit>> {
         self.sweep()?;
@@ -490,14 +513,17 @@ impl MeaningStore {
                 .prepare_cached("SELECT vec FROM vectors WHERE id = ?1")?;
             for id in near {
                 let score = read
-                    .query_row([id], |r| Ok(best_cosine(queries, r.get_ref(0)?.as_blob()?)))
+                    .query_row([key(id)], |r| {
+                        Ok(best_cosine(queries, r.get_ref(0)?.as_blob()?))
+                    })
                     .optional()?;
-                scored.extend(score.filter(|s| *s >= min_score).map(|s| (s, id)));
+                scored.extend(score.filter(|s| *s >= cutoff.floor).map(|s| (s, id)));
             }
         }
         scored.sort_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
         // The archive has the last word on what exists and passes the
-        // filter.
+        // filter. The best match that does sets the margin.
+        let mut best = None;
         let mut check = self.history.prepare_cached(&format!(
             "SELECT m.ts FROM messages m WHERE 1{}{} AND m.id = ? AND m.deleted = 0
                  AND m.view_once = 0 AND (m.expires_at IS NULL OR m.expires_at > ?)",
@@ -505,12 +531,18 @@ impl MeaningStore {
         ))?;
         let mut hits = vec![];
         for (score, id) in scored {
+            if best.is_some_and(|b| score < b - cutoff.margin) {
+                break;
+            }
             let mut args = scope.args.clone();
             args.extend([id.into(), now.into()]);
             let ts = check
                 .query_row(rusqlite::params_from_iter(args.iter()), |r| r.get(0))
                 .optional()?;
-            hits.extend(ts.map(|ts| MeaningHit { id, ts, score }));
+            if let Some(ts) = ts {
+                best.get_or_insert(score);
+                hits.push(MeaningHit { id, ts, score });
+            }
             if hits.len() >= limit {
                 break;
             }
@@ -527,12 +559,9 @@ impl MeaningStore {
             let mut read = self.vectors.prepare("SELECT id, code FROM codes")?;
             let mut rows = read.query([])?;
             while let Some(r) = rows.next()? {
-                let mut code = Code::default();
                 let blob = r.get_ref(1)?.as_blob().map_err(rusqlite::Error::from)?;
-                for (word, bytes) in code.iter_mut().zip(blob.chunks(8)) {
-                    *word = bytes.try_into().map_or(0, u64::from_le_bytes);
-                }
-                all.ids.push(r.get(0)?);
+                let code = blob.try_into().map_err(|_| StoreError::Incomplete)?;
+                all.ids.push(key(r.get(0)?));
                 all.codes.push(code);
             }
         }
@@ -619,13 +648,9 @@ fn meaning_text(text: &str, file: Option<&str>, rich: Option<&Rich>) -> Option<S
 fn code_of(v: &[f32]) -> Code {
     let mut code = Code::default();
     for (i, x) in v.iter().enumerate() {
-        code[i / 64] |= u64::from(*x > 0.0) << (i % 64);
+        code[i / 8] |= u8::from(*x > 0.0) << (i % 8);
     }
     code
-}
-
-fn code_bytes(code: &Code) -> Vec<u8> {
-    code.iter().flat_map(|w| w.to_le_bytes()).collect()
 }
 
 /// One byte per number. The largest becomes 127, and scoring divides by the
@@ -660,51 +685,57 @@ fn best_cosine(queries: &[Vec<f32>], vec: &[u8]) -> f32 {
         .fold(f32::MIN, f32::max)
 }
 
-/// The [`CANDIDATES`] messages whose codes differ least from a query's.
-fn nearest(codes: &Codes, queries: &[Vec<f32>], allowed: Option<&HashSet<i64>>) -> Vec<i64> {
-    let wanted: Vec<Code> = queries.iter().map(|q| code_of(q)).collect();
-    let distance = |c: &Code| {
-        wanted
-            .iter()
-            .map(|w| {
-                w.iter()
-                    .zip(c)
-                    .map(|(a, b)| (a ^ b).count_ones())
-                    .sum::<u32>()
+/// What each byte of a code adds to its score for one query: the query's
+/// numbers with the signs that byte stands for, as whole numbers. This
+/// keeps the query's sizes, which comparing two codes would lose.
+struct Signs(Vec<[i16; 256]>);
+
+impl Signs {
+    fn new(query: &[f32]) -> Self {
+        let table = |eight: &[f32]| {
+            std::array::from_fn(|byte| {
+                let sum: f32 = eight
+                    .iter()
+                    .enumerate()
+                    .map(|(bit, x)| if byte >> bit & 1 == 1 { *x } else { -*x })
+                    .sum();
+                // A unit vector's eight numbers add up to under 3.
+                (sum * 8000.0) as i16
             })
-            .min()
-            .unwrap_or(u32::MAX) as u16
-    };
-    let open = |id: &i64| allowed.is_none_or(|a| a.contains(id));
-    let all: Vec<(u16, i64)> = match allowed {
-        // A small scope skips the count below.
-        Some(a) if a.is_empty() => vec![],
-        _ => codes
-            .ids
-            .iter()
-            .zip(&codes.codes)
-            .filter(|(id, _)| open(id))
-            .map(|(id, c)| (distance(c), *id))
-            .collect(),
-    };
-    if all.len() <= CANDIDATES {
-        return all.into_iter().map(|(_, id)| id).collect();
+        };
+        Self(query.chunks(8).map(table).collect())
     }
-    // Count each distance to find where the nearest ones end.
-    let mut counts = [0usize; DIMS + 1];
-    all.iter().for_each(|(d, _)| counts[usize::from(*d)] += 1);
-    let mut taken = 0;
-    let cut = counts
+
+    fn score(&self, code: &Code) -> i32 {
+        self.0
+            .iter()
+            .zip(code)
+            .map(|(table, byte)| i32::from(table[usize::from(*byte)]))
+            .sum()
+    }
+}
+
+/// The [`CANDIDATES`] messages whose codes suit a query best, in the order
+/// of their rows, so reading the vectors goes through the file once.
+fn nearest(codes: &Codes, queries: &[Vec<f32>], allowed: Option<&HashSet<i64>>) -> Vec<i64> {
+    let signs: Vec<Signs> = queries.iter().map(|q| Signs::new(q)).collect();
+    let mut all: Vec<(i32, i64)> = codes
+        .ids
         .iter()
-        .position(|n| {
-            taken += n;
-            taken >= CANDIDATES
+        .zip(&codes.codes)
+        .filter(|(id, _)| allowed.is_none_or(|a| a.contains(id)))
+        .map(|(id, c)| {
+            let best = signs.iter().map(|s| s.score(c)).max();
+            (best.unwrap_or(i32::MIN), *id)
         })
-        .unwrap_or(DIMS) as u16;
-    let mut near: Vec<(u16, i64)> = all.into_iter().filter(|(d, _)| *d <= cut).collect();
-    near.sort_unstable();
-    near.truncate(CANDIDATES);
-    near.into_iter().map(|(_, id)| id).collect()
+        .collect();
+    if all.len() > CANDIDATES {
+        all.select_nth_unstable_by(CANDIDATES, |a, b| b.cmp(a));
+        all.truncate(CANDIDATES);
+    }
+    let mut ids: Vec<i64> = all.into_iter().map(|(_, id)| id).collect();
+    ids.sort_unstable_by_key(|id| key(*id));
+    ids
 }
 
 #[cfg(test)]

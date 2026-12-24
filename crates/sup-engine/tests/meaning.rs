@@ -101,6 +101,7 @@ fn fake_model() -> model::Model {
             sha256: sup_update::fetch::sha256_file(tmp.path()).unwrap(),
         }],
         min_score: 0.5,
+        margin: 1.0,
     }
 }
 

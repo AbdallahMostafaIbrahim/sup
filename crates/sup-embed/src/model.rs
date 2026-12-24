@@ -36,10 +36,12 @@ pub struct Model {
     /// Scores under this are not shown. Measured per model; see
     /// docs/semantic-search.md.
     pub min_score: f32,
+    /// Scores this far under the best match are not shown either.
+    pub margin: f32,
 }
 
 /// The model Sup uses: bekko-embedding-v1-a25m, MIT, at a fixed revision.
-/// Updating it means new sizes, new hashes and a new `min_score`.
+/// Updating it means new sizes, new hashes and new cutoffs.
 pub fn pinned() -> Model {
     const REPO: &str = "hotchpotch/bekko-embedding-v1-a25m";
     const REVISION: &str = "44f0b8af0f487acd0ccf1a7cb7ae7a29a6dfc09c";
@@ -65,7 +67,8 @@ pub fn pinned() -> Model {
                 "8bd47075711f75a143d1b78e01a41cc65c1c591b00d3cfeffc23db07adce1392",
             ),
         ],
-        min_score: 0.42,
+        min_score: 0.32,
+        margin: 0.12,
     }
 }
 

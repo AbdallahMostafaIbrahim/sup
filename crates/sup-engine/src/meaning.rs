@@ -31,7 +31,9 @@ use std::{
 };
 use sup_core::query::SearchFilter;
 use sup_embed::{Embedder, Loader, model::Model};
-use sup_store::{Batch, MeaningFiles, MeaningHit, MeaningStore, Scope, StoreError, StoredMessage};
+use sup_store::{
+    Batch, Cutoff, MeaningFiles, MeaningHit, MeaningStore, Scope, StoreError, StoredMessage,
+};
 use tokio::sync::mpsc as async_mpsc;
 
 /// The saved state key that says the feature is on.
@@ -811,11 +813,15 @@ impl Indexer {
         let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
         let queries = self.vectors(&texts)?;
         let now = (self.clock)();
-        let floor = self.setup.model.min_score;
+        let model = &self.setup.model;
+        let cutoff = Cutoff {
+            floor: model.min_score,
+            margin: model.margin,
+        };
         let Some(store) = &mut self.store else {
             return Ok((vec![], Coverage::Unavailable));
         };
-        let hits = store.search(&queries, &q.scope, q.limit, floor, now)?;
+        let hits = store.search(&queries, &q.scope, q.limit, cutoff, now)?;
         self.used = Instant::now();
         let coverage = if store.complete() && self.pending == 0 {
             Coverage::Full
