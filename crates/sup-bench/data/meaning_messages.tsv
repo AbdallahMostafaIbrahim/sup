@@ -1,0 +1,160 @@
+# Made-up chat messages for the meaning search evaluation. id<TAB>text
+r1	You have to try Sequoia's little sister on the Nile, the grilled sea bass is unreal
+r2	We ate at that new Lebanese spot in Zamalek last night, best fattoush I've had
+r3	جربوا المطعم الهندي اللي في المعادي، الأكل هناك تحفة
+r4	رحنا امبارح ناكل سمك في اسكندرية وكان لذيذ جدا
+r5	gerebt el mat3am el gedid fel tagamo3, el akl kan tohfa
+r6	The burger place near the office closed down, so sad
+r7	Mama's koshari beats any place downtown
+d1	Your appointment with Dr. Salma is on Tuesday at 4:30
+d2	الكشف عند دكتور العظام يوم الخميس الساعة ستة
+d3	لازم تروح للدكتور، الكحة دي طولت أوي
+d4	The dentist moved me to next Monday morning
+d5	ma3ad el doctor bokra el sa3a 5
+d6	The blood test results came back and everything is normal
+d7	Take the antibiotic twice a day after food for a week
+d8	خد حباية الضغط قبل الفطار كل يوم
+w1	The wifi code is written on the back of the router
+w2	كلمة سر النت: blue-table-77
+w3	el password beta3 el wifi: nour2020
+w4	I forgot my email login again, can you reset it?
+f1	My flight lands at 11pm, can you pick me up from the airport?
+f2	الطيارة هتتأخر ساعتين بسبب الجو
+f3	el tayara weslet badry, ana mestany fel sala
+f4	I booked the train to Luxor for Friday morning, two seats
+f5	حجزت تذاكر الأتوبيس لدهب يوم الأربع بالليل
+f6	Don't forget your passport and the visa papers
+f7	نسيت جواز السفر في البيت، ارجع هاته
+h1	The landlord wants two months deposit plus the first month
+h2	صاحب الشقة رفع الإيجار ألف جنيه من أول السنة
+h3	We found a flat with three bedrooms and a balcony overlooking the park
+h4	el sha22a gamda bas el egar ghaly awy
+h5	السباك جاي بكرة يصلح الحنفية اللي بتنقط
+h6	The electricity went out in the whole building again
+h7	النور قاطع من الصبح والتلاجة سايحة
+h8	Can you water my plants while I'm away?
+m1	I transferred you 500 pounds for the gift, check your account
+m2	حولتلك الفلوس على البنك من شوية
+m3	7awelt el floos 3ala vodafone cash
+m4	You still owe me for the cinema tickets
+m5	المرتب نزل ولا لسه؟
+m6	Salaries will be late this month because of the holiday
+m7	The invoice total was wrong, they charged us twice
+m8	سددت قسط العربية النهارده
+j1	She got the job! She starts at the new company in January
+j2	قدمت استقالتي النهارده وحاسس براحة
+j3	The interview went well, they asked about my last project
+j4	عندي مقابلة شغل يوم الحد ادعيلي
+j5	ana et2abelt fel shoghl el gedid!
+j6	My manager approved the vacation, I'm off for ten days
+j7	الاجتماع اتأجل لبعد الضهر
+j8	We need to finish the slides before the client call at noon
+j9	ابعتلي العرض التقديمي قبل ما المدير يسأل عليه
+j10	The deadline moved to the end of the month
+s1	Exam results are out, I passed everything
+s2	نتيجة الثانوية ظهرت وجابت 95 في المية
+s3	The math final is going to cover chapters four to nine
+s4	عندي امتحان فيزيا بكرة ولسه ما ذاكرتش
+s5	3andy emte7an bokra w mesh mezaker 7aga
+s6	Can you send me the lecture notes from Wednesday?
+s7	المحاضرة اتلغت عشان الدكتور تعبان
+p1	Happy birthday! Wishing you a wonderful year
+p2	كل سنة وانت طيب يا حبيبي وعقبال مية سنة
+p3	kol sana w enti tayeba ya 2amar
+p4	We're throwing a surprise party for Nadia on Saturday, don't tell her
+p5	الفرح يوم الجمعة في قاعة على النيل
+p6	They got engaged last night, she said yes!
+p7	Ahmed w Mona 5atabo embare7
+p8	Bring a cake and candles, I'll handle the balloons
+p9	مبروك المولود الجديد، ربنا يحفظه
+p10	The baby was born this morning, 3.2 kilos, both are healthy
+c1	The car broke down on the ring road, waiting for a tow truck
+c2	العربية عطلت مني على الدائري ومحتاج ونش
+c3	el 3arabeya mesh betdoor, el batareya khelset
+c4	I got a speeding ticket on the way to Sokhna
+c5	الميكانيكي قال لازم نغير الفرامل
+c6	There's no parking anywhere near your house
+c7	الزحمة على كوبري أكتوبر موت، هتأخر نص ساعة
+c8	el zahma fazee3a, odamy sa3a
+c9	Traffic is terrible, start without me
+x1	The cat threw up on the carpet again, I'm taking her to the vet
+x2	القطة ولدت أربع قطط صغيرين
+x3	The dog escaped from the garden, help us look for him
+x4	el kalb beta3 el geran beynba7 tool el leil
+g1	The gym opens at six, let's train before work
+g2	بقالي شهر بجري كل يوم الصبح وخسيت خمسة كيلو
+g3	I'm on a diet, no sugar until summer
+g4	El Ahly won two nil, what a match
+g5	الزمالك اتغلب في آخر دقيقة، حرام
+g6	matsh el nharda el sa3a 9, neshoofo sawa?
+t1	My phone screen cracked, how much is a repair?
+t2	الموبايل وقع في الماية ومش بيفتح
+t3	el laptop beyhang kol shewaya
+t4	The printer is out of ink
+t5	Update the app, the old version keeps crashing
+t6	الشاحن بتاعي ضاع، معاك واحد زيادة؟
+b1	I finished the novel you lent me, the ending made me cry
+b2	الفيلم كان طويل بس القصة حلوة
+b3	You should watch that series about the chess player
+b4	Which podcast were you talking about yesterday?
+b5	سمعت الأغنية الجديدة بتاعة عمرو؟
+a1	The house is behind the big mosque, second street on the right
+a2	العنوان: 14 شارع الجلاء، الدور التالت، شقة 7
+a3	ana wa2ef 2odam el pharmacy, enta fein?
+a4	Meet me at the metro station exit at five
+a5	هستناك قدام السينما الساعة تمانية
+a6	Drop the package with the doorman if I'm not home
+a7	المندوب كلمني وقال الأوردر هيوصل بكرة
+a8	Your order has shipped and will arrive on Sunday
+a9	el shipment et2akharet fel gomrok
+k1	Add two cups of flour, three eggs and a spoon of vanilla
+k2	طريقة المحشي: رز وطماطم وشبت وبصل مفروم
+k3	Buy milk, bread and tomatoes on your way home
+k4	هات معاك عيش وجبنة وانت راجع
+k5	hat ma3ak laban w beid mn el supermarket
+k6	The oven should be at 180 for forty minutes
+q1	It's going to rain tomorrow, take an umbrella
+q2	الجو حر نار النهارده، ٤٣ درجة
+q3	el gaw bard awy, elbes ta2eel
+q4	There was an earthquake last night, did you feel it?
+v1	I'm sorry about yesterday, I shouldn't have shouted at you
+v2	أنا آسف على اللي حصل، ماكانش قصدي أزعلك
+v3	ana za3lan menak gedan
+v4	I miss you, when are you coming back?
+v5	وحشتيني أوي، هترجعي امتى؟
+v6	She passed away last night, the funeral is after noon prayer
+v7	البقاء لله، العزاء بكرة بعد المغرب
+v8	I can't sleep, I've been anxious all week
+v9	أنا تعبان نفسيا ومحتاج أتكلم مع حد
+e1	The kids start school at eight, someone has to drop them off
+e2	البنت عندها حرارة ومش هتروح الحضانة
+e3	The nanny can't come tomorrow, can you watch the kids?
+e4	el welad na2mo a5eeran
+l1	The lawyer says the contract needs both signatures
+l2	محتاجين نجدد البطاقة قبل ما تخلص
+l3	The driving licence office is open until two
+l4	عملت توكيل في الشهر العقاري
+u1	Where did you buy those shoes? They look great
+u2	الجزمة طلعت ضيقة، عايز أرجعها
+u3	Everything at the mall is half price this weekend
+u4	el fostan el a7mar kan a7la 3aleki
+o1	ok
+o2	تمام
+o3	hahaha
+o4	On my way
+o5	ماشي يا باشا
+o6	Good morning everyone
+o7	صباح الخير يا جماعة
+o8	Thanks a lot!
+o9	شكرا جدا
+o10	call me when you can
+o11	كلمني لما تفضى
+o12	leh keda
+o13	See you there
+o14	👍
+o15	Let me think about it and get back to you
+o16	هشوف وأرد عليك
+o17	fein el sora?
+o18	Look at this photo
+o19	The meeting room is on the fourth floor
+o20	عايزين نتجمع قريب

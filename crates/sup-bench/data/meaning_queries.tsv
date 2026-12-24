@@ -1,0 +1,142 @@
+# group<TAB>ids of right answers<TAB>query<TAB>ids that ranking skips: other messages on the
+# same topic, usually in another language. No right answer: nothing here answers it.
+en-en	r1,r2	that restaurant she recommended	r3,r4,r5,r6,r7
+en-en	d4	when is my teeth cleaning	d1,d2,d3,d5
+en-en	w1	internet password	w2,w3,w4
+en-en	f1	airport pickup	f2,f3
+en-en	h1	how much upfront for the apartment	h2,h3,h4
+en-en	m4	money for the movie	m1,m2,m3
+en-en	j1	new employment news	j2,j5
+en-en	j10	due date got pushed back	j7
+en-en	s1	grades announced	s2
+en-en	p4	secret celebration plans	p5,p6,p7
+en-en	p6	marriage proposal	p4,p5,p7
+en-en	c1	vehicle stuck on the highway	c2,c3
+en-en	c4	fined for driving too fast
+en-en	x1	sick pet	x2
+en-en	x3	lost puppy	x4
+en-en	t1	broken display on my mobile	t2
+en-en	b1	sad book	b2,b3
+en-en	k1	baking recipe	k2,k6
+en-en	k3	grocery list	k4,k5
+en-en	v1	apology for the argument	v2
+en-en	v6	someone died	v7
+en-en	e3	babysitter cancelled	e1,e2,e4
+en-en	a6	leave the parcel with the concierge	a7,a8,a9
+en-en	l1	legal document needs signing	l4
+en-en	u3	big sale at the shops
+ar-ar	d2,d3	موعد الدكتور	d1,d4,d5
+ar-ar	r3,r4	مكان حلو نتعشى فيه	r1,r2,r5,r6,r7
+ar-ar	w2	الباسورد بتاع الواي فاي	w1,w3,w4
+ar-ar	f2	تأجيل الرحلة الجوية	f1,f3
+ar-ar	f7	وثيقة السفر مش معايا	f6
+ar-ar	h2	زيادة سعر السكن	h1,h3,h4
+ar-ar	h5	تسريب مياه في الحمام
+ar-ar	h7	انقطاع الكهرباء	h6
+ar-ar	m2	إرسال المبلغ	m1,m3,m4
+ar-ar	j2	ساب الوظيفة	j1,j5
+ar-ar	j4	انترفيو	j3
+ar-ar	s2	درجات الطالبة في المدرسة	s1
+ar-ar	s4	اختبار صعب ومش مستعد	s3,s5
+ar-ar	p2	تهنئة عيد ميلاد	p1,p3
+ar-ar	p5	حفل زفاف	p4,p6,p7
+ar-ar	p9	تهنئة بطفل	p10
+ar-ar	c2	السيارة تعطلت في الطريق	c1,c3
+ar-ar	c7	المرور واقف	c8,c9
+ar-ar	g2	رياضة وإنقاص الوزن	g1,g3
+ar-ar	t2	التليفون بايظ	t1
+ar-ar	v2	اعتذار	v1
+ar-ar	v7	وفاة	v6
+ar-ar	e2	الطفلة مريضة	e1,e3,e4
+ar-ar	a7	ميعاد وصول الطلبية	a6,a8,a9
+ar-ar	u2	استبدال حذاء	u1
+en-ar	d2	orthopedist appointment	d1,d3,d4,d5
+en-ar	r3	Indian food recommendation	r1,r2,r4,r5,r6,r7
+en-ar	w2	wifi password	w1,w3,w4
+en-ar	f2	flight delayed because of weather	f1,f3
+en-ar	f5	bus tickets to Dahab	f4
+en-ar	h2	the rent went up	h1,h3,h4
+en-ar	h5	plumber for the leaking tap
+en-ar	m2	I sent the money to your bank	m1,m3,m4
+en-ar	j2	he quit his job	j1,j5
+en-ar	j7	meeting postponed	j10
+en-ar	s7	lecture cancelled	s6
+en-ar	p5	wedding on the Nile	p4,p6,p7
+en-ar	c5	brakes need replacing
+en-ar	x2	the cat had kittens	x1
+en-ar	t6	lost my charger
+en-ar	q2	very hot weather today
+en-ar	v5	I miss you	v4
+en-ar	v7	condolences	v6
+en-ar	k2	stuffed vegetables recipe	k1,k6
+en-ar	l2	renew the ID card	l3
+ar-en	d1,d4	موعد الدكتور	d2,d3,d5
+ar-en	r1,r2	المطعم اللي قالت عليه	r3,r4,r5,r6,r7
+ar-en	w1	كلمة سر الواي فاي	w2,w3,w4
+ar-en	f4	حجز القطر للأقصر	f5
+ar-en	h3	شقة تلات أوض وبلكونة	h1,h2,h4
+ar-en	m7	الفاتورة فيها غلط
+ar-en	j6	موافقة على الأجازة
+ar-en	s1	نجحت في الامتحانات	s2
+ar-en	p10	البيبي اتولد	p9
+ar-en	c1	العربية عطلت	c2,c3
+ar-en	c4	مخالفة سرعة
+ar-en	x3	الكلب هرب	x4
+ar-en	t4	الحبر خلص من الطابعة
+ar-en	t1	شاشة الموبايل اتكسرت	t2
+ar-en	b1	رواية خلتني أعيط	b2,b3
+ar-en	q1	هتمطر بكرة	q3
+ar-en	q4	زلزال
+ar-en	v8	مش عارف أنام من القلق	v9
+ar-en	a8	الأوردر اتشحن	a6,a7,a9
+ar-en	k3	اشتري لبن وعيش	k4,k5
+mixed	d1,d2,d4	الـ appointment بتاع الدكتور	d3,d5
+mixed	j8,j9	الـ presentation بتاعة الشغل
+mixed	w1,w2	الـ wifi password	w3,w4
+mixed	m7	الـ invoice غلط
+mixed	j3,j4	الـ interview كان عامل ايه
+mixed	f1,f2	ميعاد الـ flight	f3
+mixed	h2,h1	rent بتاع الشقة	h3,h4
+mixed	a7,a8	الـ delivery هييجي امتى	a6,a9
+franco-franco	d5	mawe3ed el doctor	d1,d2,d3,d4
+franco-franco	r5	mat3am 7elw	r1,r2,r3,r4,r6,r7
+franco-franco	w3	password el net	w1,w2,w4
+franco-franco	m3	ba3at el floos	m1,m2,m4
+franco-franco	s5	el emte7an	s3,s4
+franco-franco	c3	el 3arabeya 3etlet	c1,c2
+franco-franco	h4	sha22a lel egar	h1,h2,h3
+franco-franco	c8	el tareq za7ma	c7,c9
+franco-ar	d2,d3	ma3ad el doctor	d1,d4,d5
+franco-ar	h2	el egar zad	h1,h3,h4
+franco-ar	c2	el 3arabeya 3etlet	c1,c3
+franco-ar	s4	emte7an bokra	s3,s5
+franco-ar	v5	wa7ashteeny	v4
+franco-ar	p5	el fara7 emta	p4,p6,p7
+franco-ar	m2	7awelt el floos	m1,m3,m4
+franco-ar	h7	el nour 2ate3	h6
+ar-franco	d5	ميعاد الدكتور بكرة	d1,d2,d3,d4
+ar-franco	r5	المطعم الجديد في التجمع	r1,r2,r3,r4,r6,r7
+ar-franco	m3	حولت الفلوس فودافون كاش	m1,m2,m4
+ar-franco	c3	بطارية العربية خلصت	c1,c2
+ar-franco	p7	أحمد ومنى اتخطبوا	p4,p5,p6
+ar-franco	h4	الشقة إيجارها غالي	h1,h2,h3
+ar-franco	q3	الجو برد البس تقيل	q1
+ar-franco	k5	هات لبن وبيض	k3,k4
+en-franco	d5	doctor appointment tomorrow	d1,d2,d3,d4
+en-franco	s5	exam tomorrow and I haven't studied	s3,s4
+en-franco	m3	sent money by mobile wallet	m1,m2,m4
+en-franco	c3	car won't start, dead battery	c1,c2
+en-franco	k5	milk and eggs	k3,k4
+en-franco	q3	it's very cold, dress warm	q1
+none		quantum computing lecture
+none		how to repair a violin
+none		scuba diving certificate
+none		stock market crash
+none		chess opening theory
+none		building a swimming pool
+none		الانتخابات الرئاسية في البرازيل
+none		زراعة القمح في الصحراء
+none		تاريخ الحضارة اليونانية
+none		صيانة محركات الطائرات
+none		volcano in Iceland
+none		كيفية تعلم العزف على الكمان
