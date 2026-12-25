@@ -21,6 +21,7 @@ param(
     [ValidateSet('offline', 'live', 'both')]
     [string]$Flavor = 'offline',
     # Skips format, lint and tests. Use only for a quick local rebuild.
+    # release.yml passes it because its other jobs run the checks.
     [switch]$SkipChecks,
     # Path to ISCC.exe when Inno Setup is not in a standard folder.
     [string]$Iscc,

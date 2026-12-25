@@ -58,6 +58,8 @@ If the notices change, commit the new file.
 
 [release.yml](../.github/workflows/release.yml) runs the script for both flavors on a `v*` tag or a manual run. It also runs `scripts/package-macos.sh` for both flavors on an Apple silicon runner. It uploads each installer and Mac app with its hash file, and the notices, as workflow artifacts. On a `v*` tag, a last job collects them, writes `sup-update.json`, signs it with the `SUP_UPDATE_KEY` secret and creates or updates the GitHub release with the installers, the Mac zip files, `Sup-<version>-SHA256SUMS.txt`, `sup-update.json` and `sup-update.json.sig`. A tag with a hyphen, such as `v0.2.0-alpha.1`, becomes a pre-release. Without the secret the manifest stays unsigned and the job warns; installed copies then ignore the release. The push workflow, [windows.yml](../.github/workflows/windows.yml), stays fast and never builds the live flavor.
 
+The checks run in their own jobs, next to the packaging and once per system: lint, the interface tests and the engine tests. Windows also tests the WhatsApp adapter. The app's own tests run in the offline Windows packaging job and in the Mac engine job. A release is published only when every job passes. If one fails, `gh run rerun <run id> --failed` repeats only that job. A run that failed can still hold installers, so do not use those.
+
 ## Install
 
 Run the installer. It needs no administrator rights.
