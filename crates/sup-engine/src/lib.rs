@@ -1003,7 +1003,16 @@ impl Engine {
         connector: Arc<dyn Connector>,
         publish: impl Fn(Update) + Send + 'static,
     ) -> Self {
-        let publish = ask::tap(publish);
+        // Boxed, so the engine compiles once. With a type per caller, every
+        // test and every closure would compile all of it again.
+        Self::spawn(config, connector, Box::new(ask::tap(publish)))
+    }
+
+    fn spawn(
+        config: Config,
+        connector: Arc<dyn Connector>,
+        publish: Box<dyn Fn(Update) + Send>,
+    ) -> Self {
         let (tx, rx) = mpsc::channel(256);
         let thread = std::thread::Builder::new()
             .name("sup-engine".into())
