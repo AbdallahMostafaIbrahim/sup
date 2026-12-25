@@ -72,6 +72,9 @@ pub struct Saved {
     pub pending: Option<(String, u64)>,
     /// A version that did not install, and how many times it failed.
     pub failed: Option<(String, u32)>,
+    /// Why it did not install, as a sentence for the user. Only a Mac knows:
+    /// there Sup replaces itself instead of starting an installer.
+    pub reason: Option<String>,
 }
 
 impl Default for Saved {
@@ -81,6 +84,7 @@ impl Default for Saved {
             prereleases: true,
             pending: None,
             failed: None,
+            reason: None,
         }
     }
 }
@@ -119,6 +123,10 @@ impl Saved {
                         .split_once(' ')
                         .and_then(|(v, n)| Some((valid(v)?, n.parse().ok()?)));
                 }
+                "reason" => {
+                    let text: String = value.chars().filter(|c| !c.is_control()).collect();
+                    s.reason = Some(text).filter(|t| !t.is_empty());
+                }
                 _ => {}
             }
         }
@@ -136,6 +144,9 @@ impl Saved {
         }
         if let Some((v, n)) = &self.failed {
             out.push_str(&format!("failed={v} {n}\n"));
+        }
+        if let Some(why) = &self.reason {
+            out.push_str(&format!("reason={}\n", why.replace(['\r', '\n'], " ")));
         }
         out
     }
@@ -173,6 +184,7 @@ impl Saved {
             }) {
                 self.failed = None;
             }
+            self.reason = None;
             return Outcome::Installed(v);
         }
         if now < at + SETTLE_SECS {
@@ -185,6 +197,13 @@ impl Saved {
         };
         self.failed = Some((v.clone(), tries));
         Outcome::Failed(v)
+    }
+
+    /// Note an install that failed while Sup was still running. The next
+    /// start reports it at once, with no wait for an installer.
+    pub fn refused(&mut self, version: &str, why: &str) {
+        self.pending = Some((version.into(), 0));
+        self.reason = Some(why.into());
     }
 
     /// Whether quitting Sup may install `version` without a click.
@@ -218,6 +237,7 @@ mod tests {
             prereleases: false,
             pending: Some(("0.2.0-alpha.1".into(), 1_766_000_000)),
             failed: Some(("0.1.9".into(), 2)),
+            reason: Some("Free some space first.".into()),
         };
         s.save(dir.path()).unwrap();
         assert_eq!(Saved::load(dir.path()), s);
@@ -235,6 +255,21 @@ mod tests {
         assert_eq!(s, Saved::default());
         assert!(Saved::default().prereleases, "pre-releases start on");
         assert_eq!(Saved::default().mode, Mode::Automatic);
+    }
+
+    #[test]
+    fn a_refused_install_is_reported_at_the_next_start() {
+        let mut s = Saved::default();
+        s.refused("0.2.0", "Two\nlines = one.");
+        let mut s = Saved::parse(&s.render());
+        assert_eq!(s.reason.as_deref(), Some("Two lines = one."));
+        let now = 1_766_000_000;
+        assert_eq!(s.settle(&v("0.1.0"), now), Outcome::Failed("0.2.0".into()));
+        assert_eq!(s.failed, Some(("0.2.0".into(), 1)));
+        assert!(s.reason.is_some(), "kept for the card");
+        s.pending = Some(("0.2.0".into(), now));
+        s.settle(&v("0.2.0"), now + 1);
+        assert_eq!(s.reason, None);
     }
 
     #[test]

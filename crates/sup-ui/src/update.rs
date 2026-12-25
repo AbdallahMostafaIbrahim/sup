@@ -11,10 +11,18 @@
 //! Restart saves state through the usual quit path and starts the
 //! installer with `/RELAUNCH`. Quitting with an update ready installs it
 //! without relaunching. Closing the window to the tray is not quitting.
+//!
+//! On a Mac there is no installer. Sup replaces its own app as it quits,
+//! after the same checks. See [`sup_update::replace`].
 
 use crate::{App, Updater};
 use slint::{ComponentHandle, Timer};
-use std::{cell::RefCell, path::PathBuf, sync::mpsc::Sender, time::Duration};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    sync::mpsc::Sender,
+    time::Duration,
+};
 use sup_update::{
     install,
     schedule::{Offer, Phase, Status},
@@ -33,6 +41,8 @@ struct Ui {
     tx: Option<Sender<Command>>,
     spawn: Option<Spawn>,
     configured: bool,
+    /// Why this copy cannot update itself, as a sentence. Only on a Mac.
+    blocked: Option<&'static str>,
     status: Status,
     saved: Saved,
     /// Restart was clicked: install, then start Sup again.
@@ -80,13 +90,14 @@ pub fn bind(app: &App) {
 /// Start updates for a real run. `mode_flag` is `--live`, `--mock` or
 /// empty. Does no disk or network work now.
 pub fn start(resident: bool, mode_flag: &str) {
-    // Releases hold Windows installers only. See docs/macos.md.
-    let key = sup_update::key::release_key().filter(|_| cfg!(windows));
+    let blocked = blocked();
+    let key = sup_update::key::release_key().filter(|_| blocked.is_none());
     let feed = std::env::var("SUP_UPDATE_FEED").unwrap_or_else(|_| sup_update::FEED.into());
     UI.with(|u| {
         let mut u = u.borrow_mut();
         u.mode_flag = mode_flag.into();
         u.configured = resident && key.is_some();
+        u.blocked = blocked;
         let Some(key) = key.filter(|_| resident) else {
             return;
         };
@@ -96,7 +107,7 @@ pub fn start(resident: bool, mode_flag: &str) {
                 feed,
                 current: sup_update::version::parse(current())
                     .unwrap_or_else(|| sup_update::version::Version::new(0, 0, 0)),
-                flavor: sup_update::flavor(cfg!(feature = "live")).into(),
+                package: sup_update::package(cfg!(feature = "live")),
                 dir,
                 key,
                 client: sup_update::fetch::Client::new(current()),
@@ -111,6 +122,19 @@ pub fn start(resident: bool, mode_flag: &str) {
     if key.is_some() && resident {
         Timer::single_shot(WORKER_DELAY, ensure_worker);
     }
+}
+
+/// Why this copy of Sup cannot replace itself, on a Mac.
+#[cfg(target_os = "macos")]
+fn blocked() -> Option<&'static str> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| sup_update::replace::blocked(&exe))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn blocked() -> Option<&'static str> {
+    None
 }
 
 fn ensure_worker() {
@@ -143,11 +167,20 @@ pub fn apply(event: Event) {
             Event::Saved(saved) => u.saved = saved,
             Event::Status(status) => u.status = status,
             Event::Settled(Outcome::Failed(v)) => u.failed = Some(v),
+            Event::Settled(Outcome::Installed(_)) => installed(),
             Event::Settled(_) => {}
         }
     });
     render();
     crate::background::refresh_tray();
+}
+
+/// Sup now runs the version the last update brought.
+fn installed() {
+    #[cfg(all(target_os = "macos", not(test)))]
+    let _ = std::thread::Builder::new()
+        .name("sup-old-keys".into())
+        .spawn(sup_platform::mac::keys::forget_older);
 }
 
 /// A control in Settings or on the card.
@@ -163,7 +196,7 @@ pub fn act(action: &str, value: &str) {
                 let _ = crate::media::open_url(&url);
             }
         }
-        // A Mac build has no updater, so its button opens the releases page.
+        // A Mac app that cannot replace itself links to the releases page.
         "latest" => {
             let url = format!("https://github.com/{}/releases/latest", sup_update::REPO);
             let _ = crate::media::open_url(&url);
@@ -255,19 +288,106 @@ pub fn finish() {
     let Some(offer) = offer else { return };
     if sup_update::fetch::verify_file(&path, &offer.installer).is_err() {
         log::warn!("The downloaded update no longer matches its release. Skipping the install.");
+        #[cfg(target_os = "macos")]
+        reopen();
         return;
     }
     saved.pending = Some((offer.version.clone(), unix_now()));
+    saved.reason = None;
     let _ = saved.save(&dir);
+    run_install(&path, &args, &offer.version, &dir, saved);
+}
+
+/// Start the installer. It outlives Sup.
+#[cfg(not(target_os = "macos"))]
+fn run_install(path: &Path, args: &[String], version: &str, dir: &Path, mut saved: Saved) {
     // Bridges that assistants started hold the executable open.
     sup_platform::ipc::signal(&sup_mcp::wire::exit_event());
-    match install::launch(&path, &args) {
-        Ok(()) => log::info!("Started the installer for Sup {}", offer.version),
+    match install::launch(path, args) {
+        Ok(()) => log::info!("Started the installer for Sup {version}"),
         Err(e) => {
             log::warn!("Could not start the update installer: {}", e.kind());
             saved.pending = None;
-            let _ = saved.save(&dir);
+            let _ = saved.save(dir);
         }
+    }
+}
+
+/// Replace Sup.app now. Bridges that assistants started keep the old
+/// version, which stays in memory until they end.
+#[cfg(target_os = "macos")]
+fn run_install(path: &Path, _args: &[String], version: &str, dir: &Path, mut saved: Saved) {
+    match replace(path, dir, version) {
+        Ok(()) => log::info!("Sup {version} is in place"),
+        Err(why) => {
+            log::warn!("Sup {version} did not install: {why}");
+            saved.refused(version, &why);
+            let _ = saved.save(dir);
+        }
+    }
+    reopen();
+}
+
+/// The flag that makes a new version answer instead of opening. The old one
+/// runs it before it lets it take its place, so every later version must
+/// keep it.
+#[cfg(target_os = "macos")]
+const TRIAL: &str = "--update-trial";
+
+/// Run by the version this one replaces: store the database key it passes,
+/// if any, and answer with the version. `None` for a normal start.
+#[cfg(target_os = "macos")]
+pub fn answer_trial() -> Option<std::io::Result<()>> {
+    use std::io::{Read, Write};
+    if std::env::args().nth(1)? != TRIAL {
+        return None;
+    }
+    let mut key = String::new();
+    let _ = std::io::stdin().take(256).read_to_string(&mut key);
+    if !key.is_empty() {
+        // Without its own copy, the next start asks for the login password.
+        let _ = sup_platform::mac::keys::adopt(key.trim());
+    }
+    Some(writeln!(std::io::stdout(), "{}", trial_answer(current())))
+}
+
+#[cfg(target_os = "macos")]
+fn trial_answer(version: &str) -> String {
+    format!("Sup {version}")
+}
+
+/// Put the downloaded app in place of this one. The old version keeps
+/// running from memory until it exits.
+#[cfg(target_os = "macos")]
+fn replace(package: &Path, dir: &Path, version: &str) -> Result<(), String> {
+    use sup_update::replace;
+    let app = std::env::current_exe()
+        .ok()
+        .and_then(|exe| replace::bundle(&exe))
+        .ok_or("Only Sup.app updates itself.")?;
+    replace::replace(package, &app, dir, version, |new| {
+        let key = sup_platform::mac::keys::handover().unwrap_or_default();
+        replace::trial(new, TRIAL, &key, &trial_answer(version))
+    })
+}
+
+/// After Restart, open Sup again once this process is gone: the new version,
+/// or this one if the update did not install.
+#[cfg(target_os = "macos")]
+fn reopen() {
+    let (restart, flag) = UI.with(|u| {
+        let u = u.borrow();
+        (u.restart, u.mode_flag.clone())
+    });
+    let app = std::env::current_exe()
+        .ok()
+        .and_then(|exe| sup_update::replace::bundle(&exe));
+    let Some(app) = app.filter(|_| restart) else {
+        return;
+    };
+    let keep = ["SUP_DATA_DIR", "SUP_KEYCHAIN", "SUP_UPDATE_FEED"];
+    if let Err(e) = sup_update::replace::reopen(&app, &flag, &keep) {
+        log::warn!("Could not open Sup again: {}", e.kind());
     }
 }
 
@@ -308,8 +428,8 @@ fn card_key(u: &Ui) -> String {
 
 /// The status line in Settings, About.
 fn status_text(u: &Ui) -> String {
-    if !u.configured && cfg!(target_os = "macos") {
-        return "Sup does not update itself on a Mac yet. To update, replace Sup.app with a newer one.".into();
+    if let Some(why) = u.blocked {
+        return why.into();
     }
     if !u.configured {
         return "Updates are not set up in this build.".into();
@@ -398,7 +518,10 @@ fn render() {
             ),
             "failed" => (
                 format!("Sup {v} did not install"),
-                format!("You still have {}. Sup tries again later.", current()),
+                match &u.saved.reason {
+                    Some(why) => format!("You still have {}. {why}", current()),
+                    None => format!("You still have {}. Sup tries again later.", current()),
+                },
             ),
             _ => (String::new(), String::new()),
         };
@@ -410,7 +533,7 @@ fn render() {
 
 /// Point the updater at a test folder and pretend a key is built in.
 #[cfg(test)]
-pub fn test_setup(app: &App, dir: &std::path::Path, mode_flag: &str) {
+pub fn test_setup(app: &App, dir: &Path, mode_flag: &str) {
     UI.with(|u| {
         *u.borrow_mut() = Ui {
             dir: dir.to_path_buf(),

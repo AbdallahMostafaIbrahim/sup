@@ -23,8 +23,8 @@ pub struct Config {
     pub feed: String,
     /// The running version.
     pub current: Version,
-    /// "offline" or "live".
-    pub flavor: String,
+    /// The manifest entry to install. See [`crate::package`].
+    pub package: String,
     /// Where downloads and `update.txt` go.
     pub dir: PathBuf,
     /// The release key's public half.
@@ -63,13 +63,13 @@ pub fn spawn(config: Config, emit: impl Fn(Event) + Send + 'static) -> Sender<Co
 }
 
 /// Look for a newer release for this build. `Ok(None)` when there is
-/// none, the newest has no installer for `flavor`, or it is not newer.
+/// none, the newest has nothing for `package`, or it is not newer.
 pub fn check(
     client: &Client,
     feed_url: &str,
     current: &Version,
     prereleases: bool,
-    flavor: &str,
+    package: &str,
     key: &[u8; 32],
 ) -> Result<Option<Offer>, Error> {
     let list = client.releases(feed_url)?;
@@ -90,7 +90,7 @@ pub fn check(
     if !version::newer(&v, current) {
         return Ok(None);
     }
-    let Some(installer) = m.installer(flavor) else {
+    let Some(installer) = m.installer(package) else {
         return Ok(None);
     };
     Ok(Some(Offer {
@@ -105,7 +105,8 @@ pub fn check(
     }))
 }
 
-/// Delete installers and partial downloads in `dir`, except `keep`.
+/// Delete installers and partial downloads in `dir`, except `keep`. On a
+/// Mac, also the old Sup.app an update left behind.
 pub fn clean(dir: &Path, keep: Option<&Path>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -113,11 +114,15 @@ pub fn clean(dir: &Path, keep: Option<&Path>) {
     for e in entries.flatten() {
         let path = e.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let ours = name.ends_with(".exe") || name.ends_with(".exe.part");
+        let ours = [".exe", ".exe.part", ".zip", ".zip.part"]
+            .iter()
+            .any(|end| name.ends_with(end));
         if ours && keep.is_none_or(|k| k != path) {
             let _ = std::fs::remove_file(&path);
         }
     }
+    #[cfg(target_os = "macos")]
+    crate::replace::clean(dir);
 }
 
 fn unix_now() -> u64 {
@@ -231,7 +236,7 @@ impl<F: Fn(Event)> Worker<F> {
             &c.feed,
             &c.current,
             self.saved.prereleases,
-            &c.flavor,
+            &c.package,
             &c.key,
         );
         match result {

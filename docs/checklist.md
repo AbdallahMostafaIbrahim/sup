@@ -93,7 +93,7 @@ This review follows [the timeline](timeline.md) in order. Done means the listed 
 | Later. Statistics | Open | [Roadmap](roadmap.md#ideas-to-revisit) proposes opt-in Sup Wrapped. Coverage, reset and deletion rules need tests. |
 | Later. MCP | Partial | [The server](mcp.md) is built and off by default. [Host tests](../crates/sup-mcp/tests/host.rs) cover levels, lock, turning it off, recipients, paging, limits and malformed input. [End-to-end tests](../apps/desktop/tests/mcp.rs) speak MCP over stdio to a mock Sup, on Windows and macOS. Claude Code read a synthetic chat on a Mac. Checks with Claude Desktop, Codex and a real account remain open. |
 | Later. Platforms and accounts | Open | [Product scope](../PRODUCT.md) targets Windows and one active account. A macOS port runs on the mock server; see the row below. Reassess multiple accounts, outgoing live location and Linux later. |
-| Later. macOS port | Partial | [Sup on macOS](macos.md) lists what was checked, what still needs a person and what is missing. Memory misses its targets. Updates, Developer ID signing and notarization remain open. The live flavor compiles and has never run on a Mac. |
+| Later. macOS port | Partial | [Sup on macOS](macos.md) lists what was checked, what still needs a person and what is missing. Memory misses its targets. Developer ID signing and notarization remain open. The live flavor compiles and has never run on a Mac. |
 
 ## Queued UI requests
 

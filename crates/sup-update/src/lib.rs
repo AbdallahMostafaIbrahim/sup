@@ -8,7 +8,8 @@
 //! The flow: [`feed`] picks the newest release that is newer than the
 //! running version, [`manifest`] checks its signature, [`fetch`] downloads
 //! the installer and checks its size and hash, and [`install`] runs it
-//! silently. [`schedule`] decides when to check, and [`worker`] runs all of
+//! silently. On a Mac the download is a zipped Sup.app, and `replace` puts
+//! it in place of the old one. [`schedule`] decides when to check, and [`worker`] runs all of
 //! it on a background thread. [`state`] keeps the user's choice and the
 //! last install attempt on disk.
 //!
@@ -20,6 +21,8 @@ pub mod fetch;
 pub mod install;
 pub mod key;
 pub mod manifest;
+#[cfg(target_os = "macos")]
+pub mod replace;
 pub mod schedule;
 pub mod state;
 pub mod version;
@@ -77,7 +80,24 @@ impl From<std::io::Error> for Error {
     }
 }
 
-/// The installer flavor of this build: "live" or "offline".
+/// The flavor of this build: "live" or "offline".
 pub fn flavor(live: bool) -> &'static str {
     if live { "live" } else { "offline" }
+}
+
+/// The manifest entry this build updates from: the flavor on Windows, or
+/// the flavor and platform on a Mac, such as "live-macos-arm64".
+pub fn package(live: bool) -> String {
+    let flavor = flavor(live);
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("macos", "aarch64") => mac_package(flavor),
+        ("macos", other) => format!("{flavor}-macos-{other}"),
+        _ => flavor.into(),
+    }
+}
+
+/// The manifest entry of a Mac app for Apple silicon. Its zip carries the
+/// same name.
+pub fn mac_package(flavor: &str) -> String {
+    format!("{flavor}-macos-arm64")
 }

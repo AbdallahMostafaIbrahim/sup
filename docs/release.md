@@ -120,6 +120,8 @@ Decided December 19, 2026. See [owner decisions](owner-decisions.md#updates).
 
 ### What Sup does
 
+These steps are for Windows. A Mac does the same up to step 4 with its own zip, then [replaces its app](macos.md#updates) instead of running an installer.
+
 1. **Check.** About two minutes after it starts, and every six hours while it runs, Sup asks `https://api.github.com/repos/AbdallahMostafaIbrahim/sup/releases` for the release list. It skips drafts and anything not newer than the running version. Version order follows Semantic Versioning, so `0.2.0-alpha.2` comes after `0.2.0-alpha.1` and before `0.2.0`. Sup never offers an older or equal version. Pre-releases count unless the user turns off **Include pre-releases**.
 2. **Verify the manifest.** The newest candidate must carry `sup-update.json` and `sup-update.json.sig`. Sup checks the Ed25519 signature over the manifest's exact bytes with the public key built into it, `RELEASE_KEY` in [key.rs](../crates/sup-update/src/key.rs). An unsigned, tampered or differently signed manifest is rejected. So is a manifest whose version differs from its tag.
 3. **Download.** Sup downloads the installer for its own flavor, offline or live, to `%LOCALAPPDATA%\Sup\updates\`. A dropped connection keeps the partial file and the next attempt resumes it. The finished file must match the manifest's size and SHA-256. A mismatch or an HTTP error deletes the partial file.
@@ -136,6 +138,8 @@ Requests carry `User-Agent: Sup/<version>` and the `Accept` header, nothing else
 The installer's Restart Manager closes every running Sup, including one in another mode. Quitting the demo while live Sup waits in the tray closes the live one too.
 
 A build whose `RELEASE_KEY` is still the all-zero placeholder makes no update requests and says "Updates are not set up in this build." Screenshots, measurements and tests start no update worker. `SUP_UPDATE_FEED` points the check at another release list, such as a test repository's; the manifest must still be signed with the built-in key.
+
+`sup-update.json` lists the Windows installers under `installers` and the Mac apps under `apps`, by flavor and platform. The two stay apart because Sup 0.1.6 and older rejects a manifest whose `installers` names anything but an `.exe`, and skips fields it does not know. `sup-release manifest` skips a package that is not in the folder and prints the ones it found.
 
 ### The release key
 
@@ -165,7 +169,7 @@ Copies built before the real key was pasted make no update checks. Install the f
 
 1. Change the workspace version in [Cargo.toml](../Cargo.toml), for example to `0.2.0-alpha.1`. Update [the release notes](release-notes.md).
 2. Commit, then tag and push: `git tag v0.2.0-alpha.1` and `git push origin v0.2.0-alpha.1`.
-3. The release workflow builds both installers and both Mac apps, signs the manifest and publishes the release. Check that it lists both installers, both Mac zip files, the hash file, `sup-update.json` and `sup-update.json.sig`.
+3. The release workflow builds both installers and both Mac apps, signs the manifest and publishes the release. Check that it lists both installers, both Mac zip files, the hash file, `sup-update.json` and `sup-update.json.sig`. Check that `sup-update.json` names both installers and both Mac apps: a missing one gets no update.
 4. Installed copies find it within six hours, or at once with **Check for updates**.
 
 To build and sign on your own PC instead, run `.\scripts\package.ps1 -Flavor both -UpdateKey "$env:USERPROFILE\.sup-release\update-key"`, then upload everything in `dist` that starts with `Sup-<version>` or `sup-update.json` to a release for the tag. `cargo run -p sup-update --bin sup-release -- verify dist\sup-update.json` checks the signature against the built-in key.

@@ -232,6 +232,18 @@ fn a_failed_install_is_reported_once() {
             env!("CARGO_PKG_VERSION")
         )
     );
+    // A Mac knows why.
+    update::apply(Event::Saved(Saved {
+        reason: Some("It needs macOS 14 or later.".into()),
+        ..Default::default()
+    }));
+    assert_eq!(
+        g.get_card_note(),
+        format!(
+            "You still have {}. It needs macOS 14 or later.",
+            env!("CARGO_PKG_VERSION")
+        )
+    );
     press(&app, "Hide");
     assert_eq!(g.get_card(), "");
     update::apply(Event::Settled(Outcome::Installed("0.2.0".into())));
@@ -245,8 +257,9 @@ fn a_build_without_a_release_key_makes_no_requests() {
     about(&app);
     let g = app.global::<Updater>();
     assert!(!g.get_configured());
+    // On a Mac, tests do not run from an app.
     let status = if cfg!(target_os = "macos") {
-        "Sup does not update itself on a Mac yet. To update, replace Sup.app with a newer one."
+        "Only Sup.app updates itself."
     } else {
         "Updates are not set up in this build."
     };

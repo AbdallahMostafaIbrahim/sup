@@ -14,9 +14,19 @@
 //!       "sha256": "<64 hex digits>",
 //!       "url": "https://github.com/.../Sup-0.2.0-alpha.1-offline-setup.exe"
 //!     }
+//!   },
+//!   "apps": {
+//!     "offline-macos-arm64": {
+//!       "file": "Sup-0.2.0-alpha.1-offline-macos-arm64.zip",
+//!       ...
+//!     }
 //!   }
 //! }
 //! ```
+//!
+//! Mac apps have a field of their own. Sup 0.1.6 and older rejects a
+//! manifest whose `installers` name anything but an `.exe`, and skips
+//! fields it does not know.
 //!
 //! `minimum_version`, when set, is the oldest version that may install this
 //! release on its own. Older versions offer the release page instead.
@@ -40,8 +50,11 @@ pub struct Manifest {
     pub notes: String,
     #[serde(default)]
     pub minimum_version: Option<String>,
-    /// Installers by flavor: "offline" and "live".
+    /// Windows installers by flavor: "offline" and "live".
     pub installers: BTreeMap<String, Installer>,
+    /// Zipped Mac apps by [`crate::package`], such as "live-macos-arm64".
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub apps: BTreeMap<String, Installer>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,13 +99,15 @@ impl Manifest {
         if !self.notes.is_empty() && !self.notes.starts_with("https://") {
             return bad("notes link");
         }
-        if self.installers.is_empty() {
+        if self.installers.is_empty() && self.apps.is_empty() {
             return bad("no installers");
         }
-        for i in self.installers.values() {
-            if !plain_file_name(&i.file) {
-                return bad("installer file name");
-            }
+        if !self.installers.values().all(|i| plain_file_name(&i.file))
+            || !self.apps.values().all(|i| app_file_name(&i.file))
+        {
+            return bad("installer file name");
+        }
+        for i in self.installers.values().chain(self.apps.values()) {
             if i.size == 0 || i.size > MAX_SIZE {
                 return bad("installer size");
             }
@@ -116,9 +131,12 @@ impl Manifest {
         version::parse(&self.version).unwrap_or_else(|| version::Version::new(0, 0, 0))
     }
 
-    /// The installer for `flavor`, if this release has one.
-    pub fn installer(&self, flavor: &str) -> Option<&Installer> {
-        self.installers.get(flavor)
+    /// The installer or app for a [`crate::package`], if this release has
+    /// one.
+    pub fn installer(&self, package: &str) -> Option<&Installer> {
+        self.installers
+            .get(package)
+            .or_else(|| self.apps.get(package))
     }
 
     /// Whether `current` is too old to install this release on its own.
@@ -142,6 +160,11 @@ impl Manifest {
 /// that climb.
 pub fn plain_file_name(name: &str) -> bool {
     name.ends_with(".exe") && safe_file_name(name)
+}
+
+/// The same rules for a zipped Mac app.
+pub fn app_file_name(name: &str) -> bool {
+    name.ends_with(".zip") && safe_file_name(name)
 }
 
 /// The same rules for a file that is not an installer.
@@ -180,7 +203,43 @@ pub(crate) mod tests {
                 .into(),
             minimum_version: None,
             installers,
+            apps: BTreeMap::new(),
         }
+    }
+
+    /// The entry for a Mac app in a release like [`sample`].
+    fn app() -> Installer {
+        Installer {
+            file: "Sup-0.2.0-alpha.1-live-macos-arm64.zip".into(),
+            ..sample().installers["live"].clone()
+        }
+    }
+
+    #[test]
+    fn mac_apps_stay_out_of_the_field_older_copies_check() {
+        let mut m = sample();
+        assert!(!m.to_json().contains("apps"));
+        m.apps.insert("live-macos-arm64".into(), app());
+        let json = m.to_json();
+        let back = Manifest::parse(json.as_bytes()).unwrap();
+        assert_eq!(back.installer("live-macos-arm64"), Some(&app()));
+        assert!(back.installer("offline-macos-arm64").is_none());
+        assert!(back.installer("live").unwrap().file.ends_with(".exe"));
+        // What 0.1.6 checks: every file under `installers` is an .exe.
+        let raw: serde_json::Value = serde_json::from_str(&json).unwrap();
+        for i in raw["installers"].as_object().unwrap().values() {
+            assert!(i["file"].as_str().unwrap().ends_with(".exe"));
+        }
+        // Neither kind of file passes as the other.
+        m.installers.insert("live".into(), app());
+        assert!(Manifest::parse(m.to_json().as_bytes()).is_err());
+        let mut m = sample();
+        m.apps.insert("x".into(), m.installers["live"].clone());
+        assert!(Manifest::parse(m.to_json().as_bytes()).is_err());
+        // The other checks cover apps too.
+        let mut m = sample();
+        m.apps.insert("x".into(), Installer { size: 0, ..app() });
+        assert!(Manifest::parse(m.to_json().as_bytes()).is_err());
     }
 
     #[test]

@@ -208,7 +208,7 @@ Settings shows the last 50 calls and Sup keeps 200: time, program, tool and resu
 - Reads share the engine's thread with sends, so a read can wait for a send in progress. See the table above.
 - `list_media` covers a chat's newest 5,000 files.
 - On Windows, an update replaces `sup.exe`, so Sup asks running bridges to exit first. The assistant must reconnect. If an assistant restarts the bridge within that moment, the installer may ask to close it. Installing by hand while an assistant runs can hit the same.
-- Sup does not update itself on a Mac. After you replace Sup.app by hand, restart the assistant if it says that Sup was updated.
+- On a Mac, a running bridge keeps the old version after an update. It connects again when Sup opens. Restart the assistant if it says that Sup was updated.
 - On a Mac, a bridge whose `SUP_DATA_DIR` names another folder says that Sup is not running. On Windows it says that the server is off.
 - On a Mac, a disk image or backup that holds a copy of Sup's data folder counts as any other folder. The files in it are encrypted.
 - macOS may ask whether Sup may read a folder such as Downloads the first time an assistant sends a file from it.

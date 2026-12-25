@@ -135,25 +135,31 @@ fn manifest(args: &[String]) -> Result<(), String> {
     let dist = PathBuf::from(need("dist")?);
     let base = need("base-url")?;
     let base = base.trim_end_matches('/');
-    let mut installers = BTreeMap::new();
-    for flavor in ["offline", "live"] {
-        let file = format!("Sup-{v}-{flavor}-setup.exe");
+    let entry = |file: String| -> Result<Option<Installer>, String> {
         let path = dist.join(&file);
         if !path.is_file() {
-            continue;
+            return Ok(None);
         }
         let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
         let sha256 = fetch::sha256_file(&path).map_err(|e| e.to_string())?;
-        installers.insert(
-            flavor.to_string(),
-            Installer {
-                url: format!("{base}/{file}"),
-                file,
-                size,
-                sha256,
-            },
-        );
+        Ok(Some(Installer {
+            url: format!("{base}/{file}"),
+            file,
+            size,
+            sha256,
+        }))
+    };
+    let (mut installers, mut apps) = (BTreeMap::new(), BTreeMap::new());
+    for flavor in ["offline", "live"] {
+        if let Some(i) = entry(format!("Sup-{v}-{flavor}-setup.exe"))? {
+            installers.insert(flavor.to_string(), i);
+        }
+        let package = sup_update::mac_package(flavor);
+        if let Some(i) = entry(format!("Sup-{v}-{package}.zip"))? {
+            apps.insert(package, i);
+        }
     }
+    // Sup 0.1.6 and older reports a manifest without installers as damaged.
     if installers.is_empty() {
         return Err(format!("No Sup-{v}-*-setup.exe in {}", dist.display()));
     }
@@ -164,6 +170,7 @@ fn manifest(args: &[String]) -> Result<(), String> {
         notes: o.get("notes").cloned().unwrap_or_default(),
         minimum_version: o.get("minimum").cloned(),
         installers,
+        apps,
     };
     let json = m.to_json();
     // The app reads it back the same way.
@@ -173,16 +180,19 @@ fn manifest(args: &[String]) -> Result<(), String> {
         .map(PathBuf::from)
         .unwrap_or_else(|| dist.join(sup_update::MANIFEST));
     std::fs::write(&out, json).map_err(|e| e.to_string())?;
-    println!(
-        "Wrote {} for {}",
-        out.display(),
-        m.installers
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" and ")
-    );
+    println!("Wrote {} for {}", out.display(), packages(&m));
     Ok(())
+}
+
+/// What a manifest offers: "live, offline, live-macos-arm64".
+fn packages(m: &Manifest) -> String {
+    let names: Vec<&str> = m
+        .installers
+        .keys()
+        .chain(m.apps.keys())
+        .map(String::as_str)
+        .collect();
+    names.join(", ")
 }
 
 /// Today's date in UTC, `YYYY-MM-DD`.
@@ -245,14 +255,6 @@ fn verify(args: &[String]) -> Result<(), String> {
     let sig =
         std::fs::read_to_string(format!("{file}.sig")).map_err(|e| format!("{file}.sig: {e}"))?;
     let m = Manifest::verified(&bytes, &sig, &public).map_err(|e| e.to_string())?;
-    println!(
-        "Signature good. Sup {} for {}",
-        m.version,
-        m.installers
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" and ")
-    );
+    println!("Signature good. Sup {} for {}", m.version, packages(&m));
     Ok(())
 }

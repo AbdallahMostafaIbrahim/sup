@@ -8,7 +8,7 @@ Sup runs on Macs with Apple silicon and macOS 13 or later. This port is new. It 
 2. Unzip it and move Sup.app to Applications. The two flavors have the same name, so one replaces the other.
 3. Open it. macOS blocks it because it is not notarized. Open System Settings, Privacy & Security, and choose **Open Anyway**.
 
-To upgrade, quit Sup and replace the app. Your data stays. macOS may ask for your login password, because each version has a new ad-hoc signature. Choose **Always Allow**.
+After that, Sup [updates itself](#updates). Sup 0.1.6 and older cannot: quit it and replace the app once by hand. Your data stays. macOS then asks for your login password, because each version has a new ad-hoc signature. Choose **Always Allow**.
 
 ## Build
 
@@ -73,7 +73,7 @@ The binary names the folders it was built in, including your home folder, in its
 
 The keychain holds one random 256-bit key. Sup encrypts each database key with it before the key reaches the disk. If the keychain is locked or refuses, Sup reports an error. It never makes a replacement key and never stores a key in the clear. If you delete the keychain item, the archives cannot be opened again.
 
-macOS ties the item to the app's signature. An ad-hoc signature changes with every build, so macOS may ask for your login password after you rebuild Sup. Choose **Always Allow**. A Developer ID signature ends this.
+macOS ties the item to the app's signature. An ad-hoc signature changes with every build, so macOS asks for your login password after you replace or rebuild Sup by hand. Choose **Always Allow**. An update avoids this: the old Sup passes the key to the new one it has checked, through a pipe, and the new one stores its own copy, named `database-key <version>`. The first item, `database-key`, always stays. Copies from older versions are deleted once the new version runs.
 
 `SUP_KEYCHAIN=<path>` uses another keychain file. Use it for development runs. Most automated tests use the test protector and never open a keychain. The [end-to-end tests](../apps/desktop/tests/mcp.rs) start the real app, so each makes a keychain file in its temporary folder. `security create-keychain` may add a new file to your search list. The tests run it with a temporary home folder, in a sandbox that cannot write to your Library.
 
@@ -136,9 +136,46 @@ These compile and follow Apple's documented calls. Each needs a person, a permis
 - Trackpad scrolling, swipe to reply and Arabic input from a real keyboard.
 - VoiceOver.
 
+## Updates
+
+Decided December 25, 2026: Sup updates itself on a Mac without a paid Apple account. See [owner decisions](owner-decisions.md#updates). The check, the download, the card and the settings are the same as [on Windows](release.md#updates). Installing differs, because a Mac has no installer. The code is in [replace.rs](../crates/sup-update/src/replace.rs).
+
+Sup replaces its own app as it quits, after it saved everything:
+
+1. It checks the zip against the signed manifest once more and unpacks it.
+2. It checks the new app: the code signature, the bundle ID, the version, the flavor and the oldest macOS it runs on.
+3. It runs the new app once with `--update-trial`. The new app stores its copy of [the database key](#data-and-keys), answers with its version and quits. It opens no window. An app that does not answer is not installed.
+4. It swaps the two apps in one step. A crash or a power cut leaves one whole app or the other.
+5. After **Restart to update**, Sup opens again in the same mode. After a plain quit it stays closed.
+
+If a step fails, the old app stays, and the card says why at the next start. `updates/install.log` in the data folder lists the steps. The old app waits in `updates/staged/previous` until the new one has run for a few seconds.
+
+Every later version must keep `--update-trial`. A version without it cannot be installed by the ones before it.
+
+Sup cannot update itself in three cases. Settings, About says which one and offers **Get the latest version**:
+
+- macOS runs it from a temporary folder, as it does with a downloaded app that nobody moved. Move Sup.app to Applications.
+- You may not change the folder Sup.app is in, or another user owns the app. Move Sup.app to a folder of your own.
+- It runs outside Sup.app, from the source tree.
+
+The app is not notarized, so trust rests on the manifest's Ed25519 signature. macOS blocks unnotarized apps that a browser downloaded. It does not mark files that Sup downloads itself, so an update opens without **Open Anyway**.
+
+### What was checked
+
+Measured on December 25, 2026, on macOS 26.5.1, with two scratch builds of the offline app, a throwaway release key, a local server and a throwaway keychain:
+
+- Sup found the release, checked it, downloaded 28 MB, replaced itself in 0.7 to 0.8 seconds and opened again as the new version, in the same mode with the same data. macOS showed no prompt.
+- The new version read the database key from its own copy. Without that copy, the keychain refused it, which is when macOS asks for the password.
+- With the app's folder locked, the old app stayed and the card said why.
+- A stub app with an ad-hoc signature replaced itself in `/Applications` and opened again with no prompt.
+- The code of 0.1.6 reads a manifest that lists Mac apps.
+
+Not checked: the live app, a published release, an older macOS, an account that is not an administrator, and an app that macOS runs from its temporary folder. macOS ties microphone, location and notification permission and **Open at login** to the app's signature, so it may ask for them again after an update. That is not checked either.
+
+If macOS ever refuses the replacement, the card points to System Settings, Privacy & Security, App Management. The tests never met that refusal.
+
 ## Disabled or missing
 
-- **Updates.** Sup never checks for updates on a Mac. Settings, About says so and offers **Get the latest version**, which opens the releases page in the browser. The installer code refuses to run there.
 - **Intel Macs.** The script builds for Apple silicon only.
 - **Dock progress.** The Dock shows an unread badge, but no upload progress.
 - **Notifications and login item outside the app.** Both need Sup.app. A binary started from `target` explains that and disables **Open at login**.
@@ -186,15 +223,7 @@ Settle the bundle ID first. macOS ties permissions, the login item and the keych
 
 ### Updates
 
-Sup's updater downloads a Windows installer and runs it. A Mac needs its own path:
-
-1. Name the platform of each file in the update manifest. Today it names Windows installers only. Copies already installed must still read the new format.
-2. Download the zip and check its signature and hash with the existing release key.
-3. Check that the new app has the same Developer ID team as the running one.
-4. Replace Sup.app after Sup quits, then start it again. A helper process has to do this. It must handle an app that sits in a folder the user cannot write to, or that macOS runs from a temporary read-only path.
-5. Keep the old app until the new one starts.
-
-The Sparkle framework covers steps 2 to 5, but uses its own feed and key. That choice is open.
+Updates work without a Developer ID. With one, also check that the new app has the same team as the running one.
 
 ### CI
 

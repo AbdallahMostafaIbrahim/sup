@@ -1,6 +1,7 @@
 //! Run a downloaded installer silently. Inno Setup closes Sup if it still
 //! runs, replaces `sup.exe` and keeps the data folder. With `/RELAUNCH`,
-//! packaging/sup.iss starts Sup again afterwards.
+//! packaging/sup.iss starts Sup again afterwards. A Mac has no installer:
+//! see `replace.rs`.
 
 use std::{
     io,

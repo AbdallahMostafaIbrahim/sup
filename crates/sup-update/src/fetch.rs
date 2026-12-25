@@ -115,7 +115,8 @@ impl Client {
         dir: &Path,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<PathBuf, Error> {
-        if !crate::manifest::plain_file_name(&installer.file) {
+        let name = &installer.file;
+        if !crate::manifest::plain_file_name(name) && !crate::manifest::app_file_name(name) {
             return Err(Error::Invalid("installer file name".into()));
         }
         self.download_until(installer, dir, &AtomicBool::new(false), progress)

@@ -65,6 +65,7 @@ What the decision settles:
 - **Trust.** Each release carries `sup-update.json` with each installer's size and SHA-256, and an Ed25519 signature over it. Sup trusts only the public key built into it. The installers stay unsigned for Windows; the update signature is separate from code signing.
 - **Default.** Automatic. Settings, About offers Automatic, Notify only and Off, and a switch for pre-releases.
 - **Privacy.** The check and the download are the only requests Sup makes to a host other than WhatsApp and, when previews are on, linked sites. They go to `api.github.com` and GitHub's download hosts and carry a `Sup/<version>` user agent and nothing about the user or the account.
+- **Mac.** Decided December 25, 2026: full automatic updates, without paying for an Apple Developer account. Simple macOS permission prompts are fine. The apps stay ad-hoc signed and not notarized. See [how a Mac updates](macos.md#updates).
 - **Rollback.** None automatic. A failed install leaves the old version in place, and Sup says so once at the next start. Downgrades stay manual.
 
 Owner actions before the next tag:

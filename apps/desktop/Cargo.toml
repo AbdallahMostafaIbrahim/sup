@@ -20,4 +20,5 @@ winresource = "0.1"
 [dev-dependencies]
 serde_json = "1"
 sup-mcp.workspace = true
+sup-update.workspace = true
 tempfile = "3.27"

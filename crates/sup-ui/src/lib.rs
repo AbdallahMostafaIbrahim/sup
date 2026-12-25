@@ -829,6 +829,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(done) = mcp::bridge() {
         return Ok(done?);
     }
+    #[cfg(target_os = "macos")]
+    if let Some(done) = update::answer_trial() {
+        return Ok(done?);
+    }
     let start = std::time::Instant::now();
     let stress = std::env::args().any(|s| s == "--stress");
     let mock = std::env::args().any(|s| s == "--mock");

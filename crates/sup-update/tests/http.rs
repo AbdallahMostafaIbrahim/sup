@@ -320,6 +320,7 @@ fn release(version: &str) -> Release {
         notes: format!("https://github.com/AbdallahMostafaIbrahim/sup/releases/tag/v{version}"),
         minimum_version: None,
         installers: [("offline".to_string(), inst)].into(),
+        apps: Default::default(),
     };
     let r = Release {
         server,
@@ -481,7 +482,7 @@ fn config(r: &Release, dir: &Path) -> Config {
     Config {
         feed: r.server.url("/releases"),
         current: version::parse("0.1.0").unwrap(),
-        flavor: "offline".into(),
+        package: "offline".into(),
         dir: dir.to_path_buf(),
         key: r.public,
         client: client(),

@@ -6055,6 +6055,7 @@ dependencies = [
  "serde_json",
  "sup-mcp",
  "sup-ui",
+ "sup-update",
  "tempfile",
  "winresource",
 ]
@@ -6235,6 +6236,7 @@ name = "sup-update"
 version = "0.1.6"
 dependencies = [
  "hex",
+ "libc",
  "ring",
  "rustls",
  "semver",

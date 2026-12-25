@@ -714,7 +714,7 @@ component AboutPage inherits VerticalLayout {
             toggled => { Updater.act("prereleases", Updater.prereleases ? "off" : "on"); }
         }
     }
-    if !Os.mac: Note { text: "Update checks ask GitHub for the list of Sup releases and send nothing about you or your account. Installers are checked against a signature before they run."; }
+    if !Os.mac || Updater.configured: Note { text: "Update checks ask GitHub for the list of Sup releases and send nothing about you or your account. Each download is checked against a signature before it installs."; }
     if Os.mac && !Updater.configured: Note { text: "The button opens the releases page on GitHub in your browser."; }
     Heading { text: "Help"; }
     Group {
