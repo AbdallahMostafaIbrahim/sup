@@ -252,6 +252,10 @@ impl History {
         if self.is_filtered() {
             return self.notify.reset();
         }
+        // The newest message gets its own row, which then rises into view.
+        if position + 1 == self.row_count() {
+            return self.appended();
+        }
         if position == 0 {
             self.notify.row_added(0, 1);
         } else {

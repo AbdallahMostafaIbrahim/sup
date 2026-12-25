@@ -67,9 +67,7 @@ impl Inbox {
     /// for when it opens again.
     pub(super) fn close_last_tab(&mut self, app: &App) {
         self.save_open_draft(app);
-        if let Some(anchor) = self.anchor(app) {
-            self.positions.insert(self.current, anchor);
-        }
+        self.keep_position(app);
         self.hide_editor(app);
         if self.sender.take().is_some() {
             app.set_sender_filter("".into());

@@ -3,7 +3,7 @@
 // it the working pane, where menus, selection and the composer live.
 import {Os} from "os.slint";
 import {ListView} from "std-widgets.slint";
-import {KeyButton, Label, Avatar, Theme, Motion, IconBtn, Wall, Wallpaper, Type, TipLayer} from "controls.slint";
+import {Button, KeyButton, Label, Avatar, Theme, Motion, IconBtn, Wall, Wallpaper, Type, TipLayer} from "controls.slint";
 import {Bubble, Row} from "bubble.slint";
 import {Entry} from "chats.slint";
 import {ComposerCard, ComposerField} from "composer.slint";
@@ -34,6 +34,17 @@ export component PinBar inherits Rectangle {
     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
 }
 
+// In the composer's place while the person is blocked.
+export component BlockedBar inherits ComposerCard {
+    in property <string> name;
+    callback unblock();
+    height: 48px;
+    accessible-role: groupbox;
+    accessible-label: "You blocked " + root.name;
+    Label { x: 20px; width: parent.width - self.x - go.width - 24px; text: "You blocked " + root.name; color: Theme.text-soft; font-size: Type.message; }
+    go := Button { x: parent.width - self.width - 8px; label: "Unblock"; fired => { root.unblock(); } }
+}
+
 // Header, wallpaper and history shared by the split pane and chat windows.
 component ChatView inherits Rectangle {
     in property <Entry> person;
@@ -42,6 +53,9 @@ component ChatView inherits Rectangle {
     in property <string> pin-text;
     in property <int> pin-count;
     callback jump-pin();
+    // What a click on a message asks for, and its right-click menu.
+    callback act(string, int);
+    callback menu(int, length, length);
     in property <length> gap: max(clamp(self.width * 0.046, 20px, 55px), (self.width - 920px) / 2);
     // The composer's height and the space under it. Messages run a little
     // way behind the composer, as in the main window.
@@ -95,6 +109,10 @@ component ChatView inherits Rectangle {
             msg: row; width: list.visible-width; margin: root.gap;
             viewport-y: list.content-y; view-height: list.visible-height;
             align-id: root.align-id; align-request: root.align-request; align-offset: root.align-offset;
+            can-react: false;
+            action(a) => { root.act(a, row.id); }
+            open-photo(x, y, w, h) => { root.act("open", row.id); }
+            menu(x, y) => { root.menu(row.id, x, y); }
             top(y) => { root.top-id = row.id; root.top-y = y; }
             align-to(v) => { list.content-y = clamp(v, min(0px, list.visible-height - list.content-height), 0px); }
         }
@@ -193,6 +211,11 @@ export component ChatWindow inherits Window {
     callback open-emoji();
     callback pick-emoji(string);
     pure callback emoji-backspace(string, int) -> int;
+    in property <Wall> wall: { kind: "doodle" };
+    in property <bool> blocked;
+    // A click on a message, or an entry of its menu. See
+    // src/inbox/windows.rs.
+    callback act(string, int);
     // Command+W on a Mac. Windows closes with Alt+F4 itself.
     callback close-window();
     // Wrap the selection in a WhatsApp marker. See src/compose.rs.
@@ -216,6 +239,22 @@ export component ChatWindow inherits Window {
         pin-count: root.pin-count; pin-text: root.pin-text;
         jump-pin => { root.jump-pin(); }
         bottom-room: compose.height + 16px;
+        wall: root.wall;
+        act(a, id) => { root.act(a, id); }
+        menu(id, x, y) => { root.menu-id = id; message-menu.show({ x: x, y: y }); }
+    }
+    private property <int> menu-id: -1;
+    message-menu := ContextMenuArea {
+        enabled: false;
+        Menu {
+            MenuItem { title: "Copy"; activated => { root.act("copy", root.menu-id); } }
+            MenuItem { title: "Show in the main window"; activated => { root.act("show", root.menu-id); } }
+        }
+    }
+    if root.blocked && !root.locked: BlockedBar {
+        x: compose.x; width: compose.width; y: parent.height - self.height - 16px;
+        name: root.person.name;
+        unblock => { root.act("unblock-chat", -1); }
     }
     if !root.locked: IconBtn {
         x: parent.width - 52px; y: 16px;
@@ -223,7 +262,7 @@ export component ChatWindow inherits Window {
         fired => { root.show-in-main(); }
     }
     compose := ComposerCard {
-        visible: !root.locked;
+        visible: !root.locked && !root.blocked;
         x: view.gap - 6px; width: parent.width - self.x * 2;
         height: input.height;
         y: parent.height - self.height - 16px;

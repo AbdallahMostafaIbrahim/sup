@@ -21,6 +21,7 @@ export global QuickReplies {
     callback edit(string);
     callback save();
     callback delete(string);
+    pure callback rtl(string) -> bool;
 }
 
 // Quick replies whose shortcut matches the "/word" being typed. Up and
@@ -69,6 +70,8 @@ component Field inherits Rectangle {
     input := SingleLine {
         x: pre.x + pre.width + 2px; width: parent.width - self.x - 12px; height: parent.height;
         font-size: Type.message; label: root.hint;
+        // After a prefix, the text stays beside it.
+        align: root.prefix == "" && QuickReplies.rtl(self.text) ? right : left;
         key-pressed(e) => { return root.key(e); }
     }
 }
@@ -87,6 +90,7 @@ component MessageField inherits Rectangle {
     input := TextInput {
         x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px;
         single-line: false; wrap: word-wrap;
+        horizontal-alignment: QuickReplies.rtl(self.text) ? right : left;
         font-size: Type.message; color: Theme.text;
         selection-background-color: Theme.selection; selection-foreground-color: Theme.text;
         accessible-role: text-input; accessible-label: root.hint;
@@ -165,6 +169,8 @@ export component QuickRepliesPage inherits VerticalLayout {
                     text <=> QuickReplies.shortcut;
                     init => { self.focus(); }
                     key(e) => {
+                        // The slash is already there.
+                        if e.text == "/" { return accept; }
                         if e.text == Key.Return && !e.modifiers.control { message.focus(); return accept; }
                         return root.keys(e);
                     }

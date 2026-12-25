@@ -223,6 +223,21 @@ impl Inbox {
         );
     }
 
+    /// Remember the reading position for when the chat opens again. A
+    /// reader at the end comes back to the end, not to an old top row.
+    pub(super) fn keep_position(&mut self, app: &App) {
+        if app.get_following() && !self.history.is_filtered() {
+            self.positions.remove(&self.current);
+        } else if let Some(anchor) = self.anchor(app) {
+            self.positions.insert(self.current, anchor);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kept_position(&self, chat: usize) -> Option<Anchor> {
+        self.positions.get(&chat).copied()
+    }
+
     /// The reading position worth keeping: none at the newest message, so
     /// the chat opens at the bottom.
     pub(super) fn lasting_anchor(&self, app: &App) -> Option<Anchor> {

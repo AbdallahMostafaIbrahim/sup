@@ -20,8 +20,10 @@ Everything below is **tested** against the mock server with synthetic data and *
 - **Tabs** have a right-click menu: close, close the others, split view or a new window. Split tabs are wider, to show both names.
 - **Menus** run an entry when you press the letter it shows.
 - **Deleted messages** look deleted: a sign and gray italic text, with no sent mark.
+- **Blocked chats** show an Unblock button in place of the message field.
+- **Chat windows** play voice notes, download and open files, follow links and use the chat's wallpaper. Right-click a message to copy it or show it in the main window.
 - **Linking** has Back and Try again.
-- **Fixes.** A search result in another chat now lands on its message. The arrow keys no longer crash Sup when the chat list is empty. The unread count is right. Esc closes the details panel from inside it. Clicks on Home no longer reach the chat behind it.
+- **Fixes.** A search result in another chat now lands on its message. The arrow keys no longer crash Sup when the chat list is empty. A chat you left at the end opens at the end. Ctrl+W closes the tab from the messages too. Typing right after you unlock goes to the message field. The unread count is right. Esc closes the details panel from inside it. Clicks on Home no longer reach the chat behind it.
 
 ## Memory
 

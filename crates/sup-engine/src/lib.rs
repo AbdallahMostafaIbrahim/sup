@@ -2108,6 +2108,8 @@ impl<P: Fn(Update)> Worker<P> {
         self.publish_library();
         self.publish_lists(None);
         self.publish_quick_replies();
+        // A blocked chat has no composer.
+        self.publish_account();
         self.meaning_resume();
         let mut sweep = tokio::time::interval(self.config.sweep);
         sweep.tick().await;

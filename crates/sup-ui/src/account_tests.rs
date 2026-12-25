@@ -75,6 +75,7 @@ fn card() -> Card {
         privacy_checked: 1_765_000_000_000,
         blocked: vec![(BLOCKED.into(), "Cy Mock".into())],
         blocked_checked: 1_765_000_000_000,
+        blocked_chats: vec![],
         busy: vec![],
         online: true,
     }

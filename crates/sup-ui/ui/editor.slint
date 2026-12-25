@@ -625,7 +625,7 @@ export component Editor inherits FocusScope {
             }
             confirm-keys := FocusScope {
                 // Enter runs the ringed button. Tab and the arrows move the ring.
-                property <bool> on-keep;
+                property <bool> on-keep: true;
                 init => { self.focus(); }
                 key-pressed(e) => {
                     if e.text == Key.Escape { EditorView.act("keep"); return accept; }

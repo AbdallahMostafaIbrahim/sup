@@ -307,20 +307,22 @@ export component BlockCard inherits Card {
     callback act(string, int);
     callback reveal(length, length);
     private property <string> what: (root.blocked ? "Unblock " : "Block ") + root.name;
+    // Only blocking is worth a warning color.
+    private property <color> ink: root.blocked ? Theme.text : Theme.danger-ink;
     private property <bool> returning;
     function cancel() { root.returning = root.tab-stop; root.act("block-cancel", 0); }
     if !root.asking: Rectangle {
         property <bool> on: root.lit == "block";
         changed on => { if self.on { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); } }
         height: Density.px(44px); border-radius: Radius.md;
-        background: block-area.pressed ? Theme.danger-ink.transparentize(84%) : block-area.has-hover ? Theme.danger-ink.transparentize(92%) : transparent;
+        background: block-area.pressed ? root.ink.transparentize(84%) : block-area.has-hover ? root.ink.transparentize(92%) : transparent;
         animate background { duration: Motion.hover; }
         accessible-role: button; accessible-label: root.what;
         accessible-action-default => { root.act("block", 0); }
-        Image { x: 12px; width: Density.px(16px); height: self.width; source: @image-url("../../../assets/icons/ban.svg"); colorize: Theme.danger-ink; }
-        Label { x: 24px + Density.px(16px); width: parent.width - self.x - 12px; text: root.what; color: Theme.danger-ink; }
+        Image { x: 12px; width: Density.px(16px); height: self.width; source: @image-url("../../../assets/icons/ban.svg"); colorize: root.ink; }
+        Label { x: 24px + Density.px(16px); width: parent.width - self.x - 12px; text: root.what; color: root.ink; }
         KeyButton {
-            enabled: root.tab-stop; radius: Radius.md; ink: Theme.danger-ink;
+            enabled: root.tab-stop; radius: Radius.md; ink: root.ink;
             init => { if root.returning { root.returning = false; self.focus(); } }
             property <bool> at: self.has-focus;
             changed at => { if self.at { root.reveal(root.absolute-position.y, root.absolute-position.y + root.height); } }
@@ -388,8 +390,11 @@ export component ProfileSheet inherits Rectangle {
     // binding's first evaluation.
     property <float> t: shown ? 1 : 0;
     animate t { duration: Motion.quick; easing: ease-out; }
-    init => { if root.t < 1 { shown = true; } keys.focus(); }
-    opacity: root.t;
+    // While the panel slides in, the slide is the entrance.
+    in property <bool> sliding;
+    property <bool> whole;
+    init => { if root.sliding { whole = true; } if root.t < 1 { shown = true; } keys.focus(); }
+    opacity: root.whole ? 1 : root.t;
 
     keys := FocusScope {
         key-pressed(e) => {

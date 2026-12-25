@@ -1677,6 +1677,7 @@ impl Inbox {
         self.render_bulk(app);
         self.render_wall(app);
         app.set_person(self.entry(self.current));
+        self.render_blocked(app);
         app.set_chat_timer(self.chats[self.current].borrow().timer_label().into());
         self.render_tabs(app);
         self.render_split(app);
@@ -2055,9 +2056,7 @@ impl Inbox {
             app.set_sender_filter("".into());
             self.history.set_filter(None);
         }
-        if let Some(anchor) = self.anchor(app) {
-            self.positions.insert(self.current, anchor);
-        }
+        self.keep_position(app);
         let lasting = self.lasting_anchor(app);
         let editing = {
             let mut old = self.chat();
@@ -2128,7 +2127,10 @@ impl Inbox {
     }
 
     pub fn send(&mut self, app: &App) {
-        if self.chat().counts().total > 0 || !app.get_modal().is_empty() {
+        if self.chat().counts().total > 0
+            || !app.get_modal().is_empty()
+            || self.is_blocked(self.current)
+        {
             return;
         }
         self.composer_reset(app);
@@ -2872,6 +2874,10 @@ impl Inbox {
         }
         let synced_media = self.media_id(id);
         match action {
+            "unblock-chat" => {
+                self.unblock_chat(app, self.current);
+                return;
+            }
             "context" => {
                 if let Some(id) = id {
                     self.show_in_context(app, id);

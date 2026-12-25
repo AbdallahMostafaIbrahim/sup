@@ -97,8 +97,11 @@ export component MessageInfo inherits Rectangle {
     // binding's first evaluation.
     property <float> t: shown ? 1 : 0;
     animate t { duration: Motion.quick; easing: ease-out; }
-    init => { if root.t < 1 { shown = true; } keys.focus(); }
-    opacity: root.t;
+    // While the panel slides in, the slide is the entrance.
+    in property <bool> sliding;
+    property <bool> whole;
+    init => { if root.sliding { whole = true; } if root.t < 1 { shown = true; } keys.focus(); }
+    opacity: root.whole ? 1 : root.t;
 
     function scroll(by: length) {
         flick.content-y = clamp(flick.content-y + by, min(0px, flick.height - flick.content-height), 0px);

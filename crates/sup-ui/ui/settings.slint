@@ -501,7 +501,7 @@ component PasscodeForm inherits VerticalLayout {
         property <int> turn: root.turn;
         changed turn => { if root.to == 1 { self.focus(); } }
         init => { if root.mode == "new" { self.focus(); } }
-        accepted => { root.next(2); }
+        accepted => { if self.text.character-count < 4 { Prefs.passcode-error = "Use at least 4 characters"; } else { Prefs.passcode-error = ""; root.next(2); } }
         escape => { root.done(); }
     }
     if root.mode != "remove": Secret {
@@ -593,7 +593,7 @@ component PrivacyPage inherits VerticalLayout {
             toggled => { Prefs.set("appear-online", Prefs.appear-online ? "off" : "on"); }
         }
     }
-    Note { text: "This changes your whole account. When off, Sup sends no read receipts. Your phone still sends them in groups."; }
+    Note { text: "Read receipts change your whole account. When off, Sup sends none. Your phone still sends them in groups."; }
     WhatsAppPrivacy {}
     Heading { text: "What I see"; }
     Group {

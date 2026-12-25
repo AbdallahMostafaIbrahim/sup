@@ -7,6 +7,7 @@ export component TextField inherits Rectangle {
     in property <color> highlight <=> input.selection-background-color;
     in property <color> highlighted-text <=> input.selection-foreground-color;
     in property <string> label;
+    in property <TextHorizontalAlignment> align <=> input.horizontal-alignment;
     out property <bool> has-focus: input.has-focus;
     out property <bool> empty: input.text == "" && input.preedit-text == "";
     callback accepted();

@@ -75,6 +75,8 @@ pub struct Card {
     /// Blocked people: address and display name, sorted by name.
     pub blocked: Vec<(String, String)>,
     pub blocked_checked: i64,
+    /// The chats with blocked people, by their address in the archive.
+    pub blocked_chats: Vec<String>,
     /// Requests queued or running, such as `profile`, `name`, `photo`,
     /// `last`, `timer` or `unblock:<address>`.
     pub busy: Vec<String>,
@@ -348,6 +350,11 @@ impl<P: Fn(Update)> Worker<P> {
             })
             .collect();
         blocked.sort_by_key(|(_, n)| n.to_lowercase());
+        let blocked_chats = saved
+            .blocked
+            .iter()
+            .filter_map(|j| self.report(self.store.archive.existing_chat(j)))
+            .collect();
         let sync = &self.account;
         let busy = sync.busy.iter().chain(&sync.queue).map(Job::tag).collect();
         Card {
@@ -362,6 +369,7 @@ impl<P: Fn(Update)> Worker<P> {
             privacy_checked: saved.privacy_checked,
             blocked,
             blocked_checked: saved.blocked_checked,
+            blocked_chats,
             busy,
             online: self.online,
         }

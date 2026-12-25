@@ -242,7 +242,7 @@ export component Guide inherits Rectangle {
         Text {
             x: 22px; width: parent.width - reset-all.width - 60px; height: parent.height;
             property <bool> fixed: root.index >= 0 && root.index < root.rows.length && root.rows[root.index].fixed;
-            text: root.note != "" ? root.note : self.fixed ? "This shortcut always stays the same." : "Select a shortcut and press Enter to change it, or double-click it.";
+            text: root.note != "" ? root.note : self.fixed ? "This shortcut stays the same. Select another and press Enter to change it." : "Select a shortcut and press Enter to change it, or double-click it.";
             color: root.capturing ? Theme.text : Theme.muted; font-size: Type.small; wrap: word-wrap; vertical-alignment: center;
         }
         reset-all := Button {

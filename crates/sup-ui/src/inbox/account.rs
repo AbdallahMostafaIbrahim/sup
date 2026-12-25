@@ -218,8 +218,36 @@ impl Inbox {
                 }
             });
         }
+        let same = self
+            .account_card
+            .as_ref()
+            .is_some_and(|c| c.blocked_chats == card.blocked_chats);
         self.account_card = Some(card);
         self.render_account(app);
+        if !same {
+            self.render_blocked(app);
+        }
+    }
+
+    /// The person in `chat` is blocked, so nothing can be sent to them.
+    pub(super) fn is_blocked(&self, chat: usize) -> bool {
+        self.account_card.as_ref().is_some_and(|c| {
+            !c.blocked_chats.is_empty() && c.blocked_chats.contains(&self.chats[chat].borrow().jid)
+        })
+    }
+
+    /// Show the composer, or that the person is blocked.
+    pub(super) fn render_blocked(&self, app: &App) {
+        app.set_chat_blocked(self.is_blocked(self.current));
+        for w in &self.windows {
+            w.window.set_blocked(self.is_blocked(w.chat));
+        }
+    }
+
+    /// Unblock the person in `chat`, from the bar in the composer's place.
+    pub(super) fn unblock_chat(&self, app: &App, chat: usize) {
+        let jid = self.chats[chat].borrow().jid.clone();
+        self.enqueue(app, Request::Block { jid, block: false });
     }
 
     /// Fill the Account global from the card.

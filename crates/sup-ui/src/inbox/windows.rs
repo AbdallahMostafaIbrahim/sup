@@ -3,11 +3,12 @@
 //! arrive reach every window. Closing one leaves Sup running.
 
 use super::{Inbox, scroll_bottom};
-use crate::{App, ChatWindow, EmojiPane, Motion, history::History};
+use crate::{App, ChatWindow, EmojiPane, Motion, history::History, media::After};
 use slint::{ComponentHandle, ModelRc};
 use std::{cell::RefCell, rc::Rc};
-use sup_core::{Message, YOU};
+use sup_core::{Delivery, Message, MessageId, YOU};
 use sup_engine::Request;
+use sup_protocol::MediaKind;
 
 pub(crate) struct ChatWin {
     pub chat: usize,
@@ -65,6 +66,7 @@ impl Inbox {
         );
         window.set_messages(ModelRc::from(view.clone()));
         self.want_page(app, chat);
+        self.want_sender_pictures(chat);
         self.views.borrow_mut().push(Rc::downgrade(&view));
         window.set_draft(self.chats[chat].borrow().draft.as_str().into());
         let me = self.me.clone();
@@ -127,6 +129,15 @@ impl Inbox {
                 s.open_in_tab(&app, chat);
             }
         });
+        let (me, main) = (self.me.clone(), app.as_weak());
+        window.on_act(move |action, id| {
+            let (Some(state), Some(app)) = (me.upgrade(), main.upgrade()) else {
+                return;
+            };
+            if let Ok(mut s) = state.try_borrow_mut() {
+                s.window_act(&app, chat, &action, id);
+            }
+        });
         let me = self.me.clone();
         let weak = window.as_weak();
         window.window().on_close_requested(move || {
@@ -145,6 +156,8 @@ impl Inbox {
             slint::CloseRequestResponse::HideWindow
         });
         window.set_locked(self.locked.get());
+        window.set_blocked(self.is_blocked(chat));
+        window.set_wall(self.wall_value(self.look.wall_for(&self.chat_tag(chat))));
         self.render_window(&window, chat);
         if window.show().is_err() {
             self.notify(app, "Could not open a new window");
@@ -203,6 +216,124 @@ impl Inbox {
             win.invoke_select(at, at);
         });
         window.on_pick_emoji(move |e| pick(&e));
+    }
+
+    /// A click on a message in a chat window. Playback, files and links
+    /// work there. Photos, profiles and the rest open in the main window.
+    pub(crate) fn window_act(&mut self, app: &App, chat: usize, action: &str, raw: i32) {
+        if self.locked.get() {
+            return;
+        }
+        let Some(id) = MessageId::from_ui(raw) else {
+            if action == "unblock-chat" {
+                self.unblock_chat(app, chat);
+            }
+            return;
+        };
+        let Some(message) = self.chats[chat].borrow().get(id).cloned() else {
+            return;
+        };
+        let file = message
+            .store_id
+            .filter(|s| message.media.is_some() && self.media.info(*s).is_some());
+        let kind = file.and_then(|s| self.media.info(s)).map(|i| i.kind);
+        if let Some(at) = action.strip_prefix("seek:") {
+            if let (Some(sid), Ok(at)) = (file, at.parse()) {
+                self.media.seek(sid, at);
+            }
+            return;
+        }
+        match (action, file) {
+            // Selecting needs the toolbar of the main window.
+            ("select" | "range" | "hold" | "context" | "reply", _) => {}
+            ("play", Some(sid)) => {
+                self.media.toggle_play(sid);
+            }
+            ("speed", _) => {
+                self.media.next_speed();
+            }
+            ("download", Some(sid)) => {
+                self.media.fetch(sid, false, None);
+            }
+            ("cancel-download", Some(sid)) => {
+                self.media.cancel(sid);
+            }
+            ("replay-gif", Some(sid)) => {
+                self.media.replay_gif(sid);
+            }
+            ("gif-sound", Some(sid)) => {
+                self.media.toggle_gif_sound(sid);
+            }
+            ("open-file", Some(sid)) => {
+                self.media.fetch(sid, true, Some(After::Open));
+            }
+            ("open", Some(sid)) if kind == Some(MediaKind::Document) => {
+                self.media.fetch(sid, true, Some(After::Open));
+            }
+            ("save", Some(sid)) => {
+                self.media.fetch(sid, true, Some(After::Reveal));
+            }
+            ("retry", _) => {
+                if let Some(sid) = message
+                    .store_id
+                    .filter(|_| message.delivery == Delivery::Failed)
+                {
+                    self.ask(app, Request::Retry(sid));
+                }
+            }
+            ("pause-send" | "resume-send", _) => {
+                if let Some(sid) = message
+                    .store_id
+                    .filter(|_| message.delivery == Delivery::Pending)
+                {
+                    let pause = action == "pause-send";
+                    self.media.upload_paused(sid, pause);
+                    self.ask(
+                        app,
+                        if pause {
+                            Request::PauseSend(sid)
+                        } else {
+                            Request::ResumeSend(sid)
+                        },
+                    );
+                }
+            }
+            ("quote", _) => {
+                let row = message.quote.as_ref().and_then(|q| {
+                    let w = self.windows.iter().find(|w| w.chat == chat)?;
+                    Some((w, w.view.row_of(q.id)?))
+                });
+                if let Some((w, row)) = row {
+                    w.window.invoke_reveal(row as i32);
+                }
+            }
+            ("copy", _) => {
+                let copied = !message.text.is_empty()
+                    && arboard::Clipboard::new()
+                        .and_then(|mut c| c.set_text(message.text))
+                        .is_ok();
+                if !copied {
+                    self.notify(app, "No text to copy");
+                }
+            }
+            _ if action.starts_with("link:")
+                && !action.starts_with(&format!("link:{}", crate::compose::MENTION_LINK)) =>
+            {
+                self.act(app, action, raw);
+            }
+            _ => {
+                let _ = app.show();
+                self.open_in_tab(app, chat);
+                if self.current != chat {
+                    return;
+                }
+                if action == "show" {
+                    self.jump(app, id);
+                } else {
+                    self.act(app, action, raw);
+                }
+            }
+        }
     }
 
     fn jump_window_pin(&mut self, app: &App, chat: usize) {
@@ -278,7 +409,7 @@ impl Inbox {
     /// Send plain text from a chat window. Returns true when it went out.
     pub(super) fn send_from_window(&mut self, app: &App, chat: usize, text: &str) -> bool {
         let text = text.trim();
-        if self.locked.get() || text.is_empty() {
+        if self.locked.get() || text.is_empty() || self.is_blocked(chat) {
             return false;
         }
         if self.synced(chat) {

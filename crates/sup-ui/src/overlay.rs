@@ -466,6 +466,8 @@ impl Inbox {
             "back" => self.go_back(app),
             "forward" => self.go_forward(app),
             "next-chat" | "previous-chat" => self.step_chat(app, id == "next-chat"),
+            // The focused message is not the tab to close.
+            "tab-close" => self.act(app, id, -1),
             "forward-message" => self.act(app, "forward", raw),
             "zoom-in" => self.zoom(app, 1),
             "zoom-out" => self.zoom(app, -1),

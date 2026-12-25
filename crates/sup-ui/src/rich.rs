@@ -42,6 +42,14 @@ impl CardView {
 
 /// The card for a message's structured content, if it has one. `image`
 /// decodes the content's small image on first use.
+/// A phone number the way the rest of Sup writes it, or as it came.
+fn number(raw: &str) -> String {
+    raw.strip_prefix('+')
+        .filter(|d| d.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|d| sup_store::names::phone(&format!("{d}@s.whatsapp.net")))
+        .unwrap_or_else(|| raw.to_owned())
+}
+
 pub fn card(m: &Message, image: impl FnOnce(&[u8]) -> Image) -> Option<CardView> {
     let rich = m.extra.rich.as_ref().filter(|_| !m.deleted)?;
     Some(match rich {
@@ -57,7 +65,7 @@ pub fn card(m: &Message, image: impl FnOnce(&[u8]) -> Image) -> Option<CardView>
                     detail: c
                         .phones
                         .iter()
-                        .map(|p| p.number.as_str())
+                        .map(|p| number(&p.number))
                         .collect::<Vec<_>>()
                         .join(", ")
                         .into(),

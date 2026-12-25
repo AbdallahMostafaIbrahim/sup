@@ -89,6 +89,8 @@ export component Bubble inherits Rectangle {
     // The history's visible height. Animated stickers play only inside it;
     // zero stops them, as when the viewer covers the history.
     in property <length> view-height: 100000px;
+    // Chat windows have no reaction picker.
+    in property <bool> can-react: true;
     // How much of the bottom the composer covers.
     in property <length> under;
     in property <bool> dragging;
@@ -198,6 +200,9 @@ export component Bubble inherits Rectangle {
     private property <float> enter: root.entered || msg.id != root.arrive-id ? 1 : 0;
     animate enter { duration: Motion.pop; easing: Ease.settle; }
     init => { if root.enter < 1 { root.entered = true; } }
+    // A row that already stood here shows its new message at once.
+    private property <bool> coming: msg.id == root.arrive-id;
+    changed coming => { if self.coming { root.entered = true; } }
     // Photos keep their shape: wide ones fill the bubble, tall ones narrow it.
     private property <bool> round: msg.round && photo-kind;
     private property <float> ratio: root.round ? 1 : msg.aspect > 0 ? clamp(msg.aspect, 0.5, 2.2) : 1.6;
@@ -1111,7 +1116,7 @@ export component Bubble inherits Rectangle {
                 Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/pin.svg"); colorize: stamp.ink; }
                 accessible-role: image; accessible-label: "Pinned";
             }
-            if msg.starred: Rectangle {
+            if msg.starred && !msg.gone: Rectangle {
                 width: 12px;
                 Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/star.svg"); colorize: stamp.ink; }
                 accessible-role: image; accessible-label: "Starred";
@@ -1231,7 +1236,7 @@ export component Bubble inherits Rectangle {
 
     // Hover control for the reaction strip.
     Rectangle {
-        property <bool> live: root.hot && !root.selecting && !sticker && !msg.system;
+        property <bool> live: root.can-react && root.hot && !root.selecting && !sticker && !msg.system;
         visible: self.opacity > 0;
         x: root.msg.mine ? bubble.x - 38px : bubble.x + bubble.width + 6px;
         y: bubble.y + (bubble.height - 30px) / 2;
@@ -1248,7 +1253,7 @@ export component Bubble inherits Rectangle {
     react-area := TouchArea {
         x: root.msg.mine ? bubble.x - 38px : bubble.x + bubble.width + 6px;
         y: bubble.y + (bubble.height - 30px) / 2;
-        width: root.hot && !root.selecting && !sticker && !msg.system ? 30px : 0px; height: 30px;
+        width: root.can-react && root.hot && !root.selecting && !sticker && !msg.system ? 30px : 0px; height: 30px;
         mouse-cursor: pointer;
         clicked => { root.react-menu(self.absolute-position.x, self.absolute-position.y, 30px, 30px); }
     }

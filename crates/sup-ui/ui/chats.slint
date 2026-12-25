@@ -300,6 +300,8 @@ export component ChipBar inherits Rectangle {
     height: 30px;
     clip: true;
     function reveal(x: length, w: length) {
+        // The bar can start with no width, before its first layout.
+        if strip.width < w { return; }
         if x < -strip.content-x { strip.content-x = -x + 1px; }
         else if x + w > strip.width - strip.content-x { strip.content-x = min(0px, strip.width - x - w - 8px); }
     }
@@ -316,6 +318,8 @@ export component ChipBar inherits Rectangle {
                 // Keep the chosen chip in view.
                 changed on => { if self.on { root.reveal(self.x, self.width); } }
                 init => { if self.on { root.reveal(self.x, self.width); } }
+                property <length> room: strip.width;
+                changed room => { if self.on { root.reveal(self.x, self.width); } }
                 property <bool> under: root.drag-from >= 0 && root.drag-x >= self.absolute-position.x && root.drag-x < self.absolute-position.x + self.width;
                 changed under => { if self.under { root.drag-to = i; } }
                 width: label.preferred-width + (chip.count > 0 ? badge.width + 6px : 0px) + (chip.synced ? 14px : 0px) + 24px; height: 28px; y: 1px;

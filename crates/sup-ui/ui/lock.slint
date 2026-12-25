@@ -47,7 +47,7 @@ export component LockScreen inherits Rectangle {
     animate s { duration: Motion.reduce ? 0ms : 420ms; }
     private property <float> part: root.s - floor(root.s);
     Timer { interval: 4s; running: root.sure; triggered => { root.sure = false; } }
-    function send() { Locker.unlock(code.text); code.text = ""; code.focus(); }
+    function send() { Locker.unlock(code.text); code.text = ""; if Locker.locked { code.focus(); } }
     background: Theme.base;
     accessible-role: groupbox;
     accessible-label: "Sup is locked";

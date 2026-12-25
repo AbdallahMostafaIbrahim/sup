@@ -21,7 +21,7 @@ import {AttachTray, Attachment} from "media.slint";
 import {TitleBar, TabItem} from "titlebar.slint";
 import {Cap} from "keys.slint";
 import {Os} from "os.slint";
-import {PinBar, SplitPane, ChatWindow} from "pane.slint";
+import {PinBar, SplitPane, ChatWindow, BlockedBar} from "pane.slint";
 import {Onboarding} from "onboarding.slint";
 import {Details, Member, Shared, PickBar} from "details.slint";
 import {Editor, EditorView, EditOverlay, EditItem} from "editor.slint";
@@ -192,6 +192,9 @@ export component App inherits Window {
     // The open chat, or -1 on the home page. A new one closes the list.
     private property <int> shown-chat: root.home ? -1 : root.person.id;
     changed shown-chat => { root.peek = false; }
+    // The slim list has no room for the toolbar of selected chats.
+    private property <bool> picking-chats: root.bulk.count > 0;
+    changed picking-chats => { if root.picking-chats && root.compact-list { root.open-peek(); } }
     function open-peek() { root.peek = true; chat-keys.by-key = true; root.focus-chat-list(); }
     function close-peek() {
         root.peek = false;
@@ -423,6 +426,8 @@ export component App inherits Window {
     in-out property <string> notice;
     in-out property <bool> dragging;
     in-out property <bool> history-focus;
+    // The open chat's person is blocked. A bar takes the composer's place.
+    in property <bool> chat-blocked;
     in-out property <int> flash-id: -1;
     in-out property <int> top-id: -1;
     // The message under the bottom edge, or -1 before one reported.
@@ -927,6 +932,8 @@ export component App inherits Window {
         history-focus = false;
         // The composer hides on the home page, so focus goes there.
         if root.home { root.home-focus += 1; return; }
+        // A blocked chat has no composer.
+        if root.chat-blocked { root.focus-history-quiet(); return; }
         field.focus-input();
     }
     // Select bytes a to b in the composer.
@@ -962,7 +969,7 @@ export component App inherits Window {
     // that already holds the inbox.
     public function focus-history-quiet() { history-focus = true; history-keys.focus(); }
     // Return focus to the composer or the history after an overlay closes.
-    public function restore-focus() { if root.home { root.home-focus += 1; } else if history-focus { history-keys.focus(); } else { field.focus-input(); } }
+    public function restore-focus() { if root.home { root.home-focus += 1; } else if history-focus || root.chat-blocked { history-keys.focus(); } else { field.focus-input(); } }
     // The reader switches between the two modes.
     public function search-mode(messages: bool) {
         root.search-carry(messages);
@@ -974,7 +981,8 @@ export component App inherits Window {
         find.focus();
         find.caret-end();
     }
-    public function focus-search() { root.show-mode(true); }
+    // The last words come back selected, so typing replaces them.
+    public function focus-search() { root.show-mode(true); find.select-all(); }
     public function toggle-info() { root.info = !root.home && !root.info; }
     public function menu-at-focus() { menu-request += 1; }
     public function focus-chats() { chat-keys.by-key = true; chat-keys.focus(); root.chat-key("focus"); }
@@ -1309,7 +1317,7 @@ export component App inherits Window {
             y: list-top + 24px; height: 200px;
             icon: @image-url("../../../assets/icons/star.svg");
             title: "No starred messages";
-            note: "Star a message with S, or from its menu, to keep it here.";
+            note: "Right-click a message and choose Star to keep it here.";
         }
         update-card := UpdateCard {
             x: 12px; width: parent.width - 24px; y: parent.height - foot-h - self.height - 10px;
@@ -1833,7 +1841,13 @@ export component App inherits Window {
         }
 
         // The composer: the reply or edit bar, files, and the input row.
+        if root.chat-blocked: BlockedBar {
+            x: compose-box.x; width: compose-box.width; y: parent.height - self.height - 16px; z: 1;
+            name: root.person.name;
+            unblock => { root.action("unblock-chat", -1); }
+        }
         compose-box := ComposerCard {
+            visible: !root.chat-blocked;
             x: root.gap - 6px; width: parent.width - self.x * 2;
             y: parent.height - self.height - 16px;
             height: field.height + ctx.room + link.room + (root.attachments.length > 0 ? 72px : 0px);
@@ -2020,6 +2034,8 @@ export component App inherits Window {
         z: root.peeking ? -1 : 0;
         width: root.details-w; x: root.width - self.width * root.info-t;
         y: root.bar-h; height: root.height - root.bar-h;
+        // The sheets above fade in; nothing shows through them.
+        visible: !root.info-open && !root.profile-open;
         Details {
             drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: Theme.shadow;
             person: root.person; line: root.details-line; group: root.details-group;
@@ -2072,7 +2088,9 @@ export component App inherits Window {
         z: root.peeking ? -1 : 0;
         width: root.details-w; x: root.width - self.width * root.info-t;
         y: root.bar-h; height: root.height - root.bar-h;
+        visible: !root.info-open;
         ProfileSheet {
+            sliding: root.info-t < 1;
             drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: Theme.shadow;
             view: root.profile; groups: root.profile-groups; key: root.profile-key;
             focus-target: root.profile-focus; confirm-block: root.profile-confirm;
@@ -2087,6 +2105,7 @@ export component App inherits Window {
         width: root.details-w; x: root.width - self.width * root.info-t;
         y: root.bar-h; height: root.height - root.bar-h;
         MessageInfo {
+            sliding: root.info-t < 1;
             drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: Theme.shadow;
             preview: root.info-preview; group: root.info-group; sections: root.info-sections;
             title: root.info-title;

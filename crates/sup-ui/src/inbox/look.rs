@@ -130,7 +130,7 @@ impl Inbox {
     }
 
     /// A wallpaper as the Slint struct, in the active theme's tones.
-    fn wall_value(&self, wall: &Wall) -> crate::Wall {
+    pub(super) fn wall_value(&self, wall: &Wall) -> crate::Wall {
         let light = self.look.is_light(self.system_light);
         let (a, b) = wall.colors(light);
         match wall {
@@ -166,6 +166,10 @@ impl Inbox {
             None => self.look.wall.clone(),
         };
         app.set_split_wall(self.wall_value(&split));
+        for w in &self.windows {
+            let wall = self.look.wall_for(&self.chat_tag(w.chat));
+            w.window.set_wall(self.wall_value(wall));
+        }
     }
 
     /// The Appearance section of settings.

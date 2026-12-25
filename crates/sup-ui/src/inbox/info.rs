@@ -240,10 +240,11 @@ impl Inbox {
         // The message keeps keyboard focus in the history underneath, so
         // Esc returns to it.
         self.history.focus(Some(id));
+        // First, so the panel does not slide in with the chat's details.
+        app.set_info_open(true);
         if !app.get_details_open() {
             app.invoke_toggle_info();
         }
-        app.set_info_open(true);
         self.render_message_info(app);
     }
 
@@ -288,10 +289,11 @@ impl Inbox {
             votes: true,
         });
         self.history.focus(Some(id));
+        // First, so the panel does not slide in with the chat's details.
+        app.set_info_open(true);
         if !app.get_details_open() {
             app.invoke_toggle_info();
         }
-        app.set_info_open(true);
         self.render_message_info(app);
     }
 

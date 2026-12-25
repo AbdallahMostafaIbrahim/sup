@@ -664,6 +664,7 @@ export component SearchBox inherits Rectangle {
     forward-focus: input;
     // Put the caret after the last letter, so typing goes on from the word.
     public function caret-end() { input.caret-end(); }
+    public function select-all() { input.select-all(); }
     height: 38px;
     border-radius: Radius.md;
     background: input.has-focus ? Theme.field-focus : Theme.surface;

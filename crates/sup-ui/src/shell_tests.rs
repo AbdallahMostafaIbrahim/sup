@@ -788,3 +788,91 @@ fn every_tab_shows_from_the_start_and_after_the_bar_settles() {
         assert_eq!(seen(&title), [1.0], "{title}");
     }
 }
+
+#[test]
+fn a_chat_left_at_its_end_opens_at_its_end() {
+    let (app, state) = demo();
+    app.invoke_open_chat(4);
+    settle();
+    app.invoke_open_chat(0);
+    settle();
+    assert!(
+        state.borrow().kept_position(4).is_none(),
+        "the end is not a row to come back to"
+    );
+}
+
+#[test]
+fn ctrl_w_closes_the_tab_from_the_history_too() {
+    let (app, _) = demo();
+    app.invoke_chat_open_tab(3);
+    settle();
+    let before = titles(&app).len();
+    app.invoke_focus_history();
+    settle();
+    ctrl(&app, "w");
+    assert_eq!(titles(&app).len(), before - 1);
+}
+
+#[test]
+fn typing_after_search_opens_again_replaces_the_old_words() {
+    let (app, _) = demo();
+    app.set_search_query("ridge".into());
+    app.invoke_focus_search();
+    settle();
+    press(&app, "m");
+    assert_eq!(app.get_search_query(), "m");
+}
+
+#[test]
+fn a_blocked_chat_offers_to_unblock_and_sends_nothing() {
+    let (app, state, log) = synced();
+    state.borrow_mut().open_window(&app, 0);
+    settle();
+    let window = state.borrow().windows_for_test()[0].clone_strong();
+    let jid = state.borrow().chat().jid.clone();
+    let card = |chats: Vec<String>| {
+        sup_engine::Update::Account(sup_engine::account::Card {
+            blocked_chats: chats,
+            ..Default::default()
+        })
+    };
+    state.borrow_mut().apply(&app, card(vec![jid.clone()]));
+    assert!(app.get_chat_blocked() && window.get_blocked());
+    app.set_draft("hello".into());
+    app.invoke_send();
+    window.set_draft("hello".into());
+    window.invoke_send();
+    let sent = |log: &Log| {
+        log.borrow()
+            .iter()
+            .any(|r| matches!(r, Request::Send { .. }))
+    };
+    assert!(!sent(&log));
+    window.invoke_act("unblock-chat".into(), -1);
+    assert!(log.borrow().iter().any(|r| *r
+        == Request::Block {
+            jid: jid.clone(),
+            block: false
+        }));
+    state.borrow_mut().apply(&app, card(vec![]));
+    assert!(!app.get_chat_blocked() && !window.get_blocked());
+    app.invoke_send();
+    assert!(sent(&log));
+}
+
+#[test]
+fn a_click_in_a_chat_window_opens_the_main_window_at_the_message() {
+    let (app, state) = demo();
+    app.invoke_open_chat(0);
+    state.borrow_mut().open_window(&app, 4);
+    settle();
+    let window = state.borrow().windows_for_test()[0].clone_strong();
+    let id = window.get_messages().row_data(0).unwrap().id;
+    // Selecting stays with the main window's toolbar.
+    window.invoke_act("select".into(), id);
+    assert_ne!(app.get_person().id, 4);
+    window.invoke_act("show".into(), id);
+    settle();
+    assert_eq!(app.get_person().id, 4);
+}
