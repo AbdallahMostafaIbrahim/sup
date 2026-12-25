@@ -784,6 +784,11 @@ fn changes_made_here_reach_the_phone_one_at_a_time() {
     // Sup knows Sam's LID, and the phone has not named the chat yet, so
     // the change names it by LID.
     a.net.play(Event::Aliases(vec![(LID.into(), SAM.into())]));
+    // Requests and events arrive in either order. A later event shows that
+    // the alias is in.
+    a.net
+        .play(Event::Message(incoming("m2", MIRA, MIRA, "", 1_001)));
+    a.message("m2");
     a.request(Request::ChangeChats {
         chats: vec![SAM.into()],
         change: ChatChange::Pin(true),
