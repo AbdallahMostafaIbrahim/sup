@@ -45,7 +45,8 @@ impl Connector for Scripted {
 
 impl Scripted {
     fn play(&self, event: Event) {
-        for _ in 0..200 {
+        // Ten seconds: a busy build machine can take more than two.
+        for _ in 0..1000 {
             let tx = self.events.lock().unwrap().clone();
             if let Some(tx) = tx {
                 tx.blocking_send(event).expect("engine listens");

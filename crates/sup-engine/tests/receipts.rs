@@ -180,6 +180,16 @@ fn group_ticks_wait_for_every_member_and_message_info_follows() {
 
     // Closed, it stops listening.
     c.request(Request::MessageInfo(None));
+    // Requests and receipts arrive in either order. Requests keep theirs, so
+    // an answer to a later one shows that the panel is closed.
+    c.request(Request::Send {
+        chat: B.into(),
+        text: "Later".into(),
+        quote: None,
+    });
+    c.wait("a later request", |u| {
+        matches!(u, Update::Message(m) if m.from_me).then_some(())
+    });
     receipt(&server, G, rid, C, Receipt::Played);
     assert!(
         c.find(Duration::from_millis(400), |u| {
