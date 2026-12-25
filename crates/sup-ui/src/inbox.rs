@@ -3232,7 +3232,7 @@ impl Inbox {
                     } else {
                         chat.selection()
                             .iter()
-                            .filter(|m| m.has_text())
+                            .filter(|m| m.has_text() && !m.deleted)
                             .map(|m| m.text.as_str())
                             .collect::<Vec<_>>()
                             .join("\n")

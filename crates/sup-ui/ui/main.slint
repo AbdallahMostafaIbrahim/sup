@@ -189,7 +189,8 @@ export component App inherits Window {
     animate veil { duration: root.peeking ? 0ms : Motion.quick; easing: ease-out; }
     private property <float> lock-t: Locker.locked ? 1 : 0;
     animate lock-t { duration: Locker.locked ? 0ms : Motion.side; easing: ease-out; }
-    changed narrow => { root.peek = false; }
+    // Selected chats keep their toolbar when the window gets narrow.
+    changed narrow => { root.peek = root.narrow && root.bulk.count > 0; }
     // The open chat, or -1 on the home page. A new one closes the list.
     private property <int> shown-chat: root.home ? -1 : root.person.id;
     changed shown-chat => { root.peek = false; }

@@ -939,8 +939,8 @@ impl Chat {
                 .iter()
                 .filter(|m| m.media.as_ref().is_some_and(Media::is_file))
                 .count(),
-            text: rows.iter().filter(|m| m.has_text()).count(),
-            forward: rows.iter().filter(|m| m.forwardable).count(),
+            text: rows.iter().filter(|m| m.has_text() && !m.deleted).count(),
+            forward: rows.iter().filter(|m| m.forwardable && !m.deleted).count(),
         }
     }
 

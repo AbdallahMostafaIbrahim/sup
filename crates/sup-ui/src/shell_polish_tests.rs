@@ -591,3 +591,16 @@ fn the_guide_starts_on_a_shortcut_that_can_change() {
         .unwrap();
     assert!(!row.fixed && !row.header);
 }
+
+#[test]
+fn a_window_made_narrow_keeps_the_toolbar_of_selected_chats() {
+    let (app, _) = demo();
+    size(&app, 1280.0);
+    app.invoke_chat_click(1, true, false);
+    size(&app, 740.0);
+    assert!(app.get_peek(), "the list stays open with its toolbar");
+    assert_eq!(app.get_bulk().count, 1);
+    size(&app, 1280.0);
+    assert!(!app.get_peek());
+    assert_eq!(app.get_bulk().count, 1);
+}
