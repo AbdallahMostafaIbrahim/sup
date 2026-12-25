@@ -46,7 +46,7 @@ mod tests {
             ("Ctrl+click chat", "⌘-click chat"),
             (
                 "Enter picks. Ctrl+Enter forwards.",
-                "Enter picks. ⌘↩ forwards.",
+                "Enter picks. ⌘Return forwards.",
             ),
             ("Shift+F10", "⇧F10"),
             ("Ctrl+ر", "⌘ر"),

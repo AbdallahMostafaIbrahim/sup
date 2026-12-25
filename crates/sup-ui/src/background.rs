@@ -130,8 +130,9 @@ pub struct Background {
     open_after_unlock: RefCell<Option<String>>,
     /// When the connection last came up, in Unix milliseconds.
     connected_at: Cell<i64>,
-    /// The Do not disturb step the settings show.
-    dnd_step: Cell<usize>,
+    /// The Do not disturb step the user picked. Unknown after a restart,
+    /// since only the end is saved.
+    dnd_step: Cell<Option<usize>>,
     /// The chat in the notification settings dialog.
     chat: RefCell<String>,
     /// The unread count on the taskbar button.
@@ -354,7 +355,7 @@ pub fn install(
         hello_available: Cell::new(false),
         open_after_unlock: RefCell::new(None),
         connected_at: Cell::new(0),
-        dnd_step: Cell::new(0),
+        dnd_step: Cell::new(None),
         chat: RefCell::new(String::new()),
         badge: Cell::new(0),
         due: Timer::default(),
@@ -366,6 +367,14 @@ pub fn install(
     prefs.set_data_folder(sup_platform::data_dir().display().to_string().into());
     prefs.on_set(|key, value| with(|bg| bg.set(&key, &value)));
     prefs.on_set_passcode(|a, b| with(|bg| bg.set_passcode(&a, &b)));
+    prefs.on_change_passcode(|now, a, b| with(|bg| bg.change_passcode(&now, &a, &b)));
+    prefs.set_dnd_options(texts(dnd_options()));
+    prefs.set_lock_options(texts(LOCK_STEPS.iter().map(|&m| lock_text(m)).collect()));
+    prefs.set_clocks(texts(
+        (0..CLOCKS)
+            .map(|i| settings::clock(i as u16 * 30))
+            .collect(),
+    ));
     let locker = app.global::<Locker>();
     locker.on_unlock(|code| with(|bg| bg.unlock(&code)));
     locker.on_hello_unlock(|| with(|bg| bg.hello_unlock()));
@@ -388,8 +397,40 @@ fn on(value: &str) -> bool {
     value == "on"
 }
 
-/// Move a clock time 30 minutes forward or back.
+/// The index in "=3", a choice from a menu with `n` entries.
+fn picked(value: &str, n: usize) -> usize {
+    value
+        .strip_prefix('=')
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0)
+        .min(n - 1)
+}
+
+/// The half hours of a day.
+const CLOCKS: usize = 48;
+
+/// The pause menu: off, then every step of Do not disturb.
+fn dnd_options() -> Vec<String> {
+    let mut out = vec!["Off".to_string()];
+    out.extend(DND_HOURS.iter().map(|h| match h {
+        1 => "For 1 hour".into(),
+        h => format!("For {h} hours"),
+    }));
+    out.push(format!("Until {}", settings::clock(MORNING as u16)));
+    out.push("Until turned off".into());
+    out
+}
+
+fn texts(items: Vec<String>) -> slint::ModelRc<slint::SharedString> {
+    let items: Vec<slint::SharedString> = items.into_iter().map(Into::into).collect();
+    slint::ModelRc::new(slint::VecModel::from(items))
+}
+
+/// Set a clock time from a menu, or move it 30 minutes forward or back.
 fn step_clock(minute: u16, value: &str) -> u16 {
+    if value.starts_with('=') {
+        return picked(value, CLOCKS) as u16 * 30;
+    }
     let day = 24 * 60;
     let next = if value == "+" {
         minute as i32 + 30
@@ -558,6 +599,17 @@ impl Background {
                 self.notes.borrow_mut().clear();
                 if let Some(t) = &self.toaster {
                     t.clear();
+                }
+                // The passcode left with the archive it was saved in.
+                {
+                    let mut s = self.settings.borrow_mut();
+                    s.passcode = None;
+                    s.hello = false;
+                }
+                self.sync_ui();
+                if self.locked() {
+                    self.lock.borrow_mut().open();
+                    self.unlocked();
                 }
             }
         }
@@ -818,8 +870,13 @@ impl Background {
         }
     }
 
-    pub fn unlock(&self, code: &str) {
-        let Some(app) = self.app() else { return };
+    /// Check the passcode, on the lock screen or before a change in
+    /// Settings. Wrong tries add up across both. Returns what to show when
+    /// it does not match.
+    fn check_passcode(&self, code: &str) -> Option<String> {
+        if !self.settings.borrow().lock_enabled() {
+            return None;
+        }
         let now = self.system.now_ms();
         let wait = self.lock.borrow().waiting(now);
         let attempt = match wait {
@@ -834,8 +891,8 @@ impl Background {
                 self.lock.borrow_mut().attempt(ok, now)
             }
         };
-        let error = match attempt {
-            Attempt::Unlocked => return self.unlocked(),
+        Some(match attempt {
+            Attempt::Unlocked => return None,
             Attempt::Wrong { wait: 0 } => "Wrong passcode".to_string(),
             Attempt::Wrong { wait } => {
                 format!("Wrong passcode. Try again in {}", lock::wait_text(wait))
@@ -843,8 +900,19 @@ impl Background {
             Attempt::Wait(wait) => {
                 format!("Too many tries. Try again in {}", lock::wait_text(wait))
             }
-        };
-        app.global::<Locker>().set_error(error.into());
+        })
+    }
+
+    pub fn unlock(&self, code: &str) {
+        let Some(app) = self.app() else { return };
+        match self.check_passcode(code) {
+            None => self.unlocked(),
+            Some(error) => {
+                let locker = app.global::<Locker>();
+                locker.set_error(error.into());
+                locker.set_misses(locker.get_misses() + 1);
+            }
+        }
     }
 
     pub fn hello_unlock(&self) {
@@ -903,16 +971,15 @@ impl Background {
                 let (now, minute) = (self.system.now_ms(), self.system.minute());
                 let active = s.dnd(now);
                 let step = match (value, active) {
+                    (v, _) if v.starts_with('=') => picked(v, DND_STEPS + 1).checked_sub(1),
                     ("off", _) => None,
                     ("1h", _) => Some(0),
                     ("+", false) => Some(0),
-                    ("+", true) => Some((self.dnd_step.get() + 1).min(DND_STEPS - 1)),
-                    ("-", true) => self.dnd_step.get().checked_sub(1),
+                    ("+", true) => Some((self.dnd_step.get().unwrap_or(0) + 1).min(DND_STEPS - 1)),
+                    ("-", true) => self.dnd_step.get().unwrap_or(0).checked_sub(1),
                     _ => None,
                 };
-                if let Some(step) = step {
-                    self.dnd_step.set(step);
-                }
+                self.dnd_step.set(step);
                 s.dnd_until = step.map_or(0, |i| dnd_until(i, now, minute));
             }
             "read-receipts" => s.receipts = on(value),
@@ -966,14 +1033,22 @@ impl Background {
                     .iter()
                     .position(|&m| m >= s.lock_after)
                     .unwrap_or(0);
-                let i = if value == "+" {
-                    (i + 1).min(LOCK_STEPS.len() - 1)
-                } else {
-                    i.saturating_sub(1)
+                let i = match value {
+                    "+" => (i + 1).min(LOCK_STEPS.len() - 1),
+                    "-" => i.saturating_sub(1),
+                    v => picked(v, LOCK_STEPS.len()),
                 };
                 s.lock_after = LOCK_STEPS[i];
             }
             "remove-passcode" => {
+                let error = self.check_passcode(value);
+                if let Some(app) = self.app() {
+                    let text = error.clone().unwrap_or_default();
+                    app.global::<Prefs>().set_passcode_error(text.into());
+                }
+                if error.is_some() {
+                    return;
+                }
                 s.passcode = None;
                 s.hello = false;
             }
@@ -1024,13 +1099,22 @@ impl Background {
         }
     }
 
+    /// Set the first passcode. Replacing one goes through
+    /// [`Self::change_passcode`].
     pub fn set_passcode(&self, a: &str, b: &str) {
+        self.change_passcode("", a, b);
+    }
+
+    /// `current` is the passcode in use, or anything when none is set.
+    pub fn change_passcode(&self, current: &str, a: &str, b: &str) {
         let Some(app) = self.app() else { return };
         let prefs = app.global::<Prefs>();
         let error = if a.chars().count() < lock::MIN_LENGTH {
             format!("Use at least {} characters", lock::MIN_LENGTH)
         } else if a != b {
             "The passcodes do not match".to_string()
+        } else if let Some(error) = self.check_passcode(current) {
+            error
         } else {
             match lock::hash(a) {
                 Some(hash) => {
@@ -1107,7 +1191,7 @@ impl Background {
                             dnd_until: -1,
                             ..old.clone()
                         };
-                        self.dnd_step.set(DND_STEPS - 1);
+                        self.dnd_step.set(Some(DND_STEPS - 1));
                         self.commit(old, new);
                         return Ok(self.app_settings());
                     }
@@ -1206,6 +1290,12 @@ impl Background {
             .into(),
         );
         p.set_dnd(dnd.into());
+        p.set_dnd_at(match self.dnd_step.get() {
+            _ if !s.dnd(now) => 0,
+            Some(step) => step as i32 + 1,
+            None if s.dnd_until == -1 => DND_STEPS as i32,
+            None => -1,
+        });
         p.set_receipts(s.receipts);
         p.set_presence(s.presence);
         p.set_send_typing(s.send_typing);
@@ -1213,6 +1303,15 @@ impl Background {
         p.set_quiet_on(s.quiet.on);
         p.set_quiet_from(settings::clock(s.quiet.from).into());
         p.set_quiet_to(settings::clock(s.quiet.to).into());
+        let half = |m: u16| {
+            if m.is_multiple_of(30) {
+                m as i32 / 30
+            } else {
+                -1
+            }
+        };
+        p.set_quiet_from_at(half(s.quiet.from));
+        p.set_quiet_to_at(half(s.quiet.to));
         p.set_privacy(s.privacy);
         p.set_spellcheck(s.spellcheck);
         p.set_link_previews(s.link_previews);
@@ -1233,6 +1332,8 @@ impl Background {
         p.set_tray(self.tray.borrow().is_some());
         p.set_passcode_set(s.lock_enabled());
         p.set_lock_after(lock_text(s.lock_after).into());
+        let at = LOCK_STEPS.iter().position(|&m| m == s.lock_after);
+        p.set_lock_at(at.map_or(-1, |i| i as i32));
         p.set_lock_with_windows(s.lock_with_windows);
         p.set_hello(s.hello);
         p.set_hello_available(self.hello_available.get());

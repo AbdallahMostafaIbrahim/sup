@@ -28,11 +28,12 @@ pub enum Group {
     Messages,
     Selection,
     Composer,
+    Search,
     Mouse,
 }
 
 impl Group {
-    pub const ORDER: [Group; 8] = [
+    pub const ORDER: [Group; 9] = [
         Group::General,
         Group::Navigation,
         Group::Tabs,
@@ -40,6 +41,7 @@ impl Group {
         Group::Messages,
         Group::Selection,
         Group::Composer,
+        Group::Search,
         Group::Mouse,
     ];
     pub fn title(self) -> &'static str {
@@ -51,6 +53,7 @@ impl Group {
             Group::Messages => "Messages",
             Group::Selection => "Selection",
             Group::Composer => "Composer",
+            Group::Search => "Search filters",
             Group::Mouse => "Mouse",
         }
     }
@@ -66,6 +69,35 @@ pub enum Menu {
     Selection,
     /// The menu for one chat, or the selected chats.
     Chat,
+}
+
+/// The chat menu, group by group. The two IDs that start with "menu-" and
+/// "chat-folder" open a second level.
+pub const CHAT_MENU: [&[&str]; 4] = [
+    &[
+        "chat-read",
+        "chat-unread",
+        "chat-pin",
+        "chat-unpin",
+        "menu-mute",
+        "chat-unmute",
+        "chat-notify",
+    ],
+    &["chat-favorite", "chat-unfavorite", "chat-folder"],
+    &["menu-open", "chat-open-tab", "chat-select"],
+    &["chat-archive", "chat-unarchive", "chat-delete"],
+];
+
+/// What an action does in its message or selection menu: answer it, keep
+/// and pick it, or remove it. A separator sits between the three.
+pub fn message_group(id: &str) -> u8 {
+    match id {
+        "star" | "unstar" | "sticker-favorite" | "sticker-unfavorite" | "sticker-info"
+        | "view-gif" | "select" | "select-media" | "select-links" | "select-sender"
+        | "select-invert" => 1,
+        "delete" | "delete-me" | "delete-all" | "clear" => 2,
+        _ => 0,
+    }
 }
 
 /// What an action can see when deciding whether it applies.
@@ -164,6 +196,51 @@ pub struct Action {
 }
 
 impl Action {
+    /// The icon beside the action in the command menu. Actions in a context
+    /// menu use the same one there.
+    pub fn picture(&self) -> &'static str {
+        match self.id {
+            _ if !self.icon.is_empty() => self.icon,
+            "settings" => "settings",
+            "lock-now" => "lock",
+            "privacy" => "eye-off",
+            "shortcuts" => "keyboard",
+            "downloads" | "download" => "download",
+            "about" => "info",
+            "resync-history" | "retry" => "arrow-clockwise",
+            "unlink" => "smartphone",
+            "palette" | "search-all" | "search-chat" | "search-whole-chat" => "search",
+            "details" => "panel-right",
+            "zoom-in" => "zoom-in",
+            "zoom-out" => "zoom-out",
+            "zoom-reset" => "text-aa",
+            "theme-toggle" => "sun",
+            "appearance" => "palette",
+            "back" | "tab-previous" => "chevron-left",
+            "forward" | "tab-next" => "chevron-right",
+            "next-chat" | "previous-chat" | "side-main" => "chats",
+            "show-starred" => "star",
+            "show-archived" => "archive",
+            "tab-new" => "tab-new",
+            "tab-close" => "x",
+            "split-pick" | "split-focus" => "columns",
+            "split-close" => "square",
+            "window-pick" => "app-window",
+            "folder-new" => "folder-plus",
+            "filter-next" | "filter-previous" => "funnel",
+            "compact-list" => "sidebar",
+            "sender-clear" => "users",
+            "open" => "maximize",
+            "more-reactions" => "smile-plus",
+            "edit-last" => "pencil",
+            "emoji" => "smile",
+            "voice" => "microphone",
+            "attach" => "image",
+            "attach-document" => "file",
+            _ => "",
+        }
+    }
+
     pub fn available(&self, ctx: &Ctx) -> bool {
         !(ctx.home && self.needs_chat(ctx)) && (self.when)(ctx)
     }
@@ -305,30 +382,30 @@ fn never(_: &Ctx) -> bool {
 pub static ACTIONS: &[Action] = &[
     // General
     // main.slint handles these before dispatching to the keymap.
-    shown(act(
+    act(
         "settings",
         "Settings",
         Group::General,
         "Ctrl+,",
         Scope::Fixed,
         always,
-    )),
-    shown(act(
+    ),
+    act(
         "lock-now",
         "Lock Sup",
         Group::General,
         "Ctrl+L",
         Scope::Fixed,
         always,
-    )),
-    shown(act(
+    ),
+    act(
         "privacy",
         "Toggle privacy mode",
         Group::General,
         "Ctrl+Shift+H",
         Scope::Fixed,
         always,
-    )),
+    ),
     shown(act(
         "zoom-plus",
         "Make text bigger",
@@ -736,6 +813,9 @@ pub static ACTIONS: &[Action] = &[
     ),
     chat("chat-folder", "Add to folder", "folder-plus", |c| {
         c.chat_targets > 0
+    }),
+    chat("chat-select", "Select chats", "check-circle", |c| {
+        c.chat_targets == 1
     }),
     chat("chat-delete", "Delete chat", "trash", |c| {
         c.chat_targets > 0
@@ -1276,6 +1356,73 @@ pub static ACTIONS: &[Action] = &[
         Menu::Selection,
         "selection-off",
     ),
+    // What the message search understands besides plain words.
+    alias(
+        shown(act(
+            "filter-from",
+            "Messages from one person",
+            Group::Search,
+            "from:name",
+            Scope::Fixed,
+            never,
+        )),
+        "sender",
+    ),
+    alias(
+        shown(act(
+            "filter-in",
+            "Messages in one chat",
+            Group::Search,
+            "in:\"chat\"",
+            Scope::Fixed,
+            never,
+        )),
+        "where",
+    ),
+    alias(
+        shown(act(
+            "filter-file",
+            "A file by its name",
+            Group::Search,
+            "file:name",
+            Scope::Fixed,
+            never,
+        )),
+        "document",
+    ),
+    alias(
+        shown(act(
+            "filter-link",
+            "Links to one site",
+            Group::Search,
+            "link:site",
+            Scope::Fixed,
+            never,
+        )),
+        "url web",
+    ),
+    alias(
+        shown(act(
+            "filter-has",
+            "Only photos, videos, files, voice or links",
+            Group::Search,
+            "has:photo",
+            Scope::Fixed,
+            never,
+        )),
+        "kind type media",
+    ),
+    alias(
+        shown(act(
+            "filter-after",
+            "Messages since a day",
+            Group::Search,
+            "after:2026-01-01",
+            Scope::Fixed,
+            never,
+        )),
+        "date before on",
+    ),
     shown(act(
         "toggle",
         "Select a message",
@@ -1788,8 +1935,11 @@ impl Keymap {
 }
 
 /// Score how well `query` matches `text`, both folded as search does.
-/// Higher is better; `None` when the letters do not appear in order. A
-/// match at the start, at word starts and in runs scores more.
+/// Higher is better. The query has to appear in one piece, or as the starts
+/// of words in order: "sac" finds "Search all chats". A word that misses a
+/// letter or two still matches, as "settngs" does. Letters scattered over
+/// the text do not count, so they add no noise. A match at the start or at a
+/// word start scores more.
 pub fn fuzzy(query: &str, text: &str) -> Option<i32> {
     let q: Vec<char> = search_key(query)
         .chars()
@@ -1798,13 +1948,17 @@ pub fn fuzzy(query: &str, text: &str) -> Option<i32> {
     if q.is_empty() {
         return Some(0);
     }
-    let t: Vec<char> = search_key(text).chars().collect();
-    let word_start = |i: usize| i == 0 || !t[i - 1].is_alphanumeric();
-    // A plain substring beats any scattered match.
+    let folded = search_key(text);
+    let t: Vec<char> = folded.chars().collect();
+    let edge = |i: usize| i == 0 || !t[i - 1].is_alphanumeric();
+    // An Arabic word starts at its first letter, or after "ال".
+    let word_start = |i: usize| edge(i) || (i >= 2 && t[i - 2..i] == ['ا', 'ل'] && edge(i - 2));
+    let shorter = t.len() as i32 / 4;
+    // In one piece, with its spaces or without them.
     let joined: String = q.iter().collect();
-    let flat: String = t.iter().collect();
-    if let Some(byte) = flat.find(&joined) {
-        let at = flat[..byte].chars().count();
+    let spaced = search_key(query);
+    if let Some(byte) = folded.find(spaced.trim()).or_else(|| folded.find(&joined)) {
+        let at = folded[..byte].chars().count();
         let bonus = if at == 0 {
             300
         } else if word_start(at) {
@@ -1812,36 +1966,37 @@ pub fn fuzzy(query: &str, text: &str) -> Option<i32> {
         } else {
             100
         };
-        return Some(1000 + bonus - at as i32 - t.len() as i32 / 4);
+        return Some(1000 + bonus - at as i32 - shorter);
     }
-    let mut score = 0;
-    let mut last: Option<usize> = None;
-    let mut ti = 0;
-    for &c in &q {
-        // Prefer the next word start that has this letter, then any.
-        let rest = ti..t.len();
-        let found = rest
-            .clone()
-            .find(|&i| t[i] == c && word_start(i))
-            .or_else(|| rest.clone().find(|&i| t[i] == c));
-        // A run continues only when the very next letter matches.
-        let found = match (last, found) {
-            (Some(l), _) if l + 1 < t.len() && t[l + 1] == c => Some(l + 1),
-            (_, f) => f,
-        };
-        let i = found?;
-        score += 10;
-        if word_start(i) {
-            score += 15;
+    // As word starts. `at` holds every place the letters so far can end, and
+    // how many words they took: a word may give one letter or more.
+    let mut at: Vec<(usize, i32)> = vec![];
+    for (n, &c) in q.iter().enumerate() {
+        let mut next: Vec<(usize, i32)> = vec![];
+        for i in (0..t.len()).filter(|&i| t[i] == c) {
+            let runs = at.iter().filter(|(l, _)| l + 1 == i).map(|(_, w)| *w);
+            let starts = at
+                .iter()
+                .filter(|(l, _)| *l < i && word_start(i))
+                .map(|(_, w)| w + 1);
+            let first = (n == 0 && word_start(i)).then_some(1);
+            if let Some(words) = runs.chain(starts).chain(first).min() {
+                next.push((i, words));
+            }
         }
-        if last.is_some_and(|l| i == l + 1) {
-            score += 12;
-        }
-        score -= (i - ti).min(8) as i32;
-        last = Some(i);
-        ti = i + 1;
+        at = next;
     }
-    Some(score - t.len() as i32 / 4)
+    if let Some(words) = at.iter().map(|(_, w)| *w).min() {
+        return Some(q.len() as i32 * 25 - words * 5 - shorter);
+    }
+    // A long word typed with letters missing.
+    let nearly = |word: &[char]| {
+        let mut left = word.iter();
+        word.first() == q.first()
+            && q.len() * 10 >= word.len() * 7
+            && q.iter().all(|c| left.any(|w| w == c))
+    };
+    (q.len() >= 4 && t.split(|c| !c.is_alphanumeric()).any(nearly)).then(|| (20 - shorter).max(1))
 }
 
 #[cfg(test)]
@@ -1972,6 +2127,7 @@ mod tests {
                 "Mark as unread",
                 "Add to favorites",
                 "Add to folder",
+                "Select chats",
                 "Delete chat"
             ]
         );
@@ -2112,12 +2268,12 @@ mod tests {
         }
         assert_eq!(
             rank("sa", &["Search all chats", "Sara Zaki", "Lina Osman"]),
-            ["Sara Zaki", "Search all chats", "Lina Osman"],
-            "a prefix, then word starts, then scattered letters"
+            ["Sara Zaki", "Search all chats"],
+            "a prefix, then word starts; scattered letters do not count"
         );
         assert_eq!(
             rank("sac", &["Save selected files", "Search all chats"]),
-            ["Search all chats", "Save selected files"],
+            ["Search all chats"],
             "word starts: Search All Chats"
         );
         assert_eq!(
@@ -2126,6 +2282,15 @@ mod tests {
         );
         assert!(
             fuzzy("reply", "Reply").unwrap() > fuzzy("reply", "Reply to the whole group").unwrap()
+        );
+        assert_eq!(
+            rank("mira h", &["Mira Haddad", "Amir Hassan"]),
+            ["Mira Haddad"]
+        );
+        assert_eq!(
+            rank("settngs", &["Settings", "See the next messages"]),
+            ["Settings"],
+            "a missing letter is fine, letters from all over are not"
         );
         assert!(fuzzy("zzz", "Reply").is_none());
         assert_eq!(fuzzy("", "anything"), Some(0));

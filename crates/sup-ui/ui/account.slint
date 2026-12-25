@@ -1,8 +1,8 @@
 // This account in Settings: the profile, WhatsApp's privacy settings and
 // blocked people. Rust owns the values and talks to WhatsApp. Controls
 // report through Account.act.
-import { SingleLine, Label, Theme, Avatar } from "controls.slint";
-import { Heading, Group, Note } from "storage.slint";
+import { SingleLine, Label, Theme, Motion, Ease, Avatar, Density, Type, Radius, Button, FocusAt } from "controls.slint";
+import { Heading, Group, Note, SwitchRow, SegmentRow, InfoRow, ActionRow, EmptyRow } from "rows.slint";
 
 // One WhatsApp privacy setting. `options` may end with the current value
 // when Sup cannot set it, such as "My contacts except…".
@@ -42,36 +42,8 @@ export global Account {
     in-out property <bool> blocked-known;
     in-out property <string> blocked-status;
     // open-profile, open-privacy, close, name, about, photo, remove-photo,
-    // set (key=index), timer, silence, receipts, unblock.
+    // set (key=index), timer, silence, receipts, unblock, resync, unlink.
     callback act(string, string);
-}
-
-// Focus ring and hover for a small button in a row.
-component RowButton inherits FocusScope {
-    focus-on-click: false;
-    in property <string> label;
-    in property <bool> danger;
-    callback fired();
-    width: text.preferred-width + 24px; height: 32px;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.fired(); } }
-    key-pressed(e) => {
-        if root.enabled && (e.text == " " || e.text == Key.Return) { root.fired(); return accept; }
-        return reject;
-    }
-    Rectangle {
-        border-radius: 8px;
-        background: !root.enabled ? transparent : area.pressed ? Theme.menu-press : area.has-hover ? Theme.hover : Theme.surface;
-        border-width: root.has-focus ? 2px : 1px;
-        border-color: root.has-focus ? Theme.mint : Theme.edge-soft;
-    }
-    text := Label {
-        text: root.label; font-size: 13px; font-weight: 600; horizontal-alignment: center;
-        color: !root.enabled ? Theme.muted : root.danger ? Theme.danger-ink : Theme.text;
-    }
-    area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.fired(); } } }
 }
 
 // A text value edited in place. Enter or Save sends it; Esc puts the
@@ -86,24 +58,28 @@ component EditRow inherits Rectangle {
     in property <bool> locked;
     callback save(string);
     private property <bool> dirty: field.text != root.value;
+    private property <int> left: root.limit - field.text.character-count;
+    // The line under the field: the letters left, and the buttons.
+    private property <bool> open: root.dirty || root.busy;
+    private property <length> lead: Density.px(112px);
     changed value => { if !field.has-focus { field.text = root.value; } }
     init => { field.text = root.value; }
-    height: 76px;
-    Label { x: 12px; y: 8px; height: 18px; text: root.label; font-size: 12px; color: Theme.muted; }
-    if root.limit > 0 && field.has-focus: Label {
-        x: parent.width - self.width - 12px; y: 8px; height: 18px; font-size: 12px;
-        text: (root.limit - field.text.character-count) + " left";
-        color: field.text.character-count > root.limit ? Theme.danger-ink : Theme.muted;
-    }
-    Rectangle {
-        x: 12px; y: 30px; height: 38px; width: parent.width - 24px - (actions.width > 0 ? actions.width + 8px : 0px);
-        border-radius: 9px; background: Theme.field;
+    height: Density.px(52px) + (root.open ? Density.px(40px) : 0px);
+    animate height { duration: Motion.slide; easing: Ease.settle; }
+    clip: true;
+    Rectangle { x: 12px; y: 0; width: parent.width - 24px; height: 1px; background: Theme.edge-soft.transparentize(35%); }
+    Label { x: 12px; y: Density.px(8px); height: Density.px(36px); width: root.lead - 12px; text: root.label; }
+    box := Rectangle {
+        x: 12px + root.lead; y: Density.px(8px); height: Density.px(36px); width: parent.width - self.x - 12px;
+        border-radius: Radius.md; background: Theme.light ? Theme.dialog : Theme.field;
         border-width: field.has-focus ? 2px : 1px;
-        border-color: field.has-focus ? Theme.mint : Theme.line;
-        if field.text == "": Label { x: 12px; width: parent.width - 24px; text: root.hint; color: Theme.muted; font-size: 14px; }
+        border-color: field.has-focus ? Theme.mint : Theme.edge-soft;
+        if field.empty: Label { x: 12px; width: parent.width - 24px; text: root.hint; color: Theme.muted; }
         field := SingleLine {
             x: 12px; width: parent.width - 24px; height: parent.height;
-            label: root.label; font-size: 14px;
+            label: root.label; font-size: Type.message;
+            property <bool> focused: self.has-focus;
+            changed focused => { if self.focused { FocusAt.show(root.absolute-position.y, root.height); } }
             accepted => { if root.dirty && !root.busy && !root.locked { root.save(self.text); } }
             key-pressed(e) => {
                 if e.text == Key.Escape && root.dirty { self.text = root.value; return accept; }
@@ -111,73 +87,65 @@ component EditRow inherits Rectangle {
             }
         }
     }
-    actions := HorizontalLayout {
-        x: parent.width - self.width - 12px; y: 33px; width: self.preferred-width; height: 32px; spacing: 6px;
-        if root.busy: Label { text: "Saving…"; font-size: 13px; color: Theme.muted; }
-        if root.dirty && !root.busy: RowButton { label: "Cancel"; fired => { field.text = root.value; } }
-        if root.dirty && !root.busy: RowButton { label: "Save"; enabled: !root.locked; fired => { root.save(field.text); } }
+    if root.open: Label {
+        x: box.x + 12px; y: Density.px(48px); height: Density.px(32px); width: 120px; font-size: Type.small;
+        text: root.busy ? "Saving…" : root.left + " left";
+        color: root.left < 0 ? Theme.danger-ink : Theme.muted;
+    }
+    if root.dirty && !root.busy: HorizontalLayout {
+        x: parent.width - self.width - 12px; y: Density.px(48px); width: self.preferred-width; height: self.preferred-height; spacing: 8px;
+        Button { label: "Cancel"; fired => { field.text = root.value; } }
+        Button { label: "Save"; primary: true; enabled: !root.locked && root.left >= 0; fired => { root.save(field.text); } }
     }
 }
 
-// A value Sup shows but cannot change.
-component ShowRow inherits Rectangle {
-    in property <string> label;
-    in property <string> value;
-    in property <string> note;
-    height: root.note == "" ? 44px : 60px;
-    accessible-role: text;
-    accessible-label: root.label + ": " + root.value;
-    accessible-description: root.note;
-    Label { x: 12px; y: root.note == "" ? 0px : 9px; height: root.note == "" ? parent.height : 20px; width: parent.width * 0.5; text: root.label; }
-    if root.note != "": Label { x: 12px; y: 31px; height: 18px; width: parent.width - 24px; text: root.note; font-size: 12px; color: Theme.muted; }
-    Label {
-        x: parent.width - self.width - 12px; y: root.note == "" ? 0px : 9px; height: root.note == "" ? parent.height : 20px;
-        width: min(self.preferred-width, parent.width * 0.45); horizontal-alignment: right;
-        text: root.value; color: Theme.text-soft; overflow: elide;
-    }
-}
-
-// Settings → Account: photo, name, about, phone number and username.
+// Settings → Account: photo, name, about, phone number, username, and
+// this computer's link to the account.
 export component AccountPane inherits VerticalLayout {
+    callback unlink();
     // Remove photo asks for a second press within 4 seconds.
     private property <bool> confirm-remove;
-    spacing: 4px;
+    alignment: start;
     Timer { interval: 4s; running: root.confirm-remove; triggered => { root.confirm-remove = false; } }
-    Heading { text: "Profile"; }
     Group {
         Rectangle {
-            height: 104px;
+            height: max(96px, who.preferred-height + 24px);
             Avatar {
-                x: 12px; y: 12px; width: 80px; height: 80px;
+                x: 12px; width: 72px; height: 72px;
                 photo: Account.photo; initials: Account.initials; tint: Account.tint;
                 opacity: Account.busy-photo ? 0.5 : 1;
+                animate opacity { duration: Motion.quick; }
                 accessible-role: image;
                 accessible-label: Account.has-photo ? "Your profile photo" : "No profile photo";
             }
-            Label {
-                x: 108px; y: 20px; height: 24px; width: parent.width - 120px;
-                text: Account.name == "" ? "Your name" : Account.name; font-size: 17px; font-weight: 700; overflow: elide;
-            }
-            Label {
-                x: 108px; y: 46px; height: 18px; width: parent.width - 120px; font-size: 13px; color: Theme.muted; overflow: elide;
-                text: Account.busy-photo ? "Saving your photo…" : Account.phone;
-            }
-            HorizontalLayout {
-                x: 104px; y: 66px; height: 32px; width: self.preferred-width; spacing: 6px;
-                RowButton {
-                    label: Account.has-photo ? "Change photo" : "Add photo";
-                    enabled: !Account.read-only && !Account.busy-photo;
-                    fired => { Account.act("photo", ""); }
+            who := VerticalLayout {
+                x: 100px; y: (parent.height - self.height) / 2; width: parent.width - 112px; height: self.preferred-height;
+                spacing: 2px;
+                Text {
+                    text: Account.name == "" ? "Your name" : Account.name; color: Theme.text;
+                    font-size: Type.heading; font-weight: 700; overflow: elide;
                 }
-                if Account.has-photo: RowButton {
-                    label: root.confirm-remove ? "Press again to remove" : "Remove photo"; danger: true;
-                    enabled: !Account.read-only && !Account.busy-photo;
-                    fired => {
-                        if root.confirm-remove {
-                            root.confirm-remove = false;
-                            Account.act("remove-photo", "");
-                        } else {
-                            root.confirm-remove = true;
+                Text {
+                    text: Account.busy-photo ? "Saving your photo…" : Account.phone; color: Theme.muted;
+                    font-size: Type.body; overflow: elide;
+                }
+                HorizontalLayout {
+                    padding-top: 8px; alignment: start; spacing: 8px;
+                    Button {
+                        label: Account.has-photo ? "Change photo" : "Add photo";
+                        enabled: !Account.read-only && !Account.busy-photo;
+                        fired => { Account.act("photo", ""); }
+                    }
+                    if Account.has-photo: Button {
+                        label: root.confirm-remove ? "Press again to remove" : "Remove photo"; danger: true;
+                        enabled: !Account.read-only && !Account.busy-photo;
+                        fired => {
+                            if root.confirm-remove {
+                                root.confirm-remove = false;
+                                Account.act("remove-photo", "");
+                            } else {
+                                root.confirm-remove = true;
+                            }
                         }
                     }
                 }
@@ -193,123 +161,37 @@ export component AccountPane inherits VerticalLayout {
             busy: Account.busy-about; locked: Account.read-only;
             save(text) => { Account.act("about", text); }
         }
-        ShowRow { label: "Phone number"; value: Account.phone; }
-        if Account.username != "": ShowRow { label: "Username"; value: "@" + Account.username; note: "Change it on your phone"; }
+        if Account.username != "": InfoRow { label: "Username"; value: "@" + Account.username; note: "Change it on your phone"; }
     }
-    Note { text: "People who don't have your number saved see this name. Changes go to WhatsApp and show on your phone and other devices."; }
-    Note { text: Account.profile-status; }
-}
-
-// A privacy choice as a segmented control. Options past `settable` show
-// the current value only: picking them does nothing.
-component PrivacyChoice inherits FocusScope {
-    focus-on-click: false;
-    in property <string> label;
-    in property <string> note;
-    in property <[string]> options;
-    in property <int> current;
-    in property <int> settable;
-    callback pick(int);
-    height: (root.note == "" ? 44px : 60px) + 44px;
-    accessible-role: tab-list;
-    accessible-label: root.label;
-    accessible-description: root.note;
-    accessible-value: root.current >= 0 ? root.options[root.current] : "";
-    accessible-enabled: root.enabled;
-    key-pressed(e) => {
-        if !root.enabled { return reject; }
-        if e.text == Key.LeftArrow && root.current > 0 { root.pick(min(root.settable, root.current) - 1); return accept; }
-        if e.text == Key.RightArrow && root.current < root.settable - 1 { root.pick(root.current + 1); return accept; }
-        return reject;
-    }
-    Rectangle {
-        border-radius: 8px;
-        border-width: root.has-focus ? 2px : 0; border-color: Theme.mint;
-    }
-    Label { x: 12px; y: root.note == "" ? 12px : 9px; height: 20px; width: parent.width - 24px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
-    if root.note != "": Label { x: 12px; y: 31px; height: 18px; width: parent.width - 24px; text: root.note; font-size: 12px; color: Theme.muted; overflow: elide; }
-    track := Rectangle {
-        x: 12px; y: parent.height - 44px; width: parent.width - 24px; height: 34px;
-        border-radius: 9px; background: Theme.base;
-        property <length> cell: (self.width - 4px) / max(1, root.options.length);
-        if root.current >= 0: Rectangle {
-            x: 2px + track.cell * root.current; y: 2px; width: track.cell; height: parent.height - 4px;
-            border-radius: 7px; background: root.enabled ? Theme.mint.transparentize(82%) : Theme.raised;
+    Note { text: "People who don't have your number saved see this name. Changes show on all your devices.\n" + Account.profile-status; }
+    Heading { text: "This PC"; }
+    Group {
+        ActionRow {
+            label: "Message history"; note: "Ask your phone to send older messages again";
+            Button { label: "Re-sync"; enabled: !Account.read-only; fired => { Account.act("resync", ""); } }
         }
-        for option[i] in root.options: Rectangle {
-            x: 2px + track.cell * i; y: 2px; width: track.cell; height: parent.height - 4px;
-            accessible-role: tab;
-            accessible-label: option;
-            accessible-checked: i == root.current;
-            accessible-enabled: root.enabled && i < root.settable;
-            accessible-action-default => { if root.enabled && i < root.settable { root.pick(i); } }
-            Label {
-                width: parent.width - 12px; horizontal-alignment: center; text: option; font-size: 13px; overflow: elide;
-                font-weight: i == root.current ? 600 : 400;
-                color: !root.enabled || i >= root.settable ? Theme.muted : i == root.current ? Theme.mint : seg.has-hover ? Theme.text : Theme.text-soft;
-            }
-            seg := TouchArea {
-                mouse-cursor: root.enabled && i < root.settable ? pointer : default;
-                clicked => { if root.enabled && i < root.settable && i != root.current { root.pick(i); } }
-            }
+        ActionRow {
+            label: "Unlink this PC";
+            note: Account.read-only ? Account.profile-status : "Signs out of WhatsApp here. Your phone keeps your chats";
+            Button { label: "Unlink…"; danger: true; enabled: !Account.read-only; fired => { root.unlink(); } }
         }
     }
-}
-
-// A switch for a WhatsApp setting.
-component PrivacyToggle inherits FocusScope {
-    focus-on-click: false;
-    in property <string> label;
-    in property <string> note;
-    in property <bool> on;
-    callback toggled();
-    height: 60px;
-    accessible-role: checkbox;
-    accessible-checkable: true;
-    accessible-checked: root.on;
-    accessible-label: root.label;
-    accessible-description: root.note;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.toggled(); } }
-    key-pressed(e) => {
-        if root.enabled && (e.text == " " || e.text == Key.Return) { root.toggled(); return accept; }
-        return reject;
-    }
-    Rectangle {
-        border-radius: 8px;
-        background: area.has-hover && root.enabled ? Theme.wash : transparent;
-        border-width: root.has-focus ? 2px : 0; border-color: Theme.mint;
-    }
-    Label { x: 12px; y: 9px; height: 20px; width: parent.width - 80px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
-    Label { x: 12px; y: 31px; height: 18px; width: parent.width - 80px; text: root.note; font-size: 12px; color: Theme.muted; overflow: elide; }
-    Rectangle {
-        x: parent.width - self.width - 12px; width: 38px; height: 22px; border-radius: 11px;
-        background: !root.enabled ? Theme.raised : root.on ? Theme.mint : Theme.track;
-        Rectangle {
-            x: root.on ? parent.width - self.width - 3px : 3px; y: 3px;
-            width: 16px; height: 16px; border-radius: 8px;
-            background: !root.enabled ? Theme.muted : root.on ? Theme.on-accent : #ffffff;
-        }
-    }
-    area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.toggled(); } } }
 }
 
 // The WhatsApp half of Settings → Privacy.
 export component WhatsAppPrivacy inherits VerticalLayout {
-    spacing: 4px;
+    alignment: start;
     Heading { text: "Who can see my info"; }
     Group {
-        if !Account.privacy-known: Rectangle {
-            height: 44px;
-            Label { x: 12px; width: parent.width - 24px; text: Account.privacy-status; color: Theme.muted; }
-        }
-        for row in Account.rows: PrivacyChoice {
+        if !Account.privacy-known: EmptyRow { text: Account.privacy-status; }
+        for row in Account.rows: SegmentRow {
             label: row.label; note: row.busy ? "Saving…" : row.note;
             options: row.options; current: row.current; settable: row.settable;
+            cell: Density.px(row.options.length == 2 ? 132px : 96px);
             enabled: !Account.read-only && !row.busy;
             pick(i) => { Account.act("set", row.key + "=" + i); }
         }
-        if Account.privacy-known: ShowRow {
+        if Account.privacy-known: InfoRow {
             label: "Status"; value: Account.status-audience;
             note: "Change who sees your status on your phone";
         }
@@ -317,17 +199,17 @@ export component WhatsAppPrivacy inherits VerticalLayout {
     if Account.privacy-known: Note { text: Account.privacy-status; }
     Heading { text: "Messages and calls"; }
     Group {
-        PrivacyChoice {
+        SegmentRow {
             label: "Default message timer";
-            note: Account.timer-busy ? "Saving…" : "New one-to-one chats start with this timer";
-            options: ["Off", "24 hours", "7 days", "90 days"];
-            current: Account.timer; settable: 4;
+            note: Account.timer-busy ? "Saving…" : Account.timer < 0 ? Account.privacy-status : "New one-to-one chats start with this timer";
+            options: ["Off", "24 hours", "7 days", "90 days"]; cell: Density.px(78px);
+            current: Account.timer;
             enabled: !Account.read-only && !Account.timer-busy && Account.timer >= 0;
             pick(i) => { Account.act("timer", i); }
         }
-        PrivacyToggle {
+        SwitchRow {
             label: "Silence unknown callers";
-            note: Account.calls-busy ? "Saving…" : "Calls from numbers you haven't saved ring silently";
+            note: Account.calls-busy ? "Saving…" : !Account.calls-known ? Account.privacy-status : "Calls from numbers you haven't saved ring silently";
             on: Account.silence-unknown;
             enabled: !Account.read-only && !Account.calls-busy && Account.calls-known;
             toggled => { Account.act("silence", Account.silence-unknown ? "off" : "on"); }
@@ -335,23 +217,15 @@ export component WhatsAppPrivacy inherits VerticalLayout {
     }
     Heading { text: "Blocked contacts"; }
     Group {
-        if !Account.blocked-known || Account.blocked.length == 0: Rectangle {
-            height: 44px;
-            Label {
-                x: 12px; width: parent.width - 24px; color: Theme.muted;
-                text: Account.blocked-known ? "No one is blocked" : Account.blocked-status;
-            }
+        if !Account.blocked-known || Account.blocked.length == 0: EmptyRow {
+            text: Account.blocked-known ? "No one is blocked" : Account.blocked-status;
         }
-        for person in Account.blocked: Rectangle {
-            height: 56px;
+        for person in Account.blocked: ActionRow {
             accessible-role: list-item;
             accessible-label: person.name;
-            Label { x: 12px; y: 9px; height: 20px; width: parent.width - 130px; text: person.name; overflow: elide; }
-            Label { x: 12px; y: 30px; height: 18px; width: parent.width - 130px; text: person.phone; font-size: 12px; color: Theme.muted; overflow: elide; }
-            if person.busy: Label { x: parent.width - self.width - 16px; text: "Unblocking…"; font-size: 13px; color: Theme.muted; }
-            if !person.busy: RowButton {
-                x: parent.width - self.width - 12px; y: 12px;
-                label: "Unblock"; enabled: !Account.read-only;
+            label: person.name; note: person.phone;
+            Button {
+                label: person.busy ? "Unblocking…" : "Unblock"; enabled: !Account.read-only && !person.busy;
                 fired => { Account.act("unblock", person.jid); }
             }
         }

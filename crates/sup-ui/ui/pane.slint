@@ -3,7 +3,7 @@
 // it the working pane, where menus, selection and the composer live.
 import {Os} from "os.slint";
 import {ListView} from "std-widgets.slint";
-import {KeyButton, Label, Avatar, Theme, Motion, IconBtn, Wall, Wallpaper} from "controls.slint";
+import {KeyButton, Label, Avatar, Theme, Motion, IconBtn, Wall, Wallpaper, Type, TipLayer} from "controls.slint";
 import {Bubble, Row} from "bubble.slint";
 import {Entry} from "chats.slint";
 import {ComposerCard, ComposerField} from "composer.slint";
@@ -20,14 +20,14 @@ export component PinBar inherits Rectangle {
     accessible-label: "Pinned message: " + root.preview;
     accessible-action-default => { root.jump(); }
     Rectangle { y: 0; height: 1px; background: Theme.line; }
-    Rectangle { x: root.gap; y: 8px; width: 3px; height: 28px; border-radius: 1.5px; background: Theme.mint; }
+    Rectangle { x: root.gap; y: 8px; width: 3px; height: 28px; border-radius: self.height / 2; background: Theme.mint; }
     Image { x: root.gap + 14px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/pin.svg"); colorize: Theme.mint; }
     Label {
         x: root.gap + 40px; y: 5px; height: 16px; width: parent.width - self.x - root.gap;
         text: root.count > 1 ? "Pinned message · " + root.count : "Pinned message";
-        font-size: 12px; font-weight: 600; color: Theme.mint;
+        font-size: Type.small; font-weight: 600; color: Theme.mint;
     }
-    Label { x: root.gap + 40px; y: 22px; height: 18px; width: parent.width - self.x - root.gap; text: root.preview; font-size: 13px; color: Theme.text-soft; }
+    Label { x: root.gap + 40px; y: 22px; height: 18px; width: parent.width - self.x - root.gap; text: root.preview; font-size: Type.body; color: Theme.text-soft; }
     KeyButton { activate => { root.jump(); } }
     pin-area := TouchArea { mouse-cursor: pointer; clicked => { root.jump(); } }
     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
@@ -41,8 +41,11 @@ component ChatView inherits Rectangle {
     in property <string> pin-text;
     in property <int> pin-count;
     callback jump-pin();
-    in property <length> gap: clamp(self.width * 0.046, 20px, 55px);
-    in property <length> bottom-room: 90px;
+    in property <length> gap: max(clamp(self.width * 0.046, 20px, 55px), (self.width - 920px) / 2);
+    // The composer's height and the space under it. Messages run a little
+    // way behind the composer, as in the main window.
+    in property <length> bottom-room: 64px;
+    private property <length> tuck: 18px;
     in property <Wall> wall: { kind: "doodle" };
     out property <int> top-id: -1;
     out property <length> top-y;
@@ -72,14 +75,22 @@ component ChatView inherits Rectangle {
         jump => { root.jump-pin(); }
     }
     list := ListView {
-        property <length> top: root.pin-count > 0 ? 124px : 80px;
-        property <length> room: root.height - root.bottom-room - top;
+        property <length> top: root.pin-count > 0 ? 112px : 68px;
+        property <length> room: root.height - root.bottom-room + root.tuck - top;
         property <length> spare;
-        changed content-height => { self.spare = max(0px, self.room - self.content-height); }
+        // Resizing keeps the newest message in view for a reader who is there.
+        property <bool> follow: true;
+        scrolled => { self.follow = root.at-bottom; }
+        changed visible-height => { if self.follow { root.bottom(); } }
+        changed content-height => {
+            self.spare = max(0px, self.room - self.content-height);
+            if self.follow { root.bottom(); }
+        }
         changed room => { self.spare = max(0px, self.room - self.content-height); }
         x: 0; width: parent.width; y: top + room - self.height; height: max(64px, room - spare);
         horizontal-scrollbar-policy: always-off;
-        for row in root.messages: Bubble {
+        for row[i] in root.messages: Bubble {
+            foot: i == root.messages.length - 1 ? root.tuck + 10px : 0px;
             msg: row; width: list.visible-width; margin: root.gap;
             viewport-y: list.content-y; view-height: list.visible-height;
             align-id: root.align-id; align-request: root.align-request; align-offset: root.align-offset;
@@ -87,12 +98,20 @@ component ChatView inherits Rectangle {
             align-to(v) => { list.content-y = clamp(v, min(0px, list.visible-height - list.content-height), 0px); }
         }
     }
+    // The header casts a soft edge on messages that pass under it.
+    Rectangle {
+        y: list.y; width: parent.width; height: 12px;
+        opacity: list.content-y < -4px ? 1 : 0;
+        animate opacity { duration: Motion.quick; }
+        background: @linear-gradient(180deg, Theme.shadow-soft.transparentize(Theme.light ? 40% : 0%) 0%, transparent 100%);
+        accessible-role: none;
+    }
     Rectangle {
         y: 0; width: parent.width; height: 68px; background: Theme.panel;
         Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
         Avatar { x: 21px; width: 40px; height: 40px; photo: root.person.photo; initials: root.person.initials; tint: root.person.tint; }
-        Label { x: 74px; y: 12px; width: parent.width - self.x - 110px; text: root.person.name; font-weight: 600; font-size: 16px; }
-        Label { x: 74px; y: 36px; width: parent.width - self.x - 110px; text: root.detail; color: Theme.muted; font-size: 12px; }
+        Label { x: 74px; y: root.detail == "" ? 23px : 13px; height: 22px; width: parent.width - self.x - 64px; text: root.person.name; font-weight: 600; font-size: Type.title; }
+        Label { x: 74px; y: 35px; height: 18px; width: parent.width - self.x - 64px; text: root.detail; color: Theme.muted; font-size: Type.small; }
     }
 }
 
@@ -123,7 +142,6 @@ export component SplitPane inherits Rectangle {
         person: root.person; detail: root.detail; messages: root.messages;
         pin-count: root.pin-count; pin-text: root.pin-text;
         jump-pin => { root.jump-pin(); }
-        bottom-room: 90px;
         wall: root.wall;
         // A click anywhere makes this the working pane. The wheel still
         // scrolls the history underneath. Over the history, src/gesture.rs
@@ -139,11 +157,10 @@ export component SplitPane inherits Rectangle {
     ComposerCard {
         x: view.gap - 6px; width: parent.width - self.x * 2; height: 48px;
         y: parent.height - self.height - 16px;
-        opacity: 0.82;
         Label {
             x: 20px; width: parent.width - 40px;
             text: root.draft != "" ? root.draft : "Click to write to " + root.person.name;
-            color: root.draft != "" ? Theme.text : Theme.muted; font-size: 15px;
+            color: root.draft != "" ? Theme.text-soft : Theme.muted; font-size: Type.title;
         }
     }
     IconBtn {
@@ -180,7 +197,7 @@ export component ChatWindow inherits Window {
     icon: @image-url("../../../assets/icon.svg");
     min-width: 400px; min-height: 420px;
     preferred-width: 520px; preferred-height: 720px;
-    default-font-size: 14px;
+    default-font-size: Type.message;
     background: Theme.base;
     init => { input.focus-input(); }
     public function bottom() { view.bottom(); }
@@ -192,11 +209,11 @@ export component ChatWindow inherits Window {
         person: root.person; detail: root.detail; messages: root.messages;
         pin-count: root.pin-count; pin-text: root.pin-text;
         jump-pin => { root.jump-pin(); }
-        bottom-room: compose.height + 28px;
+        bottom-room: compose.height + 16px;
     }
     if !root.locked: IconBtn {
         x: parent.width - 52px; y: 16px;
-        icon: @image-url("../../../assets/icons/panel-right.svg"); label: "Show in the main window";
+        icon: @image-url("../../../assets/icons/app-window.svg"); label: "Show in the main window";
         fired => { root.show-in-main(); }
     }
     compose := ComposerCard {
@@ -225,8 +242,10 @@ export component ChatWindow inherits Window {
         VerticalLayout {
             alignment: center; spacing: 10px;
             HorizontalLayout { alignment: center; Image { width: 44px; height: 44px; source: @image-url("../../../assets/icon.svg"); } }
-            Label { text: "Sup is locked"; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
+            Label { text: "Sup is locked"; font-size: Type.heading; font-weight: 700; horizontal-alignment: center; }
             Label { text: "Unlock Sup in the main window"; color: Theme.muted; horizontal-alignment: center; }
         }
     }
+
+    TipLayer {}
 }

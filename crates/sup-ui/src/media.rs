@@ -470,6 +470,9 @@ impl MediaStore {
     }
 
     fn repaint(&self, id: i64) {
+        if self.viewing.get() == Some(id) {
+            self.show_load();
+        }
         if let Some(f) = &*self.changed.borrow() {
             f(id);
         }
@@ -1250,11 +1253,50 @@ impl MediaStore {
         {
             crate::video::close(&app);
         }
-        if let Some(id) = id
-            && matches!(self.state(id), Some(State::Ready))
-        {
-            self.fetch(id, false, Some(After::View));
+        if let Some(id) = id {
+            match self.state(id) {
+                // Opening a photo asks for its file. One that failed waits
+                // for Retry.
+                Some(State::Ready | State::Remote) => self.fetch(id, false, Some(After::View)),
+                Some(State::Loading) => {
+                    let mut pending = self.pending.borrow_mut();
+                    pending.entry(id).or_default().push(After::View);
+                }
+                _ => {}
+            }
         }
+        self.show_load();
+    }
+
+    /// Tell the viewer how far its photo's file is.
+    fn show_load(&self) {
+        let Some(app) = self.app.borrow().upgrade() else {
+            return;
+        };
+        // A preview is all there is until the first full picture.
+        let photo = self.viewing.get().filter(|&id| {
+            self.info(id).is_some_and(|i| i.kind == MediaKind::Photo)
+                && !self.entries.borrow().get(&id).is_some_and(|e| e.full)
+        });
+        let (state, note, part) = match photo {
+            Some(id) => {
+                let (state, note) = self.tile_state(id);
+                let part = self
+                    .download(id)
+                    .filter(|(_, total)| *total > 0)
+                    .map_or(-1.0, |(got, total)| got as f32 / total as f32);
+                let state = match state {
+                    "expired" => "failed",
+                    "remote" => "",
+                    other => other,
+                };
+                (state, note, part)
+            }
+            None => ("", String::new(), -1.0),
+        };
+        app.set_viewer_load(state.into());
+        app.set_viewer_load_note(note.into());
+        app.set_viewer_fraction(part);
     }
 
     /// The viewer shows video `id`: it plays once its file is here. Voice
@@ -1798,7 +1840,7 @@ impl MediaStore {
             State::Failed(r) if r == sup_protocol::MEDIA_EXPIRED => {
                 ("failed", "Get from phone".into())
             }
-            State::Failed(_) => ("failed", "Download failed. Retry".into()),
+            State::Failed(_) => ("failed", "Retry".into()),
             State::Gone(_) => ("gone", "No longer available".into()),
         };
         let p = self.playback.borrow();

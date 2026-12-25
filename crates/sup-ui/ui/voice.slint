@@ -1,6 +1,6 @@
 // Voice notes: the composer's recording bar and the now-playing bar under
 // the chat header. Rust owns the state; see src/inbox/voice.rs.
-import {KeyButton, Label, Theme, Motion, Ease, IconBtn} from "controls.slint";
+import {KeyButton, Label, Theme, Motion, Ease, IconBtn, Density, Type, Radius} from "controls.slint";
 
 // The composer's take. `phase` is "", "recording" or "preview". `hold`
 // means the microphone is held down and releasing sends. `levels` holds
@@ -19,7 +19,7 @@ component Bars inherits Rectangle {
     in property <color> dim: Theme.muted;
     for level[i] in root.levels: Rectangle {
         x: i * root.width / max(1, root.levels.length);
-        width: 3px; border-radius: 1.5px;
+        width: 3px; border-radius: self.height / 2;
         height: max(3px, (root.height - 4px) * level);
         y: (root.height - self.height) / 2;
         background: (i + 0.5) / root.levels.length <= root.progress ? root.lit : root.dim;
@@ -29,7 +29,7 @@ component Bars inherits Rectangle {
 
 // The red dot that pulses while the microphone is live.
 component LiveDot inherits Rectangle {
-    width: 10px; height: 10px; border-radius: 5px;
+    width: 10px; height: 10px; border-radius: self.height / 2;
     background: Theme.danger;
     opacity: Motion.reduce ? 1 : 0.65 + 0.35 * cos(animation-tick() / 1ms * 0.3deg);
 }
@@ -62,17 +62,17 @@ export component RecordBar inherits Rectangle {
     // Held: a dot, the time, the meter and a hint to slide away.
     if root.hold: Rectangle {
         LiveDot { x: 18px; }
-        Label { x: 36px; width: 48px; text: rec.time; font-size: 14px; font-weight: 600; color: Theme.text; }
+        Label { x: 36px; width: Density.px(48px); text: rec.time; font-size: Type.message; font-weight: 600; color: Theme.text; }
         Bars {
-            x: 88px; y: 10px; width: max(0px, parent.width - 88px - 180px); height: parent.height - 20px;
+            x: 40px + Density.px(48px); y: 10px; width: max(0px, parent.width - self.x - Density.px(172px) - 8px); height: parent.height - 20px;
             levels: rec.levels;
         }
         Rectangle {
             property <float> gone: clamp(-root.slide / 110px, 0, 1);
-            x: parent.width - 172px + min(0px, root.slide * 0.5); width: 164px;
+            x: parent.width - self.width - 8px + min(0px, root.slide * 0.5); width: Density.px(164px);
             opacity: 1 - gone * 0.7;
             Image { x: 0; width: 14px; height: 14px; source: @image-url("../../../assets/icons/chevron-left.svg"); colorize: Theme.muted; }
-            Label { x: 20px; width: parent.width - 20px; text: "Slide left to cancel"; font-size: 13px; color: Theme.muted; }
+            Label { x: 20px; width: parent.width - 20px; text: "Slide left to cancel"; font-size: Type.body; color: Theme.muted; }
         }
     }
 
@@ -84,9 +84,9 @@ export component RecordBar inherits Rectangle {
             fired => { root.voice("cancel"); }
         }
         LiveDot { x: 52px; }
-        Label { x: 70px; width: 48px; text: rec.time; font-size: 14px; font-weight: 600; color: Theme.text; }
+        Label { x: 70px; width: Density.px(48px); text: rec.time; font-size: Type.message; font-weight: 600; color: Theme.text; }
         Bars {
-            x: 120px; y: 10px; width: max(0px, parent.width - 120px - 52px); height: parent.height - 20px;
+            x: 72px + Density.px(48px); y: 10px; width: max(0px, parent.width - self.x - 52px); height: parent.height - 20px;
             levels: rec.levels;
         }
         IconBtn {
@@ -104,7 +104,7 @@ export component RecordBar inherits Rectangle {
             fired => { root.voice("delete"); }
         }
         Rectangle {
-            x: 48px; y: (parent.height - self.height) / 2; width: 34px; height: 34px; border-radius: 17px;
+            x: 48px; y: (parent.height - self.height) / 2; width: 34px; height: 34px; border-radius: self.height / 2;
             background: play-area.has-hover ? Theme.mint-hover : Theme.mint;
             animate background { duration: Motion.quick; }
             transform-scale: play-area.pressed ? Motion.press-small : 1;
@@ -122,7 +122,7 @@ export component RecordBar inherits Rectangle {
             play-area := TouchArea { mouse-cursor: pointer; clicked => { root.voice("play"); } }
         }
         wave := Bars {
-            x: 94px; y: 10px; width: max(0px, parent.width - 94px - 100px); height: parent.height - 20px;
+            x: 94px; y: 10px; width: max(0px, parent.width - 94px - 52px - Density.px(48px)); height: parent.height - 20px;
             levels: rec.levels; progress: rec.progress; lit: Theme.mint; dim: Theme.muted;
         }
         seek-keys := FocusScope {
@@ -130,7 +130,7 @@ export component RecordBar inherits Rectangle {
             x: wave.x; y: 4px; width: wave.width; height: parent.height - 8px;
             accessible-role: slider; accessible-label: "Preview position";
             accessible-value: round(root.rec.progress * 100) + "%";
-            if seek-keys.has-focus: Rectangle { border-radius: 6px; border-width: 2px; border-color: Theme.mint; }
+            if seek-keys.has-focus: Rectangle { border-radius: Radius.sm; border-width: 2px; border-color: Theme.mint; }
             key-pressed(e) => {
                 if e.text == Key.LeftArrow || e.text == Key.RightArrow {
                     root.voice("seek:" + clamp(root.rec.progress + (e.text == Key.LeftArrow ? -0.05 : 0.05), 0, 1));
@@ -147,8 +147,8 @@ export component RecordBar inherits Rectangle {
             moved => { if self.pressed { root.voice("seek:" + clamp(self.mouse-x / self.width, 0, 1)); } }
         }
         Label {
-            x: parent.width - 96px; width: 48px; horizontal-alignment: right;
-            text: rec.time; font-size: 13px; color: Theme.muted;
+            x: parent.width - 48px - self.width; width: Density.px(48px); horizontal-alignment: right;
+            text: rec.time; font-size: Type.body; color: Theme.muted;
         }
         IconBtn {
             x: parent.width - 44px; y: (parent.height - self.height) / 2; tip-above: true;
@@ -164,7 +164,7 @@ export component NowPlayingBar inherits Rectangle {
     in property <NowPlaying> info;
     in property <length> gap: 16px;
     callback act(string);
-    height: 40px;
+    height: Density.px(40px);
     background: jump-area.has-hover ? Theme.hover : Theme.panel;
     animate background { duration: Motion.hover; }
     accessible-role: groupbox;
@@ -176,7 +176,7 @@ export component NowPlayingBar inherits Rectangle {
         background: Theme.mint;
     }
     Rectangle {
-        x: root.gap - 2px; y: 6px; width: 28px; height: 28px; border-radius: 14px;
+        x: root.gap - 2px; y: (parent.height - self.height) / 2; width: 28px; height: 28px; border-radius: self.height / 2;
         background: play-area.has-hover ? Theme.mint-hover : Theme.mint;
         animate background { duration: Motion.quick; }
         accessible-role: button;
@@ -200,27 +200,27 @@ export component NowPlayingBar inherits Rectangle {
         x: root.gap + 38px; width: parent.width - self.x - 134px; spacing: 6px;
         sender := Label {
             horizontal-stretch: 0;
-            text: info.sender; font-size: 13px; font-weight: 600; color: Theme.text;
+            text: info.sender; font-size: Type.body; font-weight: 600; color: Theme.text;
         }
         Label {
             horizontal-stretch: 1;
             text: (info.chat != "" && info.chat != info.sender ? "in " + info.chat + "  ·  " : "") + info.time;
-            font-size: 12px; color: Theme.muted;
+            font-size: Type.small; color: Theme.muted;
         }
     }
     Rectangle {
-        x: parent.width - root.gap - 80px; y: 9px; width: 40px; height: 22px; border-radius: 11px;
+        x: parent.width - root.gap - 80px; y: (parent.height - self.height) / 2; width: Density.px(40px); height: Density.px(22px); border-radius: self.height / 2;
         background: speed-area.has-hover ? Theme.wash-strong : Theme.wash;
         animate background { duration: Motion.hover; }
         accessible-role: button; accessible-label: "Playback speed " + info.speed;
         accessible-action-default => { root.act("np-speed"); }
-        Label { text: info.speed; font-size: 11px; font-weight: 700; horizontal-alignment: center; }
+        Label { text: info.speed; font-size: Type.caption; font-weight: 700; horizontal-alignment: center; }
         KeyButton { radius: 16px; activate => { root.act("np-speed"); } }
         speed-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("np-speed"); } }
     }
     IconBtn {
-        x: parent.width - root.gap - 34px; y: 4px; width: 32px; height: 32px; glyph: 16px;
-        icon: @image-url("../../../assets/icons/x.svg"); label: "Stop"; tip-end: true;
+        x: parent.width - root.gap - 34px; y: (parent.height - self.height) / 2; width: 32px; height: 32px; glyph: 16px;
+        icon: @image-url("../../../assets/icons/x.svg"); label: "Stop";
         fired => { root.act("np-close"); }
     }
 }

@@ -138,7 +138,7 @@ These compile and follow Apple's documented calls. Each needs a person, a permis
 
 ## Disabled or missing
 
-- **Updates.** Sup never checks for updates on a Mac. Settings, About says so and offers no update buttons. The installer code refuses to run there.
+- **Updates.** Sup never checks for updates on a Mac. Settings, About says so and offers **Get the latest version**, which opens the releases page in the browser. The installer code refuses to run there.
 - **Intel Macs.** The script builds for Apple silicon only.
 - **Dock progress.** The Dock shows an unread badge, but no upload progress.
 - **Notifications and login item outside the app.** Both need Sup.app. A binary started from `target` explains that and disables **Open at login**.

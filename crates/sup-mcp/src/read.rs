@@ -528,13 +528,13 @@ async fn by_meaning(
         Coverage::Unavailable => {
             return Err(Fail::new(
                 "not_ready",
-                "Search by meaning is not ready. Its model is downloading or failed. The user can see it in Sup under Settings, Search. Use keyword search meanwhile.",
+                "Search by meaning is not ready. Its model is downloading or failed. The user can see it in Sup under Settings, Chats. Use keyword search meanwhile.",
             ));
         }
         Coverage::Off => {
             return Err(Fail::new(
                 "meaning_off",
-                "Search by meaning is off. The user can turn it on in Sup under Settings, Search. Use keyword search meanwhile.",
+                "Search by meaning is off. The user can turn it on in Sup under Settings, Chats. Use keyword search meanwhile.",
             ));
         }
     };

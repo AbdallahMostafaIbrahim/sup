@@ -4,38 +4,12 @@
 // this PC; a list syncs with the phone. "Sync with phone" turns a folder
 // into a list when it saves.
 import { ListView } from "std-widgets.slint";
-import {KeyButton, SingleLine, Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem} from "controls.slint";
+import { Label, Theme, Type, Radius, Density, Switch } from "controls.slint";
+import { Dialog, Field, FieldLabel, PickRow, Rows } from "dialog.slint";
 
 export struct FolderPick { id:int, name:string, detail:string, initials:string, tint:color, photo:image, picked:bool }
 
-component Field inherits Rectangle {
-    in property <string> hint;
-    in property <image> icon;
-    in-out property <string> text <=> input.text;
-    out property <bool> focused: input.has-focus;
-    callback edited();
-    callback key(KeyEvent) -> EventResult;
-    callback accepted();
-    forward-focus: input;
-    height: 40px; border-radius: 10px;
-    background: Theme.field;
-    border-width: 1px;
-    border-color: input.has-focus ? Theme.mint.transparentize(30%) : Theme.edge;
-    animate border-color { duration: Motion.base; easing: ease-out; }
-    Image { x: 12px; width: 16px; height: 16px; source: root.icon; colorize: input.has-focus ? Theme.mint : Theme.muted; }
-    if input.empty: Label { x: 38px; width: parent.width - 50px; text: root.hint; color: Theme.muted; font-size: 14px; }
-    input := SingleLine {
-        x: 38px; width: parent.width - 50px; height: parent.height;
-        font-size: 14px; ink: Theme.text;
-        label: root.hint;
-        edited => { root.edited(); }
-        accepted => { root.accepted(); }
-        key-pressed(e) => { return root.key(e); }
-    }
-}
-
-export component FolderEditor inherits Rectangle {
-    in property <string> title: "New folder";
+export component FolderEditor inherits Dialog {
     // Editing an existing folder or list: it can be deleted.
     in property <bool> existing;
     // The "Sync with phone" switch shows. False for a list, which always
@@ -46,27 +20,25 @@ export component FolderEditor inherits Rectangle {
     private property <string> noun: root.sync ? "list" : "folder";
     in property <[FolderPick]> rows;
     in property <int> picked;
-    in property <string> error;
     in-out property <string> name;
     in-out property <string> query;
     in-out property <int> index;
-    in property <bool> open: true;
     callback changed-query();
     callback toggle(int);
     callback save();
     callback delete();
-    callback cancel();
-    private property <bool> ready: open;
-    width: 460px;
-    border-radius: 16px; background: Theme.dialog; clip: true;
-    border-width: 1px; border-color: Theme.edge-soft;
-    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
-    opacity: ready ? 1 : 0;
-    transform-scale: ready ? 1 : 0.96;
-    animate opacity { duration: Motion.menu; easing: ease-out; }
-    animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
-    accessible-role: groupbox;
-    accessible-label: root.title;
+    private property <length> name-h: Density.px(58px) + 6px;
+    private property <length> sync-h: root.can-sync ? Density.px(44px) + 4px : 0px;
+    private property <length> label-y: root.name-h + root.sync-h + 14px;
+    private property <length> find-y: root.label-y + Density.px(18px) + 6px;
+    private property <length> list-y: root.find-y + Density.px(40px) + 8px;
+    private property <int> shown: clamp(floor((root.body-room - root.list-y) / Rows.pick), 2, 6);
+    title: "New folder";
+    primary: "Save"; primary-enabled: root.name != "";
+    destructive: root.existing ? "Delete " + root.noun : "";
+    body-height: root.list-y + root.shown * Rows.pick;
+    fired => { root.save(); }
+    destroy => { root.delete(); }
     init => { name-field.focus(); }
 
     function step(d: int) {
@@ -74,148 +46,80 @@ export component FolderEditor inherits Rectangle {
         root.index = clamp(root.index + d, 0, root.rows.length - 1);
         list.ensure-row-visible(root.index, ScrollBehavior.instant);
     }
-    // Keys every field shares.
+    // Keys every part shares.
     function common(e: KeyEvent) -> EventResult {
-        if e.text == Key.Escape { root.cancel(); return accept; }
+        if e.text == Key.Escape { root.close(); return accept; }
         if e.text == Key.Return { root.save(); return accept; }
         return reject;
     }
 
-    TouchArea {}
-    Text { x: 22px; y: 18px; width: parent.width - 80px; height: 28px; text: root.title; font-size: 18px; font-weight: 700; color: Theme.text; vertical-alignment: center; overflow: elide; }
-    IconBtn { x: parent.width - 52px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; tip-end: true; fired => { root.cancel(); } }
     name-field := Field {
-        x: 20px; y: 60px; width: parent.width - 40px;
+        y: 0; width: root.inner;
+        label: root.sync ? "List name" : "Folder name"; hint: "Such as Work";
         icon: @image-url("../../../assets/icons/folder.svg");
         text <=> root.name;
-        key(e) => {
-            if e.text == Key.Tab && !e.modifiers.shift { find.focus(); return accept; }
-            return root.common(e);
-        }
-        accepted => { root.save(); }
-        hint: root.sync ? "List name, such as Work" : "Folder name, such as Work";
+        submit => { root.save(); }
+        key(e) => { return root.common(e); }
+        changed focused => { if self.focused { root.reveal(self.y, self.height); } }
     }
-    find := Field {
-        x: 20px; y: 110px; width: parent.width - 40px;
-        hint: "Search chats";
-        icon: @image-url("../../../assets/icons/search.svg");
-        text <=> root.query;
-        edited => { root.index = 0; root.changed-query(); }
-        key(e) => {
-            if e.text == Key.DownArrow { keys.focus(); return accept; }
-            if e.text == Key.Tab && !e.modifiers.shift { if root.can-sync { sync-pill.focus(); } else { keys.focus(); } return accept; }
-            if e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift) { name-field.focus(); return accept; }
-            if e.text == Key.Escape && root.query != "" { root.query = ""; root.changed-query(); return accept; }
-            return root.common(e);
-        }
-    }
-    Label {
-        x: 22px; y: 158px; height: 22px; width: parent.width - 44px;
-        text: root.picked == 0 ? "Pick the chats for this " + root.noun : root.picked == 1 ? "1 chat in this " + root.noun : root.picked + " chats in this " + root.noun;
-        font-size: 12px; font-weight: 600; color: Theme.muted;
-    }
-    sync-pill := FocusScope {
-        visible: root.can-sync;
-        enabled: root.can-sync;
+    if root.can-sync: pill := FocusScope {
+        x: -12px; y: root.name-h + 4px; width: root.inner + 24px; height: Density.px(44px);
         focus-on-click: false;
-        x: parent.width - self.width - 20px; y: 154px; height: 28px;
-        width: sync-label.preferred-width + 54px;
         accessible-role: checkbox; accessible-checkable: true; accessible-checked: root.sync;
         accessible-label: "Sync with phone";
         accessible-description: "Show this list in WhatsApp on the phone";
         accessible-action-default => { root.sync = !root.sync; }
         key-pressed(e) => {
             if e.text == " " { root.sync = !root.sync; return accept; }
-            if e.text == Key.Tab && !e.modifiers.shift { keys.focus(); return accept; }
-            if e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift) { find.focus(); return accept; }
             return root.common(e);
         }
         Rectangle {
-            border-radius: 14px;
-            background: pill-area.has-hover ? Theme.hover : transparent;
-            border-width: sync-pill.has-focus ? 2px : 0px; border-color: Theme.mint;
+            border-radius: Radius.md;
+            background: pill-area.has-hover ? Theme.wash : transparent;
+            border-width: pill.has-focus ? 2px : 0px; border-color: Theme.mint;
         }
-        sync-label := Label { x: 10px; text: "Sync with phone"; font-size: 12px; font-weight: 600; color: root.sync ? Theme.text : Theme.muted; }
-        Rectangle {
-            x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
-            width: 30px; height: 18px; border-radius: 9px;
-            background: root.sync ? Theme.mint : Theme.track;
-            animate background { duration: Motion.hover; }
-            Rectangle {
-                x: root.sync ? parent.width - self.width - 2px : 2px; y: 2px;
-                width: 14px; height: 14px; border-radius: 7px;
-                background: root.sync ? Theme.on-accent : #ffffff;
-                animate x { duration: Motion.menu; easing: ease-out; }
-            }
-        }
+        Label { x: 12px; width: parent.width - 80px; text: "Sync with phone"; }
+        Switch { x: parent.width - self.width - 12px; on: root.sync; }
         pill-area := TouchArea { mouse-cursor: pointer; clicked => { root.sync = !root.sync; } }
     }
+    FieldLabel {
+        y: root.label-y; width: root.inner;
+        text: root.picked == 0 ? "Pick the chats for this " + root.noun : root.picked == 1 ? "1 chat in this " + root.noun : root.picked + " chats in this " + root.noun;
+    }
+    find := Field {
+        y: root.find-y; width: root.inner;
+        hint: "Search chats";
+        icon: @image-url("../../../assets/icons/search.svg");
+        text <=> root.query;
+        edited => { root.index = 0; root.changed-query(); }
+        submit => { root.save(); }
+        key(e) => {
+            if e.text == Key.DownArrow { keys.focus(); return accept; }
+            if e.text == Key.Escape && root.query != "" { root.query = ""; root.changed-query(); return accept; }
+            return root.common(e);
+        }
+        changed focused => { if self.focused { root.reveal(self.y, self.height); } }
+    }
     keys := FocusScope {
-        x: 0; y: 184px; width: parent.width; height: parent.height - self.y - 70px;
+        x: -24px; y: root.list-y; width: root.width; height: root.shown * Rows.pick;
         key-pressed(e) => {
             if e.text == Key.UpArrow { if root.index == 0 { find.focus(); } else { root.step(-1); } return accept; }
             if e.text == Key.DownArrow { root.step(1); return accept; }
             if e.text == Key.PageDown { root.step(6); return accept; }
             if e.text == Key.PageUp { root.step(-6); return accept; }
             if e.text == " " { if root.index < root.rows.length { root.toggle(root.rows[root.index].id); } return accept; }
-            if e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift) { if root.can-sync { sync-pill.focus(); } else { find.focus(); } return accept; }
             return root.common(e);
         }
         list := ListView {
             width: parent.width; height: parent.height;
             horizontal-scrollbar-policy: always-off;
-            for row[i] in root.rows: Rectangle {
-                height: 52px;
-                Rectangle {
-                    x: 10px; width: parent.width - 34px; height: 48px; y: 2px; border-radius: 10px;
-                    background: hot.pressed ? Theme.row-press : (i == root.index && keys.has-focus) || hot.has-hover ? Theme.row-hover : transparent;
-                    border-width: i == root.index && keys.has-focus ? 2px : 0px; border-color: Theme.mint;
-                    animate background { duration: Motion.quick; }
-                    accessible-role: checkbox; accessible-checkable: true; accessible-checked: row.picked;
-                    accessible-label: row.name;
-                    accessible-action-default => { root.toggle(row.id); }
-                    Avatar { x: 10px; width: 34px; height: 34px; photo: row.photo; initials: row.initials; tint: row.tint; }
-                    Label { x: 56px; y: 6px; height: 20px; width: parent.width - 110px; text: row.name; font-weight: 600; }
-                    Label { x: 56px; y: 25px; height: 17px; width: parent.width - 110px; text: row.detail; font-size: 12px; color: Theme.muted; }
-                    Rectangle {
-                        x: parent.width - 34px; width: 20px; height: 20px; border-radius: 6px;
-                        background: row.picked ? Theme.mint : transparent;
-                        border-width: row.picked ? 0px : 2px; border-color: Theme.track;
-                        animate background { duration: Motion.quick; }
-                        if row.picked: Image { width: 13px; height: 13px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
-                    }
-                    hot := TouchArea { mouse-cursor: pointer; clicked => { root.index = i; root.toggle(row.id); } }
-                }
+            for row[i] in root.rows: PickRow {
+                name: row.name; detail: row.detail; photo: row.photo; initials: row.initials; tint: row.tint;
+                picked: row.picked;
+                current: i == root.index && keys.has-focus; ringed: self.current;
+                toggled => { root.index = i; root.toggle(row.id); }
             }
         }
-        if root.rows.length == 0: Label { x: 22px; y: 12px; text: "No matching chats"; color: Theme.muted; }
-    }
-    Rectangle {
-        y: parent.height - 70px; height: 70px;
-        Rectangle { y: 0; height: 1px; background: Theme.line; }
-        if root.error != "": Label { x: 22px; width: parent.width - 330px; text: root.error; font-size: 12px; color: Theme.danger-ink; }
-        if root.existing && root.error == "": MenuItem {
-            x: 14px; y: 17px; width: 150px; label: "Delete " + root.noun; danger: true;
-            icon: @image-url("../../../assets/icons/trash-2.svg");
-            fired => { root.delete(); }
-        }
-        MenuItem {
-            x: parent.width - 236px; y: 17px; width: 100px; label: "Cancel";
-            icon: @image-url("../../../assets/icons/x.svg");
-            fired => { root.cancel(); }
-        }
-        save-btn := Rectangle {
-            x: parent.width - 126px; y: 17px; width: 106px; height: 36px; border-radius: 9px;
-            background: root.name == "" ? Theme.surface : save-area.has-hover ? Theme.mint-hover : Theme.mint;
-            animate background { duration: Motion.quick; }
-            transform-scale: save-area.pressed ? Motion.press : 1;
-            transform-origin: { x: self.width / 2, y: self.height / 2 };
-            animate transform-scale { duration: save-area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
-            accessible-role: button; accessible-label: "Save " + root.noun + " (Enter)"; accessible-enabled: root.name != "";
-            accessible-action-default => { if root.name != "" { root.save(); } }
-            Label { text: "Save"; font-weight: 600; color: root.name == "" ? Theme.muted : Theme.on-accent; horizontal-alignment: center; }
-            KeyButton { enabled: root.name != ""; ink: Theme.on-accent; activate => { root.save(); } }
-            save-area := TouchArea { enabled: root.name != ""; mouse-cursor: pointer; clicked => { root.save(); } }
-        }
+        if root.rows.length == 0: Label { x: 24px; y: 0; height: Rows.pick; text: "No matching chats"; color: Theme.muted; }
     }
 }

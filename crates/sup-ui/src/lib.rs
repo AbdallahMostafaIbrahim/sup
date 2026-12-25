@@ -49,15 +49,20 @@ mod toast;
 mod update;
 mod video;
 mod voice;
+mod when;
 
 use inbox::Inbox;
 
 #[cfg(test)]
 mod account_tests;
 #[cfg(test)]
+mod conversation_tests;
+#[cfg(test)]
 mod coverage_tests;
 #[cfg(test)]
 mod create_tests;
+#[cfg(test)]
+mod dialog_polish_tests;
 #[cfg(test)]
 mod editor_tests;
 #[cfg(test)]
@@ -74,6 +79,10 @@ mod receipts_tests;
 mod release_tests;
 #[cfg(test)]
 mod rich_tests;
+#[cfg(test)]
+mod settings_polish_tests;
+#[cfg(test)]
+mod shell_polish_tests;
 #[cfg(test)]
 mod shell_tests;
 #[cfg(test)]
@@ -175,6 +184,16 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
                     app.set_onboarding("pairing".into());
                     backend::start_live(&app, &data);
                 }
+                // Leaving the code screen ends the connection. Another try
+                // starts a new one, as the first did.
+                "live-back" => {
+                    data.borrow_mut().stop_linking(&app);
+                    app.set_onboarding("welcome".into());
+                }
+                "live-retry" => {
+                    data.borrow_mut().stop_linking(&app);
+                    backend::start_live(&app, &data);
+                }
                 "live-quit" => {
                     let _ = slint::quit_event_loop();
                 }
@@ -249,6 +268,8 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_back, |s, app| s.go_back(&app));
     on!(on_shortcut, |s, app, text, ctrl, alt, shift, history| s
         .shortcut(&app, &text, ctrl, alt, shift, history));
+    on!(on_search_carry, |s, app, messages| s
+        .carry_search(&app, messages));
     on!(on_search_changed, |s, app| s.search_changed(&app));
     on!(on_remember_mode, |s, _app, messages| {
         s.save_state("search.mode", messages.then(|| "messages".into()));
@@ -286,6 +307,7 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
         x,
         y
     ));
+    on!(on_menu_sub, |s, app, action| s.menu_sub(&app, &action));
     on!(on_chat_key, |s, app, key| s.chat_key(&app, &key));
     on!(on_open_starred, |s, app, row| s
         .open_starred(&app, row as usize));
@@ -508,6 +530,14 @@ fn voice_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
     hook!(Create, on_place_edited, |s, app| s.place_edited(&app));
     hook!(Create, on_locate, |s, app| s.locate(&app));
     hook!(Create, on_event_edited, |s, app| s.event_edited(&app));
+    hook!(Create, on_event_open, |s, app, part| s
+        .event_open(&app, part));
+    hook!(Create, on_event_tidy, |s, app, part| s
+        .event_tidy(&app, part));
+    hook!(Create, on_cal_month, |s, app, n| s.cal_month(&app, n));
+    hook!(Create, on_cal_move, |s, app, n| s.cal_move(&app, n));
+    hook!(Create, on_cal_pick, |s, app, cell| s.cal_pick(&app, cell));
+    hook!(Create, on_time_pick, |s, app, row| s.time_pick(&app, row));
     hook!(Create, on_send, |s, app| s.create_send(&app));
 }
 
@@ -625,6 +655,12 @@ fn transfer_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
     app.global::<Account>().on_act(move |action, value| {
         later(weak.clone(), data.clone(), move |app, s| {
             s.account_act(app, &action, &value)
+        });
+    });
+    let (weak, data) = (app.as_weak(), Rc::downgrade(state));
+    app.global::<Locker>().on_erase(move || {
+        later(weak.clone(), data.clone(), move |app, s| {
+            s.erase_locked(app)
         });
     });
     // The downloads list redraws and saves once per turn, however many

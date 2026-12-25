@@ -1,4 +1,4 @@
-//! Search by meaning: Settings → Search and the engine's status. The
+//! Search by meaning: Settings → Chats and the engine's status. The
 //! results are in `search.rs`.
 
 use super::Inbox;
@@ -41,7 +41,7 @@ fn words(s: &Status) -> (String, f32) {
 }
 
 impl Inbox {
-    /// A button or the switch in Settings → Search.
+    /// A button or the switch in Settings → Chats.
     pub fn meaning_act(&mut self, app: &App, action: &str) {
         let ask = match action {
             "on" => Ask::On,

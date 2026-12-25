@@ -23,7 +23,7 @@ Rules, in [notify.rs](../crates/sup-ui/src/notify.rs):
 - Only new incoming messages notify. History imports and our own messages never do.
 - Skipped: the chat on screen in a focused, unlocked window, muted chats, quiet hours and Do not disturb.
 - Each chat has its own settings: **All messages**, **Mentions and replies** (groups only) or **Nothing**, and **Play a sound**. They open from **Notification settings** in the chat menu or the profile. A mention is a message with `@<your number>` in its text, or a reply to one of your messages.
-- **Do not disturb** pauses notifications for 1, 3 or 8 hours, until 08:00, or until turned off. Settings steps through these; the tray item turns on one hour.
+- **Do not disturb** pauses notifications for 1, 3 or 8 hours, until 08:00, or until turned off. Settings offers these in a menu; the tray item turns on one hour.
 - One notification per chat, replaced in place. Messages within 5 seconds of the last one for that chat wait and then show once with a count.
 - Messages more than 10 minutes old on arrival, such as a backlog after sleep, and messages sent more than 2 seconds before the connection came up, such as the server's offline queue, collect into one silent summary without chat names. Bringing Sup forward withdraws it.
 - At most 5 chat notifications show in a minute. Messages from further chats collect into the summary.
@@ -53,8 +53,9 @@ Ctrl+Shift+H, the tray menu or Settings. The chat list shows two soft bars in pl
 
 ## App lock
 
-- The passcode needs at least 4 characters. Sup stores only `argon2id$m=19456,t=2,p=1$<salt>$<hash>` in the encrypted archive under `settings.passcode`.
+- The passcode needs at least 4 characters. Changing or removing it asks for the current one. Wrong answers there count as wrong tries. Sup stores only `argon2id$m=19456,t=2,p=1$<salt>$<hash>` in the encrypted archive under `settings.passcode`.
 - Sup locks at startup when a passcode is saved, after the idle time in Settings (Windows' last input time, checked every 15 seconds), when Windows locks, and with Ctrl+L or the tray.
+- Sup cannot recover a passcode. **Forgot passcode?** on the lock screen says to log out Sup under Linked devices on the phone. Once WhatsApp has unlinked Sup, the lock screen offers **Delete history on this PC**, which deletes the account's messages, files and keys, and the passcode with them.
 - While locked, the chat list, conversation, details, menus and viewer are not rendered. The lock screen shows no chat content.
 - Five wrong tries are free. Then each try waits 30 seconds, doubling up to 15 minutes.
 - Windows Hello is optional and needs a passcode as the fallback. It uses `UserConsentVerifier` through `IUserConsentVerifierInterop`, so the prompt belongs to Sup's window.
@@ -121,4 +122,4 @@ These need Windows itself and were not run automatically:
 - Sup does not send "recording audio…" yet: the voice note recorder lives in another branch.
 - Whether WhatsApp delivers presence and typing to a companion that never announced itself online needs the live test. If nothing arrives, **Appear online while Sup is focused** is the fallback.
 - Do not disturb's label does not change when it ends until Settings refreshes.
-- Hidden windows keep Slint's window object. How much memory Slint releases on hide is not measured.
+- Hidden windows keep Slint's window object. On a Mac, a window that is closed, minimized or fully covered gives its GPU memory back (see `vendor/README.md`). Measured on an M5 Max with 200,000 synthetic messages: 466 MB before and 174 MB after closing the window. It came back in 14 to 30 ms.

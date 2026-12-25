@@ -56,6 +56,10 @@ export global Theme {
     in-out property <color> field: #20272c;
     in-out property <color> field-focus: #262f35;
     in-out property <color> glow: #62dfb933;
+    // Plain buttons, on any surface.
+    in-out property <color> button: #333d45;
+    in-out property <color> button-hover: #3c4850;
+    in-out property <color> button-press: #46535c;
     in-out property <color> tooltip: #0b0e10;
     in-out property <color> tooltip-text: #f2f5f5;
     // Floating pills over the history: the day, older history, the
@@ -121,6 +125,58 @@ export global Density {
     public pure function px(size: length) -> length { return size * root.scale; }
 }
 
+// The type scale. Every size follows the text size setting. Emoji and
+// drawn keycaps keep their own sizes.
+export global Type {
+    // Badges, times and counts.
+    out property <length> caption: Density.px(11px);
+    // Notes under a row, chips and hints.
+    out property <length> small: Density.px(12px);
+    // Lines people read outside a conversation.
+    out property <length> body: Density.px(13px);
+    // Row labels, buttons and fields.
+    out property <length> message: Density.px(14px);
+    // Names, and the title of a card.
+    out property <length> title: Density.px(15px);
+    // The title of a dialog.
+    out property <length> heading: Density.px(18px);
+    // The title of a page.
+    out property <length> display: Density.px(22px);
+    // One large line on an otherwise empty screen.
+    out property <length> hero: Density.px(26px);
+}
+
+// Corner radii. A shape inside another takes the outer radius less the
+// padding. Pills and circles use half their height.
+export global Radius {
+    // Thumbnails, keycaps and small marks.
+    out property <length> xs: 4px;
+    // Rows inside a menu, a card or a track.
+    out property <length> sm: 6px;
+    // Buttons, fields and tiles.
+    out property <length> md: 10px;
+    // Menus, cards and chat rows.
+    out property <length> lg: 12px;
+    // Dialogs and message bubbles.
+    out property <length> xl: 16px;
+}
+
+// Three levels of depth.
+export global Elevation {
+    // Tooltips and pills that float over the history.
+    out property <length> low-blur: 10px;
+    out property <length> low-y: 3px;
+    out property <color> low: Theme.shadow-soft;
+    // Menus, pickers, toasts and a dragged row.
+    out property <length> mid-blur: 18px;
+    out property <length> mid-y: 6px;
+    out property <color> mid: Theme.shadow;
+    // Dialogs.
+    out property <length> high-blur: 32px;
+    out property <length> high-y: 12px;
+    out property <color> high: Theme.shadow;
+}
+
 // The wallpaper behind a conversation.
 export struct Wall {
     // "doodle", "solid", "gradient" or "image".
@@ -171,9 +227,13 @@ export global Motion {
     out property <duration> photo: reduce ? 0ms : 180ms;
     // Bars and popups that slide in, such as the reply preview.
     out property <duration> slide: reduce ? 0ms : 200ms;
-    // Things that appear or change size settle with a small overshoot.
+    // Things that appear or change size settle without an overshoot.
     out property <duration> pop: reduce ? 0ms : 240ms;
-    // Press feedback: in fast, back with a soft spring.
+    // The details panel, which moves the conversation with it.
+    out property <duration> panel: reduce ? 0ms : 260ms;
+    // Things that leave go faster than they came.
+    out property <duration> leave: reduce ? 0ms : 120ms;
+    // Press feedback: in fast, back a little slower.
     out property <duration> press-in: reduce ? 0ms : 90ms;
     out property <duration> press-out: reduce ? 0ms : 200ms;
     // How far a pressed surface shrinks. Small icon buttons go further, so
@@ -193,32 +253,101 @@ export global Motion {
 
 // Easing curves. Kept apart from Motion, which Rust reads.
 export global Ease {
-    out property <easing> spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    // Moves and pops. A critically damped spring: no overshoot, and it keeps
+    // its speed when the target changes halfway.
+    out property <easing> glide: spring(0);
+    // Only after a drag or a flick lets go. A slight overshoot.
+    out property <easing> throw: spring(0.2);
+    // Things that enter.
     out property <easing> settle: cubic-bezier(0.16, 1, 0.3, 1);
-    // A gentler overshoot for presses and hover lifts.
-    out property <easing> soft: cubic-bezier(0.25, 1.35, 0.5, 1);
+    // Presses and hover lifts.
+    out property <easing> soft: cubic-bezier(0.23, 1, 0.32, 1);
+    // Side panels: a soft start, so the first frame is not a jump.
+    out property <easing> drawer: cubic-bezier(0.32, 0.72, 0, 1);
 }
 
-// A short label under the pointer. It waits a moment, then fades in. The
-// timer sits outside the faded part: Slint skips what is invisible.
+// The one tooltip a window shows. A control under the pointer fills it in,
+// and TipLayer draws it above everything else.
+export global Tips {
+    in-out property <string> text;
+    // The control, in window coordinates.
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> w;
+    in-out property <length> h;
+    in-out property <bool> above;
+    in-out property <bool> beside;
+    in-out property <bool> on;
+    // Which control filled it in. A late leave then does no harm.
+    in-out property <int> turn;
+    public function clear() { root.on = false; }
+}
+
+// The control that just took the keyboard focus, in window coordinates. A
+// long page scrolls it into view.
+export global FocusAt {
+    in-out property <length> y;
+    in-out property <length> h;
+    in-out property <int> turn;
+    public function show(y: length, h: length) { root.y = y; root.h = h; root.turn += 1; }
+}
+
+// Names the control it sits in. It fills its parent and takes no input.
 export component Tip inherits Rectangle {
     in property <string> text;
-    private property <bool> shown;
-    width: tip.preferred-width + 18px; height: 26px;
+    // The pointer rests on the control.
+    in property <bool> active;
+    // Where the label goes: below by default. It flips at a window edge.
+    in property <bool> above;
+    in property <bool> beside;
+    private property <int> mine;
     accessible-role: none;
-    Timer { interval: Motion.tip-delay; running: !root.shown; triggered => { root.shown = true; } }
-    Rectangle {
-        border-radius: 7px;
+    function show() {
+        Tips.text = root.text;
+        Tips.x = root.absolute-position.x; Tips.y = root.absolute-position.y;
+        Tips.w = root.width; Tips.h = root.height;
+        Tips.above = root.above; Tips.beside = root.beside;
+        Tips.turn += 1; root.mine = Tips.turn;
+        Tips.on = true;
+    }
+    changed active => {
+        if root.active && root.text != "" { root.show(); }
+        else if Tips.turn == root.mine { Tips.on = false; }
+    }
+    changed text => { if root.active && Tips.turn == root.mine { Tips.text = root.text; } }
+}
+
+// Draws the tooltip. Each window has one, as its last child. The first
+// label waits a moment. The next one comes at once while the pointer moves
+// along a row of controls.
+export component TipLayer inherits Rectangle {
+    private property <bool> shown;
+    private property <bool> warm;
+    private property <bool> over: Tips.above ? Tips.y - tip.height - 6px >= 4px : Tips.y + Tips.h + 6px + tip.height > root.height - 4px;
+    accessible-role: none;
+    Timer { interval: Motion.tip-delay; running: Tips.on && !root.shown; triggered => { root.shown = true; root.warm = true; } }
+    // A label left behind by a control that went away.
+    Timer { interval: 8s; running: Tips.on && root.shown; triggered => { Tips.on = false; } }
+    Timer { interval: 300ms; running: !Tips.on && root.warm; triggered => { root.warm = false; } }
+    property <int> turn: Tips.turn;
+    property <bool> on: Tips.on;
+    changed on => { root.shown = root.on && root.warm; }
+    tip := Rectangle {
+        width: min(words.preferred-width + 18px, root.width - 12px); height: Density.px(26px);
+        x: clamp(Tips.beside ? Tips.x + Tips.w + 8px : Tips.x + (Tips.w - self.width) / 2, 6px, max(6px, root.width - self.width - 6px));
+        y: clamp(Tips.beside ? Tips.y + (Tips.h - self.height) / 2 : root.over ? Tips.y - self.height - 6px : Tips.y + Tips.h + 6px, 4px, max(4px, root.height - self.height - 4px));
+        border-radius: Radius.sm;
         background: Theme.tooltip; border-width: 1px; border-color: Theme.wash;
-        drop-shadow-blur: 10px; drop-shadow-offset-y: 3px; drop-shadow-color: Theme.shadow-soft;
+        drop-shadow-blur: Elevation.low-blur; drop-shadow-offset-y: Elevation.low-y; drop-shadow-color: Elevation.low;
         opacity: root.shown ? 1 : 0;
+        visible: Tips.on || self.opacity > 0;
         animate opacity { duration: Motion.quick; easing: ease-out; }
-        tip := Text { text: root.text; font-size: 12px; color: Theme.tooltip-text; vertical-alignment: center; }
+        words := Text { text: Tips.text; width: parent.width - 18px; font-size: Type.small; color: Theme.tooltip-text; vertical-alignment: center; overflow: elide; }
     }
 }
 
 export component Label inherits Text {
-    font-size: 14px;
+    font-size: Type.message;
     color: Theme.text;
     vertical-alignment: center;
     overflow: elide;
@@ -281,11 +410,11 @@ export component IconBtn inherits Rectangle {
     in property <angle> turn: 0deg;
     // Over a photo or video: light icons whatever the theme.
     in property <bool> night;
+    // A destructive action, such as delete, draws in red.
+    in property <bool> danger;
     private property <color> active-ink: root.night ? Theme.bright : Theme.mint;
-    // Where the tooltip goes: below by default, above near the bottom of
-    // the window, and right-aligned near its right edge.
+    // The tooltip goes above. It sits below by default.
     in property <bool> tip-above;
-    in property <bool> tip-end;
     out property <bool> hovered: area.has-hover;
     in property <bool> tab-stop: true;
     private property <bool> pressing: (area.pressed && area.has-hover) || keys.down;
@@ -309,7 +438,7 @@ export component IconBtn inherits Rectangle {
         width: root.glyph;
         height: self.width;
         source: root.icon;
-        colorize: root.primary ? Theme.on-accent : root.active ? root.active-ink : root.night ? (area.has-hover ? #ffffff : #d3dbe0) : area.has-hover ? Theme.text : Theme.icon;
+        colorize: root.primary ? Theme.on-accent : root.danger ? Theme.danger-ink : root.active ? root.active-ink : root.night ? (area.has-hover ? #ffffff : #d3dbe0) : area.has-hover ? Theme.text : Theme.icon;
         animate colorize { duration: Motion.quick; }
         transform-rotation: root.turn;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
@@ -321,10 +450,157 @@ export component IconBtn inherits Rectangle {
         activate => { root.fired(); }
     }
     area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.fired(); } }
-    if area.has-hover && !area.pressed && root.label != "": Tip {
-        y: root.tip-above ? -self.height - 6px : parent.height + 6px;
-        x: root.tip-end ? parent.width - self.width : (parent.width - self.width) / 2;
-        text: root.label;
+    Tip { active: area.has-hover && !area.pressed && root.label != ""; above: root.tip-above; text: root.label; }
+}
+
+// A button with a label. Plain, the primary action, or a destructive one:
+// `danger` tints it, and `solid` fills it for the last step.
+export component Button inherits FocusScope {
+    focus-on-click: false;
+    in property <string> label;
+    in property <image> icon;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> solid;
+    // The dialog's Enter picks this one, wherever the focus is.
+    in property <bool> ringed;
+    callback fired();
+    private property <bool> filled: root.primary || (root.danger && root.solid);
+    private property <bool> down: area.pressed || root.key-down;
+    private property <bool> key-down;
+    private property <color> ink: root.primary ? Theme.on-accent : root.danger && root.solid ? #ffffff : root.danger ? Theme.danger-ink : Theme.text;
+    width: words.preferred-width + 28px + (root.icon.width > 0 ? 22px : 0px); height: Density.px(32px);
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.fired(); } }
+    changed has-focus => {
+        if self.has-focus { FocusAt.show(self.absolute-position.y, self.height); } else { self.key-down = false; }
+    }
+    key-pressed(e) => {
+        if root.enabled && (e.text == " " || e.text == Key.Return) { root.key-down = true; root.fired(); return accept; }
+        return reject;
+    }
+    key-released(e) => { root.key-down = false; return reject; }
+    face := Rectangle {
+        border-radius: Radius.md;
+        opacity: root.enabled ? 1 : 0.45;
+        background: root.primary ? (area.has-hover && root.enabled ? Theme.mint-hover : Theme.mint)
+            : root.danger && root.solid ? (area.has-hover ? #e25555 : #cf3f3f)
+            : root.danger ? Theme.danger.transparentize(root.down ? 70% : area.has-hover ? 76% : 84%)
+            : root.down ? Theme.button-press : area.has-hover && root.enabled ? Theme.button-hover : Theme.button;
+        animate background { duration: Motion.hover; }
+        transform-scale: root.down && root.enabled ? Motion.press : 1;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        animate transform-scale { duration: root.down ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+        if root.icon.width > 0: Image {
+            x: 12px; width: 16px; height: 16px; source: root.icon; colorize: root.ink; accessible-role: none;
+        }
+        words := Label {
+            x: root.icon.width > 0 ? 34px : 0px; width: parent.width - self.x - (root.icon.width > 0 ? 14px : 0px);
+            text: root.label; color: root.ink; font-weight: 600; horizontal-alignment: center;
+        }
+    }
+    // The ring sits outside, so it shows on a filled button too.
+    if (root.has-focus || root.ringed) && root.enabled: Rectangle {
+        x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px;
+        border-radius: Radius.md + 3px; border-width: 2px;
+        border-color: root.danger ? Theme.danger-ink : Theme.mint;
+    }
+    area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.fired(); } } }
+}
+
+// An on and off switch. The row around it takes the click and the key.
+export component Switch inherits Rectangle {
+    in property <bool> on;
+    in property <bool> enabled: true;
+    width: 38px; height: 22px; border-radius: self.height / 2;
+    opacity: root.enabled ? 1 : 0.4;
+    background: root.on ? Theme.mint : Theme.track;
+    animate background { duration: Motion.quick; }
+    accessible-role: none;
+    Rectangle {
+        x: root.on ? parent.width - self.width - 3px : 3px; y: 3px;
+        width: 16px; height: 16px; border-radius: self.height / 2;
+        background: root.on ? Theme.on-accent : #ffffff;
+        animate x { duration: Motion.slide; easing: Ease.glide; }
+    }
+}
+
+// The track of a segmented control: the choices side by side with a raised
+// pill on the chosen one. Choices past `settable` cannot be picked. Use
+// Segmented for a control of its own.
+export component SegmentTrack inherits Rectangle {
+    in property <[string]> options;
+    in property <int> current;
+    in property <int> settable: root.options.length;
+    in property <bool> enabled: true;
+    in property <bool> focused;
+    // Where each choice starts, from 0 to 1, with a last 1. Empty for
+    // choices of equal width.
+    in property <[float]> edges;
+    callback picked(int);
+    private property <length> track: self.width - 6px;
+    pure function start(i: int) -> length {
+        return 3px + root.track * (root.edges.length > i ? root.edges[i] : i / max(1, root.options.length));
+    }
+    height: Density.px(34px);
+    border-radius: Radius.md;
+    background: Theme.light ? Theme.track.transparentize(62%) : Theme.base;
+    if root.current >= 0: Rectangle {
+        x: root.start(root.current); y: 3px; width: root.start(root.current + 1) - root.start(root.current); height: parent.height - 6px;
+        border-radius: Radius.md - 3px; background: Theme.light ? #ffffff : Theme.button;
+        opacity: root.enabled ? 1 : 0.5;
+        drop-shadow-blur: 4px; drop-shadow-offset-y: 1px; drop-shadow-color: Theme.shadow-soft;
+        animate x, width { duration: Motion.pop; easing: Ease.glide; }
+    }
+    for option[i] in root.options: Rectangle {
+        x: root.start(i); y: 3px; width: root.start(i + 1) - root.start(i); height: parent.height - 6px;
+        accessible-role: tab;
+        accessible-label: option;
+        accessible-checked: i == root.current;
+        accessible-enabled: root.enabled && i < root.settable;
+        accessible-action-default => { if root.enabled && i < root.settable { root.picked(i); } }
+        Label {
+            width: parent.width - 8px; horizontal-alignment: center; text: option; font-size: Type.body;
+            font-weight: i == root.current ? 600 : 400;
+            color: !root.enabled || i >= root.settable ? Theme.muted : i == root.current || seg.has-hover ? Theme.text : Theme.text-soft;
+            animate color { duration: Motion.quick; }
+        }
+        seg := TouchArea {
+            mouse-cursor: root.enabled && i < root.settable ? pointer : default;
+            clicked => { if root.enabled && i < root.settable && i != root.current { root.picked(i); } }
+        }
+    }
+    if root.focused: Rectangle { border-radius: parent.border-radius; border-width: 2px; border-color: Theme.mint; }
+}
+
+// One choice out of a few. Left and Right move it.
+export component Segmented inherits FocusScope {
+    focus-on-click: false;
+    in property <[string]> options;
+    in property <int> current;
+    in property <int> settable: root.options.length;
+    in property <string> label;
+    // See SegmentTrack.
+    in property <[float]> edges;
+    callback picked(int);
+    height: Density.px(34px);
+    accessible-role: tab-list;
+    accessible-label: root.label;
+    accessible-value: root.current >= 0 ? root.options[root.current] : "";
+    accessible-enabled: root.enabled;
+    changed has-focus => { if self.has-focus { FocusAt.show(self.absolute-position.y, self.height); } }
+    key-pressed(e) => {
+        if !root.enabled { return reject; }
+        if e.text == Key.LeftArrow && root.current > 0 { root.picked(min(root.settable, root.current) - 1); return accept; }
+        if e.text == Key.RightArrow && root.current < root.settable - 1 { root.picked(root.current + 1); return accept; }
+        return reject;
+    }
+    SegmentTrack {
+        width: parent.width; height: parent.height;
+        options: root.options; edges: root.edges; current: root.current; settable: root.settable; enabled: root.enabled; focused: root.has-focus;
+        picked(i) => { root.picked(i); }
     }
 }
 
@@ -341,9 +617,12 @@ export component SearchBox inherits Rectangle {
     callback close();
     callback submit();
     callback shortcut(KeyEvent) -> EventResult;
+    out property <bool> focused: input.has-focus;
     forward-focus: input;
+    // Put the caret after the last letter, so typing goes on from the word.
+    public function caret-end() { input.caret-end(); }
     height: 38px;
-    border-radius: 10px;
+    border-radius: Radius.md;
     background: input.has-focus ? Theme.field-focus : Theme.surface;
     animate background { duration: Motion.base; }
     border-width: 1px;
@@ -355,14 +634,14 @@ export component SearchBox inherits Rectangle {
         animate colorize { duration: Motion.base; }
     }
     Label {
-        x: input.has-focus ? 41px : 37px; width: parent.width - 46px; text: root.hint; color: Theme.muted; font-size: 13px;
+        x: input.has-focus ? 41px : 37px; width: parent.width - 46px; text: root.hint; color: Theme.muted; font-size: Type.body;
         visible: input.empty;
         animate x { duration: Motion.base; easing: ease-out; }
     }
     input := SingleLine {
         label: root.hint;
         x:37px; width:parent.width - 72px; height:parent.height;
-        font-size: 14px;
+        font-size: Type.message;
         accepted => { root.submit(); }
         edited => { root.changed-query(); }
         key-pressed(e) => { if e.text == Key.Escape { root.close(); return accept; } return root.shortcut(e); }
@@ -388,12 +667,12 @@ export component MenuItem inherits Rectangle {
     callback fired();
     callback hovered();
     private property <color> ink: root.danger ? Theme.danger-ink : root.night ? #f2f5f5 : Theme.text;
-    height: 36px;
+    height: Density.px(34px);
     background: !root.enabled ? transparent
         : (area.pressed && area.has-hover) || keys.down ? (root.night ? #3f4b53 : Theme.menu-press)
         : area.has-hover || root.current ? (root.night ? #37434b : Theme.menu-hover) : transparent;
     animate background { duration: Motion.quick; }
-    border-radius: 7px;
+    border-radius: Radius.sm;
     transform-scale: area.pressed ? Motion.press : 1;
     transform-origin: { x: self.width / 2, y: self.height / 2 };
     animate transform-scale { duration: area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
@@ -406,7 +685,7 @@ export component MenuItem inherits Rectangle {
         animate colorize { duration: Motion.quick; }
     }
     Label { x: 36px; text: root.label; color: root.ink; width: parent.width - 48px - hint-text.preferred-width; }
-    hint-text := Label { x: parent.width - self.preferred-width - 12px; text: root.hint; color: root.night ? #a0acb4 : Theme.muted; font-size: 12px; }
+    hint-text := Label { x: parent.width - self.preferred-width - 12px; text: root.hint; color: root.night ? #a0acb4 : Theme.muted; font-size: Type.small; }
     keys := KeyButton { enabled: root.tab-stop && root.enabled; radius: root.border-radius; activate => { root.fired(); } }
     area := TouchArea {
         enabled: root.enabled;
@@ -423,40 +702,40 @@ export component EmptyState inherits Rectangle {
     in property <string> title;
     in property <string> note;
     private property <bool> shown;
-    init => { root.shown = true; }
+    // Reading `t` first gives it a start value. Slint does not animate a
+    // binding's first evaluation.
+    private property <float> t: root.shown ? 1 : 0;
+    animate t { duration: Motion.pop; easing: Ease.settle; }
+    init => { if root.t < 1 { root.shown = true; } }
     accessible-role: text;
     accessible-label: root.title + ". " + root.note;
     art := Rectangle {
         x: (parent.width - self.width) / 2; y: 0; width: 96px; height: 96px;
-        opacity: root.shown ? 1 : 0;
-        transform-scale: root.shown || Motion.reduce ? 1 : 0.9;
+        opacity: root.t;
+        transform-scale: Motion.reduce ? 1 : 0.96 + 0.04 * root.t;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
-        animate opacity { duration: Motion.slide; easing: ease-out; }
-        animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
-        Rectangle { width: 96px; height: 96px; border-radius: 48px; background: Theme.mint.transparentize(95%); border-width: 1px; border-color: Theme.mint.transparentize(90%); }
-        Rectangle { width: 68px; height: 68px; border-radius: 34px; background: Theme.mint.transparentize(92%); }
+        Rectangle { width: 96px; height: 96px; border-radius: self.height / 2; background: Theme.mint.transparentize(95%); border-width: 1px; border-color: Theme.mint.transparentize(90%); }
+        Rectangle { width: 68px; height: 68px; border-radius: self.height / 2; background: Theme.mint.transparentize(92%); }
         Rectangle {
-            width: 46px; height: 46px; border-radius: 23px; background: Theme.mint-deep;
+            width: 46px; height: 46px; border-radius: self.height / 2; background: Theme.mint-deep;
             border-width: 1px; border-color: Theme.mint.transparentize(70%);
             Image { width: 22px; height: 22px; source: root.icon; colorize: Theme.mint; }
         }
-        Rectangle { x: 80px; y: 14px; width: 8px; height: 8px; border-radius: 4px; background: Theme.mint.transparentize(60%); }
-        Rectangle { x: 10px; y: 72px; width: 5px; height: 5px; border-radius: 2.5px; background: Theme.mint.transparentize(70%); }
-        Rectangle { x: 16px; y: 18px; width: 4px; height: 4px; border-radius: 2px; background: Theme.wash-strong; }
+        Rectangle { x: 80px; y: 14px; width: 8px; height: 8px; border-radius: self.height / 2; background: Theme.mint.transparentize(60%); }
+        Rectangle { x: 10px; y: 72px; width: 5px; height: 5px; border-radius: self.height / 2; background: Theme.mint.transparentize(70%); }
+        Rectangle { x: 16px; y: 18px; width: 4px; height: 4px; border-radius: self.height / 2; background: Theme.wash-strong; }
     }
     Text {
         x: 16px; y: art.height + 14px; width: parent.width - 32px; height: 22px;
-        text: root.title; font-size: 15px; font-weight: 600; color: Theme.text;
+        text: root.title; font-size: Type.title; font-weight: 600; color: Theme.text;
         horizontal-alignment: center; overflow: elide;
-        opacity: root.shown ? 1 : 0;
-        animate opacity { duration: Motion.slide; easing: ease-out; }
+        opacity: root.t;
     }
     Text {
         x: 24px; y: art.height + 40px; width: parent.width - 48px;
-        text: root.note; font-size: 13px; color: Theme.muted; wrap: word-wrap;
+        text: root.note; font-size: Type.body; color: Theme.muted; wrap: word-wrap;
         horizontal-alignment: center;
-        opacity: root.shown ? 1 : 0;
-        animate opacity { duration: Motion.slide; easing: ease-out; }
+        opacity: root.t;
     }
 }
 
@@ -473,7 +752,7 @@ export component CopyButton inherits Rectangle {
     in property <string> text;
     // Shown on hover of a row, the row keeps it visible while this is hovered.
     out property <bool> hovered: area.has-hover;
-    width: 28px; height: 28px; border-radius: 8px;
+    width: 28px; height: 28px; border-radius: Radius.md;
     background: area.pressed ? Theme.wash-strong : area.has-hover ? Theme.wash : transparent;
     animate background { duration: Motion.quick; }
     transform-scale: area.pressed ? Motion.press-small : 1;
@@ -484,7 +763,7 @@ export component CopyButton inherits Rectangle {
     Image { width: 14px; height: 14px; source: @image-url("../../../assets/icons/copy.svg"); colorize: area.has-hover ? Theme.text : Theme.icon; }
     KeyButton { activate => { Clip.copy(root.what, root.text); } }
     area := TouchArea { mouse-cursor: pointer; clicked => { Clip.copy(root.what, root.text); } }
-    if area.has-hover && !area.pressed: Tip { y: -self.height - 4px; x: parent.width - self.width; text: "Copy"; }
+    Tip { active: area.has-hover && !area.pressed; above: true; text: "Copy"; }
 }
 
 // Read-only text that can be selected and copied: drag to select and

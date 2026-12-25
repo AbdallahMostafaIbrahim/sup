@@ -1,8 +1,10 @@
 import {Os} from "os.slint";
 import {ListView, ScrollView} from "std-widgets.slint";
-import {SingleLine, Theme, Label, MenuItem, Motion, Ease, IconBtn, Tip} from "controls.slint";
+import {SingleLine, Theme, Label, MenuItem, Motion, Ease, IconBtn, Tip, Type, Radius, Elevation, Density} from "controls.slint";
 
-export struct MenuEntry { action:string, label:string, hint:string, icon:image, disabled:bool }
+// `gap` draws a separator above the entry. `sub` opens a second level beside
+// it; Rust fills that when the entry opens. See Inbox::menu_sub.
+export struct MenuEntry { action:string, label:string, hint:string, icon:image, disabled:bool, gap:bool, sub:bool }
 
 // The reaction strip. Rust sets the hands in the default skin tone.
 export global Quick {
@@ -71,12 +73,13 @@ export global StickerPane {
 // or removes it; the cross takes it out of My stickers or Recent.
 component StickerTile inherits Rectangle {
     in property <StickerCell> cell;
+    private property <int> step;
     in property <bool> lit;
     callback pick();
     callback favorite();
     callback remove();
     callback hover();
-    border-radius: 10px;
+    border-radius: Radius.md;
     background: root.lit ? Theme.hover : transparent;
     animate background { duration: Motion.hover; }
     accessible-role: button;
@@ -91,9 +94,14 @@ component StickerTile inherits Rectangle {
             width: parent.width; height: parent.height;
             source: root.cell.image; image-fit: contain;
         }
+        Timer {
+            running: root.cell.frames.length > 0 && !Motion.reduce && !Motion.hidden;
+            interval: max(root.cell.frame-ms, 20) * 1ms;
+            triggered => { root.step = mod(root.step + 1, root.cell.frames.length); }
+        }
         if root.cell.frames.length > 0 && !Motion.reduce: Image {
             width: parent.width; height: parent.height;
-            source: root.cell.frames[mod(floor(animation-tick() / (max(root.cell.frame-ms, 20) * 1ms)), root.cell.frames.length)];
+            source: root.cell.frames[mod(root.step, root.cell.frames.length)];
             image-fit: contain;
         }
     }
@@ -103,7 +111,7 @@ component StickerTile inherits Rectangle {
         changed has-hover => { if self.has-hover { root.hover(); } }
     }
     if area.has-hover || root.lit || root.cell.favorite: Rectangle {
-        x: parent.width - self.width - 3px; y: 3px; width: 22px; height: 22px; border-radius: 11px;
+        x: parent.width - self.width - 3px; y: 3px; width: 22px; height: 22px; border-radius: self.height / 2;
         background: star-area.has-hover ? Theme.menu-hover : Theme.raised;
         border-width: 1px; border-color: Theme.edge-soft;
         accessible-role: button;
@@ -116,7 +124,7 @@ component StickerTile inherits Rectangle {
         star-area := TouchArea { mouse-cursor: pointer; clicked => { root.favorite(); } }
     }
     if (root.cell.mine || root.cell.recent) && (area.has-hover || root.lit): Rectangle {
-        x: 3px; y: 3px; width: 22px; height: 22px; border-radius: 11px;
+        x: 3px; y: 3px; width: 22px; height: 22px; border-radius: self.height / 2;
         background: cross-area.has-hover ? Theme.menu-hover : Theme.raised;
         border-width: 1px; border-color: Theme.edge-soft;
         accessible-role: button;
@@ -127,8 +135,45 @@ component StickerTile inherits Rectangle {
     }
 }
 
+// The rows of a menu, with a separator above each group.
+component MenuRows inherits VerticalLayout {
+    in property <[MenuEntry]> entries;
+    in property <int> current: -1;
+    in property <bool> night;
+    // The current row's top, in window coordinates. The second level opens
+    // beside it.
+    out property <length> row-y;
+    callback fired(int);
+    callback over(int);
+    for entry[i] in root.entries: VerticalLayout {
+        if entry.gap && i > 0: Rectangle {
+            height: 13px;
+            Rectangle { x: -6px; width: parent.width + 12px; height: 1px; background: root.night ? #3d4950 : Theme.edge-soft; }
+        }
+        row := MenuItem {
+            property <bool> lit: root.current == i;
+            changed lit => { if self.lit { root.row-y = self.absolute-position.y; } }
+            init => { if self.lit { root.row-y = self.absolute-position.y; } }
+            night: root.night;
+            enabled: !entry.disabled; tab-stop: false;
+            label: entry.label; hint: entry.hint; icon: entry.icon;
+            danger: entry.action == "delete" || entry.action == "delete-me" || entry.action == "delete-all" || entry.action == "chat-delete" || entry.action == "chip-delete";
+            current: self.lit;
+            fired => { root.over(i); root.row-y = self.absolute-position.y; root.fired(i); }
+            hovered => { root.over(i); }
+            if entry.sub: Image {
+                x: parent.width - 22px; width: 12px; height: 12px;
+                source: @image-url("../../../assets/icons/chevron-right.svg");
+                colorize: root.night ? #a0acb4 : Theme.muted;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
 // Context menu with an optional reaction strip. Arrow keys move, Enter runs,
-// Esc closes. Left and Right move within the strip. The same 6 px inset runs
+// Esc closes. Left and Right move within the strip. Right or Enter opens an
+// entry's second level, Left or Esc closes it. The same 6 px inset runs
 // around the strip, the divider and every item.
 export component ContextMenu inherits Rectangle {
     in property <bool> night;
@@ -140,6 +185,17 @@ export component ContextMenu inherits Rectangle {
     in-out property <int> index: 0;
     callback run(string);
     callback react(string);
+    // The second level: its entries, and the request to fill them.
+    in property <[MenuEntry]> sub-entries;
+    callback open-sub(string);
+    // The window's size, so the second level stays inside it.
+    in property <length> room-w: 100000px;
+    in property <length> room-h: 100000px;
+    // The entry whose second level shows, the one the pointer asks for, and
+    // the row inside it. -1 is none.
+    private property <int> sub-at: -1;
+    private property <int> sub-want: -1;
+    private property <int> sub-index: -1;
     // "More reactions", with its button in window coordinates, so the
     // emoji picker can open beside it.
     callback more(length, length, length, length);
@@ -150,11 +206,24 @@ export component ContextMenu inherits Rectangle {
     private property <int> strip-count: strip ? Quick.reactions.length + 1 : 0;
     private property <int> total: strip-count + entries.length;
     private property <length> pad: 6px;
-    private property <length> cell: 32px;
+    private property <length> cell: (root.width - pad * 2) / 7;
     private property <length> strip-h: strip ? 40px : 0px;
     // The divider sits only between the strip and the items.
     private property <bool> split: strip && entries.length > 0;
     private property <length> items-y: pad + strip-h + (split ? 13px : 0px);
+    function show-sub(i: int, enter: bool) {
+        if i < 0 || i >= root.entries.length || !root.entries[i].sub { return; }
+        if root.sub-at != i { root.open-sub(root.entries[i].action); root.sub-at = i; }
+        root.sub-want = i;
+        root.sub-index = enter ? 0 : -1;
+    }
+    function hide-sub() { root.sub-at = -1; root.sub-want = -1; root.sub-index = -1; }
+    // The pointer rests a moment before the second level opens or closes, so
+    // it can cross other rows on the way there.
+    Timer {
+        interval: 140ms; running: root.sub-want != root.sub-at;
+        triggered => { if root.sub-want >= 0 { root.show-sub(root.sub-want, false); } else { root.hide-sub(); } }
+    }
     // False while opening, then true a frame later. See App.menu-open.
     in property <bool> open: true;
     // Leave the focus where it is. Text loses its selection with the
@@ -168,10 +237,10 @@ export component ContextMenu inherits Rectangle {
     pure callback letter(int, string) -> int;
     pure callback letter-only(string) -> bool;
     private property <bool> ready: open;
-    width: 236px;
-    height: items-y + entries.length * 36px + pad;
-    border-radius: 12px; background: root.night ? #2a333a : Theme.raised; border-width: 1px; border-color: root.night ? #455159 : Theme.edge;
-    drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow;
+    width: Density.px(236px);
+    height: items-y + (entries.length > 0 ? rows.preferred-height + pad : 0px);
+    border-radius: Radius.lg; background: root.night ? #2a333a : Theme.raised; border-width: 1px; border-color: root.night ? #455159 : Theme.edge;
+    drop-shadow-blur: Elevation.mid-blur; drop-shadow-offset-y: Elevation.mid-y; drop-shadow-color: Elevation.mid;
     opacity: ready ? 1 : 0;
     transform-scale: ready || Motion.reduce ? 1 : 0.9;
     transform-origin: { x: clamp(root.origin-x, 0px, root.width), y: clamp(root.origin-y, 0px, root.height) };
@@ -195,13 +264,23 @@ export component ContextMenu inherits Rectangle {
         if i < root.strip-count {
             if i == Quick.reactions.length { root.more-here(); } else { root.react(Quick.reactions[i]); }
         } else if i - root.strip-count < root.entries.length {
-            if !root.entries[i - root.strip-count].disabled { root.run(root.entries[i - root.strip-count].action); }
+            if root.entries[i - root.strip-count].sub { root.show-sub(i - root.strip-count, true); }
+            else if !root.entries[i - root.strip-count].disabled { root.run(root.entries[i - root.strip-count].action); }
         }
     }
 
     keys := FocusScope {
         key-pressed(e) => {
+            if root.sub-index >= 0 {
+                if e.text == Key.Escape || e.text == Key.LeftArrow { root.hide-sub(); return accept; }
+                if e.text == Key.DownArrow || (e.text == Key.Tab && !e.modifiers.shift) { root.sub-index = mod(root.sub-index + 1, root.sub-entries.length); return accept; }
+                if e.text == Key.UpArrow || e.text == Key.Backtab || e.text == Key.Tab { root.sub-index = mod(root.sub-index + root.sub-entries.length - 1, root.sub-entries.length); return accept; }
+                if (e.text == Key.Return || e.text == " ") && root.sub-index < root.sub-entries.length { root.run(root.sub-entries[root.sub-index].action); }
+                return accept;
+            }
             if e.text == Key.Escape { root.close(); return accept; }
+            if e.text == Key.RightArrow && root.index >= root.strip-count { root.show-sub(root.index - root.strip-count, true); return accept; }
+            if e.text == Key.DownArrow || e.text == Key.UpArrow || e.text == Key.Tab || e.text == Key.Backtab { root.hide-sub(); }
             if root.editing {
                 if e.text == Key.DownArrow || (e.text == Key.Tab && !e.modifiers.shift) {
                     root.index = root.step(root.index, 1);
@@ -239,7 +318,7 @@ export component ContextMenu inherits Rectangle {
         x: root.pad; y: root.pad; width: parent.width - root.pad * 2; height: root.strip-h;
         for emoji[i] in Quick.reactions: Rectangle {
             property <bool> lit: root.index == i;
-            x: i * root.cell; width: root.cell; height: parent.height; border-radius: 6px;
+            x: i * root.cell; width: root.cell; height: parent.height; border-radius: Radius.sm;
             background: emoji == root.current-reaction ? Theme.mint-deep : lit ? Theme.hover : transparent;
             animate background { duration: Motion.hover; }
             accessible-role: button;
@@ -262,7 +341,7 @@ export component ContextMenu inherits Rectangle {
             x: Quick.reactions.length * root.cell; width: root.cell; height: parent.height;
             accessible-role: button; accessible-label: "More reactions";
             Rectangle {
-                width: 28px; height: 28px; border-radius: 14px;
+                width: 28px; height: 28px; border-radius: self.height / 2;
                 background: lit ? Theme.menu-press : Theme.hover;
                 animate background { duration: Motion.hover; }
                 transform-scale: lit ? 1.08 : 1;
@@ -279,17 +358,36 @@ export component ContextMenu inherits Rectangle {
     }
     if root.split: Rectangle { x: 0; y: root.pad + root.strip-h + 6px; width: parent.width; height: 1px; background: Theme.edge-soft; }
 
-    if entries.length > 0: VerticalLayout {
-        x: root.pad; y: root.items-y; width: parent.width - root.pad * 2; height: root.entries.length * 36px;
-        for entry[i] in root.entries: MenuItem {
-            night: root.night;
-            border-radius: 6px;
-            enabled: !entry.disabled; tab-stop: false;
-            label: entry.label; hint: entry.hint; icon: entry.icon;
-            danger: entry.action == "delete" || entry.action == "delete-me" || entry.action == "delete-all" || entry.action == "chat-delete";
-            current: root.index == root.strip-count + i;
-            fired => { root.run(entry.action); }
-            hovered => { root.index = root.strip-count + i; }
+    rows := MenuRows {
+        x: root.pad; y: root.items-y; width: parent.width - root.pad * 2; height: self.preferred-height;
+        visible: root.entries.length > 0;
+        entries: root.entries; night: root.night;
+        current: root.index - root.strip-count;
+        over(i) => { root.index = root.strip-count + i; root.sub-index = -1; root.sub-want = root.entries[i].sub ? i : -1; }
+        fired(i) => { root.activate(root.strip-count + i); }
+    }
+
+    // The second level opens to the right, or to the left at the window's
+    // edge, and lines its first row up with the row that opened it.
+    if root.sub-at >= 0: Rectangle {
+        property <bool> flip: root.absolute-position.x + root.width + self.width - 4px > root.room-w - 8px;
+        private property <bool> shown;
+        private property <float> t: self.shown ? 1 : 0;
+        animate t { duration: Motion.menu; easing: ease-out; }
+        init => { if self.t < 1 { self.shown = true; } }
+        x: self.flip ? 4px - self.width : root.width - 4px;
+        y: min(rows.row-y - root.absolute-position.y - root.pad, root.room-h - 8px - root.absolute-position.y - self.height);
+        width: Density.px(228px); height: sub-rows.preferred-height + root.pad * 2;
+        border-radius: Radius.lg; background: root.background; border-width: 1px; border-color: root.border-color;
+        drop-shadow-blur: Elevation.mid-blur; drop-shadow-offset-y: Elevation.mid-y; drop-shadow-color: Elevation.mid;
+        opacity: self.t;
+        accessible-role: list;
+        TouchArea {}
+        sub-rows := MenuRows {
+            x: root.pad; y: root.pad; width: parent.width - root.pad * 2; height: self.preferred-height;
+            entries: root.sub-entries; night: root.night; current: root.sub-index;
+            over(i) => { root.sub-index = i; root.sub-want = root.sub-at; root.index = root.strip-count + root.sub-at; }
+            fired(i) => { root.run(root.sub-entries[i].action); }
         }
     }
 }
@@ -338,8 +436,8 @@ export component EmojiPicker inherits Rectangle {
     private property <length> strip-h: root.tone-cell + 8px;
     width: pad * 2 + columns * cell + gutter;
     height: grid-y + 6 * cell + pad;
-    border-radius: 12px; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
-    drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow;
+    border-radius: Radius.lg; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
+    drop-shadow-blur: Elevation.mid-blur; drop-shadow-offset-y: Elevation.mid-y; drop-shadow-color: Elevation.mid;
     opacity: ready ? 1 : 0;
     transform-scale: ready ? 1 : 0.92;
     transform-origin: { x: clamp(root.origin-x, 0px, root.width), y: clamp(root.origin-y, 0px, root.height) };
@@ -449,13 +547,13 @@ export component EmojiPicker inherits Rectangle {
     // Search. Typing anywhere in the picker lands here.
     Rectangle {
         x: root.inset; y: root.pad; width: parent.width - root.inset * 2 - root.tools-w - 6px; height: 34px;
-        border-radius: 8px; background: Theme.base;
+        border-radius: Radius.md; background: Theme.base;
         border-width: 1px; border-color: input.has-focus ? Theme.mint.transparentize(50%) : transparent;
         Image { x: 10px; width: 15px; height: 15px; source: @image-url("../../../assets/icons/search.svg"); colorize: Theme.muted; }
-        if input.empty: Label { x: 35px; width: parent.width - 43px; text: "Search emoji"; color: Theme.muted; font-size: 13px; }
+        if input.empty: Label { x: 35px; width: parent.width - 43px; text: "Search emoji"; color: Theme.muted; font-size: Type.body; }
         input := SingleLine {
             x: 33px; width: parent.width - 41px; height: parent.height;
-            font-size: 14px; ink: Theme.text;
+            font-size: Type.message; ink: Theme.text;
             label: "Search emoji";
             text <=> EmojiPane.query;
             edited => { EmojiPane.tone-for = -2; EmojiPane.changed(); grid.content-y = 0; }
@@ -464,7 +562,7 @@ export component EmojiPicker inherits Rectangle {
     }
     // The default skin tone, shown as a hand.
     if !root.sticker-mode: Rectangle {
-        x: root.width - root.inset - root.tool; y: root.pad; width: root.tool; height: 34px; border-radius: 8px;
+        x: root.width - root.inset - root.tool; y: root.pad; width: root.tool; height: 34px; border-radius: Radius.md;
         background: EmojiPane.tone-for == -1 ? Theme.mint-deep : tone-area.has-hover ? Theme.hover : transparent;
         animate background { duration: Motion.hover; }
         accessible-role: button;
@@ -475,21 +573,18 @@ export component EmojiPicker inherits Rectangle {
             mouse-cursor: pointer;
             clicked => { if EmojiPane.tone-for == -1 { EmojiPane.tone-for = -2; } else { EmojiPane.tones(-1); } input.focus(); }
         }
-        if tone-area.has-hover && EmojiPane.tone-for != -1: Tip {
-            y: parent.height + 6px; x: parent.width - self.width;
-            text: "Skin tone (Alt+T)";
-        }
+        Tip { active: tone-area.has-hover && EmojiPane.tone-for != -1; text: "Skin tone (Alt+T)"; }
     }
     if root.sticker-mode: HorizontalLayout {
         x: root.width - root.inset - root.tools-w; y: root.pad; width: root.tools-w; height: 34px; spacing: 4px;
         IconBtn {
-            width: root.tool; height: 34px; border-radius: 8px; glyph: 18px; tab-stop: false; tip-end: true;
+            width: root.tool; height: 34px; border-radius: Radius.md; glyph: 18px; tab-stop: false;
             icon: @image-url("../../../assets/icons/pencil.svg"); label: "Make a sticker from a picture (Ctrl+N)";
             enabled: !StickerPane.busy;
             fired => { StickerPane.create(); }
         }
         IconBtn {
-            width: root.tool; height: 34px; border-radius: 8px; glyph: 18px; tab-stop: false; tip-end: true;
+            width: root.tool; height: 34px; border-radius: Radius.md; glyph: 18px; tab-stop: false;
             icon: @image-url("../../../assets/icons/folder-plus.svg"); label: "Add stickers from files (Ctrl+O)";
             enabled: !StickerPane.busy;
             fired => { StickerPane.add(); }
@@ -504,7 +599,7 @@ export component EmojiPicker inherits Rectangle {
             height: root.cell;
             for c[j] in row.cells: Rectangle {
                 property <bool> lit: EmojiPane.index == c.index;
-                x: root.gutter / 2 + j * root.cell + 1px; y: 1px; width: root.cell - 2px; height: root.cell - 2px; border-radius: 8px;
+                x: root.gutter / 2 + j * root.cell + 1px; y: 1px; width: root.cell - 2px; height: root.cell - 2px; border-radius: Radius.md;
                 background: c.emoji == root.current || EmojiPane.tone-for == c.index ? Theme.mint-deep : lit ? Theme.hover : transparent;
                 accessible-role: button; accessible-label: c.name;
                 accessible-action-default => { root.pick(c.emoji); }
@@ -537,7 +632,7 @@ export component EmojiPicker inherits Rectangle {
             height: row.title != "" ? 28px : root.sticker-cell;
             if row.title != "": Label {
                 x: root.gutter / 2 + 4px; y: 6px; width: parent.width - root.gutter - 8px; height: 20px;
-                text: row.title; font-size: 12px; font-weight: 600; color: Theme.muted;
+                text: row.title; font-size: Type.small; font-weight: 600; color: Theme.muted;
                 accessible-role: text;
             }
             for c[j] in row.cells: StickerTile {
@@ -557,24 +652,24 @@ export component EmojiPicker inherits Rectangle {
             Image { width: 28px; height: 28px; source: @image-url("../../../assets/icons/sticker.svg"); colorize: Theme.muted; }
         }
         Label {
-            horizontal-alignment: center; height: 20px; font-size: 13px; color: Theme.muted;
+            horizontal-alignment: center; height: 20px; font-size: Type.body; color: Theme.muted;
             text: StickerPane.loading ? "Loading stickers" : StickerPane.note;
         }
         Label {
-            horizontal-alignment: center; height: 18px; font-size: 12px; color: Theme.muted;
+            horizontal-alignment: center; height: 18px; font-size: Type.small; color: Theme.muted;
             visible: !StickerPane.loading;
             text: "Make one from a picture or add image files";
         }
     }
     if StickerPane.busy && root.sticker-mode: Rectangle {
         x: (root.width - self.width) / 2; y: root.height - self.height - 12px;
-        width: busy-label.preferred-width + 24px; height: 28px; border-radius: 14px;
+        width: busy-label.preferred-width + 24px; height: 28px; border-radius: self.height / 2;
         background: Theme.tooltip;
-        busy-label := Text { text: "Making stickers"; font-size: 12px; color: Theme.tooltip-text; vertical-alignment: center; }
+        busy-label := Text { text: "Making stickers"; font-size: Type.small; color: Theme.tooltip-text; vertical-alignment: center; }
     }
     if EmojiPane.count == 0 && !root.sticker-mode: Label {
         y: root.grid-y + 40px; height: 20px; width: parent.width;
-        horizontal-alignment: center; text: "No emoji found"; color: Theme.muted; font-size: 13px;
+        horizontal-alignment: center; text: "No emoji found"; color: Theme.muted; font-size: Type.body;
     }
 
     // Category tabs, after the grid so their tooltips draw over it.
@@ -588,7 +683,7 @@ export component EmojiPicker inherits Rectangle {
     ]: Rectangle {
         visible: i < root.tab-count;
         property <bool> active: EmojiPane.query == "" && EmojiPane.tab == i;
-        x: root.inset + i * root.tab-w; y: root.tabs-y; width: root.tab-w; height: 30px; border-radius: 7px;
+        x: root.inset + i * root.tab-w; y: root.tabs-y; width: root.tab-w; height: 30px; border-radius: Radius.sm;
         background: tab-area.has-hover ? Theme.hover : transparent;
         animate background { duration: Motion.hover; }
         accessible-role: tab; accessible-label: root.tab-names[i];
@@ -597,14 +692,14 @@ export component EmojiPicker inherits Rectangle {
         tab-area := TouchArea { mouse-cursor: pointer; clicked => { root.show-tab(i); input.focus(); } }
         if tab-area.has-hover: Rectangle {
             y: parent.height + 4px; x: clamp((parent.width - self.width) / 2, -parent.x + 4px, root.width - parent.x - self.width - 4px);
-            width: tip.preferred-width + 16px; height: 24px; border-radius: 6px; background: Theme.tooltip;
-            tip := Label { text: root.tab-names[i]; font-size: 12px; color: Theme.tooltip-text; }
+            width: tip.preferred-width + 16px; height: 24px; border-radius: Radius.sm; background: Theme.tooltip;
+            tip := Label { text: root.tab-names[i]; font-size: Type.small; color: Theme.tooltip-text; }
         }
     }
     // The active tab's underline slides between tabs.
     Rectangle {
         x: root.inset + EmojiPane.tab * root.tab-w + (root.tab-w - self.width) / 2; y: root.tabs-y + 31px;
-        width: 16px; height: 2px; border-radius: 1px; background: Theme.mint;
+        width: 16px; height: 2px; border-radius: self.height / 2; background: Theme.mint;
         opacity: EmojiPane.query == "" ? 1 : 0;
         animate x { duration: Motion.menu; easing: Ease.settle; }
         animate opacity { duration: Motion.hover; }
@@ -625,14 +720,14 @@ export component EmojiPicker inherits Rectangle {
             y: EmojiPane.tone-for == -1 ? root.pad + 34px + 4px
                 : parent.above ? parent.cell-y - self.height - 4px : parent.cell-y + root.cell + 4px;
             width: root.strip-w; height: root.strip-h;
-            border-radius: 10px; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
-            drop-shadow-blur: 14px; drop-shadow-offset-y: 4px; drop-shadow-color: Theme.shadow;
+            border-radius: Radius.md; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
+            drop-shadow-blur: Elevation.mid-blur; drop-shadow-offset-y: Elevation.mid-y; drop-shadow-color: Elevation.mid;
             accessible-role: list;
             accessible-label: EmojiPane.tone-for == -1 ? "Default skin tone" : "Skin tones";
             TouchArea {}
             for t[i] in EmojiPane.tone-cells: Rectangle {
                 property <bool> lit: EmojiPane.tone-index == i;
-                x: 4px + i * root.tone-cell; y: 4px; width: root.tone-cell; height: root.tone-cell; border-radius: 7px;
+                x: 4px + i * root.tone-cell; y: 4px; width: root.tone-cell; height: root.tone-cell; border-radius: Radius.sm;
                 background: EmojiPane.tone-for == -1 && i == EmojiPane.tone ? Theme.mint-deep : lit ? Theme.hover : transparent;
                 animate background { duration: Motion.hover; }
                 accessible-role: button; accessible-label: t.name;

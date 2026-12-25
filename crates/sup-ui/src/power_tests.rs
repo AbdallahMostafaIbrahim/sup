@@ -215,6 +215,16 @@ fn composer_menu_preserves_a_backwards_selection_and_cut_is_undoable() {
     key(&app, Key::Escape);
     assert_eq!(app.get_composer_anchor(), 11);
     assert_eq!(app.get_composer_cursor(), 6);
+    // The first menu fades out before the next one opens. A pointer event
+    // stands in for a frame.
+    let frame = || {
+        app.window().dispatch_event(WindowEvent::PointerMoved {
+            position: LogicalPosition::new(1., 1.),
+        });
+    };
+    frame();
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(200));
+    frame();
     with(&app, &[Key::Shift], Key::F10);
     slint::platform::update_timers_and_animations();
     assert_eq!(app.get_modal(), "menu");

@@ -47,15 +47,24 @@ fn when(ms: i64) -> String {
     }
 }
 
-/// A long path with its middle cut, so both ends stay readable.
+/// A long path with its middle cut, so both ends stay readable. On a Mac
+/// the home folder reads as ~.
 fn short_path(path: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let tilde = match path.strip_prefix(&home) {
+        Some(rest) if cfg!(target_os = "macos") && home.len() > 1 && rest.starts_with('/') => {
+            format!("~{rest}")
+        }
+        _ => path.to_string(),
+    };
+    let path = tilde.as_str();
     let chars: Vec<char> = path.chars().collect();
     if chars.len() <= 64 {
         return path.into();
     }
     let head: String = chars[..24].iter().collect();
     let tail: String = chars[chars.len() - 36..].iter().collect();
-    format!("{head}…{tail}")
+    format!("{head} … {tail}")
 }
 
 impl Inbox {
@@ -392,10 +401,11 @@ impl Inbox {
                 }
             }),
             "min" => with_model(|m| {
-                m.min_step = if value == "+" {
-                    (m.min_step + 1).min(storage::MIN_SIZES.len() - 1)
-                } else {
-                    m.min_step.saturating_sub(1)
+                let last = storage::MIN_SIZES.len() - 1;
+                m.min_step = match value.strip_prefix('=') {
+                    Some(i) => i.parse().unwrap_or(0).min(last),
+                    None if value == "+" => (m.min_step + 1).min(last),
+                    None => m.min_step.saturating_sub(1),
                 }
             }),
             "delete" => {
@@ -551,6 +561,11 @@ impl Inbox {
                 g.set_move_note(note.as_str().into());
             }
             g.set_min_size(storage::min_label(m.min_step).into());
+            g.set_min_at(m.min_step as i32);
+            let sizes: Vec<SharedString> = (0..storage::MIN_SIZES.len())
+                .map(|i| storage::min_label(i).into())
+                .collect();
+            g.set_min_options(ModelRc::new(VecModel::from(sizes)));
             let name_of = |jid: &str| {
                 m.report
                     .as_ref()
@@ -588,17 +603,17 @@ impl Inbox {
             };
             g.set_ready(true);
             g.set_total(file_size(r.archive_bytes + r.cache_file_bytes.max(r.cache.bytes)).into());
-            let mut summary = format!(
+            let summary = format!(
                 "Media cache {} of {}  ·  Kept {}  ·  Messages {}",
                 file_size(r.cache.bytes),
                 storage::budget_label(r.budget),
                 file_size(r.cache.kept),
                 file_size(r.archive_bytes)
             );
-            if let Some(free) = r.free {
-                summary.push_str(&format!("  ·  {} free", file_size(free)));
-            }
             g.set_summary(summary.into());
+            g.set_free(r.free.map_or_else(SharedString::new, |b| {
+                format!("{} free", storage::disk_size(b)).into()
+            }));
             let budget = r.budget.max(1) as f32;
             g.set_cache_share(r.cache.bytes as f32 / budget);
             g.set_kept_share(r.cache.kept as f32 / budget);

@@ -1,7 +1,7 @@
 // About Sup: version, build flavor, third-party notices and Slint's
 // attribution. Slint's royalty-free license asks for AboutSlint here.
 import { AboutSlint, Palette as StdPalette } from "std-widgets.slint";
-import { Theme, IconBtn, MenuItem } from "controls.slint";
+import { Theme, Motion, Ease, IconBtn, MenuItem, Density, Type, Radius, Elevation } from "controls.slint";
 
 export global AboutInfo {
     in property <string> version;
@@ -12,15 +12,27 @@ export global AboutInfo {
 
 export component AboutPanel inherits Rectangle {
     callback close();
-    width: 400px;
+    width: Density.px(400px);
     height: layout.preferred-height;
-    border-radius: 16px; background: Theme.dialog; border-width: 1px; border-color: Theme.edge-soft;
-    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
+    border-radius: Radius.xl; background: Theme.dialog; border-width: 1px; border-color: Theme.edge-soft;
+    drop-shadow-blur: Elevation.high-blur; drop-shadow-offset-y: Elevation.high-y; drop-shadow-color: Elevation.high;
     accessible-role: groupbox; accessible-label: "About Sup";
     // Slint's logo and text follow Sup's theme, not the Windows one.
     private property <bool> light: Theme.light;
     changed light => { StdPalette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; }
-    init => { StdPalette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; keys.focus(); }
+    private property <bool> shown;
+    // Reading `t` first gives it a start value. Slint does not animate a
+    // binding's first evaluation.
+    private property <float> t: root.shown ? 1 : 0;
+    animate t { duration: Motion.pop; easing: Ease.settle; }
+    opacity: root.t;
+    transform-scale: Motion.reduce ? 1 : 0.96 + 0.04 * root.t;
+    transform-origin: { x: self.width / 2, y: self.height / 2 };
+    init => {
+        StdPalette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark;
+        if root.t < 1 { root.shown = true; }
+        keys.focus();
+    }
     TouchArea {}
     keys := FocusScope {
         key-pressed(e) => {
@@ -30,18 +42,18 @@ export component AboutPanel inherits Rectangle {
         }
     }
     layout := VerticalLayout {
-        padding: 24px; padding-bottom: 16px; spacing: 14px;
+        padding: 24px; padding-bottom: 16px; spacing: 16px;
         HorizontalLayout {
-            spacing: 14px;
+            spacing: 16px;
             Image { width: 48px; height: 48px; source: @image-url("../../../assets/icon.svg"); accessible-role: none; }
             VerticalLayout {
                 alignment: center; spacing: 2px;
-                Text { text: "Sup"; font-size: 22px; font-weight: 700; color: Theme.text; }
-                Text { text: "Version " + AboutInfo.version + "  ·  " + AboutInfo.flavor; font-size: 13px; color: Theme.muted; }
+                Text { text: "Sup"; font-size: Type.display; font-weight: 700; color: Theme.text; }
+                Text { text: "Version " + AboutInfo.version + "  ·  " + AboutInfo.flavor; font-size: Type.body; color: Theme.muted; overflow: elide; }
             }
         }
         Text {
-            wrap: word-wrap; font-size: 13px; color: Theme.muted;
+            wrap: word-wrap; font-size: Type.body; color: Theme.muted;
             text: "An independent WhatsApp client for Windows. Sup is not made by or affiliated with WhatsApp or Meta.";
         }
         MenuItem {

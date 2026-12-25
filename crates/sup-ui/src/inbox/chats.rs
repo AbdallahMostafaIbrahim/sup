@@ -6,6 +6,7 @@
 //! read also sends read receipts, for new messages only.
 
 use super::*;
+use chrono::TimeZone;
 use sup_engine::Rename;
 use sup_protocol::ChatChange;
 use sup_store::{MAX_PINNED, names::UNKNOWN};
@@ -25,6 +26,8 @@ pub struct Starred {
     pub sender: String,
     pub text: String,
     pub ts: i64,
+    /// The clock, as the message shows it.
+    pub time: String,
 }
 
 impl Inbox {
@@ -83,12 +86,21 @@ impl Inbox {
             .map(|(k, s)| {
                 let mut e = self.entry(s.chat);
                 e.id = k as i32;
-                e.preview = format!("{}: {}", first_name(&s.sender), s.text).into();
-                // Demo messages carry no timestamp.
-                e.time = if s.ts > 0 {
-                    crate::history::day_label(s.ts).into()
+                // Who wrote it, then where. A person's own chat needs only
+                // the one name.
+                if s.sender != e.name.as_str() {
+                    e.name = format!("{} · {}", first_name(&s.sender), e.name).into();
+                }
+                if !e.veiled {
+                    e.preview = s.text.replace('\n', " ").into();
+                }
+                // The clock for today's messages, the day for older ones.
+                // Demo messages carry only a clock.
+                let today = s.ts > 0 && crate::history::day_label(s.ts) == "Today";
+                e.time = if s.ts <= 0 || today {
+                    s.time.as_str().into()
                 } else {
-                    "".into()
+                    crate::history::day_label(s.ts).into()
                 };
                 e.unread = 0;
                 e.pinned = false;
@@ -328,6 +340,7 @@ impl Inbox {
         app.set_menu_entries(list(entries));
         app.set_menu_x(x);
         app.set_menu_y(y);
+        app.set_menu_chat(id as i32);
         self.open_modal(app, "menu");
     }
 
@@ -387,6 +400,16 @@ impl Inbox {
                 self.open_folder_menu(app, targets, x, y);
                 return true;
             }
+            // Start picking several chats, with this one picked.
+            "chat-select" => {
+                let targets = std::mem::take(&mut self.chat_menu);
+                self.chat_anchor = targets.first().copied();
+                self.chat_focus = self.chat_anchor;
+                self.chat_selection.extend(targets);
+                self.render(app);
+                self.focus_list(app);
+                return true;
+            }
             "chat-pin" => ChatChange::Pin(true),
             "chat-unpin" => ChatChange::Pin(false),
             "chat-mute-8h" => ChatChange::Mute(now + 8 * HOUR_MS),
@@ -416,6 +439,9 @@ impl Inbox {
                 app.set_confirm_title(title.into());
                 app.set_confirm_text("Sup deletes the messages here and on your phone.".into());
                 app.set_confirm_label("Delete".into());
+                app.set_confirm_cancel_label("Cancel".into());
+                app.set_confirm_danger(true);
+                app.set_confirm_enter_cancels(true);
                 self.asking = None;
                 self.confirm = targets;
                 // The menu closed this frame; open the dialog after it.
@@ -667,6 +693,11 @@ impl Inbox {
                     },
                     text: m.text,
                     ts: m.ts,
+                    time: chrono::Local
+                        .timestamp_millis_opt(m.ts)
+                        .single()
+                        .map(|t| t.format("%H:%M").to_string())
+                        .unwrap_or_default(),
                 })
             })
             .collect();
@@ -684,6 +715,7 @@ impl Inbox {
                     sender: m.sender.clone(),
                     text: crate::history::plain(&m.preview()),
                     ts: m.ts,
+                    time: m.time.clone(),
                 });
             }
         }

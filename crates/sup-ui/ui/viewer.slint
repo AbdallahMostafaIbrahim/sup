@@ -1,10 +1,11 @@
-import {Theme, Label, IconBtn, Avatar, Motion, Ease} from "controls.slint";
+import {Theme, Label, IconBtn, Button, Avatar, Motion, Ease, Density, Type, Radius} from "controls.slint";
 import {ContextMenu} from "menu.slint";
 
 // Light text over the dark backdrop, whatever the theme.
 component Ink inherits Label { color: #f2f5f5; }
 
-export struct Shown { picture:image, caption:string, sender:string, time:string, position:int, count:int, avatar:image }
+// `message` is false for a profile photo: it has no chat actions.
+export struct Shown { message:bool, picture:image, caption:string, sender:string, time:string, position:int, count:int, avatar:image }
 // One item in the viewer's filmstrip.
 export struct Thumb { picture:image, video:bool }
 
@@ -62,7 +63,7 @@ component BarBtn inherits Rectangle {
     in property <length> glyph: 20px;
     width: 36px;
     height: 36px;
-    border-radius: 18px;
+    border-radius: self.height / 2;
     background: area.has-hover ? #ffffff1f : transparent;
     animate background { duration: Motion.hover; }
     accessible-role: button;
@@ -73,14 +74,14 @@ component BarBtn inherits Rectangle {
         source: root.icon;
         colorize: #f2f5f5;
         transform-scale: area.pressed ? 0.86 : 1;
-        animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+        animate transform-scale { duration: Motion.pop; easing: Ease.glide; }
     }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
     if area.has-hover && root.label != "": Rectangle {
         y: -32px; x: (parent.width - self.width) / 2;
         width: tip.preferred-width + 16px; height: 26px;
-        border-radius: 6px; background: #0b0e10;
-        tip := Ink { text: root.label; font-size: 12px; }
+        border-radius: Radius.sm; background: #0b0e10;
+        tip := Ink { text: root.label; font-size: Type.small; }
     }
 }
 
@@ -119,7 +120,7 @@ component Track inherits Rectangle {
     accessible-action-increment => { root.released(min(1, root.value + root.step)); }
     accessible-action-decrement => { root.released(max(0, root.value - root.step)); }
     Rectangle {
-        y: (parent.height - self.height) / 2; height: 4px; border-radius: 2px;
+        y: (parent.height - self.height) / 2; height: 4px; border-radius: self.height / 2;
         background: #ffffff2e;
         transform-scale-y: root.hot ? 1.5 : 1;
         animate transform-scale-y { duration: Motion.hover; }
@@ -128,7 +129,7 @@ component Track inherits Rectangle {
     }
     Rectangle {
         x: parent.width * root.shown - self.width / 2; y: (parent.height - self.height) / 2;
-        width: 14px; height: 14px; border-radius: 7px; background: #f2f5f5;
+        width: 14px; height: 14px; border-radius: self.height / 2; background: #f2f5f5;
         drop-shadow-blur: 4px; drop-shadow-color: #00000066;
         border-width: slider-keys.has-focus ? 2px : 0; border-color: Theme.bright;
         transform-scale: root.hot ? 1 : 0;
@@ -137,8 +138,8 @@ component Track inherits Rectangle {
     if root.seconds > 0 && root.hot: Rectangle {
         x: clamp(area.mouse-x - self.width / 2, 0, parent.width - self.width);
         y: -26px; width: hover-time.preferred-width + 14px; height: 22px;
-        border-radius: 6px; background: #0b0e10;
-        hover-time := Ink { text: Player.clock(root.seconds * root.at); font-size: 12px; font-weight: 600; }
+        border-radius: Radius.sm; background: #0b0e10;
+        hover-time := Ink { text: Player.clock(root.seconds * root.at); font-size: Type.small; font-weight: 600; }
     }
     area := TouchArea {
         mouse-cursor: pointer;
@@ -173,7 +174,14 @@ export component Viewer inherits FocusScope {
     callback step(int);
     // Go to the filmstrip item at this index.
     callback jump(int);
-    // "copy-image", "save-as" or "forward" on the current item.
+    // How far a photo's file is: "", "loading", "failed" or "gone". While
+    // it loads the preview stands in, with a ring for `fraction`. Below
+    // zero the size is not known yet and the ring turns.
+    in property <string> load;
+    in property <string> load-note;
+    in property <float> fraction: -1;
+    // "copy-image", "save-as", "reply", "forward" or "download" on the
+    // current item.
     callback act(string);
     callback closed();
     callback show-in-chat();
@@ -192,9 +200,9 @@ export component Viewer inherits FocusScope {
     // One progress value opens and closes everything: the photo, the
     // backdrop, the header, the arrows, the caption, the controls and the
     // filmstrip. Under reduced motion it is a short fade and nothing moves.
-    private property <duration> span: Motion.reduce ? 120ms : 180ms;
+    private property <duration> span: Motion.reduce ? 120ms : root.open ? 260ms : 200ms;
     private property <float> t: open ? 1 : 0;
-    animate t { duration: root.span; easing: cubic-bezier(0.16, 1, 0.3, 1); }
+    animate t { duration: root.span; easing: Ease.drawer; }
     // How far the photo has grown out of its thumbnail.
     private property <float> grow: Motion.reduce ? 1 : root.t;
     // The chrome follows the same progress. Closing squares it, so the
@@ -319,7 +327,7 @@ export component Viewer inherits FocusScope {
         triggered => { self.running = false; root.closed(); }
     }
 
-    Rectangle { background: root.full ? #000000 : #0a0d0f; opacity: (root.full ? 1 : 0.94) * root.t; }
+    Rectangle { background: root.full ? #000000 : #0a0d0f; opacity: root.t; }
 
     // Clicking the backdrop closes; clicking a video plays or pauses it.
     // Dragging pans a zoomed photo. Every control sits inside, so any
@@ -430,17 +438,21 @@ export component Viewer inherits FocusScope {
             if root.is-video && !Player.has-frame: Rectangle { background: #0a0d0f80; }
         }
 
-        // Loading: a turning arc, still under reduced motion.
-        if root.is-video && Player.state == "loading": Rectangle {
-            x: (root.width - self.width) / 2; y: root.mid-y - 28px;
-            width: 160px; height: 90px;
+        // Loading: a ring that fills, or turns while the size is unknown.
+        // Reduced motion keeps the turning one still.
+        if root.is-video ? Player.state == "loading" : root.load == "loading": ring := Rectangle {
+            property <bool> known: !root.is-video && root.fraction >= 0;
+            // A full circle has no arc to draw, so it stops just short.
+            property <angle> sweep: (self.known ? clamp(root.fraction, 0.02, 0.999) : 0.25) * 360deg;
+            x: (root.width - self.width) / 2; y: root.mid-y - 32px;
+            width: load-words.preferred-width + 32px; height: 64px + Density.px(34px);
             opacity: root.fade;
-            accessible-role: text; accessible-label: "Loading video";
+            accessible-role: text; accessible-label: load-words.text;
             Rectangle {
-                y: 0; width: 56px; height: 56px; border-radius: 28px; background: #0b0e10b8;
+                y: 0; width: 56px; height: 56px; border-radius: self.height / 2; background: #0b0e10c8;
                 Rectangle {
                     width: 30px; height: 30px;
-                    transform-rotation: Motion.reduce ? 45deg : mod(animation-tick() / 1ms, 900) / 900 * 360deg;
+                    transform-rotation: ring.known || Motion.reduce ? 0deg : mod(animation-tick() / 1ms, 900) / 900 * 360deg;
                     transform-origin: { x: self.width / 2, y: self.height / 2 };
                     Path {
                         width: 30px; height: 30px; viewbox-width: 30; viewbox-height: 30;
@@ -450,22 +462,38 @@ export component Viewer inherits FocusScope {
                     Path {
                         width: 30px; height: 30px; viewbox-width: 30; viewbox-height: 30;
                         stroke: Theme.bright; stroke-width: 3px;
-                        commands: "M 15 2 A 13 13 0 0 1 28 15";
+                        MoveTo { x: 15; y: 2; }
+                        ArcTo { radius-x: 13; radius-y: 13; sweep: true; large-arc: ring.sweep > 180deg; x: 15 + 13 * sin(ring.sweep); y: 15 - 13 * cos(ring.sweep); }
                     }
                 }
             }
-            Ink { y: 66px; height: 18px; text: "Loading video"; font-size: 12px; color: #a0acb4; horizontal-alignment: center; }
+            Rectangle {
+                y: 64px; width: load-words.preferred-width + 20px; height: Density.px(26px); border-radius: Radius.md; background: #0b0e10c8;
+                load-words := Ink { text: root.is-video ? "Loading video" : root.load-note; font-size: Type.small; horizontal-alignment: center; }
+            }
+        }
+        // A photo that did not arrive: say so, and offer another try.
+        if !root.is-video && (root.load == "failed" || root.load == "gone"): Rectangle {
+            width: sorry.preferred-width; height: sorry.preferred-height;
+            x: (parent.width - self.width) / 2; y: root.mid-y - self.height / 2;
+            opacity: root.fade;
+            border-radius: Radius.lg; background: #161c20f2; border-width: 1px; border-color: #2a3238;
+            sorry := VerticalLayout {
+                padding: 20px; spacing: 12px; alignment: center;
+                Ink { text: root.load == "gone" ? root.load-note : "The photo did not download"; horizontal-alignment: center; accessible-role: text; }
+                if root.load == "failed": HorizontalLayout { alignment: center; Button { label: "Retry"; icon: @image-url("../../../assets/icons/rotate-cw.svg"); primary: true; fired => { root.act("download"); root.focus(); } } }
+            }
         }
 
         // Paused or finished: a large play or replay button over the frame.
         if root.player && root.ready && !Player.playing && root.chrome: Rectangle {
             x: root.end-x + (root.end-w - self.width) / 2; y: root.end-y + (root.end-h - self.height) / 2;
-            width: 68px; height: 68px; border-radius: 34px;
+            width: 68px; height: 68px; border-radius: self.height / 2;
             opacity: root.fade;
             background: big.has-hover ? #0b0e10e0 : #0b0e10b0;
             animate background { duration: Motion.hover; }
             transform-scale: big.pressed ? 0.92 : 1;
-            animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+            animate transform-scale { duration: Motion.pop; easing: Ease.glide; }
             accessible-role: button; accessible-label: Player.ended ? "Replay (Space)" : "Play (Space)";
             accessible-action-default => { Player.toggle(); }
             Image {
@@ -480,19 +508,19 @@ export component Viewer inherits FocusScope {
         if root.is-video && Player.state == "error": Rectangle {
             width: min(parent.width - 48px, 400px); height: 168px;
             x: (parent.width - self.width) / 2; y: root.mid-y - self.height / 2;
-            border-radius: 14px; background: #161c20f2; border-width: 1px; border-color: #2a3238;
+            border-radius: Radius.lg; background: #161c20f2; border-width: 1px; border-color: #2a3238;
             opacity: root.fade;
             accessible-role: groupbox; accessible-label: Player.error;
             Image { y: 20px; width: 26px; height: 26px; source: @image-url("../../../assets/icons/circle-alert.svg"); colorize: #ff8a8a; }
             Text {
                 x: 24px; y: 56px; width: parent.width - 48px; height: 40px;
-                text: Player.error; color: #f2f5f5; font-size: 14px;
+                text: Player.error; color: #f2f5f5; font-size: Type.message;
                 wrap: word-wrap; horizontal-alignment: center; vertical-alignment: center; overflow: elide;
             }
             Rectangle {
                 y: 110px; height: 38px; width: ext-label.preferred-width + 32px;
                 x: (parent.width - self.width) / 2;
-                border-radius: 10px; background: ext.has-hover ? Theme.bright.brighter(15%) : Theme.bright;
+                border-radius: Radius.md; background: ext.has-hover ? Theme.bright.brighter(15%) : Theme.bright;
                 animate background { duration: Motion.hover; }
                 accessible-role: button; accessible-label: "Open in system player";
                 accessible-action-default => { Player.external(); }
@@ -508,34 +536,30 @@ export component Viewer inherits FocusScope {
             visible: self.opacity > 0.01;
             background: root.full || root.tz > 1 ? @linear-gradient(180deg, #000000c0 0%, #00000000 100%) : transparent;
             Avatar { x: 20px; width: 36px; height: 36px; photo: root.shown.avatar; }
-            Ink { x: 66px; y: 12px; height: 20px; width: max(0px, tools.x - 80px); text: root.shown.sender; font-weight: 600; }
-            Ink { x: 66px; y: 32px; height: 18px; width: max(0px, tools.x - 80px); text: root.shown.time + "  ·  " + root.shown.position + " of " + root.shown.count; color: #a0acb4; font-size: 12px; }
+            Ink { x: 66px; y: 32px - Density.px(20px); height: Density.px(20px); width: max(0px, tools.x - 80px); text: root.shown.sender; font-weight: 600; }
+            Ink { x: 66px; y: 32px; height: Density.px(18px); width: max(0px, tools.x - 80px); text: root.shown.time + (root.shown.count > 1 ? "  ·  " + root.shown.position + " of " + root.shown.count : ""); color: #a0acb4; font-size: Type.small; }
+            // The rest is in More, as in the right-click menu.
             tools := HorizontalLayout {
                 x: parent.width - self.preferred-width - 20px; y: 14px; height: 36px;
                 spacing: 4px;
-                IconBtn { night: true; icon: @image-url("../../../assets/icons/arrow-left.svg"); label: "Show in chat"; fired => { root.show-in-chat(); } }
-                if !root.is-video: IconBtn { night: true; icon: @image-url("../../../assets/icons/zoom-out.svg"); label: "Zoom out (-)"; enabled: root.tz > 1; fired => { root.zoom-by(1 / 1.5); } }
-                if !root.is-video: IconBtn { night: true; icon: @image-url("../../../assets/icons/zoom-in.svg"); label: "Zoom in (+)"; enabled: root.tz < root.zoom-max; fired => { root.zoom-by(1.5); } }
-                if !root.is-video: IconBtn { night: true; icon: @image-url("../../../assets/icons/rotate-cw.svg"); label: "Rotate (R)"; fired => { root.rotate(); } }
-                if !root.is-video: IconBtn { night: true; icon: @image-url("../../../assets/icons/copy.svg"); label: "Copy image (Ctrl+C)"; fired => { root.act("copy-image"); } }
-                if !root.player: IconBtn { night: true; icon: root.full ? @image-url("../../../assets/icons/minimize.svg") : @image-url("../../../assets/icons/maximize.svg"); label: root.full ? "Exit full screen (F)" : "Full screen (F)"; fired => { Player.toggle-fullscreen(); } }
-                IconBtn { night: true; icon: @image-url("../../../assets/icons/forward.svg"); label: "Forward"; fired => { root.act("forward"); } }
-                IconBtn { night: true; icon: @image-url("../../../assets/icons/download.svg"); label: "Download (S)"; fired => { Player.save(); } }
-                IconBtn { night: true; icon: @image-url("../../../assets/icons/floppy-disk.svg"); label: "Save as… (Shift+S)"; tip-end: true; fired => { root.act("save-as"); } }
+                if root.shown.message: IconBtn { night: true; icon: @image-url("../../../assets/icons/reply.svg"); label: "Reply"; fired => { root.act("reply"); } }
+                if root.shown.message: IconBtn { night: true; icon: @image-url("../../../assets/icons/forward.svg"); label: "Forward"; fired => { root.act("forward"); } }
+                if root.shown.message: IconBtn { night: true; icon: @image-url("../../../assets/icons/download.svg"); label: "Download (S)"; fired => { Player.save(); } }
+                IconBtn { night: true; icon: @image-url("../../../assets/icons/dots-three.svg"); label: "More"; active: root.menu-open; fired => { root.menu-x = self.absolute-position.x - root.absolute-position.x + self.width; root.menu-y = 56px; root.menu-open = true; } }
                 Rectangle { width: 6px; }
-                IconBtn { night: true; icon: @image-url("../../../assets/icons/x.svg"); label: root.full ? "Exit full screen (Esc)" : "Close (Esc)"; tip-end: true; fired => { if root.full { Player.toggle-fullscreen(); } else { root.dismiss(); } } }
+                IconBtn { night: true; icon: @image-url("../../../assets/icons/x.svg"); label: root.full ? "Exit full screen (Esc)" : "Close (Esc)"; fired => { if root.full { Player.toggle-fullscreen(); } else { root.dismiss(); } } }
             }
         }
 
         if root.shown.position > 1: IconBtn { night: true;
-            x: 24px; y: (parent.height - self.height) / 2; width: 44px; height: 44px; border-radius: 22px;
+            x: 24px; y: (parent.height - self.height) / 2; width: 44px; height: 44px; border-radius: self.height / 2;
             opacity: root.chrome-o;
             visible: self.opacity > 0.01;
             icon: @image-url("../../../assets/icons/chevron-left.svg"); label: root.player ? "Previous (Page Up)" : "Previous"; glyph: 22px;
             fired => { root.step(-1); }
         }
         if root.shown.position < root.shown.count: IconBtn { night: true;
-            x: parent.width - 68px; y: (parent.height - self.height) / 2; width: 44px; height: 44px; border-radius: 22px;
+            x: parent.width - 68px; y: (parent.height - self.height) / 2; width: 44px; height: 44px; border-radius: self.height / 2;
             opacity: root.chrome-o;
             visible: self.opacity > 0.01;
             icon: @image-url("../../../assets/icons/chevron-right.svg"); label: root.player ? "Next (Page Down)" : "Next"; glyph: 22px;
@@ -546,7 +570,7 @@ export component Viewer inherits FocusScope {
             y: parent.height - (root.player ? 152px : 64px) - root.strip-h + root.drift; height: 44px;
             opacity: root.chrome-o;
             width: min(parent.width - 80px, caption.preferred-width + 32px);
-            border-radius: 10px; background: #12171acc;
+            border-radius: Radius.md; background: #12171acc;
             caption := Ink { text: root.shown.caption; width: parent.width - 32px; horizontal-alignment: center; }
         }
 
@@ -574,7 +598,7 @@ export component Viewer inherits FocusScope {
                         fired => { Player.toggle(); }
                     }
                     Ink {
-                        text: Player.time + " / " + Player.total; font-size: 13px; color: #a0acb4;
+                        text: Player.time + " / " + Player.total; font-size: Type.body; color: #a0acb4;
                         min-width: self.preferred-width + 8px;
                         accessible-label: Player.time + " of " + Player.total;
                     }
@@ -584,17 +608,17 @@ export component Viewer inherits FocusScope {
                         accessible-role: button; accessible-label: "Speed " + Player.speed + ". Change with Shift+< and Shift+>";
                         accessible-action-default => { Player.next-speed(0); }
                         Rectangle {
-                            y: 6px; height: 24px; border-radius: 12px;
+                            y: 6px; height: 24px; border-radius: self.height / 2;
                             background: speed-area.has-hover ? #ffffff33 : #ffffff1a;
                             animate background { duration: Motion.hover; }
-                            Ink { text: Player.speed; font-size: 12px; font-weight: 700; horizontal-alignment: center; }
+                            Ink { text: Player.speed; font-size: Type.small; font-weight: 700; horizontal-alignment: center; }
                         }
                         speed-area := TouchArea { mouse-cursor: pointer; clicked => { Player.next-speed(0); } }
                         if speed-area.has-hover: Rectangle {
                             y: -32px; x: (parent.width - self.width) / 2;
                             width: speed-tip.preferred-width + 16px; height: 26px;
-                            border-radius: 6px; background: #0b0e10;
-                            speed-tip := Ink { text: "Speed"; font-size: 12px; }
+                            border-radius: Radius.sm; background: #0b0e10;
+                            speed-tip := Ink { text: "Speed"; font-size: Type.small; }
                         }
                     }
                     BarBtn {
@@ -636,7 +660,7 @@ export component Viewer inherits FocusScope {
                 animate x { duration: Motion.slide; easing: Ease.settle; }
                 for item[i] in root.strip: Rectangle {
                     x: i * 56px; width: 48px; height: 48px;
-                    border-radius: 8px; clip: true;
+                    border-radius: Radius.md; clip: true;
                     background: #ffffff10;
                     opacity: i == root.strip-at ? 1 : cell.has-hover ? 0.9 : 0.55;
                     animate opacity { duration: Motion.quick; }
@@ -649,10 +673,10 @@ export component Viewer inherits FocusScope {
                     accessible-action-default => { root.jump(i); }
                     Image { width: parent.width; height: parent.height; source: item.picture; image-fit: cover; }
                     if item.video: Rectangle {
-                        x: 4px; y: parent.height - 20px; width: 16px; height: 16px; border-radius: 8px; background: #0b0e10b8;
+                        x: 4px; y: parent.height - 20px; width: 16px; height: 16px; border-radius: self.height / 2; background: #0b0e10b8;
                         Image { width: 9px; height: 9px; source: @image-url("../../../assets/icons/play.svg"); colorize: #ffffff; }
                     }
-                    if i == root.strip-at: Rectangle { border-radius: 8px; border-width: 2px; border-color: Theme.bright; }
+                    if i == root.strip-at: Rectangle { border-radius: self.height / 2; border-width: 2px; border-color: Theme.bright; }
                     cell := TouchArea { mouse-cursor: pointer; clicked => { if i != root.strip-at { root.jump(i); } } }
                 }
             }
@@ -671,19 +695,30 @@ export component Viewer inherits FocusScope {
             y: clamp(root.menu-y, 8px, root.height - self.height - 8px);
             origin-x: root.menu-x - self.x; origin-y: root.menu-y - self.y;
             entries: root.is-video ? [
+                { action: "reply", label: "Reply", hint: "", icon: @image-url("../../../assets/icons/reply.svg") },
+                { action: "forward", label: "Forward", hint: "", icon: @image-url("../../../assets/icons/forward.svg") },
                 { action: "save", label: "Download", hint: "S", icon: @image-url("../../../assets/icons/download.svg") },
                 { action: "save-as", label: "Save as…", hint: "Shift+S", icon: @image-url("../../../assets/icons/floppy-disk.svg") },
+                { action: "show", label: "Show in chat", hint: "", icon: @image-url("../../../assets/icons/message-circle.svg") },
+                { action: "full", label: root.full ? "Exit full screen" : "Full screen", hint: "F", icon: root.full ? @image-url("../../../assets/icons/minimize.svg") : @image-url("../../../assets/icons/maximize.svg") },
+            ] : root.shown.message ? [
+                { action: "reply", label: "Reply", hint: "", icon: @image-url("../../../assets/icons/reply.svg") },
                 { action: "forward", label: "Forward", hint: "", icon: @image-url("../../../assets/icons/forward.svg") },
-                { action: "show", label: "Show in chat", hint: "", icon: @image-url("../../../assets/icons/arrow-left.svg") },
-            ] : [
+                { action: "save", label: "Download", hint: "S", icon: @image-url("../../../assets/icons/download.svg") },
+                { action: "save-as", label: "Save as…", hint: "Shift+S", icon: @image-url("../../../assets/icons/floppy-disk.svg") },
                 { action: "copy-image", label: "Copy image", hint: "Ctrl+C", icon: @image-url("../../../assets/icons/copy.svg") },
-                { action: "save", label: "Download", hint: "S", icon: @image-url("../../../assets/icons/download.svg") },
-                { action: "save-as", label: "Save as…", hint: "Shift+S", icon: @image-url("../../../assets/icons/floppy-disk.svg") },
-                { action: "forward", label: "Forward", hint: "", icon: @image-url("../../../assets/icons/forward.svg") },
+                { action: "show", label: "Show in chat", hint: "", icon: @image-url("../../../assets/icons/message-circle.svg") },
+                { action: "zoom-in", label: "Zoom in", hint: "+", icon: @image-url("../../../assets/icons/zoom-in.svg") },
+                { action: "zoom-out", label: "Zoom out", hint: "-", icon: @image-url("../../../assets/icons/zoom-out.svg") },
+                { action: root.tz > 1.01 ? "fit" : "actual", label: root.tz > 1.01 ? "Fit to window" : "Actual size", hint: root.tz > 1.01 ? "0" : "", icon: root.tz > 1.01 ? @image-url("../../../assets/icons/minimize.svg") : @image-url("../../../assets/icons/image.svg") },
                 { action: "rotate", label: "Rotate", hint: "R", icon: @image-url("../../../assets/icons/rotate-cw.svg") },
                 { action: "full", label: root.full ? "Exit full screen" : "Full screen", hint: "F", icon: root.full ? @image-url("../../../assets/icons/minimize.svg") : @image-url("../../../assets/icons/maximize.svg") },
-                { action: root.tz > 1.01 ? "fit" : "actual", label: root.tz > 1.01 ? "Fit to window" : "Actual size", hint: "", icon: @image-url("../../../assets/icons/zoom-in.svg") },
-                { action: "show", label: "Show in chat", hint: "", icon: @image-url("../../../assets/icons/arrow-left.svg") },
+            ] : [
+                { action: "zoom-in", label: "Zoom in", hint: "+", icon: @image-url("../../../assets/icons/zoom-in.svg") },
+                { action: "zoom-out", label: "Zoom out", hint: "-", icon: @image-url("../../../assets/icons/zoom-out.svg") },
+                { action: root.tz > 1.01 ? "fit" : "actual", label: root.tz > 1.01 ? "Fit to window" : "Actual size", hint: root.tz > 1.01 ? "0" : "", icon: root.tz > 1.01 ? @image-url("../../../assets/icons/minimize.svg") : @image-url("../../../assets/icons/image.svg") },
+                { action: "rotate", label: "Rotate", hint: "R", icon: @image-url("../../../assets/icons/rotate-cw.svg") },
+                { action: "full", label: root.full ? "Exit full screen" : "Full screen", hint: "F", icon: root.full ? @image-url("../../../assets/icons/minimize.svg") : @image-url("../../../assets/icons/maximize.svg") },
             ];
             run(a) => {
                 root.menu-open = false;
@@ -691,6 +726,8 @@ export component Viewer inherits FocusScope {
                 if a == "save" { Player.save(); }
                 else if a == "rotate" { root.rotate(); }
                 else if a == "full" { Player.toggle-fullscreen(); }
+                else if a == "zoom-in" { root.zoom-by(1.5); }
+                else if a == "zoom-out" { root.zoom-by(1 / 1.5); }
                 else if a == "fit" { root.fit(); }
                 else if a == "actual" { root.toggle-actual(root.width / 2, root.mid-y); }
                 else if a == "show" { root.show-in-chat(); }

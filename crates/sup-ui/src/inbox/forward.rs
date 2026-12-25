@@ -38,7 +38,34 @@ pub(crate) fn eligible(m: &Message) -> bool {
         }
 }
 
-pub(super) fn item(m: &Message) -> ForwardItem {
+/// What goes, by kind: "3 photos and 1 message".
+pub(crate) fn summary(kinds: &[&str]) -> String {
+    let mut counts: Vec<(&str, &str, usize)> = vec![];
+    for kind in kinds {
+        let (one, many) = match *kind {
+            "image" => ("photo", "photos"),
+            "video" => ("video", "videos"),
+            "microphone" => ("voice message", "voice messages"),
+            "file-text" => ("file", "files"),
+            "smile-plus" => ("sticker", "stickers"),
+            "user" => ("contact", "contacts"),
+            "map-pin" => ("location", "locations"),
+            "link" => ("link", "links"),
+            _ => ("message", "messages"),
+        };
+        match counts.iter_mut().find(|c| c.0 == one) {
+            Some(c) => c.2 += 1,
+            None => counts.push((one, many, 1)),
+        }
+    }
+    let parts: Vec<String> = counts
+        .iter()
+        .map(|(one, many, n)| plural(*n, one, many))
+        .collect();
+    sup_core::rich::join_names(&parts)
+}
+
+pub(super) fn item(m: &Message, picture: impl Fn(&str) -> slint::Image) -> ForwardItem {
     let name = match &m.media {
         Some(Media::Photo { .. }) => "image",
         Some(Media::Video { .. }) => "video",
@@ -61,9 +88,17 @@ pub(super) fn item(m: &Message) -> ForwardItem {
             .unwrap_or_default(),
         (None, line) => line.to_string(),
     };
+    let thumb = match &m.media {
+        Some(media @ (Media::Photo { .. } | Media::Video { .. })) => {
+            media.image_key().map(picture).unwrap_or_default()
+        }
+        _ => Default::default(),
+    };
     ForwardItem {
         icon: icon(name),
+        kind: name.into(),
         text: text.into(),
+        thumb,
     }
 }
 
@@ -93,6 +128,20 @@ impl Inbox {
             return;
         }
         self.start_forward(app, items, vec![], false);
+    }
+
+    /// Open the picker for one message, without the rest of its album.
+    pub(super) fn forward_one(&mut self, app: &App, id: MessageId) {
+        let synced = self.synced(self.current);
+        let ok = self
+            .chat()
+            .get(id)
+            .is_some_and(|m| eligible(m) && (!synced || m.store_id.is_some()));
+        if ok {
+            self.start_forward(app, vec![id], vec![], false);
+        } else {
+            self.notify(app, "This message cannot be forwarded");
+        }
     }
 
     /// Open the picker for loaded messages, or for archive messages in
@@ -200,7 +249,7 @@ impl Inbox {
             f.items
                 .iter()
                 .filter_map(|&id| chat.get(id))
-                .map(item)
+                .map(|m| item(m, |key| self.photos.get(key)))
                 .collect()
         } else {
             f.stored.iter().map(|(_, i)| i.clone()).collect()
@@ -208,6 +257,8 @@ impl Inbox {
         app.set_forward_title(
             format!("Forward {}", plural(items.len(), "message", "messages")).into(),
         );
+        let kinds: Vec<&str> = items.iter().map(|i| i.kind.as_str()).collect();
+        app.set_forward_summary(summary(&kinds).into());
         app.set_forward_recipients(names.join(", ").into());
         app.set_forward_picked(f.picked.len() as i32);
         app.set_forward_items(list(items));

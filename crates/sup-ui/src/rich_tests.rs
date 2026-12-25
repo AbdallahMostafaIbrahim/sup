@@ -653,6 +653,7 @@ fn filtered_rows_follow_the_same_message_across_history_changes() {
             message(4, "after"),
         ],
     );
+    s.app.set_find_only(true);
     s.app.set_query("match".into());
     s.app.invoke_refresh();
     let id = s.rows()[0].id;

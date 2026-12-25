@@ -188,7 +188,7 @@ Since December 22, 2026, Sup syncs WhatsApp's chat lists, favorite chats, quick 
 | Business labels, such as "New order" | Shown as chips. Their chats sync both ways | Not editable here: their names and colours belong to WhatsApp Business |
 | Built-in lists: Unread, Groups, Favorites and system lists | Not shown as lists. Sup has its own Unread, Favorites and Groups chips | Not applicable |
 | Favorite chats | Stored and shown in the Favorites chip | Sent as the whole list |
-| Quick replies: shortcut, message, keywords | Stored and offered after "/" in the composer | Created, edited and deleted in Settings, Quick replies. Sent only on a WhatsApp Business account |
+| Quick replies: shortcut, message, keywords | Stored and offered after "/" in the composer | Created, edited and deleted in Settings, Chats, Quick replies. Sent only on a WhatsApp Business account |
 | Remove a sticker from Recent | Hidden from Recent until it is sent or received again | Sent to the phone |
 | Contact name | Applied to names everywhere at once | Saved from the profile, "Save to contacts" or "Edit contact name", and sent |
 | Contact removed | The address book name goes; the person's own name shows | Not offered |

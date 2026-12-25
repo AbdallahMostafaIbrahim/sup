@@ -1,7 +1,7 @@
 // The downloads panel: files the user downloaded, opened or saved, newest
 // first. Rust fills Transfers and handles its actions. See src/downloads.rs.
 import { ListView } from "std-widgets.slint";
-import { Label, Theme, Motion, Ease, IconBtn, EmptyState } from "controls.slint";
+import { Label, Theme, Motion, Ease, IconBtn, EmptyState, Type, Radius, Elevation, Density } from "controls.slint";
 import { Spinner, ArcRing } from "cards.slint";
 
 export struct TransferRow {
@@ -33,7 +33,7 @@ export global Transfers {
 component KindTile inherits Rectangle {
     in property <string> kind;
     in property <bool> dim;
-    width: 40px; height: 40px; border-radius: 10px;
+    width: 40px; height: 40px; border-radius: Radius.md;
     background: root.dim ? Theme.wash : Theme.mint-deep;
     Image {
         width: 20px; height: 20px;
@@ -53,7 +53,7 @@ component TransferLine inherits Rectangle {
     private property <bool> live: item.state == "running" || item.state == "waiting";
     private property <bool> bad: item.state == "failed" || item.state == "cancelled";
     private property <bool> paused: item.state == "paused";
-    height: 64px; border-radius: 10px;
+    height: Density.px(64px); border-radius: Radius.md;
     background: root.current && root.keyed ? Theme.wash-strong : area.has-hover ? Theme.wash : transparent;
     animate background { duration: Motion.quick; }
     border-width: root.current && root.keyed ? 2px : 0; border-color: Theme.mint;
@@ -66,45 +66,45 @@ component TransferLine inherits Rectangle {
     }
     KindTile { x: 12px; kind: item.kind; dim: root.bad || root.paused; }
     Label {
-        x: 64px; y: 12px; height: 20px; width: parent.width - 64px - actions.width - 16px;
+        x: 64px; y: Density.px(12px); height: Density.px(20px); width: parent.width - 64px - actions.width - 16px;
         text: item.name; font-weight: 600;
     }
     Label {
-        x: 64px; y: 33px; height: 18px; width: parent.width - 64px - actions.width - 16px;
+        x: 64px; y: Density.px(33px); height: Density.px(18px); width: parent.width - 64px - actions.width - 16px;
         text: item.note != "" ? item.detail + "  ·  " + item.note : item.detail;
-        font-size: 12px; color: root.bad ? Theme.danger-ink : Theme.muted;
+        font-size: Type.small; color: root.bad ? Theme.danger-ink : Theme.muted;
     }
     actions := HorizontalLayout {
         x: parent.width - self.width - 10px; width: self.preferred-width;
-        alignment: end; spacing: 4px; padding-top: 14px; padding-bottom: 14px;
+        alignment: end; spacing: 4px; padding-top: (parent.height - 36px) / 2; padding-bottom: self.padding-top;
         if root.live && item.fraction <= 0: Rectangle { width: 36px; Spinner { width: 18px; height: 18px; } }
         if root.live && item.fraction > 0: Rectangle { width: 36px; ArcRing { width: 20px; height: 20px; fraction: item.fraction; stroke: 2.5px; } }
         if item.state == "running": IconBtn {
-            icon: @image-url("../../../assets/icons/pause.svg"); label: "Pause. Resuming starts over"; tip-end: true;
+            icon: @image-url("../../../assets/icons/pause.svg"); label: "Pause. Resuming starts over";
             fired => { Transfers.act("pause", item.id); }
         }
         if root.paused: IconBtn {
-            icon: @image-url("../../../assets/icons/play.svg"); label: "Resume. Starts over"; tip-end: true;
+            icon: @image-url("../../../assets/icons/play.svg"); label: "Resume. Starts over";
             fired => { Transfers.act("resume", item.id); }
         }
         if root.live: IconBtn {
-            icon: @image-url("../../../assets/icons/x.svg"); label: "Cancel"; tip-end: true;
+            icon: @image-url("../../../assets/icons/x.svg"); label: "Cancel";
             fired => { Transfers.act("cancel", item.id); }
         }
         if root.bad: IconBtn {
-            icon: @image-url("../../../assets/icons/arrow-clockwise.svg"); label: "Retry"; tip-end: true;
+            icon: @image-url("../../../assets/icons/arrow-clockwise.svg"); label: "Retry";
             fired => { Transfers.act("retry", item.id); }
         }
         if item.state == "done": IconBtn {
-            icon: @image-url("../../../assets/icons/external-link.svg"); label: "Open"; tip-end: true;
+            icon: @image-url("../../../assets/icons/external-link.svg"); label: "Open";
             fired => { Transfers.act("open", item.id); }
         }
         if item.state == "done": IconBtn {
-            icon: @image-url("../../../assets/icons/folder-open.svg"); label: item.saved ? "Show in folder" : "Save and show in folder"; tip-end: true;
+            icon: @image-url("../../../assets/icons/folder-open.svg"); label: item.saved ? "Show in folder" : "Save and show in folder";
             fired => { Transfers.act("reveal", item.id); }
         }
         IconBtn {
-            icon: @image-url("../../../assets/icons/message-circle.svg"); label: "Go to message"; tip-end: true;
+            icon: @image-url("../../../assets/icons/message-circle.svg"); label: "Go to message";
             fired => { Transfers.act("goto", item.id); }
         }
     }
@@ -117,21 +117,26 @@ export component DownloadsPanel inherits Rectangle {
     private property <int> index;
     private property <bool> keyed;
     private property <bool> shown;
-    init => { root.shown = true; keys.focus(); }
-    // Scroll the keyboard row into view. Rows are 66 px with their gap.
+    // Reading `t` first gives it a start value. Slint does not animate a
+    // binding's first evaluation.
+    private property <float> t: root.shown ? 1 : 0;
+    animate t { duration: Motion.pop; easing: Ease.settle; }
+    init => { if root.t < 1 { root.shown = true; } keys.focus(); }
+    // A row and the gap under it.
+    private property <length> line-h: Density.px(64px) + 2px;
+    private property <length> head-h: 24px + Density.px(24px) + Density.px(20px) + 16px;
+    // Scroll the keyboard row into view.
     function ensure() {
-        let top = root.index * 66px;
+        let top = root.index * root.line-h;
         if top < -list.content-y { list.content-y = -top; }
-        if top + 66px > -list.content-y + list.visible-height { list.content-y = -(top + 66px - list.visible-height); }
+        if top + root.line-h > -list.content-y + list.visible-height { list.content-y = -(top + root.line-h - list.visible-height); }
     }
-    border-radius: 18px; background: Theme.dialog; clip: true;
+    border-radius: Radius.xl; background: Theme.dialog; clip: true;
     border-width: 1px; border-color: Theme.edge-soft;
-    drop-shadow-blur: 40px; drop-shadow-offset-y: 14px; drop-shadow-color: Theme.shadow;
-    opacity: root.shown ? 1 : 0;
-    transform-scale: root.shown || Motion.reduce ? 1 : 0.96;
+    drop-shadow-blur: Elevation.high-blur; drop-shadow-offset-y: Elevation.high-y; drop-shadow-color: Elevation.high;
+    opacity: root.t;
+    transform-scale: Motion.reduce ? 1 : 0.96 + 0.04 * root.t;
     transform-origin: { x: self.width / 2, y: self.height / 2 };
-    animate opacity { duration: Motion.base; easing: ease-out; }
-    animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
     accessible-role: groupbox;
     accessible-label: "Downloads";
     TouchArea {}
@@ -145,7 +150,7 @@ export component DownloadsPanel inherits Rectangle {
                 Transfers.act(Transfers.rows[root.index].state == "done" ? "open" : "goto", Transfers.rows[root.index].id);
                 return accept;
             }
-            if e.text == Key.Delete { Transfers.act("remove", Transfers.rows[root.index].id); return accept; }
+            if e.text == Key.Delete || e.text == Key.Backspace { Transfers.act("remove", Transfers.rows[root.index].id); return accept; }
             if e.text == "r" || e.text == "R" { Transfers.act("retry", Transfers.rows[root.index].id); return accept; }
             if e.text == "p" || e.text == "P" {
                 let row = Transfers.rows[root.index];
@@ -156,24 +161,24 @@ export component DownloadsPanel inherits Rectangle {
             return reject;
         }
     }
-    Label { x: 24px; y: 20px; height: 30px; text: "Downloads"; font-size: 20px; font-weight: 700; }
-    Label { x: 24px; y: 50px; height: 18px; width: parent.width - 260px; text: Transfers.summary; font-size: 12px; color: Theme.muted; }
+    Label { x: 24px; y: 24px; height: Density.px(24px); text: "Downloads"; font-size: Type.heading; font-weight: 700; }
+    Label { x: 24px; y: 24px + Density.px(24px); height: Density.px(20px); width: parent.width - 200px; text: Transfers.summary; font-size: Type.body; color: Theme.muted; }
     HorizontalLayout {
-        x: parent.width - self.width - 14px; y: 14px; height: 36px; width: self.preferred-width;
+        x: parent.width - self.width - 18px; y: 24px + (Density.px(24px) - self.height) / 2; height: 36px; width: self.preferred-width;
         spacing: 4px;
-        IconBtn { icon: @image-url("../../../assets/icons/folder-open.svg"); label: "Open the save folder"; tip-end: true; fired => { Transfers.act("folder", -1); } }
-        if Transfers.has-finished: IconBtn { icon: @image-url("../../../assets/icons/trash-2.svg"); label: "Clear finished"; tip-end: true; fired => { Transfers.act("clear", -1); } }
-        IconBtn { icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; tip-end: true; fired => { root.close(); } }
+        IconBtn { icon: @image-url("../../../assets/icons/folder-open.svg"); label: "Open the save folder"; fired => { Transfers.act("folder", -1); } }
+        if Transfers.has-finished: IconBtn { icon: @image-url("../../../assets/icons/trash-2.svg"); label: "Clear finished"; fired => { Transfers.act("clear", -1); } }
+        IconBtn { icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; fired => { root.close(); } }
     }
-    Rectangle { x: 0; y: 80px; height: 1px; background: Theme.line; }
+    Rectangle { x: 0; y: root.head-h - 1px; height: 1px; background: Theme.line; }
     if Transfers.rows.length == 0: EmptyState {
-        y: 80px + (parent.height - 80px - 180px) / 2; height: 180px;
+        y: root.head-h + (parent.height - root.head-h - 180px) / 2; height: 180px;
         icon: @image-url("../../../assets/icons/download.svg");
         title: "No downloads yet";
         note: "Files you download, open or save show here.";
     }
     list := ListView {
-        x: 8px; y: 88px; width: parent.width - 16px; height: parent.height - self.y - 40px;
+        x: 12px; y: root.head-h + 8px; width: parent.width - 24px; height: parent.height - self.y - Density.px(20px) - 32px;
         visible: Transfers.rows.length > 0;
         for row[i] in Transfers.rows: VerticalLayout {
             padding-bottom: 2px;
@@ -184,8 +189,8 @@ export component DownloadsPanel inherits Rectangle {
         }
     }
     Label {
-        x: 24px; y: parent.height - 30px; height: 20px; width: parent.width - 48px;
+        x: 24px; y: parent.height - self.height - 16px; height: Density.px(20px); width: parent.width - 48px;
         visible: Transfers.rows.length > 0 && Transfers.folder != "";
-        text: "Saved files go to " + Transfers.folder; font-size: 12px; color: Theme.muted;
+        text: "Saved files go to " + Transfers.folder; font-size: Type.small; color: Theme.muted;
     }
 }

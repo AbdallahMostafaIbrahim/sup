@@ -84,7 +84,7 @@ const SETTLE: Duration = Duration::from_millis(60);
 static SWIPE_REPLIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 static DOUBLE_REPLIES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
-/// Choose which gestures reply. See Settings, General, Replies.
+/// Choose which gestures reply. See Settings, Chats.
 pub fn set_reply_gestures(swipe: bool, double: bool) {
     use std::sync::atomic::Ordering::Relaxed;
     SWIPE_REPLIES.store(swipe, Relaxed);

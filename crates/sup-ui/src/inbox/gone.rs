@@ -154,6 +154,59 @@ impl Inbox {
         app.set_modal("confirm".into());
     }
 
+    /// Deleting a message cannot be undone, so ask first. Enter confirms:
+    /// the reader already picked this message.
+    pub(super) fn ask_delete_message(
+        &mut self,
+        app: &App,
+        id: sup_core::MessageId,
+        everyone: bool,
+    ) {
+        if self.chat().get(id).is_none() {
+            return;
+        }
+        let (title, text) = if everyone {
+            (
+                "Delete this message for everyone?",
+                "The chat shows that a message was deleted.",
+            )
+        } else {
+            (
+                "Delete this message for you?",
+                "Other people in the chat still see it.",
+            )
+        };
+        app.set_confirm_title(title.into());
+        app.set_confirm_text(text.into());
+        app.set_confirm_label("Delete".into());
+        app.set_confirm_cancel_label("Cancel".into());
+        app.set_confirm_danger(true);
+        app.set_confirm_enter_cancels(false);
+        self.asking = Some(Ask::Message {
+            chat: self.current,
+            id,
+            everyone,
+        });
+        // The menu closed this frame; open the dialog after it.
+        app.set_modal("confirm".into());
+    }
+
+    fn delete_message(&mut self, app: &App, id: sup_core::MessageId, everyone: bool) {
+        if self.synced(self.current) {
+            let store_id = self.chat().get(id).and_then(|m| m.store_id);
+            if let Some(id) = store_id {
+                self.ask(app, Request::Delete { id, everyone });
+            }
+        } else {
+            let position = self.chat().remove(id);
+            if let Some(p) = position {
+                self.history.removed(p);
+            }
+            self.refresh(app);
+        }
+        self.refocus(app);
+    }
+
     /// The confirm dialog's main button, for questions besides deleting
     /// chats. Returns false when the dialog was about chats.
     pub(super) fn answer(&mut self, app: &App) -> bool {
@@ -164,6 +217,12 @@ impl Inbox {
         match ask {
             Ask::Unlink => self.ask(app, Request::Logout),
             Ask::Erase => self.ask(app, Request::EraseLocal),
+            // Another chat may have opened behind the dialog.
+            Ask::Message { chat, id, everyone } => {
+                if chat == self.current {
+                    self.delete_message(app, id, everyone);
+                }
+            }
             Ask::Recovery(folder) => {
                 if crate::media::open_path(&folder).is_err() {
                     self.notify(app, &format!("The account folder is {}", folder.display()));
@@ -180,8 +239,18 @@ impl Inbox {
         }
     }
 
+    /// The lock screen's last resort: the phone unlinked this PC and nobody
+    /// knows the passcode. The engine refuses while the account is linked.
+    pub fn erase_locked(&mut self, app: &App) {
+        self.dismiss_ask(app);
+        self.ask(app, Request::EraseLocal);
+    }
+
     fn reset_confirm(&self, app: &App) {
-        app.set_modal("".into());
+        // Cancel may already lead back to another dialog, such as Settings.
+        if app.get_modal() == "confirm" {
+            app.set_modal("".into());
+        }
         app.set_confirm_cancel_label("Cancel".into());
         app.set_confirm_danger(true);
         app.set_confirm_enter_cancels(false);

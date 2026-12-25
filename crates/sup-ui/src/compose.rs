@@ -2,6 +2,8 @@
 //! direction and the markup that bubbles render. Pure functions, so the UI
 //! and the tests share them.
 
+use std::cell::RefCell;
+
 /// WhatsApp's monospace marker. Bold, italic and strikethrough use `*`,
 /// `_` and `~`.
 pub const MONO: &str = "```";
@@ -169,8 +171,83 @@ pub enum Named {
 /// Finds who the digits of an `@123` mention name.
 pub type Resolver<'a> = &'a dyn Fn(&str) -> Option<Named>;
 
-/// The accent for mentions of the user. Matches `Theme.mint`.
-pub const MENTION_ME: &str = "#62dfb9";
+/// Colors written into message markdown. Slint's markup takes only fixed
+/// colors, so the theme sets them here. See [`set_inks`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Inks {
+    /// Mentions of the user, and the bar beside a quoted line.
+    pub accent: String,
+    /// The text of a quoted line.
+    pub quote: String,
+    /// Words the in-chat search found.
+    pub found: String,
+}
+
+impl Default for Inks {
+    /// The dark theme.
+    fn default() -> Self {
+        Self {
+            accent: "#62dfb9".into(),
+            quote: "#c3cdd3".into(),
+            found: "#ffc65c".into(),
+        }
+    }
+}
+
+thread_local! {
+    static INKS: RefCell<Inks> = RefCell::default();
+    static FOUND: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Use the theme's colors in message text. Returns whether they changed,
+/// so the caller can draw the rows again.
+pub fn set_inks(inks: Inks) -> bool {
+    INKS.with(|i| i.replace(inks.clone()) != inks)
+}
+
+/// Run `f` with `words` marked in the markdown it makes. The words are
+/// folded as [`sup_core::index_text`] folds them.
+pub fn marking<T>(words: &[String], f: impl FnOnce() -> T) -> T {
+    let old = FOUND.with(|w| w.replace(words.to_vec()));
+    let out = f();
+    FOUND.with(|w| w.replace(old));
+    out
+}
+
+/// How many characters from `i` match the start of a word with one of the
+/// searched words. The longest match wins.
+fn found_at(chars: &[(usize, char)], i: usize) -> Option<usize> {
+    let fold = |c: char| sup_core::search_key(c.encode_utf8(&mut [0; 4]));
+    FOUND.with(|words| {
+        let words = words.borrow();
+        if words.is_empty() || !fold(chars[i].1).starts_with(char::is_alphanumeric) {
+            return None;
+        }
+        // Marks such as Arabic diacritics fold to nothing: look past them.
+        let before = chars[..i].iter().rev().map(|&(_, c)| fold(c));
+        if before
+            .into_iter()
+            .find(|k| !k.is_empty())
+            .is_some_and(|k| k.ends_with(char::is_alphanumeric))
+        {
+            return None;
+        }
+        let length = |word: &str| {
+            let mut rest = word;
+            let mut j = i;
+            while !rest.is_empty() {
+                rest = rest.strip_prefix(fold(chars.get(j)?.1).as_str())?;
+                j += 1;
+            }
+            // Marks on the last letter belong to it.
+            while chars.get(j).is_some_and(|&(_, c)| fold(c).is_empty()) {
+                j += 1;
+            }
+            Some(j - i)
+        };
+        words.iter().filter_map(|w| length(w)).max()
+    })
+}
 /// Links in bubbles that open a profile start with this.
 pub const MENTION_LINK: &str = "sup-mention:";
 
@@ -195,9 +272,9 @@ pub fn to_markdown_with(text: &str, names: Resolver) -> String {
             Block::Quote(rest) => {
                 // A bar and softer text, as WhatsApp draws a quote.
                 out.push_str("<font color=\"");
-                out.push_str(QUOTE_BAR);
+                INKS.with(|i| out.push_str(&i.borrow().accent));
                 out.push_str("\">\u{258e}</font>\u{a0}<font color=\"");
-                out.push_str(QUOTE_TEXT);
+                INKS.with(|i| out.push_str(&i.borrow().quote));
                 out.push_str("\">");
                 inline(rest, &mut out, names);
                 out.push_str("</font>");
@@ -216,10 +293,6 @@ pub fn to_markdown_with(text: &str, names: Resolver) -> String {
     }
     out
 }
-
-/// The quote bar and quoted text in bubbles.
-const QUOTE_BAR: &str = "#62dfb9";
-const QUOTE_TEXT: &str = "#c3cdd3";
 
 /// How a line starts, by WhatsApp's rules: `> ` quotes, `* ` and `- `
 /// bullets, `1. ` numbered items. The marker needs the space after it.
@@ -338,7 +411,7 @@ fn inline(line: &str, out: &mut String, names: Resolver) {
             match named {
                 Named::Me => {
                     out.push_str("<font color=\"");
-                    out.push_str(MENTION_ME);
+                    INKS.with(|i| out.push_str(&i.borrow().accent));
                     out.push_str("\">@You</font>");
                 }
                 Named::Person { name, jid } => {
@@ -367,6 +440,17 @@ fn inline(line: &str, out: &mut String, names: Resolver) {
             out.push_str(&target.replace(['<', '>'], ""));
             out.push_str(">)");
             i = chars.partition_point(|(o, _)| *o < at + len);
+            continue;
+        }
+        if let Some(n) = found_at(&chars, i) {
+            out.push_str("<u><font color=\"");
+            INKS.with(|k| out.push_str(&k.borrow().found));
+            out.push_str("\">");
+            for &(_, c) in &chars[i..i + n] {
+                escape_char(c, out);
+            }
+            out.push_str("</font></u>");
+            i += n;
             continue;
         }
         escape_char(c, out);
@@ -445,6 +529,32 @@ fn link_at(s: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn found_words_are_marked_where_they_start() {
+        let mark = |text: &str, words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+            marking(&words, || to_markdown_with(text, &|_| None))
+        };
+        let hit = |w: &str| format!("<u><font color=\"#ffc65c\">{w}</font></u>");
+        assert_eq!(
+            mark("The other, there", &["the"]),
+            format!("{} other, {}re", hit("The"), hit("the"))
+        );
+        assert_eq!(
+            mark("*bold* map", &["bo"]),
+            format!("**{}ld** map", hit("bo"))
+        );
+        // Arabic folds: a hamza, a diacritic and Arabic digits all match.
+        assert_eq!(
+            mark("أَهلا ٥", &["اهلا", "5"]),
+            format!("{} {}", hit("أَهلا"), hit("٥"))
+        );
+        // Links and code stay whole.
+        for text in ["https://map.example", "`map`"] {
+            assert_eq!(mark(text, &["map"]), mark(text, &[]));
+        }
+    }
 
     #[test]
     fn wrap_toggles_markers_around_the_selection() {

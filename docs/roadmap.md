@@ -29,6 +29,8 @@ Release order remains open.
 - Add a shared media library across chats, private bookmarks, collections, smart folders and reminders.
 - Add text snippets, screenshots, annotations and scheduled messages. Ask before sending an overdue message.
 - Expand the attachment editor with crop, rotation, drawing and video trimming. Support importing and exporting themes. Photo editing started early: see [the photo editor](interactions.md#photo-editor). Video trimming waits.
+- Proposal: start a new chat or group from the command menu, once Sup can create them.
+- Proposal: link with a phone number instead of the code.
 - Explore a combined timeline for selected chats. Previewing a message must preserve its unread state.
 
 ## Ideas to revisit

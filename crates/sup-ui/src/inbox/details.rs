@@ -1,7 +1,7 @@
 //! The details panel, one for each chat. A group shows its description,
 //! members and what was shared. A direct chat shows the person: their
-//! about text near the top, business details, chat actions, groups in
-//! common, blocking, then what was shared. It replaces the separate
+//! number, chat actions and what was shared, with the about text, business
+//! details, groups in common and blocking in the Info tab. It replaces the separate
 //! "Contact info" sheet for the open chat; that sheet still opens for
 //! other people, such as a group member.
 //!
@@ -107,7 +107,7 @@ impl Inbox {
         );
         app.set_details_card(view);
         app.set_details_groups(list(groups));
-        app.set_details_confirm(self.card_confirm);
+        app.set_details_confirm(self.card_confirm.as_deref() == Some(jid.as_str()));
     }
 
     /// The card for a direct chat's person, when the engine sent it.
@@ -148,7 +148,7 @@ impl Inbox {
     /// The panel closed: the next opening asks for the card again.
     pub fn details_closed(&mut self) {
         *self.card_asked.borrow_mut() = None;
-        self.card_confirm = false;
+        self.card_confirm = None;
     }
 
     /// A card arrived. It is kept when it belongs to the open direct chat.
@@ -389,6 +389,10 @@ impl Inbox {
                 });
             }
         }
+        // A business and a person who shared nothing open on Info. Until the
+        // archive answers, nothing is known to be missing.
+        let empty = media.is_empty() && (chat.jid.is_empty() || archived.is_some());
+        app.set_details_info_first(!group && (empty || app.get_details_card().business));
         self.pick_rows(app, &mut media, &mut files, &mut links);
         self.details_media.set_vec(media);
         self.details_files.set_vec(files);
@@ -661,15 +665,15 @@ impl Inbox {
                 }
             }
             "block" => {
-                self.card_confirm = true;
+                self.card_confirm = Some(jid);
                 self.render_details(app);
             }
             "block-cancel" => {
-                self.card_confirm = false;
+                self.card_confirm = None;
                 self.render_details(app);
             }
             "block-confirm" => {
-                self.card_confirm = false;
+                self.card_confirm = None;
                 if let Some(backend) = &self.backend {
                     backend.request(Request::Block {
                         jid: card.jid,

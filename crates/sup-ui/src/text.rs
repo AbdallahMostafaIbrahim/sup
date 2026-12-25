@@ -14,9 +14,39 @@ pub fn emoji_cluster_start(text: &str, cursor: usize) -> Option<usize> {
     (cluster.chars().count() > 1 && cluster.chars().any(emoji)).then_some(start)
 }
 
+/// How many emoji `text` holds when it is one to three emoji and nothing
+/// else, else 0. Such a message shows large and without a bubble.
+pub fn emoji_only(text: &str) -> i32 {
+    let mut count = 0;
+    for cluster in text.trim().graphemes(true) {
+        if count == 3 || emojis::get(cluster).is_none() {
+            return 0;
+        }
+        count += 1;
+    }
+    count
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_few_emoji_show_large() {
+        for (text, count) in [
+            ("❤️", 1),
+            ("👩‍👩‍👧", 1),
+            (" 😂😂 ", 2),
+            ("🇪🇬👍🏽🎉", 3),
+            ("😂😂😂😂", 0),
+            ("ok 👍", 0),
+            ("1", 0),
+            ("مرحبا", 0),
+            ("", 0),
+        ] {
+            assert_eq!(emoji_only(text), count, "{text}");
+        }
+    }
 
     #[test]
     fn emoji_clusters_delete_whole_but_arabic_marks_do_not() {

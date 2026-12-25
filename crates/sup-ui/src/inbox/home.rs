@@ -52,6 +52,13 @@ fn days(n: u32) -> String {
     format!("{n} {}", if n == 1 { "day" } else { "days" })
 }
 
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// Unread chats the home page lists. The chat list has the rest.
+const UNREAD_ROWS: usize = 5;
+
 /// The home page's greeting, at any hour.
 const GREETING: &str = "Wassup";
 
@@ -338,27 +345,28 @@ impl Inbox {
             })
             .collect::<Vec<_>>();
         let fortnight: u64 = s.days.iter().map(|t| t.total()).sum();
-        let folders = self
-            .chip_keys()
-            .into_iter()
-            .map(|k| {
-                let (chats, unread) = self
-                    .order
-                    .iter()
-                    .filter(|&&i| self.chip_matches(i, &k))
-                    .map(|&i| self.chats[i].borrow())
-                    .filter(|c| !c.archived && (c.unread > 0 || c.marked_unread))
-                    .fold((0usize, 0usize), |(n, u), c| (n + 1, u + c.unread));
-                HomeRow {
-                    label: self.chip_label(&k).into(),
-                    value: grouped(unread as u64).into(),
-                    note: match chats {
-                        0 => "all read".into(),
-                        1 => "in 1 chat".into(),
-                        n => format!("in {n} chats").into(),
-                    },
-                }
+        // Unread chats as the list shows them, muted ones last.
+        let mut unread: Vec<usize> = self
+            .order
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let c = self.chats[i].borrow();
+                !c.archived && (c.unread > 0 || c.marked_unread)
             })
+            .collect();
+        let at = sup_protocol::now_ms();
+        unread.sort_by_key(|&i| self.chats[i].borrow().muted(at));
+        let waiting: usize = unread.iter().map(|&i| self.chats[i].borrow().unread).sum();
+        let unread_note = match (unread.len(), waiting) {
+            (0, _) => String::new(),
+            (n, 0) => plural(n, "chat", "chats"),
+            (n, w) => format!("{} in {}", messages(w as u64), plural(n, "chat", "chats")),
+        };
+        let unread = unread
+            .into_iter()
+            .take(UNREAD_ROWS)
+            .map(|i| self.entry(i))
             .collect::<Vec<_>>();
         let store = vec![
             HomeRow {
@@ -369,11 +377,6 @@ impl Inbox {
                 } else {
                     "".into()
                 },
-            },
-            HomeRow {
-                label: "Messages with media".into(),
-                value: grouped(s.media).into(),
-                note: "".into(),
             },
             HomeRow {
                 label: "Chats".into(),
@@ -409,17 +412,12 @@ impl Inbox {
                     .into(),
             },
             HomeRow {
-                label: "Longest streak".into(),
-                value: days(s.longest_streak).into(),
-                note: "sending every day".into(),
-            },
-            HomeRow {
-                label: "Current streak".into(),
+                label: "Days in a row you wrote".into(),
                 value: days(s.streak).into(),
-                note: if s.streak > 0 {
-                    "keep it going".into()
+                note: if s.longest_streak > s.streak {
+                    format!("longest {}", grouped(s.longest_streak.into())).into()
                 } else {
-                    "send one to start".into()
+                    "".into()
                 },
             },
         ];
@@ -441,7 +439,8 @@ impl Inbox {
             },
             days: list(day_bars),
             days_note: format!("{} in two weeks", messages(fortnight)).into(),
-            folders: list(folders),
+            unread: list(unread),
+            unread_note: unread_note.into(),
             store: list(store),
             archive: list(archive),
         });

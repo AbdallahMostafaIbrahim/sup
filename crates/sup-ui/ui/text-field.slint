@@ -12,6 +12,8 @@ export component TextField inherits Rectangle {
     callback accepted();
     callback edited();
     callback key-pressed(KeyEvent) -> EventResult;
+    public function caret-end() { input.set-selection-offsets(2147483647, 2147483647); }
+    public function select-all() { input.select-all(); }
     forward-focus: input;
     clip: true;
 

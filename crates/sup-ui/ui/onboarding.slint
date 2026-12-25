@@ -1,17 +1,18 @@
 // First run of the live test. A full screen, with no chats behind it:
 // what Sup is, how it behaves, the risk, then the code to scan. Linking
 // starts only after "Link my phone".
-import {KeyButton, Theme, Motion, Ease} from "controls.slint";
+import {KeyButton, Theme, Motion, Ease, Type, Radius, Elevation, Button, Density } from "controls.slint";
+import {Spinner} from "cards.slint";
 
 component Point inherits HorizontalLayout {
     in property <string> text;
     in property <image> icon;
     spacing: 12px;
     Rectangle {
-        width: 28px; height: 28px; border-radius: 8px; background: Theme.mint-deep;
+        width: 28px; height: 28px; border-radius: Radius.md; background: Theme.mint-deep;
         Image { width: 15px; height: 15px; source: root.icon; colorize: Theme.mint; }
     }
-    Text { text: root.text; wrap: word-wrap; color: Theme.text-soft; font-size: 14px; vertical-alignment: center; }
+    Text { text: root.text; wrap: word-wrap; color: Theme.text-soft; font-size: Type.message; vertical-alignment: center; }
 }
 
 component Step inherits HorizontalLayout {
@@ -19,26 +20,10 @@ component Step inherits HorizontalLayout {
     in property <string> text;
     spacing: 12px;
     Rectangle {
-        width: 26px; height: 26px; border-radius: 13px; background: Theme.mint-deep;
-        Text { text: root.number; color: Theme.mint; font-size: 13px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        width: 26px; height: 26px; border-radius: self.height / 2; background: Theme.mint-deep;
+        Text { text: root.number; color: Theme.mint; font-size: Type.body; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
     }
-    Text { text: root.text; wrap: word-wrap; color: Theme.text; font-size: 15px; vertical-alignment: center; }
-}
-
-component Action inherits Rectangle {
-    in property <string> label;
-    in property <bool> primary;
-    callback fired();
-    height: 40px; width: name.preferred-width + 40px; border-radius: 10px;
-    background: root.primary ? (area.pressed ? Theme.mint-hover : area.has-hover ? Theme.mint-hover : Theme.mint) : (area.pressed ? Theme.menu-press : area.has-hover ? Theme.menu-hover : Theme.surface);
-    animate background { duration: Motion.hover; }
-    accessible-role: button; accessible-label: root.label;
-    accessible-action-default => { root.fired(); }
-    transform-scale: area.pressed ? Motion.press : 1;
-    animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
-    name := Text { text: root.label; font-size: 14px; font-weight: 600; color: root.primary ? Theme.on-accent : Theme.text; horizontal-alignment: center; vertical-alignment: center; }
-    KeyButton { radius: 10px; ink: root.primary ? Theme.on-accent : Theme.mint; activate => { root.fired(); } }
-    area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
+    Text { text: root.text; wrap: word-wrap; color: Theme.text; font-size: Type.title; vertical-alignment: center; }
 }
 
 export component Onboarding inherits Rectangle {
@@ -49,6 +34,9 @@ export component Onboarding inherits Rectangle {
     // Live tests start with sending off.
     in property <bool> send-starts-off;
     callback link();
+    // Leave the code screen, or ask for a new code.
+    callback back();
+    callback retry();
     callback quit();
     background: Theme.base;
     accessible-role: groupbox;
@@ -59,12 +47,21 @@ export component Onboarding inherits Rectangle {
         init => { self.focus(); }
         key-pressed(e) => {
             if e.text == Key.Return && root.stage == "welcome" { root.link(); return accept; }
+            if e.text == Key.Escape && root.stage == "pairing" { root.back(); return accept; }
             return reject;
         }
     }
     // Stages slide a little and fade, so the step reads as forward.
     private property <float> pairing-t: root.stage != "welcome" ? 1 : 0;
     animate pairing-t { duration: Motion.pop; easing: Ease.settle; }
+    private property <float> linked-t: root.stage == "linked" ? 1 : 0;
+    animate linked-t { duration: Motion.pop; easing: Ease.settle; }
+    // Waiting for WhatsApp to send the code. After 20 seconds the screen
+    // says so and offers another try.
+    private property <bool> waiting: root.stage == "pairing" && root.qr.width == 0;
+    private property <bool> late;
+    changed waiting => { root.late = false; }
+    Timer { interval: 20s; running: root.waiting && !root.late; triggered => { root.late = true; } }
     private property <length> column: min(root.width - 64px, 760px);
     private property <bool> two: root.width >= 860px;
 
@@ -80,7 +77,7 @@ export component Onboarding inherits Rectangle {
             HorizontalLayout {
                 spacing: 14px; alignment: start;
                 Image { width: 44px; height: 44px; source: @image-url("../../../assets/icon.svg"); }
-                Text { text: "Sup"; font-size: 30px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                Text { text: "Sup"; font-size: Type.hero; font-weight: 700; color: Theme.text; vertical-alignment: center; }
             }
             Rectangle { height: 22px; }
             Text {
@@ -90,90 +87,134 @@ export component Onboarding inherits Rectangle {
             Rectangle { height: 10px; }
             Text {
                 text: "Sup links to your own WhatsApp account, the way WhatsApp Web does. Your messages stay on this PC in an encrypted archive. There is no Sup account and no Sup server.";
-                font-size: 15px; color: Theme.text-soft; wrap: word-wrap;
+                font-size: Type.title; color: Theme.text-soft; wrap: word-wrap;
             }
             Rectangle { height: root.height < 600px ? 14px : 22px; }
             VerticalLayout {
                 spacing: 10px;
                 Point { icon: @image-url("../../../assets/icons/check-check.svg"); text: "Read receipts go out only for the chat you open while Sup is in front."; }
                 Point { icon: @image-url("../../../assets/icons/eye-off.svg"); text: "Sup never shows you as online, so your phone keeps its notifications."; }
-                Point { icon: @image-url("../../../assets/icons/send-horizontal.svg"); text: root.send-starts-off ? "Sending starts off. Turn it on above the composer when you are ready." : "Sup spaces sends a second apart."; }
+                Point { icon: @image-url("../../../assets/icons/send-horizontal.svg"); text: root.send-starts-off ? "Sending starts off. Turn it on above the composer when you are ready." : "Sup waits a second between messages."; }
             }
             Rectangle { height: root.height < 600px ? 14px : 22px; }
             Rectangle {
-                border-radius: 12px; background: Theme.warn; border-width: 1px; border-color: Theme.warn-ink.transparentize(65%);
+                border-radius: Radius.lg; background: Theme.warn; border-width: 1px; border-color: Theme.warn-ink.transparentize(65%);
                 VerticalLayout {
                     padding: 14px; padding-left: 16px; spacing: 4px;
                     HorizontalLayout {
                         spacing: 8px; alignment: start;
-                        Image { width: 16px; height: 16px; source: @image-url("../../../assets/icons/circle-alert.svg"); colorize: Theme.warn-ink; }
-                        Text { text: "The risk"; font-size: 14px; font-weight: 700; color: Theme.text; vertical-alignment: center; }
+                        Rectangle {
+                            width: 16px;
+                            Image { width: 16px; height: 16px; source: @image-url("../../../assets/icons/circle-alert.svg"); colorize: Theme.warn-ink; }
+                        }
+                        Text { text: "The risk"; font-size: Type.message; font-weight: 700; color: Theme.text; vertical-alignment: center; }
                     }
                     Text {
                         text: "Sup is not made by WhatsApp. WhatsApp can ban a number that uses an unofficial app, even with light use, for a while or for good. Link only if you accept that.";
-                        font-size: 13px; color: Theme.text-soft; wrap: word-wrap;
+                        font-size: Type.body; color: Theme.text-soft; wrap: word-wrap;
                     }
                 }
             }
             Rectangle { height: root.height < 600px ? 16px : 26px; }
             HorizontalLayout {
                 spacing: 10px; alignment: start;
-                Action { label: "Link my phone"; primary: true; fired => { root.link(); } }
-                Action { label: "Quit"; fired => { root.quit(); } }
+                Button { label: "Link my phone"; primary: true; fired => { root.link(); } }
+                Rectangle {
+                    width: quit.width; height: quit.height; border-radius: Radius.md;
+                    quit := Button { label: "Quit"; fired => { root.quit(); } }
+                    // The plain button is close to the page's own gray.
+                    Rectangle { border-radius: Radius.md; border-width: 1px; border-color: Theme.edge; }
+                }
             }
         }
     }
 
     // The code to scan.
     pair := Rectangle {
-        visible: root.pairing-t > 0;
-        opacity: root.pairing-t;
+        visible: root.pairing-t > 0 && root.linked-t < 1;
+        opacity: root.pairing-t * (1 - root.linked-t);
         x: (parent.width - root.column) / 2 + 40px * (1 - root.pairing-t);
         width: root.column;
         property <length> qr-side: clamp(min(root.height - 140px, root.two ? 320px : 260px), 200px, 320px);
         HorizontalLayout {
             alignment: center; spacing: root.two ? 56px : 28px;
             VerticalLayout {
-                alignment: center; spacing: 18px;
+                alignment: center; spacing: 20px;
                 max-width: 360px;
-                Text {
-                    text: root.stage == "linked" ? "Linked" : "Link your phone";
-                    font-size: 26px; font-weight: 700; color: Theme.text;
-                }
-                if root.stage != "linked": VerticalLayout {
-                    spacing: 14px;
+                Text { text: "Link your phone"; font-size: Type.hero; font-weight: 700; color: Theme.text; }
+                VerticalLayout {
+                    spacing: 12px;
                     Step { number: 1; text: "Open WhatsApp on your phone."; }
                     Step { number: 2; text: "Tap Settings, then Linked devices."; }
                     Step { number: 3; text: "Tap Link a device."; }
-                    Step { number: 4; text: "Point your phone at this code."; }
+                    Step { number: 4; text: "Point your phone at the code."; }
                 }
-                if root.stage == "linked": Text {
-                    text: "Your chats appear as WhatsApp sends them.";
-                    font-size: 15px; color: Theme.text-soft; wrap: word-wrap;
-                }
-                Text { text: root.note; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
-                if root.stage != "linked": HorizontalLayout {
+                Text { text: root.note; font-size: Type.body; color: Theme.muted; wrap: word-wrap; }
+                HorizontalLayout {
                     alignment: start;
-                    Action { label: "Quit"; fired => { root.quit(); } }
+                    Rectangle {
+                        width: leave.width; height: leave.height;
+                        leave := Button { label: "Back"; icon: @image-url("../../../assets/icons/chevron-left.svg"); enabled: root.stage == "pairing"; fired => { root.back(); } }
+                        Rectangle { border-radius: Radius.md; border-width: 1px; border-color: Theme.edge; }
+                    }
                 }
             }
             VerticalLayout {
                 alignment: center;
+                // White only behind a code, which phones read best that way.
                 Rectangle {
-                    width: pair.qr-side + 28px; height: self.width; border-radius: 18px; background: white;
-                    drop-shadow-blur: 30px; drop-shadow-offset-y: 10px; drop-shadow-color: Theme.shadow;
-                    accessible-role: image; accessible-label: "Pairing code for WhatsApp on your phone";
-                    Image {
+                    width: pair.qr-side + 28px; height: self.width; border-radius: Radius.xl;
+                    background: root.qr.width > 0 ? white : Theme.panel;
+                    border-width: root.qr.width > 0 ? 0px : 1px; border-color: Theme.edge-soft;
+                    animate background { duration: Motion.pop; }
+                    drop-shadow-blur: root.qr.width > 0 ? Elevation.high-blur : 0px;
+                    drop-shadow-offset-y: root.qr.width > 0 ? Elevation.high-y : 0px;
+                    drop-shadow-color: root.qr.width > 0 ? Elevation.high : transparent;
+                    if root.qr.width > 0: Image {
                         width: pair.qr-side; height: self.width; source: root.qr; image-rendering: pixelated;
-                        opacity: root.stage == "linked" ? 0.12 : 1;
-                        animate opacity { duration: Motion.pop; }
+                        accessible-role: image; accessible-label: "Pairing code for WhatsApp on your phone";
                     }
-                    if root.qr.width == 0 && root.stage != "linked": Text { text: "Waiting for a code…"; color: #4a5358; font-size: 14px; }
-                    if root.stage == "linked": Rectangle {
-                        width: 72px; height: 72px; border-radius: 36px; background: Theme.mint;
-                        Image { width: 36px; height: 36px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
+                    if root.qr.width == 0: VerticalLayout {
+                        width: parent.width - 48px;
+                        alignment: center; spacing: 16px;
+                        if !root.late: HorizontalLayout { alignment: center; Spinner { width: 20px; height: 20px; } }
+                        Text {
+                            text: root.late ? "Still no code. Check your connection." : "Waiting for a code…";
+                            color: Theme.text-soft; font-size: Type.message; horizontal-alignment: center; wrap: word-wrap;
+                            accessible-role: text; accessible-label: self.text;
+                        }
+                        if root.late: HorizontalLayout {
+                            alignment: center;
+                            Button { label: "Try again"; primary: true; fired => { root.late = false; root.retry(); } }
+                        }
                     }
                 }
+            }
+        }
+    }
+
+    // Linked: a moment to see that it worked.
+    if root.linked-t > 0: Rectangle {
+        opacity: root.linked-t;
+        accessible-role: text; accessible-label: "Linked. Loading your chats";
+        VerticalLayout {
+            alignment: center; spacing: 0;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 48px; height: 48px; border-radius: 24px; background: Theme.mint;
+                    transform-scale: Motion.reduce ? 1 : 0.8 + 0.2 * root.linked-t;
+                    transform-origin: { x: self.width / 2, y: self.height / 2 };
+                    Image { width: 24px; height: 24px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
+                }
+            }
+            Rectangle { height: 20px; }
+            Text { text: "Linked"; font-size: Type.hero; font-weight: 700; color: Theme.text; horizontal-alignment: center; }
+            Rectangle { height: 8px; }
+            HorizontalLayout {
+                alignment: center; spacing: 8px;
+                VerticalLayout { alignment: center; Spinner {} }
+                Text { text: "Loading your chats"; font-size: Type.title; color: Theme.text-soft; vertical-alignment: center; }
             }
         }
     }

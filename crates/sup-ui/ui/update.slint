@@ -1,7 +1,6 @@
 // Updates: the state Rust shows in Settings, About, and the card at the
 // bottom of the chat list. See src/update.rs and crates/sup-update.
-import { Label, Theme, Motion, Ease, IconBtn } from "controls.slint";
-import { Btn } from "storage.slint";
+import { Label, Theme, Motion, Ease, IconBtn, Density, Type, Radius, Button } from "controls.slint";
 
 export global Updater {
     // A release key is built in. Without one Sup makes no update requests.
@@ -20,27 +19,41 @@ export global Updater {
     // The offered version has a release page.
     in property <bool> has-notes;
     // "check", "download", "restart", "notes", "dismiss", "mode" with 0 to
-    // 2, or "prereleases" with on or off.
+    // 2, "prereleases" with on or off, or "latest" for the releases page.
     callback act(string, string);
 }
+
+component MainAct inherits Button {
+    label: Updater.card == "ready" ? "Restart to update" : Updater.card == "available" ? "Download" : "Open release page";
+    primary: true;
+    fired => { Updater.act(Updater.card == "ready" ? "restart" : Updater.card == "available" ? "download" : "notes", ""); }
+}
+
+component NotesAct inherits Button { label: "Release notes"; fired => { Updater.act("notes", ""); } }
 
 // A calm card above the chat list's footer. It never covers the lock
 // screen: the side panel hides while Sup is locked.
 export component UpdateCard inherits Rectangle {
     height: col.preferred-height;
-    border-radius: 12px; background: Theme.surface; border-width: 1px; border-color: Theme.edge-soft;
-    // Fades in when a card arrives. Instant with reduced motion.
-    opacity: Updater.card != "" ? 1 : 0;
-    animate opacity { duration: Motion.base; easing: ease-out; }
+    border-radius: Radius.lg; background: Theme.surface; border-width: 1px; border-color: Theme.edge-soft;
+    // Fades in and rises when a card arrives.
+    private property <float> t: Updater.card != "" ? 1 : 0;
+    animate t { duration: Motion.pop; easing: Ease.settle; }
+    opacity: root.t;
+    transform-scale: Motion.reduce ? 1 : 0.97 + 0.03 * root.t;
+    transform-origin: { x: self.width / 2, y: self.height };
+    // Both buttons side by side, or one under the other.
+    private property <bool> notes: Updater.card != "manual" && Updater.has-notes;
+    private property <bool> narrow: root.notes && Updater.card != "failed" && root.width < Density.px(290px);
     accessible-role: groupbox;
     accessible-label: Updater.card-title;
     accessible-description: Updater.card-note;
     col := VerticalLayout {
-        padding: 12px; padding-right: 40px; spacing: 8px;
+        padding: 12px; spacing: 12px;
         HorizontalLayout {
-            spacing: 10px;
+            spacing: 12px; padding-right: 28px;
             Rectangle {
-                width: 28px; height: 28px; border-radius: 14px;
+                width: 32px; height: 32px; border-radius: self.height / 2;
                 background: Updater.card == "failed" ? Theme.raised : Theme.mint-deep;
                 Image {
                     width: 16px; height: 16px; colorize: Updater.card == "failed" ? Theme.muted : Theme.mint;
@@ -50,21 +63,24 @@ export component UpdateCard inherits Rectangle {
             }
             VerticalLayout {
                 spacing: 2px; alignment: center;
-                Text { text: Updater.card-title; font-size: 13px; font-weight: 600; color: Theme.text; wrap: word-wrap; }
-                Text { text: Updater.card-note; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+                Text { text: Updater.card-title; font-size: Type.body; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+                Text { text: Updater.card-note; font-size: Type.small; color: Theme.muted; wrap: word-wrap; }
             }
         }
-        HorizontalLayout {
+        if !root.narrow && (Updater.card != "failed" || Updater.has-notes): HorizontalLayout {
             spacing: 8px; alignment: start;
-            if Updater.card == "ready": Btn { label: "Restart to update"; primary: true; fired => { Updater.act("restart", ""); } }
-            if Updater.card == "available": Btn { label: "Download"; primary: true; fired => { Updater.act("download", ""); } }
-            if Updater.card == "manual": Btn { label: "Open release page"; primary: true; fired => { Updater.act("notes", ""); } }
-            if Updater.card != "manual" && Updater.has-notes: Btn { label: "Release notes"; fired => { Updater.act("notes", ""); } }
+            if Updater.card != "failed": MainAct {}
+            if root.notes: NotesAct {}
+        }
+        if root.narrow: VerticalLayout {
+            spacing: 8px;
+            MainAct {}
+            NotesAct {}
         }
     }
     IconBtn {
         x: parent.width - self.width - 4px; y: 4px; width: 30px; height: 30px; glyph: 16px;
-        tip-above: true; tip-end: true;
+        tip-above: true;
         icon: @image-url("../../../assets/icons/x.svg");
         label: "Hide";
         fired => { Updater.act("dismiss", ""); }

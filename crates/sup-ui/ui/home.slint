@@ -1,8 +1,9 @@
 // The home page: the chat area once every tab is closed. It shows what
 // the local archive knows. See src/inbox/home.rs.
-import {Theme, Motion, Ease, KeyButton, Avatar, Tip, Wallpaper, Wall} from "controls.slint";
+import {Theme, Motion, Ease, KeyButton, Avatar, Tip, Wallpaper, Wall, Type, Radius, Density} from "controls.slint";
+import {Entry} from "chats.slint";
 
-// One row of the message table: Today, Last 7 days or All time.
+// One row of the message counts: Today, Last 7 days or All time.
 export struct HomeTally { label: string, sent: string, received: string, total: string, share: float }
 // A busy chat. `share` is its count against the busiest chat's.
 export struct HomeTop { chat: int, name: string, photo: image, initials: string, tint: color, count: string, note: string, share: float }
@@ -14,6 +15,9 @@ export struct HomeStats {
     greeting: string,
     date: string,
     headline: string,
+    // Up to five unread chats, and how many messages wait in all.
+    unread: [Entry],
+    unread-note: string,
     tallies: [HomeTally],
     top: [HomeTop],
     // 24 values from 0 to 1, midnight first. `peak` is the busiest hour or -1.
@@ -22,7 +26,6 @@ export struct HomeStats {
     hours-note: string,
     days: [HomeBar],
     days-note: string,
-    folders: [HomeRow],
     store: [HomeRow],
     archive: [HomeRow],
 }
@@ -31,114 +34,141 @@ component Panel inherits Rectangle {
     in property <string> title;
     in property <string> note;
     background: Theme.panel;
-    border-radius: 14px;
+    border-radius: Radius.lg;
     border-width: 1px;
     border-color: Theme.line;
     VerticalLayout {
-        padding: 18px;
-        padding-top: 16px;
-        spacing: 14px;
+        padding: 16px;
+        spacing: 12px;
         HorizontalLayout {
             spacing: 12px;
-            height: 20px;
-            Text { text: root.title; color: Theme.text; font-size: 14px; font-weight: 600; vertical-alignment: center; overflow: elide; }
-            Text { text: root.note; color: Theme.muted; font-size: 12px; horizontal-alignment: right; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+            height: Density.px(20px);
+            Text { text: root.title; color: Theme.text; font-size: Type.title; font-weight: 600; vertical-alignment: center; overflow: elide; }
+            Text { text: root.note; color: Theme.muted; font-size: Type.small; horizontal-alignment: right; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
         }
         @children
     }
 }
 
-// A figure on the right, its label on the left.
-component Figure inherits Rectangle {
-    in property <HomeRow> item;
-    height: 40px;
-    accessible-role: text;
-    accessible-label: root.item.label + ": " + root.item.value + (root.item.note != "" ? ", " + root.item.note : "");
-    HorizontalLayout {
-        spacing: 12px;
-        Text { text: root.item.label; color: Theme.text-soft; font-size: 13px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: min(self.preferred-width, 128px); }
-        VerticalLayout {
-            alignment: center;
-            Text { text: root.item.value; color: Theme.text; font-size: 15px; font-weight: 600; horizontal-alignment: right; }
-            if root.item.note != "": Text { text: root.item.note; color: Theme.muted; font-size: 11px; horizontal-alignment: right; }
-        }
-    }
-}
-
-component Pill inherits Rectangle {
-    in property <string> label;
-    in property <string> keys;
-    in property <bool> primary;
-    in property <image> icon;
-    callback fired();
-    height: 36px;
-    width: row.preferred-width;
-    border-radius: 10px;
-    background: root.primary
-        ? (area.pressed ? Theme.mint-hover : area.has-hover ? Theme.mint-hover : Theme.mint)
-        : (area.pressed ? Theme.wash-strong : area.has-hover ? Theme.wash : transparent);
-    border-width: root.primary ? 0px : 1px;
-    border-color: Theme.edge-soft;
+// A row that opens a chat. Unread chats and busy chats share it, so the two
+// panels line up side by side.
+component ChatLine inherits Rectangle {
+    in property <string> name;
+    in property <image> photo;
+    in property <string> initials;
+    in property <color> tint;
+    in property <string> spoken;
+    in property <bool> enabled: true;
+    callback open();
+    out property <length> text-x: 8px + 36px + 12px;
+    height: Density.px(56px);
+    border-radius: Radius.lg;
+    background: area.pressed ? Theme.row-press : area.has-hover ? Theme.row-hover : transparent;
     animate background { duration: Motion.quick; }
-    transform-scale: area.pressed ? Motion.press : 1;
-    transform-origin: { x: self.width / 2, y: self.height / 2 };
-    animate transform-scale { duration: area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
     accessible-role: button;
-    accessible-label: root.label;
-    accessible-action-default => { root.fired(); }
-    row := HorizontalLayout {
-        padding-left: 14px; padding-right: 14px;
-        spacing: 8px;
-        alignment: center;
-        VerticalLayout {
-            alignment: center;
-            Image { width: 16px; height: 16px; source: root.icon; colorize: root.primary ? Theme.on-accent : Theme.text-soft; accessible-role: none; }
-        }
-        Text { text: root.label; color: root.primary ? Theme.on-accent : Theme.text; font-size: 13px; font-weight: 600; vertical-alignment: center; }
-        if root.keys != "": Text { text: root.keys; color: root.primary ? Theme.on-accent.transparentize(35%) : Theme.muted; font-size: 12px; vertical-alignment: center; }
-    }
-    KeyButton { radius: 10px; activate => { root.fired(); } }
-    area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
+    accessible-label: root.spoken;
+    accessible-action-default => { root.open(); }
+    KeyButton { radius: Radius.lg; enabled: root.enabled; activate => { root.open(); } }
+    area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.open(); } }
+    Avatar { x: 8px; width: 36px; height: 36px; photo: root.photo; initials: root.initials; tint: root.tint; }
+    @children
 }
 
-component MessagesPanel inherits Panel {
+// The chats that wait for you: the page's first and only call to act.
+component UnreadPanel inherits Panel {
     in property <HomeStats> stats;
-    in property <float> grow;
-    title: "Messages";
-    note: "Sent and received";
+    callback open-chat(int);
+    title: "Unread";
+    note: root.stats.unread-note;
     VerticalLayout {
-        spacing: 2px;
-        HorizontalLayout {
-            spacing: 8px;
-            Rectangle { horizontal-stretch: 1; }
-            Text { width: 64px; text: "Sent"; color: Theme.muted; font-size: 11px; horizontal-alignment: right; }
-            Text { width: 72px; text: "Received"; color: Theme.muted; font-size: 11px; horizontal-alignment: right; }
-            Text { width: 72px; text: "Total"; color: Theme.muted; font-size: 11px; horizontal-alignment: right; }
-        }
-        for t in root.stats.tallies: Rectangle {
-            height: 46px;
+        alignment: start;
+        if root.stats.unread.length == 0: Rectangle {
+            height: Density.px(168px);
             accessible-role: text;
-            accessible-label: t.label + ": " + t.sent + " sent, " + t.received + " received";
-            HorizontalLayout {
-                spacing: 8px;
-                VerticalLayout {
+            accessible-label: "You have read everything";
+            VerticalLayout {
+                alignment: center; spacing: 12px;
+                HorizontalLayout {
                     alignment: center;
-                    spacing: 6px;
-                    horizontal-stretch: 1;
-                    Text { text: t.label; color: Theme.text-soft; font-size: 13px; }
-                    // The sent share of the row, in the accent color.
                     Rectangle {
-                        height: 4px; border-radius: 2px; background: Theme.wash-strong; clip: true;
-                        Rectangle { x: 0; width: parent.width * t.share * root.grow; border-radius: 2px; background: Theme.mint; }
+                        width: 44px; height: 44px; border-radius: 22px; background: Theme.mint-deep;
+                        Image { width: 20px; height: 20px; source: @image-url("../../../assets/icons/check-check.svg"); colorize: Theme.mint; }
                     }
                 }
-                Text { width: 64px; text: t.sent; color: Theme.mint; font-size: 15px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
-                Text { width: 72px; text: t.received; color: Theme.text; font-size: 15px; horizontal-alignment: right; vertical-alignment: center; }
-                Text { width: 72px; text: t.total; color: Theme.text; font-size: 15px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+                Text { text: "You have read everything"; color: Theme.text-soft; font-size: Type.message; horizontal-alignment: center; }
             }
-            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; visible: t.label != "All time"; }
+        }
+        for e in root.stats.unread: line := ChatLine {
+            name: e.name; photo: e.photo; initials: e.initials; tint: e.tint;
+            spoken: e.name + ", " + (e.unread > 0 ? e.unread + " unread" : "marked unread") + ". " + e.preview;
+            open => { root.open-chat(e.id); }
+            property <length> name-h: Density.px(20px);
+            property <length> top: (self.height - name-h * 2 - 2px) / 2;
+            property <length> badge-h: Density.px(20px);
+            Text { x: line.text-x; y: top; height: name-h; width: parent.width - self.x - when.preferred-width - 20px; text: e.name; color: Theme.text; font-size: Type.message; font-weight: 600; vertical-alignment: center; overflow: elide; }
+            when := Text { x: parent.width - self.preferred-width - 10px; y: top; height: name-h; text: e.time; color: e.muted ? Theme.muted : Theme.mint; font-size: Type.caption; vertical-alignment: center; }
+            Text { x: line.text-x; y: top + name-h + 2px; height: name-h; width: parent.width - self.x - badge.width - 22px; text: e.preview; color: Theme.text-soft; font-size: Type.body; vertical-alignment: center; overflow: elide; }
+            badge := Rectangle {
+                x: parent.width - self.width - 10px; y: top + name-h + 2px + (name-h - self.height) / 2;
+                height: e.unread > 0 ? badge-h : 12px; width: e.unread > 0 ? max(badge-h, count.preferred-width + 12px) : 12px;
+                border-radius: self.height / 2; background: e.muted ? Theme.badge-muted : Theme.mint;
+                count := Text { visible: e.unread > 0; text: e.unread > 99 ? "99+" : e.unread; color: e.muted ? Theme.on-badge-muted : Theme.on-accent; font-size: Type.caption; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+            }
         }
     }
+}
+
+// Sent and received, today and further back.
+component MessagesPanel inherits Panel {
+    in property <HomeStats> stats;
+    title: "Messages";
+    VerticalLayout {
+        alignment: start;
+        HorizontalLayout {
+            height: Density.px(24px);
+            Rectangle { horizontal-stretch: 1; }
+            Text { width: 88px; text: "Sent"; color: Theme.muted; font-size: Type.small; horizontal-alignment: right; vertical-alignment: center; }
+            Text { width: 88px; text: "Received"; color: Theme.muted; font-size: Type.small; horizontal-alignment: right; vertical-alignment: center; }
+        }
+        for t in root.stats.tallies: HorizontalLayout {
+            height: Density.px(36px);
+            accessible-role: text;
+            accessible-label: t.label + ": " + t.sent + " sent, " + t.received + " received";
+            Text { text: t.label; color: Theme.text-soft; font-size: Type.body; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            Text { width: 88px; text: t.sent; color: Theme.text; font-size: Type.message; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+            Text { width: 88px; text: t.received; color: Theme.text; font-size: Type.message; font-weight: 600; horizontal-alignment: right; vertical-alignment: center; }
+        }
+    }
+}
+
+// A label, then a quiet note and the figure on the right.
+component Figure inherits HorizontalLayout {
+    in property <HomeRow> item;
+    height: Density.px(33px);
+    spacing: 8px;
+    accessible-role: text;
+    accessible-label: root.item.label + ": " + root.item.value + (root.item.note != "" ? ", " + root.item.note : "");
+    Text { text: root.item.label; color: Theme.text-soft; font-size: Type.body; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+    if root.item.note != "": Text { text: root.item.note; color: Theme.muted; font-size: Type.small; vertical-alignment: center; }
+    Text { text: root.item.value; color: Theme.text; font-size: Type.message; font-weight: 600; vertical-alignment: center; }
+}
+
+component ArchivePanel inherits Panel {
+    in property <HomeStats> stats;
+    title: "Your archive";
+    VerticalLayout {
+        alignment: start;
+        for r in root.stats.archive: Figure { item: r; }
+        for r in root.stats.store: Figure { item: r; }
+    }
+}
+
+component Legend inherits HorizontalLayout {
+    in property <color> ink;
+    in property <string> text;
+    spacing: 6px;
+    VerticalLayout { alignment: center; Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.ink; } }
+    Text { text: root.text; color: Theme.muted; font-size: Type.small; vertical-alignment: center; }
 }
 
 component DaysPanel inherits Panel {
@@ -170,11 +200,7 @@ component DaysPanel inherits Panel {
                     background: d.today ? Theme.mint : Theme.mint.transparentize(30%);
                 }
                 day-area := TouchArea {}
-                if day-area.has-hover: Tip {
-                    x: i < 7 ? 0px : parent.width - self.width;
-                    y: -self.height - 6px;
-                    text: d.note;
-                }
+                Tip { active: day-area.has-hover; above: true; text: d.note; }
             }
         }
         HorizontalLayout {
@@ -183,15 +209,14 @@ component DaysPanel inherits Panel {
                 horizontal-stretch: 1;
                 text: d.label;
                 color: d.today ? Theme.mint : Theme.muted;
-                font-size: 11px; font-weight: d.today ? 700 : 400;
+                font-size: Type.caption; font-weight: d.today ? 700 : 400;
                 horizontal-alignment: center;
             }
         }
         HorizontalLayout {
-            spacing: 14px;
-            HorizontalLayout { spacing: 6px; Rectangle { y: 4px; width: 10px; height: 10px; border-radius: 3px; background: Theme.mint; } Text { text: "Sent"; color: Theme.muted; font-size: 11px; vertical-alignment: center; } }
-            HorizontalLayout { spacing: 6px; Rectangle { y: 4px; width: 10px; height: 10px; border-radius: 3px; background: Theme.text-soft.transparentize(55%); } Text { text: "Received"; color: Theme.muted; font-size: 11px; vertical-alignment: center; } }
-            Rectangle { horizontal-stretch: 1; }
+            alignment: start; spacing: 16px;
+            Legend { ink: Theme.mint; text: "Sent"; }
+            Legend { ink: Theme.text-soft.transparentize(55%); text: "Received"; }
         }
     }
 }
@@ -203,42 +228,26 @@ component TopPanel inherits Panel {
     title: "Most active";
     note: "Last 7 days";
     VerticalLayout {
-        spacing: 2px;
+        alignment: start;
         if root.stats.top.length == 0: Text {
-            height: 48px;
-            text: "No messages in the last 7 days.";
-            color: Theme.muted; font-size: 13px; vertical-alignment: center;
+            height: Density.px(56px);
+            text: "No messages in the last 7 days";
+            color: Theme.muted; font-size: Type.body; vertical-alignment: center;
         }
-        for t in root.stats.top: Rectangle {
-            height: 52px;
-            border-radius: 10px;
-            background: row-area.pressed ? Theme.row-press : row-area.has-hover ? Theme.row-hover : transparent;
-            animate background { duration: Motion.quick; }
-            accessible-role: button;
-            accessible-label: "Open " + t.name + ". " + t.count + " messages, " + t.note;
-            accessible-action-default => { root.open-chat(t.chat); }
-            HorizontalLayout {
-                padding-left: 8px; padding-right: 10px;
-                spacing: 12px;
-                VerticalLayout { alignment: center; Avatar { width: 34px; height: 34px; photo: t.photo; initials: t.initials; tint: t.tint; } }
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 6px;
-                    horizontal-stretch: 1;
-                    Text { text: t.name; color: Theme.text; font-size: 14px; font-weight: 600; overflow: elide; }
-                    Rectangle {
-                        height: 4px; border-radius: 2px; background: Theme.wash; clip: true;
-                        Rectangle { x: 0; width: parent.width * t.share * root.grow; border-radius: 2px; background: Theme.mint.transparentize(20%); }
-                    }
-                }
-                VerticalLayout {
-                    alignment: center;
-                    Text { text: t.count; color: Theme.text; font-size: 15px; font-weight: 600; horizontal-alignment: right; }
-                    Text { text: t.note; color: Theme.muted; font-size: 11px; horizontal-alignment: right; }
-                }
+        for t in root.stats.top: line := ChatLine {
+            name: t.name; photo: t.photo; initials: t.initials; tint: t.tint; enabled: t.chat >= 0;
+            spoken: "Open " + t.name + ". " + t.count + " messages, " + t.note;
+            open => { root.open-chat(t.chat); }
+            property <length> name-h: Density.px(20px);
+            property <length> top: (self.height - name-h * 2 - 2px) / 2;
+            Text { x: line.text-x; y: top; height: name-h; width: parent.width - self.x - total.preferred-width - 20px; text: t.name; color: Theme.text; font-size: Type.message; font-weight: 600; vertical-alignment: center; overflow: elide; }
+            total := Text { x: parent.width - self.preferred-width - 10px; y: top; height: name-h; text: t.count; color: Theme.text; font-size: Type.message; font-weight: 600; vertical-alignment: center; }
+            Rectangle {
+                x: line.text-x; y: top + name-h + 2px + (name-h - self.height) / 2; width: parent.width - self.x - from-you.preferred-width - 22px;
+                height: 4px; border-radius: 2px; background: Theme.wash; clip: true;
+                Rectangle { x: 0; width: parent.width * t.share * root.grow; border-radius: 2px; background: Theme.mint.transparentize(20%); }
             }
-            KeyButton { radius: 10px; enabled: t.chat >= 0; activate => { root.open-chat(t.chat); } }
-            row-area := TouchArea { enabled: t.chat >= 0; mouse-cursor: pointer; clicked => { root.open-chat(t.chat); } }
+            from-you := Text { x: parent.width - self.preferred-width - 10px; y: top + name-h + 2px; height: name-h; text: t.note; color: Theme.muted; font-size: Type.small; vertical-alignment: center; }
         }
     }
 }
@@ -267,36 +276,29 @@ component HoursPanel inherits Panel {
         HorizontalLayout {
             for label in ["12 AM", "6 AM", "12 PM", "6 PM"]: Text {
                 horizontal-stretch: 1;
-                text: label; color: Theme.muted; font-size: 11px;
+                text: label; color: Theme.muted; font-size: Type.caption;
             }
         }
     }
-}
-
-component FiguresPanel inherits Panel {
-    in property <[HomeRow]> rows;
-    VerticalLayout { alignment: start; for r in root.rows: Figure { item: r; } }
 }
 
 export component HomePage inherits FocusScope {
     in property <HomeStats> stats;
     in property <Wall> wall;
     callback open-chat(int);
-    // "palette" or "shortcuts".
-    callback run(string);
     callback key(KeyEvent) -> EventResult;
     key-pressed(e) => { return root.key(e); }
 
     private property <bool> shown;
-    init => { root.shown = true; }
-    // Bars grow in once, then follow the data.
+    // Bars grow in once, then follow the data. Reading `grow` first gives it
+    // a start value. Slint does not animate a binding's first evaluation.
     private property <float> grow: root.shown ? 1 : 0;
-    animate grow { duration: Motion.reduce ? 0ms : 520ms; easing: Ease.settle; }
+    animate grow { duration: Motion.pop; easing: Ease.settle; }
+    init => { if root.grow < 1 { root.shown = true; } }
     private property <bool> wide: root.width >= 760px;
     private property <length> column: min(root.width - 48px, 920px);
     // Panels in a row share it evenly.
     private property <length> half: (root.column - 16px) / 2;
-    private property <length> third: (root.column - 32px) / 3;
 
     accessible-role: groupbox;
     accessible-label: "Home. No chats open.";
@@ -309,75 +311,50 @@ export component HomePage inherits FocusScope {
         content-height: page.preferred-height + 64px;
         page := VerticalLayout {
             x: (root.width - root.column) / 2;
-            y: 32px + (root.shown ? 0px : Motion.rise * 2);
-            animate y { duration: Motion.reduce ? 0ms : 420ms; easing: Ease.settle; }
+            y: 32px + (1 - root.grow) * Motion.rise;
             width: root.column;
+            height: self.preferred-height;
             spacing: 16px;
-            opacity: root.shown ? 1 : 0;
-            animate opacity { duration: Motion.reduce ? 0ms : 260ms; easing: ease-out; }
+            opacity: root.grow;
 
-            // The greeting and the two ways out of here.
-            HorizontalLayout {
-                spacing: 16px;
-                padding-bottom: 4px;
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 4px;
-                    horizontal-stretch: 1;
-                    Text { text: root.stats.greeting; color: Theme.text; font-size: 26px; font-weight: 700; overflow: elide; }
-                    Text { text: root.stats.date + "  ·  No chats open"; color: Theme.text-soft; font-size: 13px; overflow: elide; }
-                }
-                if root.wide: HorizontalLayout {
-                    alignment: end;
-                    spacing: 8px;
-                    VerticalLayout { alignment: center; Pill { label: "Shortcuts"; keys: "Ctrl+/"; icon: @image-url("../../../assets/icons/keyboard.svg"); fired => { root.run("shortcuts"); } } }
-                    VerticalLayout { alignment: center; Pill { primary: true; label: "Find a chat"; keys: "Ctrl+K"; icon: @image-url("../../../assets/icons/search.svg"); fired => { root.run("palette"); } } }
+            VerticalLayout {
+                spacing: 4px;
+                padding-bottom: 8px;
+                Text { text: root.stats.date; color: Theme.muted; font-size: Type.body; overflow: elide; }
+                Text { text: root.stats.greeting; color: Theme.text; font-size: Type.hero; font-weight: 700; overflow: elide; }
+                Text {
+                    text: root.stats.headline;
+                    color: Theme.text-soft; font-size: Type.title; wrap: word-wrap;
+                    accessible-role: text; accessible-label: self.text;
                 }
             }
-            if !root.wide: HorizontalLayout {
-                spacing: 8px;
-                alignment: start;
-                Pill { primary: true; label: "Find a chat"; keys: "Ctrl+K"; icon: @image-url("../../../assets/icons/search.svg"); fired => { root.run("palette"); } }
-                Pill { label: "Shortcuts"; icon: @image-url("../../../assets/icons/keyboard.svg"); fired => { root.run("shortcuts"); } }
-            }
-            Text {
-                text: root.stats.headline;
-                color: Theme.text; font-size: 17px; wrap: word-wrap;
-                accessible-role: text; accessible-label: self.text;
-            }
 
-            // Counts and the last two weeks, then who and when. Side by side
-            // on a wide window, stacked on a narrow one.
+            // First what waits for you, then the people you talk to. The
+            // counts come last. Two columns on a wide window, one on a
+            // narrow one.
             if root.wide: HorizontalLayout {
                 spacing: 16px;
-                MessagesPanel { width: root.half; stats: root.stats; grow: root.grow; }
-                DaysPanel { width: root.half; stats: root.stats; grow: root.grow; }
-            }
-            if root.wide: HorizontalLayout {
-                spacing: 16px;
+                UnreadPanel { width: root.half; stats: root.stats; open-chat(c) => { root.open-chat(c); } }
                 TopPanel { width: root.half; stats: root.stats; grow: root.grow; open-chat(c) => { root.open-chat(c); } }
+            }
+            if root.wide: HorizontalLayout {
+                spacing: 16px;
+                DaysPanel { width: root.half; stats: root.stats; grow: root.grow; }
                 HoursPanel { width: root.half; stats: root.stats; grow: root.grow; }
             }
-            if !root.wide: VerticalLayout {
-                spacing: 16px;
-                MessagesPanel { stats: root.stats; grow: root.grow; }
-                DaysPanel { stats: root.stats; grow: root.grow; }
-                TopPanel { stats: root.stats; grow: root.grow; open-chat(c) => { root.open-chat(c); } }
-                HoursPanel { stats: root.stats; grow: root.grow; }
-            }
-
-            // Unread, files and the archive itself.
             if root.wide: HorizontalLayout {
                 spacing: 16px;
-                FiguresPanel { title: "Unread"; note: "By folder"; rows: root.stats.folders; width: root.third; }
-                FiguresPanel { title: "On this PC"; rows: root.stats.store; width: root.third; }
-                FiguresPanel { title: "Your archive"; rows: root.stats.archive; width: root.third; }
+                MessagesPanel { width: root.half; stats: root.stats; }
+                ArchivePanel { width: root.half; stats: root.stats; }
             }
             if !root.wide: VerticalLayout {
                 spacing: 16px;
-                FiguresPanel { title: "Unread"; note: "By folder"; rows: root.stats.folders; }
-                FiguresPanel { title: "On this PC"; rows: root.stats.store; }
-                FiguresPanel { title: "Your archive"; rows: root.stats.archive; }
+                UnreadPanel { stats: root.stats; open-chat(c) => { root.open-chat(c); } }
+                TopPanel { stats: root.stats; grow: root.grow; open-chat(c) => { root.open-chat(c); } }
+                DaysPanel { stats: root.stats; grow: root.grow; }
+                HoursPanel { stats: root.stats; grow: root.grow; }
+                MessagesPanel { stats: root.stats; }
+                ArchivePanel { stats: root.stats; }
             }
         }
     }

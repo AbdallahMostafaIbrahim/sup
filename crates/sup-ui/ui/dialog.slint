@@ -1,0 +1,215 @@
+// The frame and the parts every dialog shares: a title with a close
+// button, a body with 24 px side margins and a row of buttons, the main one
+// last. See docs/interactions.md.
+import { SingleLine, Label, Avatar, Theme, Motion, Ease, IconBtn, Type, Radius, Elevation, Button, Density } from "controls.slint";
+
+// `@children` is the body. It scrolls when the window is too short for it.
+// Parts in the body size themselves by `inner`: `parent` there names the
+// dialog, not the area inside the margins.
+export component Dialog inherits Rectangle {
+    in property <string> title;
+    // A second line under the title, such as the chat a dialog is about.
+    in property <string> subtitle;
+    in property <length> body-height;
+    // The height the window leaves for a dialog.
+    in property <length> room: 2000px;
+    // Why the last try did not work. It takes the place of `note`.
+    in property <string> error;
+    in property <string> note;
+    // The buttons. An empty label leaves one out.
+    in property <string> primary: "Done";
+    in property <image> primary-icon;
+    in property <bool> primary-enabled: true;
+    in property <string> secondary: "Cancel";
+    in property <string> destructive;
+    out property <length> inner: self.width - 48px;
+    // What the body can take before it scrolls.
+    out property <length> body-room: max(80px, root.room - root.head-h - root.foot-h);
+    callback fired();
+    callback close();
+    callback destroy();
+    private property <length> head-h: 24px + Density.px(24px) + (root.subtitle != "" ? Density.px(20px) : 0px) + 16px;
+    private property <length> foot-h: 24px + Density.px(36px) + 24px;
+    private property <bool> scrolls: root.body-height > root.body-room;
+    private property <bool> shown;
+    // Reading `t` first gives it a start value. Slint does not animate a
+    // binding's first evaluation.
+    private property <float> t: root.shown ? 1 : 0;
+    animate t { duration: Motion.pop; easing: Ease.settle; }
+    init => { if root.t < 1 { root.shown = true; } }
+    // Scroll a part of the body into view, by its place in the body.
+    public function reveal(top: length, h: length) {
+        if !root.scrolls { return; }
+        if top + page.content-y < 0 { page.content-y = -top; }
+        if top + h + page.content-y > page.height - 8px { page.content-y = page.height - 8px - top - h; }
+    }
+    width: 460px;
+    height: root.head-h + min(root.body-height, root.body-room) + root.foot-h;
+    border-radius: Radius.xl; background: Theme.dialog; clip: true;
+    border-width: 1px; border-color: Theme.edge-soft;
+    drop-shadow-blur: Elevation.high-blur; drop-shadow-offset-y: Elevation.high-y; drop-shadow-color: Elevation.high;
+    opacity: root.t;
+    transform-scale: Motion.reduce ? 1 : 0.96 + 0.04 * root.t;
+    transform-origin: { x: self.width / 2, y: self.height / 2 };
+    accessible-role: groupbox;
+    accessible-label: root.subtitle != "" ? root.title + ", " + root.subtitle : root.title;
+    TouchArea {}
+    Label { x: 24px; y: 24px; height: Density.px(24px); width: parent.width - 84px; text: root.title; font-size: Type.heading; font-weight: 700; }
+    if root.subtitle != "": Label { x: 24px; y: 24px + Density.px(24px); height: Density.px(20px); width: parent.width - 84px; text: root.subtitle; font-size: Type.body; color: Theme.muted; }
+    // The body, with 4 px above and below for a focus ring.
+    page := Flickable {
+        y: root.head-h - 4px; width: parent.width; height: min(root.body-height, root.body-room) + 8px;
+        content-width: self.width; content-height: root.body-height + 8px;
+        interactive: root.scrolls;
+        Rectangle {
+            x: 24px; y: 4px; width: root.inner; height: root.body-height;
+            @children
+        }
+    }
+    if root.scrolls: Rectangle { y: root.head-h - 5px; height: 1px; background: Theme.line; opacity: page.content-y < 0px ? 1 : 0; }
+    if root.scrolls: Rectangle { y: parent.height - root.foot-h + 4px; height: 1px; background: Theme.line; }
+    if root.destructive != "" && root.error == "": Button {
+        x: 24px; y: parent.height - 24px - self.height; height: Density.px(36px);
+        label: root.destructive; danger: true;
+        fired => { root.destroy(); }
+    }
+    if root.error != "" || (root.note != "" && root.destructive == ""): Label {
+        x: 24px; y: main.y - 6px; height: main.height + 12px;
+        width: (root.secondary != "" ? other.x : main.x) - 40px;
+        text: root.error != "" ? root.error : root.note;
+        font-size: Type.small; wrap: word-wrap; overflow: elide;
+        color: root.error != "" ? Theme.danger-ink : Theme.muted;
+        accessible-role: text;
+    }
+    other := Button {
+        visible: root.secondary != ""; enabled: root.secondary != "";
+        x: main.x - self.width - 12px; y: main.y; height: Density.px(36px);
+        label: root.secondary;
+        fired => { root.close(); }
+    }
+    main := Button {
+        x: parent.width - self.width - 24px; y: parent.height - 24px - self.height; height: Density.px(36px);
+        label: root.primary; icon: root.primary-icon; primary: true; enabled: root.primary-enabled;
+        fired => { root.fired(); }
+    }
+    IconBtn {
+        x: parent.width - 54px; y: 24px + (Density.px(24px) - self.height) / 2;
+        icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)";
+        fired => { root.close(); }
+    }
+}
+
+// The heading over a field or a group of rows.
+export component FieldLabel inherits Label {
+    height: Density.px(18px);
+    font-size: Type.small; font-weight: 600; color: Theme.text-soft;
+}
+
+// A one-line field with its label above it: 18 px label, 6 px gap, 40 px
+// box. Stack fields 14 px apart.
+export component Field inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <image> icon;
+    // A small icon at the end that opens a picker.
+    in property <image> opener;
+    in property <string> opener-label;
+    // The picker for this field is open.
+    in property <bool> lit;
+    in-out property <string> text <=> input.text;
+    out property <bool> focused: input.has-focus;
+    callback edited();
+    // Enter, and Ctrl+Enter.
+    callback accepted();
+    callback submit();
+    // The opener, or a click in the field.
+    callback opened();
+    callback key(KeyEvent) -> EventResult;
+    private property <length> lead: root.icon.width > 0 ? 38px : 12px;
+    forward-focus: input;
+    height: (root.label == "" ? 0px : Density.px(18px) + 6px) + Density.px(40px);
+    if root.label != "": FieldLabel { y: 0; width: parent.width; text: root.label; }
+    box := Rectangle {
+        y: parent.height - self.height; height: Density.px(40px); border-radius: Radius.md;
+        background: input.has-focus ? Theme.field-focus : Theme.field;
+        border-width: 1px;
+        border-color: input.has-focus || root.lit ? Theme.mint.transparentize(30%) : Theme.edge;
+        animate border-color, background { duration: Motion.base; easing: ease-out; }
+        over := TouchArea {
+            if root.icon.width > 0: Image { x: 12px; width: 16px; height: 16px; source: root.icon; colorize: input.has-focus ? Theme.mint : Theme.muted; }
+            if input.empty: Label { x: root.lead; width: parent.width - self.x - 12px; text: root.hint; color: Theme.muted; font-size: Type.message; }
+            input := SingleLine {
+                x: root.lead; width: parent.width - self.x - (root.opener.width > 0 ? 38px : 12px); height: parent.height;
+                font-size: Type.message; ink: Theme.text;
+                label: root.label != "" ? root.label : root.hint;
+                changed has-focus => { if self.has-focus && root.opener.width > 0 { if over.has-hover { root.opened(); } else { self.select-all(); } } }
+                accepted => { root.accepted(); }
+                edited => { root.edited(); }
+                key-pressed(e) => {
+                    if e.text == Key.Return && e.modifiers.control { root.submit(); return accept; }
+                    return root.key(e);
+                }
+            }
+        }
+        if root.opener.width > 0: IconBtn {
+            x: parent.width - self.width - 5px; width: 30px; height: 30px; glyph: 16px; tab-stop: false;
+            icon: root.opener; label: root.opener-label; active: root.lit;
+            fired => { input.focus(); root.opened(); }
+        }
+    }
+}
+
+// A person or a chat to pick from a list, with a round check. A row
+// without a second line centers its name. Rows are `Rows.pick` high.
+export global Rows {
+    out property <length> pick: Density.px(52px);
+}
+
+export component PickRow inherits Rectangle {
+    in property <string> name;
+    in property <string> detail;
+    in property <image> photo;
+    in property <string> initials;
+    in property <color> tint;
+    in property <bool> picked;
+    // The keyboard row, and whether it shows a ring.
+    in property <bool> current;
+    in property <bool> ringed;
+    callback toggled();
+    height: Rows.pick;
+    Rectangle {
+        x: 14px; y: 1px; width: parent.width - 28px; height: parent.height - 2px; border-radius: Radius.md;
+        background: hot.pressed ? Theme.menu-press : root.current ? Theme.menu-hover : hot.has-hover ? Theme.row-hover : transparent;
+        animate background { duration: Motion.hover; }
+        border-width: root.ringed ? 2px : 0px; border-color: Theme.mint;
+        transform-scale: hot.pressed ? Motion.press : 1;
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        animate transform-scale { duration: hot.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+        accessible-role: checkbox;
+        accessible-checkable: true;
+        accessible-checked: root.picked;
+        accessible-label: root.detail != "" ? root.name + ", " + root.detail : root.name;
+        accessible-action-default => { root.toggled(); }
+        Avatar { x: 10px; width: Density.px(36px); height: self.width; photo: root.photo; initials: root.initials; tint: root.tint; }
+        words := Rectangle {
+            x: 10px + Density.px(36px) + 12px; width: parent.width - self.x - 48px; height: root.detail != "" ? Density.px(37px) : Density.px(20px);
+            Label { y: 0; height: Density.px(20px); width: parent.width; text: root.name; font-weight: 600; }
+            if root.detail != "": Label { y: Density.px(20px); height: Density.px(17px); width: parent.width; text: root.detail; font-size: Type.small; color: Theme.muted; }
+        }
+        Rectangle {
+            x: parent.width - self.width - 10px; width: 22px; height: 22px; border-radius: self.height / 2;
+            background: root.picked ? Theme.mint : transparent;
+            border-width: root.picked ? 0 : 2px; border-color: Theme.muted;
+            animate background { duration: Motion.quick; }
+            Image {
+                width: 14px; height: 14px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent;
+                opacity: root.picked ? 1 : 0;
+                transform-scale: root.picked || Motion.reduce ? 1 : 0.4;
+                transform-origin: { x: self.width / 2, y: self.height / 2 };
+                animate opacity { duration: Motion.quick; }
+                animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
+            }
+        }
+        hot := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
+    }
+}

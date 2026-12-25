@@ -354,6 +354,9 @@ async fn run(
     let config = SqliteDatabaseConfig::default().with_connection_init(move |conn| {
         diesel::sql_query(format!("PRAGMA key = \"x'{key}'\";")).execute(conn)?;
         diesel::sql_query("SELECT count(*) FROM sqlite_master;").execute(conn)?;
+        // The library looks up a contact's sessions with `LIKE 'user%'`.
+        // SQLite uses the index for that only when LIKE matches case.
+        diesel::sql_query("PRAGMA case_sensitive_like = ON;").execute(conn)?;
         Ok(())
     });
     let Ok(database) = SqliteDatabase::open(&session, config).await else {

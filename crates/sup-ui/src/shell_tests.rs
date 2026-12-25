@@ -338,14 +338,13 @@ fn chat_menu_offers_tabs_split_and_windows() {
     let labels: Vec<String> = (0..entries.row_count())
         .map(|i| entries.row_data(i).unwrap().label.to_string())
         .collect();
-    assert_eq!(
-        labels[..3],
-        [
-            "Open in new tab",
-            "Open in split view",
-            "Open in new window"
-        ]
-    );
+    assert!(labels.contains(&"Open in".to_string()), "{labels:?}");
+    app.invoke_menu_sub("menu-open".into());
+    let entries = app.get_menu_sub_entries();
+    let labels: Vec<String> = (0..entries.row_count())
+        .map(|i| entries.row_data(i).unwrap().label.to_string())
+        .collect();
+    assert_eq!(labels, ["New tab", "Split view", "New window"]);
     app.invoke_action("chat-open-tab".into(), -2);
     assert_eq!(titles(&app).len(), 2);
     state.borrow_mut().open_chat_menu(&app, 4, 10.0, 10.0);

@@ -510,16 +510,21 @@ impl Inbox {
                         loaded?.store_id?
                     };
                     let item = match loaded {
-                        Some(m) => super::forward::item(m),
-                        None => ForwardItem {
-                            icon: icon(match r.kind.as_str() {
+                        Some(m) => super::forward::item(m, |key| self.photos.get(key)),
+                        None => {
+                            let kind = match r.kind.as_str() {
                                 "photo" => "image",
                                 "video" => "video",
                                 "link" => "link",
                                 _ => "file-text",
-                            }),
-                            text: r.title.clone(),
-                        },
+                            };
+                            ForwardItem {
+                                icon: icon(kind),
+                                kind: kind.into(),
+                                text: r.title.clone(),
+                                thumb: r.picture.clone(),
+                            }
+                        }
                     };
                     Some((id, item))
                 })

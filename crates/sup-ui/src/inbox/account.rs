@@ -43,7 +43,7 @@ fn hint(key: PrivacyKey) -> &'static str {
     match key {
         PrivacyKey::LastSeen => "If you hide it, you can't see other people's",
         PrivacyKey::Online => "Same as last seen hides it from those who can't see your last seen",
-        PrivacyKey::Groups => "Others need your permission to add you",
+        PrivacyKey::Groups => "People you leave out can only send you an invite",
         _ => "",
     }
 }
@@ -106,6 +106,8 @@ impl Inbox {
             "open-profile" => Some(Ask::OpenProfile),
             "open-privacy" => Some(Ask::OpenPrivacy),
             "close" => Some(Ask::Close),
+            "resync" => return self.ask(app, Request::ResyncHistory),
+            "unlink" => return self.ask_unlink(app),
             "name" => Some(Ask::Edit(AccountEdit::Name(value.into()))),
             "about" => Some(Ask::Edit(AccountEdit::About(value.into()))),
             "remove-photo" => Some(Ask::Edit(AccountEdit::Photo(None))),

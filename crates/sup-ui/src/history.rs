@@ -42,8 +42,11 @@ pub struct History {
     /// Positions shown when a search filters the conversation.
     filter: RefCell<Option<Vec<usize>>>,
     focused: RefCell<Option<MessageId>>,
-    /// The first unread message when the chat opened, for the divider.
-    unread_from: RefCell<Option<MessageId>>,
+    /// The first unread message when the chat opened and how many there
+    /// were, for the divider.
+    unread_from: RefCell<Option<(MessageId, usize)>>,
+    /// What the in-chat search found, when it shows results in place.
+    found: RefCell<Found>,
     photos: Photos,
     media: Rc<MediaStore>,
     notify: ModelNotify,
@@ -51,6 +54,15 @@ pub struct History {
     /// One chip model per message with reactions. Reusing it keeps the chip
     /// items alive across row updates, so their changes animate.
     chip_models: RefCell<HashMap<MessageId, Rc<VecModel<Chip>>>>,
+}
+
+/// The in-chat search: its words, the messages that hold them and the one
+/// the reader is at.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Found {
+    pub words: Vec<String>,
+    pub hits: Vec<MessageId>,
+    pub at: Option<MessageId>,
 }
 
 /// Reaction chips that animate. A fresh chip grows in when its row is next
@@ -100,6 +112,7 @@ impl History {
             filter: Default::default(),
             focused: Default::default(),
             unread_from: Default::default(),
+            found: Default::default(),
             photos,
             media,
             notify: Default::default(),
@@ -118,6 +131,7 @@ impl History {
         *self.filter.borrow_mut() = None;
         *self.focused.borrow_mut() = None;
         *self.unread_from.borrow_mut() = None;
+        *self.found.borrow_mut() = Found::default();
         self.chip_models.borrow_mut().clear();
         self.notify.reset();
     }
@@ -283,13 +297,46 @@ impl History {
         }
     }
 
-    /// Mark where unread messages start. The divider stays until the chat
-    /// changes.
+    /// Mark where unread messages start. The count is of the messages other
+    /// people sent up to now, and it stays: messages that arrive while the
+    /// chat is open are not unread. The divider goes when the chat changes
+    /// or the user answers.
     pub fn set_unread_from(&self, id: Option<MessageId>) {
-        let old = self.unread_from.replace(id);
-        for id in [old, id].into_iter().flatten() {
+        let mark = id.and_then(|id| {
+            let chat = self.chat.borrow();
+            let chat = chat.borrow();
+            let from = chat.position(id)?;
+            let count = chat.messages()[from..]
+                .iter()
+                .filter(|m| counts_unread(m))
+                .count();
+            (count > 0).then_some((id, count))
+        });
+        let old = self.unread_from.replace(mark);
+        if old == mark {
+            return;
+        }
+        for (id, _) in [old, mark].into_iter().flatten() {
             self.changed(id);
         }
+    }
+
+    /// Show what the search found: its words are marked and the current
+    /// result stands out.
+    pub fn set_found(&self, found: Found) {
+        if *self.found.borrow() == found {
+            return;
+        }
+        let old = self.found.replace(found.clone());
+        if old.words != found.words || old.hits != found.hits {
+            self.changed_many(old.hits.iter().chain(&found.hits).copied());
+        } else {
+            self.changed_many([old.at, found.at].into_iter().flatten());
+        }
+    }
+
+    pub fn found(&self) -> Found {
+        self.found.borrow().clone()
     }
 
     pub fn focused(&self) -> Option<MessageId> {
@@ -312,8 +359,7 @@ impl History {
         // A run is consecutive messages from one sender. Search results
         // stand alone, so each shows its sender.
         let unread_mark = match *self.unread_from.borrow() {
-            Some(first) if first == m.id && !self.is_filtered() => {
-                let n = chat.len() - position;
+            Some((first, n)) if first == m.id && !self.is_filtered() => {
                 if n == 1 {
                     "1 unread message".to_string()
                 } else {
@@ -410,7 +456,23 @@ impl History {
             id: m.id.ui(),
             kind: kind.into(),
             body: m.text.as_str().into(),
-            styled: styled(&m.text),
+            styled: match &*self.found.borrow() {
+                f if f.words.is_empty() => styled(&m.text),
+                f => crate::compose::marking(&f.words, || styled(&m.text)),
+            },
+            found: self.found.borrow().at == Some(m.id),
+            emoji: if m.media.is_none()
+                && quote.is_none()
+                && header.is_none()
+                && system.is_none()
+                && card.card.is_empty()
+                && !m.deleted
+            {
+                crate::text::emoji_only(&m.text)
+            } else {
+                0
+            },
+            starred: m.starred,
             rtl: crate::compose::rtl(&m.text),
             // An album shows when its last item arrived.
             time: match album {
@@ -620,6 +682,11 @@ pub fn styled(text: &str) -> slint::StyledText {
     }
     slint::StyledText::from_markdown(&crate::compose::to_markdown_with(text, &named))
         .unwrap_or_else(|_| slint::StyledText::from_plain_text(text))
+}
+
+/// Whether a message counts as unread: other people's, not notices.
+pub fn counts_unread(m: &Message) -> bool {
+    !m.mine && !m.is_system()
 }
 
 fn initials(name: &str) -> String {

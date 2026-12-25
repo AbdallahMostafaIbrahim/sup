@@ -1,0 +1,513 @@
+// The parts every settings page is built from: headings, groups, notes and
+// one row for each kind of control. Rows grow with the text size, wrap
+// their notes and put the control at the right, or below on a narrow page.
+import { SingleLine, Label, Theme, Motion, Ease, IconBtn, MenuItem, Density, Type, Radius, Elevation, Segmented, Switch, FocusAt } from "controls.slint";
+
+// A title above a group. It lines up with the row labels.
+export component Heading inherits Rectangle {
+    in property <string> text;
+    // The first thing on a page needs no space above it.
+    in property <bool> first;
+    height: Density.px(root.first ? 28px : 52px);
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+    Label {
+        x: 12px; y: 0; width: parent.width - 24px; height: parent.height - 8px;
+        text: root.text; font-size: Type.body; font-weight: 600; color: Theme.text; vertical-alignment: bottom;
+    }
+}
+
+// Space between two groups without a title.
+export component Gap inherits Rectangle { height: 20px; }
+
+// A plate that holds rows. Each row draws a hairline above itself, and the
+// first one is clipped away.
+export component Group inherits Rectangle {
+    border-radius: Radius.lg; background: Theme.light ? Theme.surface : Theme.raised; clip: true;
+    height: inner.preferred-height - 1px;
+    inner := VerticalLayout { y: -1px; height: self.preferred-height; @children }
+    Rectangle { border-radius: Radius.lg; border-width: 1px; border-color: Theme.edge-soft; }
+}
+
+// A line of explanation under a group.
+export component Note inherits Rectangle {
+    in property <string> text;
+    in property <bool> alert;
+    height: root.text == "" ? 0px : note.preferred-height + 8px;
+    note := Text {
+        x: 12px; y: 8px; width: parent.width - 24px; height: self.preferred-height; text: root.text;
+        font-size: Type.small; color: root.alert ? Theme.danger-ink : Theme.muted; wrap: word-wrap;
+    }
+}
+
+// Rows that come and go with a switch. They unfold, unless the page itself
+// just opened.
+export component Reveal inherits Rectangle {
+    in property <bool> still;
+    private property <bool> shown;
+    // Reading `t` first gives it a start value. Slint does not animate a
+    // binding's first evaluation.
+    private property <float> t: root.shown ? 1 : 0;
+    animate t { duration: root.still ? 0ms : Motion.pop; easing: Ease.settle; }
+    init => { if root.t < 1 { root.shown = true; } }
+    clip: true;
+    height: inner.preferred-height * root.t;
+    opacity: root.t;
+    inner := VerticalLayout { y: 0; height: self.preferred-height; @children }
+}
+
+// The words of a row, its hairline and its states. `need` is the height
+// the words ask for.
+component Face inherits Rectangle {
+    in property <string> label;
+    in property <string> note;
+    in property <bool> alert;
+    in property <bool> enabled: true;
+    in property <bool> line;
+    in property <bool> focused;
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <int> weight: 400;
+    // Space before the words, and for the control after them.
+    in property <length> lead;
+    in property <length> room;
+    out property <length> need: max(Density.px(44px), words.preferred-height + Density.px(20px));
+    background: root.pressed ? Theme.wash-strong : root.hovered ? Theme.wash : transparent;
+    animate background { duration: Motion.quick; }
+    if root.line: Rectangle { x: 12px; y: 0; width: parent.width - 24px; height: 1px; background: Theme.edge-soft.transparentize(35%); }
+    words := VerticalLayout {
+        x: 12px + root.lead; y: (parent.height - self.height) / 2;
+        width: parent.width - self.x - 12px - (root.room > 0px ? root.room + 16px : 0px); height: self.preferred-height;
+        spacing: 2px;
+        Text { text: root.label; font-size: Type.message; font-weight: root.weight; color: root.enabled ? Theme.text : Theme.muted; wrap: word-wrap; }
+        if root.note != "": Text { text: root.note; font-size: Type.small; color: root.alert ? Theme.danger-ink : Theme.muted; wrap: word-wrap; }
+    }
+    if root.focused: Rectangle {
+        x: 2px; y: 3px; width: parent.width - 4px; height: parent.height - 5px;
+        border-radius: Radius.md; border-width: 2px; border-color: Theme.mint;
+    }
+}
+
+// An on and off setting. Dialogs use it too, without the hairline.
+export component ToggleRow inherits FocusScope {
+    focus-on-click: false;
+    in property <string> label;
+    in property <string> note;
+    in property <bool> on;
+    in property <bool> line;
+    callback toggled();
+    height: face.need;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.toggled(); } }
+    changed has-focus => { if self.has-focus { FocusAt.show(self.absolute-position.y, self.height); } }
+    key-pressed(e) => {
+        if root.enabled && (e.text == " " || e.text == Key.Return) { root.toggled(); return accept; }
+        return reject;
+    }
+    face := Face {
+        width: parent.width; height: parent.height;
+        label: root.label; note: root.note; enabled: root.enabled; line: root.line; room: 38px;
+        focused: root.has-focus; pressed: area.pressed && root.enabled; hovered: area.has-hover && root.enabled;
+    }
+    Switch { x: parent.width - self.width - 12px; on: root.on; enabled: root.enabled; }
+    area := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { if root.enabled { root.toggled(); } }
+    }
+}
+
+export component SwitchRow inherits ToggleRow { line: true; }
+
+// One choice out of a few, side by side.
+export component SegmentRow inherits Rectangle {
+    in property <string> label;
+    in property <string> note;
+    in property <[string]> options;
+    in property <int> current;
+    in property <int> settable: root.options.length;
+    in property <bool> enabled: true;
+    // The width of one choice.
+    in property <length> cell: Density.px(90px);
+    callback pick(int);
+    private property <length> ideal: root.options.length * root.cell + 6px;
+    private property <bool> beside: root.width - root.ideal >= Density.px(210px);
+    height: root.beside ? max(face.need, control.height + Density.px(18px)) : face.need + control.height + Density.px(4px);
+    face := Face {
+        width: parent.width; y: 0; height: root.beside ? parent.height : self.need;
+        label: root.label; note: root.note; enabled: root.enabled; line: true; room: root.beside ? root.ideal : 0px;
+    }
+    control := Segmented {
+        x: root.beside ? parent.width - self.width - 12px : 12px;
+        y: root.beside ? (parent.height - self.height) / 2 : face.need - Density.px(6px);
+        width: root.beside ? root.ideal : parent.width - 24px;
+        label: root.label; accessible-description: root.note;
+        options: root.options; current: root.current; settable: root.settable; enabled: root.enabled;
+        picked(i) => { root.pick(i); }
+    }
+}
+
+// One choice in a list: a radio dot and a label. Space or Enter picks it.
+export component RadioRow inherits FocusScope {
+    focus-on-click: false;
+    in property <string> label;
+    in property <string> note;
+    in property <bool> on;
+    callback picked();
+    height: face.need;
+    accessible-role: checkbox;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.picked(); } }
+    changed has-focus => { if self.has-focus { FocusAt.show(self.absolute-position.y, self.height); } }
+    key-pressed(e) => {
+        if root.enabled && (e.text == " " || e.text == Key.Return) { root.picked(); return accept; }
+        return reject;
+    }
+    face := Face {
+        width: parent.width; height: parent.height; line: true; lead: 30px;
+        label: root.label; note: root.note; enabled: root.enabled;
+        focused: root.has-focus; pressed: area.pressed && root.enabled; hovered: area.has-hover && root.enabled;
+    }
+    Rectangle {
+        x: 12px; width: 18px; height: 18px; border-radius: self.height / 2;
+        opacity: root.enabled ? 1 : 0.5;
+        background: root.on ? Theme.mint : transparent;
+        border-width: root.on ? 0px : 2px; border-color: Theme.badge-muted;
+        animate background { duration: Motion.hover; }
+        Rectangle {
+            width: root.on ? 8px : 0px; height: self.width; border-radius: self.width / 2; background: Theme.on-accent;
+            animate width { duration: Motion.menu; easing: Ease.settle; }
+        }
+    }
+    area := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => { if root.enabled { root.picked(); } }
+    }
+}
+
+// A size changed in steps: Left and Right, or the buttons.
+export component StepRow inherits FocusScope {
+    focus-on-click: false;
+    in property <string> label;
+    in property <string> note;
+    in property <string> value;
+    callback step(int);
+    height: face.need;
+    accessible-role: spinbox;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-value: root.value;
+    accessible-enabled: root.enabled;
+    accessible-action-increment => { if root.enabled { root.step(1); } }
+    accessible-action-decrement => { if root.enabled { root.step(-1); } }
+    changed has-focus => { if self.has-focus { FocusAt.show(self.absolute-position.y, self.height); } }
+    key-pressed(e) => {
+        if !root.enabled { return reject; }
+        if e.text == Key.LeftArrow || e.text == "-" { root.step(-1); return accept; }
+        if e.text == Key.RightArrow || e.text == "+" { root.step(1); return accept; }
+        return reject;
+    }
+    face := Face {
+        width: parent.width; height: parent.height; line: true; room: buttons.width;
+        label: root.label; note: root.note; enabled: root.enabled; focused: root.has-focus;
+    }
+    buttons := Rectangle {
+        x: parent.width - self.width - 8px; width: 72px + Density.px(54px); height: 36px;
+        IconBtn {
+            x: 0; enabled: root.enabled; tab-stop: false; glyph: 16px; label: "Decrease " + root.label.to-lowercase();
+            icon: @image-url("../../../assets/icons/minus.svg");
+            fired => { root.step(-1); }
+        }
+        Label { x: 36px; width: parent.width - 72px; horizontal-alignment: center; text: root.value; color: root.enabled ? Theme.text : Theme.muted; }
+        IconBtn {
+            x: parent.width - self.width; enabled: root.enabled; tab-stop: false; glyph: 16px; label: "Increase " + root.label.to-lowercase();
+            icon: @image-url("../../../assets/icons/plus.svg");
+            fired => { root.step(1); }
+        }
+    }
+}
+
+// The open pop-up menu. A MenuRow fills it in and keeps the focus and the
+// keys; RowMenuLayer draws it.
+export global RowMenu {
+    in-out property <bool> on;
+    in-out property <string> key;
+    in-out property <[string]> options;
+    // The choice in use, or -1, and the one under the pointer or arrows.
+    in-out property <int> current;
+    in-out property <int> at;
+    // The control, in window coordinates, and the menu's width.
+    in-out property <length> x;
+    in-out property <length> y;
+    in-out property <length> w;
+    in-out property <length> h;
+    in-out property <length> width;
+    // A click picked `at`. The row whose key matches acts on it.
+    in-out property <int> turn;
+    out property <image> blank;
+}
+
+// One choice out of many: the value and a pop-up menu with all of them.
+// Space opens it. Left and Right step through without opening it.
+export component MenuRow inherits FocusScope {
+    focus-on-click: false;
+    in property <string> key;
+    in property <string> label;
+    in property <string> note;
+    in property <[string]> options;
+    in property <int> current;
+    in property <string> value: root.current >= 0 ? root.options[root.current] : "";
+    in property <length> menu-width: Density.px(200px);
+    callback pick(int);
+    callback step(int);
+    private property <bool> open: RowMenu.on && RowMenu.key == root.key;
+    // Opened with the pointer: no ring until a key moves.
+    private property <bool> by-pointer;
+    private property <int> turn: RowMenu.turn;
+    changed turn => { if RowMenu.key == root.key { root.pick(RowMenu.at); } }
+    changed has-focus => {
+        if self.has-focus { FocusAt.show(self.absolute-position.y, self.height); }
+        else { root.by-pointer = false; if root.open { RowMenu.on = false; } }
+    }
+    height: face.need;
+    accessible-role: combobox;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-value: root.value;
+    accessible-enabled: root.enabled;
+    accessible-expandable: true;
+    accessible-expanded: root.open;
+    accessible-action-expand => { root.toggle(); }
+    accessible-action-default => { root.toggle(); }
+    function toggle() {
+        if !root.enabled { return; }
+        if root.open { RowMenu.on = false; return; }
+        RowMenu.key = root.key; RowMenu.options = root.options; RowMenu.current = root.current;
+        RowMenu.at = max(0, root.current);
+        RowMenu.x = control.absolute-position.x; RowMenu.y = control.absolute-position.y;
+        RowMenu.w = control.width; RowMenu.h = control.height; RowMenu.width = root.menu-width;
+        RowMenu.on = true;
+    }
+    key-pressed(e) => {
+        if !root.enabled { return reject; }
+        if !root.open {
+            if e.text == " " || e.text == Key.Return || e.text == Key.DownArrow || e.text == Key.UpArrow { root.by-pointer = false; root.toggle(); return accept; }
+            if e.text == Key.LeftArrow { root.step(-1); return accept; }
+            if e.text == Key.RightArrow { root.step(1); return accept; }
+            return reject;
+        }
+        if e.text == Key.Tab || e.text == Key.Backtab { RowMenu.on = false; return reject; }
+        if e.text == Key.Escape { RowMenu.on = false; return accept; }
+        if e.text == Key.DownArrow { RowMenu.at = min(root.options.length - 1, RowMenu.at + 1); }
+        if e.text == Key.UpArrow { RowMenu.at = max(0, RowMenu.at - 1); }
+        if e.text == Key.Home { RowMenu.at = 0; }
+        if e.text == Key.End { RowMenu.at = root.options.length - 1; }
+        if e.text == " " || e.text == Key.Return { RowMenu.on = false; root.pick(RowMenu.at); }
+        return accept;
+    }
+    face := Face {
+        width: parent.width; height: parent.height; line: true; room: control.width;
+        label: root.label; note: root.note; enabled: root.enabled;
+        focused: root.has-focus && !root.by-pointer;
+    }
+    control := Rectangle {
+        x: parent.width - self.width - 12px; width: words.width + 40px; height: Density.px(28px); border-radius: Radius.md;
+        opacity: root.enabled ? 1 : 0.5;
+        background: area.pressed || root.open ? Theme.button-press : area.has-hover && root.enabled ? Theme.button-hover : Theme.button;
+        animate background { duration: Motion.quick; }
+        words := Label { x: 12px; width: min(self.preferred-width, root.width * 0.5); text: root.value; }
+        // A caret up over a caret down.
+        Image { x: parent.width - 21px; y: parent.height / 2 - 9px; width: 10px; height: 10px; source: @image-url("../../../assets/icons/chevron-right.svg"); colorize: Theme.icon; transform-rotation: -90deg; }
+        Image { x: parent.width - 21px; y: parent.height / 2 - 1px; width: 10px; height: 10px; source: @image-url("../../../assets/icons/chevron-right.svg"); colorize: Theme.icon; transform-rotation: 90deg; }
+    }
+    area := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if !root.enabled { return; }
+            if !root.has-focus { root.by-pointer = true; }
+            root.focus();
+            root.toggle();
+        }
+    }
+}
+
+// Draws the pop-up menu over the page. The panel has one, as its last child.
+export component RowMenuLayer inherits Rectangle {
+    accessible-role: none;
+    if RowMenu.on: TouchArea {
+        clicked => { RowMenu.on = false; }
+        // The page stays still under an open menu.
+        scroll-event(e) => { return accept; }
+    }
+    if RowMenu.on: menu := Rectangle {
+        property <length> cell: Density.px(34px);
+        property <length> all: RowMenu.options.length * cell;
+        property <length> under: RowMenu.y - root.absolute-position.y + RowMenu.h + 4px;
+        property <bool> up: under + self.height > root.height - 12px;
+        property <bool> shown;
+        // Reading `t` first gives it a start value. Slint does not animate a
+        // binding's first evaluation.
+        property <float> t: shown ? 1 : 0;
+        animate t { duration: Motion.menu; easing: Ease.settle; }
+        init => {
+            if self.t < 1 { self.shown = true; }
+            flick.content-y = clamp(flick.height / 2 - (RowMenu.at + 0.5) * self.cell, flick.height - self.all, 0px);
+        }
+        property <int> at: RowMenu.at;
+        changed at => {
+            if flick.content-y + self.at * self.cell < 0px { flick.content-y = -self.at * self.cell; }
+            else if flick.content-y + (self.at + 1) * self.cell > flick.height { flick.content-y = flick.height - (self.at + 1) * self.cell; }
+        }
+        width: RowMenu.width; height: min(self.all + 12px, min(Density.px(300px), root.height - 24px));
+        x: clamp(RowMenu.x - root.absolute-position.x + RowMenu.w - self.width, 8px, root.width - self.width - 8px);
+        y: clamp(self.up ? RowMenu.y - root.absolute-position.y - self.height - 4px : self.under, 12px, max(12px, root.height - self.height - 12px));
+        opacity: self.t;
+        transform-scale: Motion.reduce ? 1 : 0.96 + 0.04 * self.t;
+        transform-origin: { x: self.width - 24px, y: self.up ? self.height : 0px };
+        border-radius: Radius.lg; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
+        drop-shadow-blur: Elevation.mid-blur; drop-shadow-offset-y: Elevation.mid-y; drop-shadow-color: Elevation.mid;
+        accessible-role: list;
+        TouchArea {}
+        flick := Flickable {
+            x: 6px; y: 6px; width: parent.width - 12px; height: parent.height - 12px;
+            content-width: self.width; content-height: menu.all;
+            for option[i] in RowMenu.options: MenuItem {
+                y: i * menu.cell; width: parent.width;
+                label: option; tab-stop: false; current: RowMenu.at == i;
+                icon: RowMenu.current == i ? @image-url("../../../assets/icons/check.svg") : RowMenu.blank;
+                hovered => { RowMenu.at = i; }
+                fired => { RowMenu.at = i; RowMenu.on = false; RowMenu.turn += 1; }
+            }
+        }
+    }
+}
+
+// A value Sup shows but does not change here.
+export component InfoRow inherits Rectangle {
+    in property <string> label;
+    in property <string> note;
+    in property <string> value;
+    height: max(face.need, words.preferred-height + Density.px(20px));
+    accessible-role: text;
+    accessible-label: root.value == "" ? root.label : root.label + ": " + root.value;
+    accessible-description: root.note;
+    face := Face {
+        width: parent.width; height: parent.height; line: true; room: words.width;
+        label: root.label; note: root.note;
+    }
+    words := Text {
+        x: parent.width - self.width - 12px; y: 0; height: parent.height;
+        width: min(self.preferred-width, parent.width * 0.6); wrap: word-wrap;
+        horizontal-alignment: right; vertical-alignment: center;
+        text: root.value; font-size: Type.message; color: Theme.muted;
+    }
+}
+
+// A quiet line in a group with nothing to show yet.
+export component EmptyRow inherits Rectangle {
+    in property <string> text;
+    height: words.preferred-height + Density.px(26px);
+    words := Text { x: 12px; width: parent.width - 24px; text: root.text; font-size: Type.message; color: Theme.muted; wrap: word-wrap; vertical-alignment: center; }
+}
+
+// Opens another page, or something outside Sup when `out` is set.
+export component LinkRow inherits FocusScope {
+    focus-on-click: false;
+    in property <string> label;
+    in property <string> note;
+    in property <string> value;
+    in property <bool> out;
+    callback open();
+    height: face.need;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-description: root.note;
+    accessible-action-default => { root.open(); }
+    changed has-focus => { if self.has-focus { FocusAt.show(self.absolute-position.y, self.height); } }
+    key-pressed(e) => {
+        if e.text == " " || e.text == Key.Return { root.open(); return accept; }
+        return reject;
+    }
+    face := Face {
+        width: parent.width; height: parent.height; line: true; room: words.width + 24px;
+        label: root.label; note: root.note;
+        focused: root.has-focus; pressed: area.pressed; hovered: area.has-hover;
+    }
+    words := Label { x: parent.width - self.width - 36px; width: min(self.preferred-width, parent.width * 0.5); text: root.value; color: Theme.muted; }
+    Image {
+        x: parent.width - 28px; width: 16px; height: 16px; colorize: Theme.muted;
+        source: root.out ? @image-url("../../../assets/icons/external-link.svg") : @image-url("../../../assets/icons/chevron-right.svg");
+    }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+}
+
+// Words with buttons at the right, or below when they need the width.
+export component ActionRow inherits Rectangle {
+    in property <string> label;
+    in property <string> note;
+    in property <bool> alert;
+    private property <bool> beside: side.preferred-width <= root.width * 0.55;
+    height: root.beside ? max(face.need, side.height + Density.px(20px)) : face.need + side.height + Density.px(4px);
+    face := Face {
+        y: 0; width: parent.width; height: root.beside ? parent.height : self.need; line: true;
+        label: root.label; note: root.note; alert: root.alert;
+        room: root.beside ? side.width : 0px;
+    }
+    side := HorizontalLayout {
+        x: root.beside ? parent.width - self.width - 12px : 12px;
+        y: root.beside ? (parent.height - self.height) / 2 : face.need - Density.px(6px);
+        width: self.preferred-width; height: self.preferred-height; spacing: 8px;
+        @children
+    }
+}
+
+// A thin bar for something in progress.
+export component Progress inherits Rectangle {
+    in property <float> value;
+    in property <string> label;
+    height: 6px; border-radius: self.height / 2; clip: true;
+    background: Theme.light ? Theme.track.transparentize(50%) : Theme.base;
+    accessible-role: progress-indicator;
+    accessible-label: root.label;
+    accessible-value: round(root.value * 100) + "%";
+    Rectangle {
+        x: 0; width: parent.width * clamp(root.value, 0, 1); background: Theme.mint;
+        animate width { duration: Motion.slide; easing: Ease.settle; }
+    }
+}
+
+// A passcode field. The text never leaves Slint except through callbacks.
+export component Secret inherits Rectangle {
+    in property <string> hint;
+    in-out property <string> text <=> input.text;
+    // Space at the right for a button inside the field.
+    in property <length> room;
+    callback accepted();
+    callback escape();
+    forward-focus: input;
+    height: Density.px(36px); border-radius: Radius.md; background: Theme.field;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.mint : Theme.line;
+    private property <bool> focused: input.has-focus;
+    changed focused => { if self.focused { FocusAt.show(self.absolute-position.y, self.height); } }
+    if input.empty: Label { x: 12px; width: parent.width - 24px - root.room; text: root.hint; color: Theme.muted; font-size: Type.message; }
+    input := SingleLine {
+        x: 12px; width: parent.width - 24px - root.room; height: parent.height;
+        input-type: password;
+        label: root.hint;
+        ink: Theme.text; font-size: Type.message;
+        accepted => { root.accepted(); }
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.escape(); return accept; }
+            return reject;
+        }
+    }
+}

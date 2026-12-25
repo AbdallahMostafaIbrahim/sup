@@ -1,4 +1,4 @@
-import {KeyButton, Theme, Label, Motion} from "controls.slint";
+import {KeyButton, Theme, Label, Motion, Density, Type, Radius} from "controls.slint";
 
 // A file waiting in the composer. `x` and `w` place it in the tray.
 export struct Attachment { name:string, meta:string, thumb:image, has-thumb:bool, x:length, w:length }
@@ -42,7 +42,7 @@ export component AttachTray inherits Rectangle {
         z: self.lifted ? 1 : 0;
         width: item.w;
         height: 64px;
-        border-radius: 9px;
+        border-radius: Radius.md;
         background: Theme.well;
         clip: true;
         opacity: self.lifted ? 0.92 : 1;
@@ -52,11 +52,11 @@ export component AttachTray inherits Rectangle {
         if item.has-thumb: Image { width: parent.width; height: parent.height; source: item.thumb; image-fit: cover; }
         if !item.has-thumb: Rectangle {
             Rectangle {
-                x: 10px; width: 36px; height: 36px; border-radius: 8px; background: Theme.wash-strong;
+                x: 10px; width: 36px; height: 36px; border-radius: Radius.md; background: Theme.wash-strong;
                 Image { width: 20px; height: 20px; source: @image-url("../../../assets/icons/file-text.svg"); colorize: Theme.text; }
             }
-            Label { x: 54px; y: 12px; height: 20px; width: parent.width - 86px; text: item.name; font-weight: 600; font-size: 13px; }
-            Label { x: 54px; y: 32px; height: 18px; width: parent.width - 86px; text: item.meta; font-size: 12px; color: Theme.muted; }
+            Label { x: 54px; y: 32px - Density.px(20px); height: Density.px(20px); width: parent.width - 86px; text: item.name; font-weight: 600; font-size: Type.body; }
+            Label { x: 54px; y: 32px; height: Density.px(18px); width: parent.width - 86px; text: item.meta; font-size: Type.small; color: Theme.muted; }
         }
         keys := FocusScope {
             focus-on-click: false;
@@ -95,9 +95,9 @@ export component AttachTray inherits Rectangle {
             }
             clicked => { if !self.was-dragged && item.has-thumb { root.open(i); } }
         }
-        if keys.has-focus: Rectangle { border-radius: 9px; border-width: 2px; border-color: Theme.mint; }
+        if keys.has-focus: Rectangle { border-radius: Radius.md; border-width: 2px; border-color: Theme.mint; }
         Rectangle {
-            x: parent.width - 26px; y: 4px; width: 22px; height: 22px; border-radius: 11px;
+            x: parent.width - 26px; y: 4px; width: 22px; height: 22px; border-radius: self.height / 2;
             background: close.has-hover ? #000000c0 : #00000088;
             accessible-role: button; accessible-label: "Remove " + item.name;
             accessible-action-default => { root.remove(i); }
@@ -118,7 +118,7 @@ export component UploadBar inherits Rectangle {
     in property <string> note;
     in property <bool> compact;
     callback toggle();
-    height: root.compact ? 56px : 40px;
+    height: Density.px(root.compact ? 56px : 40px);
     background: root.compact ? transparent : #0b0e10c0;
     accessible-role: progress-indicator;
     accessible-label: root.note;
@@ -126,24 +126,24 @@ export component UploadBar inherits Rectangle {
     accessible-value-minimum: 0;
     accessible-value-maximum: 100;
     if !root.compact: Label {
-        x: 12px; y: 5px; width: parent.width - 60px; height: 18px;
-        text: root.note; font-size: 12px; color: #ffffff;
+        x: 12px; y: Density.px(5px); width: parent.width - 60px; height: Density.px(18px);
+        text: root.note; font-size: Type.small; color: #ffffff;
     }
     Rectangle {
         x: root.compact ? 58px : 12px;
-        y: root.compact ? parent.height - 7px : 27px;
+        y: root.compact ? parent.height - 7px : Density.px(27px);
         width: parent.width - self.x - (root.compact ? 88px : 52px);
-        height: 4px; border-radius: 2px;
+        height: 4px; border-radius: self.height / 2;
         background: root.compact ? Theme.wash-strong : #ffffff38;
         Rectangle {
-            x: 0; width: parent.width * root.fraction; border-radius: 2px;
+            x: 0; width: parent.width * root.fraction; border-radius: self.height / 2;
             background: root.paused ? (root.compact ? Theme.muted : #ffffffb0) : Theme.mint;
             animate width { duration: Motion.quick; easing: ease-out; }
         }
     }
     Rectangle {
         x: parent.width - (root.compact ? 56px : 42px);
-        y: root.compact ? 10px : 4px;
+        y: (parent.height - self.height) / 2;
         width: root.compact ? 36px : 32px; height: self.width; border-radius: self.width / 2;
         background: toggle-area.has-hover ? (root.compact ? Theme.wash-strong : #ffffff2e) : (root.compact ? Theme.wash : transparent);
         animate background { duration: Motion.hover; }
@@ -161,26 +161,26 @@ export component UploadBar inherits Rectangle {
 }
 
 // Shown over a photo, sticker or video that is not on this PC yet.
-// `state` is remote, loading, failed or gone.
+// `state` is remote, loading, failed or gone. A failed one is a small
+// button that says what a click does.
 export component MediaBadge inherits Rectangle {
     in property <string> state;
     in property <string> note;
-    width: row.preferred-width + 24px;
-    height: 34px;
-    border-radius: 17px;
-    background: #0b0e10c8;
+    private property <bool> failed: root.state == "failed";
+    width: words.preferred-width + (root.failed ? 48px : 50px);
+    height: Density.px(root.failed ? 28px : 34px);
+    border-radius: root.failed ? Radius.md : self.height / 2;
+    background: root.failed ? #0b0e10e0 : #0b0e10c8;
+    border-width: root.failed ? 1px : 0px; border-color: #ffffff30;
     accessible-role: button;
     accessible-label: note;
-    row := HorizontalLayout {
-        padding-left: 12px; spacing: 7px; alignment: center;
-        Image {
-            y: 9px; width: 16px; height: 16px;
-            source: root.state == "remote" ? @image-url("../../../assets/icons/download.svg")
-                : root.state == "loading" ? @image-url("../../../assets/icons/clock.svg")
-                : root.state == "gone" ? @image-url("../../../assets/icons/x.svg")
-                : @image-url("../../../assets/icons/rotate-cw.svg");
-            colorize: root.state == "failed" ? #ffaba5 : #ffffff;
-        }
-        Label { text: root.note; color: #ffffff; font-size: 12px; font-weight: 600; }
+    Image {
+        x: 12px; width: root.failed ? 14px : 16px; height: self.width;
+        source: root.state == "remote" ? @image-url("../../../assets/icons/download.svg")
+            : root.state == "loading" ? @image-url("../../../assets/icons/clock.svg")
+            : root.state == "gone" ? @image-url("../../../assets/icons/x.svg")
+            : @image-url("../../../assets/icons/rotate-cw.svg");
+        colorize: #ffffff;
     }
+    words := Label { x: root.failed ? 34px : 36px; width: self.preferred-width; text: root.note; color: #ffffff; font-size: Type.small; font-weight: 600; }
 }

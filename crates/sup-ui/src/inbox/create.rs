@@ -8,6 +8,7 @@
 //! the user first; Sup reads the location only on that click.
 
 use super::{Inbox, entry, list};
+use crate::when::{self, parse_when};
 use crate::{App, Create, Person, PollRow, history::sender_color};
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::rc::Rc;
@@ -53,6 +54,12 @@ pub(crate) struct Creating {
     shown: Vec<usize>,
     /// Picked addresses, in the order they were picked.
     picked: Vec<String>,
+    /// The open calendar.
+    calendar: when::Calendar,
+    /// What the open list of times offers.
+    times: Vec<chrono::NaiveDateTime>,
+    /// The start the end was last set against. The end moves with it.
+    start: Option<i64>,
     /// A location lookup on its way.
     locator: Option<slint::Timer>,
 }
@@ -107,60 +114,6 @@ pub(crate) fn menu_letter(entries: &[(String, bool)], from: i32, key: &str) -> (
         .find(|&i| i as i32 > from)
         .or(hits.first().copied());
     (next.map_or(-1, |i| i as i32), hits.len() == 1)
-}
-
-/// A start or end from the event dialog's date and time, in Unix
-/// milliseconds of local time. Dates read as 2026-12-31, 31/12/2026 or
-/// 31-12-2026; times as 19:30, 7:30 pm or 19. Arabic-Indic digits count.
-pub(crate) fn parse_when(date: &str, time: &str) -> Option<i64> {
-    use chrono::{NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
-    let ascii = |s: &str| -> String {
-        s.trim()
-            .chars()
-            .map(|c| match c {
-                '\u{0660}'..='\u{0669}' => char::from(b'0' + (c as u32 - 0x0660) as u8),
-                '\u{06F0}'..='\u{06F9}' => char::from(b'0' + (c as u32 - 0x06F0) as u8),
-                '\u{066B}' | '.' => ':',
-                c => c,
-            })
-            .collect::<String>()
-            .to_lowercase()
-    };
-    let date = ascii(date).replace(':', "-");
-    let day = ["%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d"]
-        .iter()
-        .find_map(|f| NaiveDate::parse_from_str(&date, f).ok())?;
-    let time = ascii(time).replace(' ', "");
-    let (time, pm, am) = if let Some(t) = time.strip_suffix("pm") {
-        (t.to_owned(), true, false)
-    } else if let Some(t) = time.strip_suffix("am") {
-        (t.to_owned(), false, true)
-    } else {
-        (time, false, false)
-    };
-    let mut clock = NaiveTime::parse_from_str(&time, "%H:%M").ok().or_else(|| {
-        let hour: u32 = time.parse().ok()?;
-        NaiveTime::from_hms_opt(hour, 0, 0)
-    })?;
-    use chrono::Timelike;
-    if pm || am {
-        let hour = clock.hour();
-        if hour == 0 || hour > 12 {
-            return None;
-        }
-        let hour = match (hour, pm) {
-            (12, false) => 0,
-            (12, true) => 12,
-            (h, true) => h + 12,
-            (h, false) => h,
-        };
-        clock = clock.with_hour(hour)?;
-    }
-    let at = NaiveDateTime::new(day, clock);
-    chrono::Local
-        .from_local_datetime(&at)
-        .earliest()
-        .map(|t| t.timestamp_millis())
 }
 
 /// What a location lookup found, or why it failed.
@@ -296,11 +249,13 @@ impl Inbox {
                 g.set_event_name("".into());
                 g.set_event_description("".into());
                 g.set_event_place("".into());
-                g.set_event_date(start.format("%Y-%m-%d").to_string().into());
+                let today = chrono::Local::now().date_naive();
+                let end = start + chrono::Duration::hours(1);
+                g.set_event_part(0);
+                g.set_event_date(when::show_date(start.date_naive(), today).into());
                 g.set_event_time(start.format("%H:00").to_string().into());
                 g.set_event_ends(false);
-                g.set_event_end_date(start.format("%Y-%m-%d").to_string().into());
-                let end = start + chrono::Duration::hours(1);
+                g.set_event_end_date(when::show_date(end.date_naive(), today).into());
                 g.set_event_end_time(end.format("%H:00").to_string().into());
                 self.event_edited(app);
             }
@@ -566,10 +521,25 @@ impl Inbox {
         self.creating.locator = Some(timer);
     }
 
-    /// The event's date or time changed: preview when it runs.
+    /// The event's date or time changed: check when it runs. The end moves
+    /// with the start, so the event keeps its length.
     pub(crate) fn event_edited(&mut self, app: &App) {
         let g = app.global::<Create>();
         g.set_error("".into());
+        let start = parse_when(g.get_event_date().as_str(), g.get_event_time().as_str());
+        if let Some(start) = start {
+            let end = parse_when(
+                g.get_event_end_date().as_str(),
+                g.get_event_end_time().as_str(),
+            );
+            if let (Some(old), Some(end)) = (self.creating.start, end)
+                && old != start
+                && let Some(end) = when::local(end + start - old)
+            {
+                self.set_end(app, end);
+            }
+            self.creating.start = Some(start);
+        }
         match self.event_times(app) {
             Ok((start, end)) => {
                 let when = crate::rich::event_time(start, end).unwrap_or_default();
@@ -581,22 +551,174 @@ impl Inbox {
                 g.set_event_when_ok(false);
             }
         }
+        // An open calendar follows what is typed.
+        let part = g.get_event_part();
+        if part == 1 || part == 3 {
+            self.event_open(app, part);
+        }
+    }
+
+    fn set_end(&self, app: &App, end: chrono::NaiveDateTime) {
+        let g = app.global::<Create>();
+        let today = chrono::Local::now().date_naive();
+        g.set_event_end_date(when::show_date(end.date(), today).into());
+        g.set_event_end_time(end.format("%H:%M").to_string().into());
     }
 
     fn event_times(&self, app: &App) -> Result<(i64, i64), &'static str> {
         let g = app.global::<Create>();
         let start = parse_when(g.get_event_date().as_str(), g.get_event_time().as_str())
-            .ok_or("Use a date like 2026-12-31 and a time like 19:30")?;
+            .ok_or("Use a date like 26 Dec and a time like 19:30")?;
         let end = if g.get_event_ends() {
             parse_when(
                 g.get_event_end_date().as_str(),
                 g.get_event_end_time().as_str(),
             )
-            .ok_or("Use an end date like 2026-12-31 and a time like 21:00")?
+            .ok_or("Use an end date like 26 Dec and a time like 21:00")?
         } else {
             0
         };
         Ok((start, end))
+    }
+
+    /// Open the picker of a date or time field: 1 the start date, 2 the
+    /// start time, 3 the end date, 4 the end time.
+    pub(crate) fn event_open(&mut self, app: &App, part: i32) {
+        let g = app.global::<Create>();
+        let today = chrono::Local::now().date_naive();
+        let start = when::read_date(g.get_event_date().as_str(), today);
+        match part {
+            1 | 3 => {
+                let (picked, first) = if part == 1 {
+                    (start, today)
+                } else {
+                    (
+                        when::read_date(g.get_event_end_date().as_str(), today),
+                        start.unwrap_or(today).max(today),
+                    )
+                };
+                self.creating.calendar = when::Calendar {
+                    cursor: picked.unwrap_or(first).max(first),
+                    picked,
+                    first,
+                };
+                self.render_calendar(app);
+            }
+            2 | 4 => {
+                let (typed, from) = if part == 2 {
+                    (g.get_event_time(), None)
+                } else {
+                    let from = parse_when(g.get_event_date().as_str(), g.get_event_time().as_str())
+                        .and_then(when::local);
+                    (g.get_event_end_time(), from)
+                };
+                let (times, rows): (Vec<_>, Vec<_>) = when::choices(from).into_iter().unzip();
+                // The row at the typed time, or the last one before it.
+                let at = when::read_time(typed.as_str()).map_or(0, |t| {
+                    let after = |c: &chrono::NaiveDateTime| {
+                        t.signed_duration_since(c.time())
+                            .num_minutes()
+                            .rem_euclid(1440)
+                    };
+                    (0..times.len())
+                        .min_by_key(|&i| after(&times[i]))
+                        .unwrap_or(0)
+                });
+                self.creating.times = times;
+                g.set_time_index(at as i32);
+                g.set_times(list(rows));
+            }
+            _ => return,
+        }
+        g.set_event_part(part);
+    }
+
+    fn render_calendar(&self, app: &App) {
+        let g = app.global::<Create>();
+        let today = chrono::Local::now().date_naive();
+        g.set_cal_title(self.creating.calendar.title().into());
+        g.set_cal_days(list(self.creating.calendar.days(today)));
+    }
+
+    pub(crate) fn cal_month(&mut self, app: &App, n: i32) {
+        self.creating.calendar.move_months(n);
+        self.render_calendar(app);
+    }
+
+    pub(crate) fn cal_move(&mut self, app: &App, n: i32) {
+        self.creating.calendar.move_days(n.into());
+        self.render_calendar(app);
+    }
+
+    pub(crate) fn cal_pick(&mut self, app: &App, cell: i32) {
+        let g = app.global::<Create>();
+        let cal = &self.creating.calendar;
+        let day = usize::try_from(cell).map_or(cal.cursor, |i| cal.day(i));
+        if day < cal.first {
+            return;
+        }
+        let text = when::show_date(day, chrono::Local::now().date_naive());
+        match g.get_event_part() {
+            1 => g.set_event_date(text.into()),
+            3 => g.set_event_end_date(text.into()),
+            _ => return,
+        }
+        g.set_event_part(0);
+        self.event_edited(app);
+    }
+
+    pub(crate) fn time_pick(&mut self, app: &App, row: i32) {
+        let g = app.global::<Create>();
+        let Some(&at) = self.creating.times.get(row.max(0) as usize) else {
+            return;
+        };
+        match g.get_event_part() {
+            2 => g.set_event_time(at.format("%H:%M").to_string().into()),
+            // Without a start to count from, only the time is known.
+            4 if parse_when(g.get_event_date().as_str(), g.get_event_time().as_str()).is_none() => {
+                g.set_event_end_time(at.format("%H:%M").to_string().into())
+            }
+            4 => self.set_end(app, at),
+            _ => return,
+        }
+        g.set_event_part(0);
+        self.event_edited(app);
+    }
+
+    /// The focus left a date or time field: write a readable value the way
+    /// Sup shows it.
+    pub(crate) fn event_tidy(&mut self, app: &App, part: i32) {
+        let g = app.global::<Create>();
+        let today = chrono::Local::now().date_naive();
+        let date = |text: slint::SharedString| {
+            when::read_date(text.as_str(), today).map(|d| when::show_date(d, today).into())
+        };
+        let time = |text: slint::SharedString| {
+            when::read_time(text.as_str()).map(|t| t.format("%H:%M").to_string().into())
+        };
+        match part {
+            1 => {
+                if let Some(t) = date(g.get_event_date()) {
+                    g.set_event_date(t);
+                }
+            }
+            2 => {
+                if let Some(t) = time(g.get_event_time()) {
+                    g.set_event_time(t);
+                }
+            }
+            3 => {
+                if let Some(t) = date(g.get_event_end_date()) {
+                    g.set_event_end_date(t);
+                }
+            }
+            4 => {
+                if let Some(t) = time(g.get_event_end_time()) {
+                    g.set_event_end_time(t);
+                }
+            }
+            _ => {}
+        }
     }
 
     /// Send from the open dialog. A problem stays in the dialog as a note.
@@ -776,6 +898,10 @@ impl Inbox {
                 self.create_action(app, "new-event");
                 self.fill_event(app);
             }
+            // The event form with one of its pickers open.
+            "event-date" => self.event_open(app, 1),
+            "event-time" => self.event_open(app, 2),
+            "event-end" => self.event_open(app, 4),
             "created" => {
                 self.create_action(app, "new-poll");
                 self.fill_poll(app);

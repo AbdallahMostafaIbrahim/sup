@@ -163,7 +163,9 @@ impl Inbox {
         }
         entries.push(entry("New folder", "", "folder-new", "folder-plus"));
         if editable {
-            entries.push(entry(&format!("Delete {noun}"), "", "chip-delete", "trash"));
+            let mut delete = entry(&format!("Delete {noun}"), "", "chip-delete", "trash");
+            delete.gap = true;
+            entries.push(delete);
         }
         self.show_menu(app, entries, x, y);
     }
@@ -214,6 +216,7 @@ impl Inbox {
                 self.open_folder(app, None, targets);
             }
             "undo-chats" => self.undo_chats(app),
+            "undo-keys" => self.undo_reset(app),
             "sender-clear" => self.clear_sender(app),
             _ => {
                 if let Some(id) = action.strip_prefix("folder-toggle:") {
@@ -277,6 +280,12 @@ impl Inbox {
         if targets.is_empty() {
             return;
         }
+        let entries = self.folder_entries(&targets);
+        self.chat_menu = targets;
+        self.show_menu(app, entries, x, y);
+    }
+
+    pub(super) fn folder_entries(&self, targets: &[usize]) -> Vec<crate::MenuEntry> {
         let keys: Vec<String> = targets.iter().map(|&i| self.chat_tag(i)).collect();
         let all_synced = targets.iter().all(|&i| self.synced(i));
         let lists = self.folders.synced.iter().filter(|_| all_synced).map(|l| {
@@ -317,8 +326,10 @@ impl Inbox {
             "folder-new",
             "plus",
         ));
-        self.chat_menu = targets;
-        self.show_menu(app, entries, x, y);
+        if let [.., _, new] = &mut entries[..] {
+            new.gap = true;
+        }
+        entries
     }
 
     fn toggle_folder(&mut self, app: &App, id: u32, targets: Vec<usize>) {

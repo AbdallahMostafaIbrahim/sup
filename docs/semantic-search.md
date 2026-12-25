@@ -4,7 +4,7 @@ Type "that restaurant she recommended" or "موعد الدكتور" and Sup also
 
 ## How it works
 
-1. The user turns it on in Settings → Search and sees the download size first.
+1. The user turns it on in Settings → Chats and sees the download size first.
 2. Sup downloads the model from `huggingface.co` at a fixed revision and checks each file's SHA-256.
 3. One background thread turns each message into 256 numbers, newest messages first.
 4. A query becomes 256 numbers too. The closest messages follow the word matches.
@@ -157,7 +157,7 @@ $env:SUP_DATA_DIR = "$env:TEMP\sup-meaning"
 cargo run --release --locked -p sup -- --mock
 ```
 
-Open Settings → Search and turn it on. When it says Ready, press Ctrl+Shift+F and type `cycling trip`.
+Open Settings → Chats and turn it on. When it says Ready, press Ctrl+Shift+F and type `cycling trip`.
 
 ## Limits
 

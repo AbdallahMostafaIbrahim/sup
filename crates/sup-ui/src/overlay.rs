@@ -6,9 +6,8 @@ use super::{Inbox, editable_synced, entry, list, tabbar::Pick};
 use crate::{
     App, Cap, GuideRow, PaletteItem,
     commands::{self, ACTIONS, Ctx, Group, Menu, Part, Refusal, Scope, action, display, fuzzy},
-    history::sender_color,
 };
-use slint::ModelRc;
+use slint::{ComponentHandle, ModelRc};
 use sup_core::{Delivery, Media, MessageId};
 use sup_engine::Request;
 
@@ -17,12 +16,34 @@ use sup_engine::Request;
 pub(super) enum Item {
     Chat(usize),
     Action(&'static str),
+    /// A page of Settings, by its section number.
+    Page(i32),
+    /// Search messages for the typed words.
+    Messages,
 }
+
+/// The pages of Settings: section, name and icon. About is an action of its
+/// own, and the page replaces the action that opens Appearance.
+const PAGES: [(i32, &str, &str); 11] = [
+    (9, "Account", "user"),
+    (0, "General", "settings"),
+    (7, "Appearance", "palette"),
+    (1, "Notifications", "bell"),
+    (2, "Privacy", "lock"),
+    (12, "Chats", "message-circle"),
+    (11, "Search by meaning", "search"),
+    (8, "Quick replies", "message-circle"),
+    (3, "Storage", "storage"),
+    (10, "Assistants", "sparkle"),
+    (5, "Diagnostics", "pulse"),
+];
 
 /// Rows the command menu shows.
 const PALETTE_ROWS: usize = 60;
 /// Chats shown before the user types.
 const RECENT_CHATS: usize = 6;
+/// Chats shown for a query, so commands stay in reach below them.
+const FOUND_CHATS: usize = 12;
 
 #[derive(Default)]
 pub(super) struct Overlay {
@@ -36,6 +57,8 @@ pub(super) struct Overlay {
     pending: Option<String>,
     /// The command menu picks a chat for a new tab, split view or window.
     pick: Option<Pick>,
+    /// The user's shortcuts from before "Reset all", for Undo.
+    before_reset: Vec<(&'static str, String)>,
 }
 
 /// A shortcut as keycaps for the guide, the command menu and the title bar.
@@ -200,18 +223,75 @@ impl Inbox {
     pub(super) fn chat_menu_entries(&self, targets: &[usize]) -> Vec<crate::MenuEntry> {
         let mut ctx = self.ctx(None);
         self.chat_ctx(&mut ctx, targets);
-        ACTIONS
+        let n = targets.len();
+        let mut rows = vec![];
+        for group in commands::CHAT_MENU {
+            let mut gap = !rows.is_empty();
+            for &id in group {
+                // Several chats open only in tabs, so that needs no second
+                // level. A muted chat needs no length to pick.
+                let row = match id {
+                    "menu-mute" if ctx.chats_muted => None,
+                    "menu-mute" if n > 1 => Some(entry(
+                        &format!("Mute {n} chats"),
+                        "",
+                        "menu-mute",
+                        "bell-off",
+                    )),
+                    "menu-mute" => Some(entry("Mute", "", "menu-mute", "bell-off")),
+                    "chat-notify" if !ctx.chats_muted => None,
+                    "menu-open" if n > 1 => None,
+                    "menu-open" => Some(entry("Open in", "", "menu-open", "external-link")),
+                    "chat-open-tab" if n == 1 => None,
+                    id => action(id)
+                        .filter(|a| a.available(&ctx))
+                        .map(|a| self.menu_row(a, &a.label(&ctx))),
+                };
+                let Some(mut row) = row else { continue };
+                row.sub = id.starts_with("menu-") || id == "chat-folder";
+                row.gap = std::mem::take(&mut gap);
+                rows.push(row);
+            }
+        }
+        rows
+    }
+
+    fn menu_row(&self, a: &commands::Action, label: &str) -> crate::MenuEntry {
+        entry(label, &display(self.keymap.keys(a.id)), a.id, a.icon)
+    }
+
+    /// Fill the second level of the chat menu. The chats stay in
+    /// `chat_menu` until an entry runs.
+    pub fn menu_sub(&mut self, app: &App, id: &str) {
+        let mut ctx = self.ctx(None);
+        self.chat_ctx(&mut ctx, &self.chat_menu);
+        let named: &[(&str, &str)] = match id {
+            "menu-mute" => &[
+                ("chat-mute-8h", "For 8 hours"),
+                ("chat-mute-week", "For 1 week"),
+                ("chat-mute-always", "Always"),
+                ("chat-notify", "Notification settings"),
+            ],
+            "menu-open" => &[
+                ("chat-open-tab", "New tab"),
+                ("chat-split", "Split view"),
+                ("chat-window", "New window"),
+            ],
+            _ => &[],
+        };
+        let mut rows: Vec<_> = named
             .iter()
-            .filter(|a| a.menu == Menu::Chat && a.available(&ctx))
-            .map(|a| {
-                entry(
-                    &a.label(&ctx),
-                    &display(self.keymap.keys(a.id)),
-                    a.id,
-                    a.icon,
-                )
+            .filter_map(|&(id, label)| {
+                let a = action(id).filter(|a| a.available(&ctx))?;
+                let mut row = self.menu_row(a, label);
+                row.gap = id == "chat-notify";
+                Some(row)
             })
-            .collect()
+            .collect();
+        if id == "chat-folder" {
+            rows = self.folder_entries(&self.chat_menu);
+        }
+        app.set_menu_sub_entries(list(rows));
     }
 
     /// The context menu entries for a message, or for the selection.
@@ -222,21 +302,22 @@ impl Inbox {
         } else {
             Menu::Message
         };
+        let mut last = None;
         ACTIONS
             .iter()
             .filter(|a| a.menu == kind && a.available(&ctx))
             .map(|a| {
+                let group = commands::message_group(a.id);
+                let gap = last.replace(group).is_some_and(|g| g != group);
                 let run = if a.id == "forward-message" {
                     "forward"
                 } else {
                     a.id
                 };
-                entry(
-                    &a.label(&ctx),
-                    &display(self.keymap.keys(a.id)),
-                    run,
-                    a.icon,
-                )
+                let mut row = self.menu_row(a, &a.label(&ctx));
+                row.action = run.into();
+                row.gap = gap;
+                row
             })
             .collect()
     }
@@ -286,6 +367,22 @@ impl Inbox {
             "palette" => self.open_palette(app),
             "shortcuts" => self.open_guide(app),
             "about" => app.set_modal("about".into()),
+            "settings" => self.open_modal(app, "settings"),
+            // These change what the inbox shows, so they wait until this
+            // call has let go of it.
+            "lock-now" | "privacy" => {
+                let (app, id) = (app.as_weak(), id.to_string());
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    let Some(app) = app.upgrade() else { return };
+                    let prefs = app.global::<crate::Prefs>();
+                    let value = match (id.as_str(), prefs.get_privacy()) {
+                        ("privacy", true) => "off",
+                        ("privacy", false) => "on",
+                        _ => "",
+                    };
+                    prefs.invoke_set(id.into(), value.into());
+                });
+            }
             "resync-history" => self.ask(app, sup_engine::Request::ResyncHistory),
             "unlink" => self.ask_unlink(app),
             "search-all" => self.open_search(app),
@@ -346,7 +443,6 @@ impl Inbox {
             .then(|| self.history.focused())
             .flatten();
         app.set_palette_query("".into());
-        app.set_palette_all(false);
         app.set_palette_index(0);
         self.palette_changed(app);
         self.open_modal(app, "palette");
@@ -361,86 +457,150 @@ impl Inbox {
         self.palette_changed(app);
     }
 
-    /// Rank chats and actions for the query. Available actions come first;
-    /// the All view adds the rest.
+    /// Rank chats and commands for the query. Each has a section, and the
+    /// section with the better match comes first. Commands that do not apply
+    /// here show dimmed, and only when the query names them.
     pub fn palette_changed(&mut self, app: &App) {
-        let query = app.get_palette_query().to_string();
-        let all = app.get_palette_all();
+        let query = app.get_palette_query().trim().to_string();
         let mut ctx = self.ctx(self.overlay.target);
         ctx.side_view = !app.get_side_view().is_empty();
-        let mut scored: Vec<(bool, i32, Item)> = vec![];
         let pick = self.overlay.pick;
+        let mut chats: Vec<(i32, Item)> = vec![];
         for (n, &ci) in self.order.iter().enumerate() {
-            if query.trim().is_empty() && n >= RECENT_CHATS && pick.is_none() {
+            if query.is_empty() && n >= RECENT_CHATS && pick.is_none() {
                 break;
             }
-            if matches!(pick, Some(Pick::Split | Pick::Tab)) && ci == self.current {
+            // The open chat has a tab already. The home page has no open
+            // chat, so there every chat can be picked.
+            if matches!(pick, Some(Pick::Split | Pick::Tab)) && ci == self.current && !self.home() {
                 continue;
             }
-            let name = self.chats[ci].borrow().name.clone();
-            if let Some(score) = fuzzy(&query, &name) {
-                scored.push((true, score, Item::Chat(ci)));
+            if let Some(score) = fuzzy(&query, &self.chats[ci].borrow().name) {
+                chats.push((score, Item::Chat(ci)));
             }
         }
-        for a in ACTIONS
-            .iter()
-            .filter(|a| a.runnable && a.id != "palette" && pick.is_none())
-        {
-            let available = a.available(&ctx);
-            if !available && !all {
-                continue;
-            }
-            let label = a.label(&ctx);
-            let score = [
-                fuzzy(&query, &label),
-                fuzzy(&query, a.alias).map(|s| s - 60),
-            ]
-            .into_iter()
-            .flatten()
-            .max();
-            if let Some(score) = score {
-                scored.push((available, score, Item::Action(a.id)));
-            }
+        // Stable: equal scores keep the list's order.
+        chats.sort_by_key(|c| std::cmp::Reverse(c.0));
+        if pick.is_none() {
+            chats.truncate(FOUND_CHATS);
         }
-        // Stable: equal scores keep chats first, then registry order.
-        scored.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
-        scored.truncate(PALETTE_ROWS);
-        let rows = scored
+        let mut commands: Vec<(bool, i32, Item)> = vec![];
+        if pick.is_none() {
+            let best = |label: &str, alias: &str| {
+                [fuzzy(&query, label), fuzzy(&query, alias).map(|s| s - 60)]
+                    .into_iter()
+                    .flatten()
+                    .max()
+            };
+            for a in ACTIONS
+                .iter()
+                .filter(|a| a.runnable && !matches!(a.id, "palette" | "appearance"))
+            {
+                let available = a.available(&ctx);
+                if !available && query.is_empty() {
+                    continue;
+                }
+                if let Some(score) = best(&a.label(&ctx), a.alias) {
+                    commands.push((available, score, Item::Action(a.id)));
+                }
+            }
+            for (section, name, _) in PAGES.iter().filter(|_| !query.is_empty()) {
+                // "settings" lists every page in the order Settings has.
+                let score = fuzzy(&query, "Settings")
+                    .map(|s| s - 60)
+                    .max(best(name, &format!("settings {name}")));
+                if let Some(score) = score {
+                    commands.push((true, score, Item::Page(*section)));
+                }
+            }
+            commands.sort_by_key(|c| std::cmp::Reverse((c.0, c.1)));
+        }
+        let top_chat = chats.first().map_or(i32::MIN, |c| c.0);
+        let top_command = commands.first().filter(|c| c.0).map_or(i32::MIN, |c| c.1);
+        let chats = chats.into_iter().map(|(_, item)| (item, true));
+        let commands = commands.into_iter().map(|(on, _, item)| (item, on));
+        let mut items: Vec<(Item, bool)> = if top_command > top_chat {
+            commands.chain(chats).collect()
+        } else {
+            chats.chain(commands).collect()
+        };
+        items.truncate(PALETTE_ROWS);
+        if pick.is_none() && !query.is_empty() {
+            // Last, unless nothing above it can run: Enter always does
+            // something.
+            let runs = items.iter().any(|(_, on)| *on);
+            let at = if runs { items.len() } else { 0 };
+            items.insert(at, (Item::Messages, true));
+        }
+        let mut last = "";
+        let mut heads = 0;
+        let rows = items
             .iter()
-            .map(|&(available, _, item)| match item {
-                Item::Chat(ci) => {
-                    let e = self.entry(ci);
-                    let group = self.chats[ci].borrow().is_group();
-                    PaletteItem {
-                        kind: "chat".into(),
-                        label: e.name,
-                        detail: if group { "Group" } else { "Chat" }.into(),
-                        hint: "".into(),
-                        caps: ModelRc::default(),
-                        enabled: true,
-                        initials: e.initials,
-                        tint: e.tint,
-                        photo: e.photo,
-                    }
+            .map(|&(item, enabled)| {
+                let head = match item {
+                    Item::Chat(_) => "Chats",
+                    Item::Action(_) | Item::Page(_) => "Commands",
+                    Item::Messages => "Messages",
+                };
+                let mut row = self.palette_row(item, enabled, &ctx, &query);
+                if head != last {
+                    row.head = head.into();
+                    last = head;
+                    heads += 1;
                 }
-                Item::Action(id) => {
-                    let a = action(id).expect("registered");
-                    PaletteItem {
-                        kind: "command".into(),
-                        label: a.label(&ctx).into(),
-                        detail: a.group.title().into(),
-                        hint: display(self.keymap.keys(id)).into(),
-                        caps: caps(self.keymap.keys(id)),
-                        enabled: available,
-                        initials: "".into(),
-                        tint: sender_color(""),
-                        photo: Default::default(),
-                    }
-                }
+                row
             })
             .collect();
-        self.overlay.items = scored.into_iter().map(|(a, _, item)| (item, a)).collect();
+        self.overlay.items = items;
+        app.set_palette_heads(heads);
         app.set_palette_items(list(rows));
+    }
+
+    fn palette_row(&self, item: Item, enabled: bool, ctx: &Ctx, query: &str) -> PaletteItem {
+        let command = |label: String, icon: &str| PaletteItem {
+            kind: "command".into(),
+            label: label.into(),
+            icon: crate::assets::icon(icon),
+            enabled,
+            ..Default::default()
+        };
+        match item {
+            Item::Chat(ci) => {
+                let e = self.entry(ci);
+                let group = self.chats[ci].borrow().is_group();
+                PaletteItem {
+                    kind: "chat".into(),
+                    label: e.name,
+                    detail: if group { "Group" } else { "" }.into(),
+                    enabled,
+                    initials: e.initials,
+                    tint: e.tint,
+                    photo: e.photo,
+                    ..Default::default()
+                }
+            }
+            Item::Action(id) => {
+                let a = action(id).expect("registered");
+                let keys = self.keymap.keys(id);
+                PaletteItem {
+                    detail: if enabled { "" } else { "Not available here" }.into(),
+                    hint: display(keys).into(),
+                    caps: caps(keys),
+                    ..command(a.label(ctx), a.picture())
+                }
+            }
+            Item::Page(section) => {
+                let (_, name, icon) = PAGES
+                    .iter()
+                    .find(|p| p.0 == section)
+                    .expect("a listed page");
+                PaletteItem {
+                    detail: "Settings".into(),
+                    ..command(name.to_string(), icon)
+                }
+            }
+            Item::Messages => command(format!("Search messages for “{query}”"), "search"),
+        }
     }
 
     pub fn palette_run(&mut self, app: &App, index: usize) {
@@ -451,6 +611,7 @@ impl Inbox {
             self.notify(app, "Not available here");
             return;
         }
+        let query = app.get_palette_query().trim().to_string();
         app.set_modal("".into());
         app.invoke_restore_focus();
         match (item, self.overlay.pick.take()) {
@@ -464,6 +625,11 @@ impl Inbox {
                 let target = self.overlay.target;
                 self.run_action(app, id, target);
             }
+            (Item::Page(section), _) => {
+                app.set_settings_section(section);
+                self.open_modal(app, "settings");
+            }
+            (Item::Messages, _) => self.search_for(app, &query),
         }
     }
 
@@ -654,11 +820,32 @@ impl Inbox {
     }
 
     pub fn guide_reset(&mut self, app: &App) {
-        for id in self.keymap.changed() {
+        let old: Vec<_> = self
+            .keymap
+            .changed()
+            .into_iter()
+            .map(|id| (id, self.keymap.keys(id).to_string()))
+            .collect();
+        for (id, _) in &old {
             self.save_key(id, None);
         }
         self.keymap.reset();
-        self.end_capture(app, "Shortcuts are back to the defaults.");
+        self.end_capture(app, "");
+        if old.is_empty() {
+            self.notify(app, "Every shortcut is the default already");
+            return;
+        }
+        self.overlay.before_reset = old;
+        self.toasts
+            .push("Reset all shortcuts", Some(crate::toast::UNDO_KEYS));
+    }
+
+    /// Put back the shortcuts that "Reset all" cleared.
+    pub(super) fn undo_reset(&mut self, app: &App) {
+        for (id, combo) in std::mem::take(&mut self.overlay.before_reset) {
+            self.bind(id, &combo);
+        }
+        self.end_capture(app, "");
     }
 
     /// Change a shortcut and keep it. Synced sessions save it in the

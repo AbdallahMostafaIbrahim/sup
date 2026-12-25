@@ -163,6 +163,11 @@ pub fn act(action: &str, value: &str) {
                 let _ = crate::media::open_url(&url);
             }
         }
+        // A Mac build has no updater, so its button opens the releases page.
+        "latest" => {
+            let url = format!("https://github.com/{}/releases/latest", sup_update::REPO);
+            let _ = crate::media::open_url(&url);
+        }
         "dismiss" => {
             UI.with(|u| {
                 let mut u = u.borrow_mut();

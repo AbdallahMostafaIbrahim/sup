@@ -1,9 +1,10 @@
 import {ListView} from "std-widgets.slint";
-import {SingleLine, Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem} from "controls.slint";
+import {SingleLine, Label, Avatar, Theme, Motion, Ease, IconBtn, Type, Radius, Elevation, Density, Button, EmptyState} from "controls.slint";
 import {KeyCombo, Cap} from "keys.slint";
 
 // `caps` is the shortcut as keycaps; see `commands::parts`.
-export struct PaletteItem { kind:string, label:string, detail:string, hint:string, caps:[Cap], enabled:bool, initials:string, tint:color, photo:image }
+// `head` opens a section: its title above the row.
+export struct PaletteItem { kind:string, head:string, icon:image, label:string, detail:string, hint:string, caps:[Cap], enabled:bool, initials:string, tint:color, photo:image }
 export struct GuideRow { header:bool, id:string, label:string, keys:string, caps:[Cap], fixed:bool, capturing:bool }
 
 component QueryInput inherits Rectangle {
@@ -14,40 +15,53 @@ component QueryInput inherits Rectangle {
     forward-focus: input;
     height: 52px;
     Image { x: 18px; width: 18px; height: 18px; source: @image-url("../../../assets/icons/search.svg"); colorize: Theme.muted; }
-    if input.empty: Label { x: 48px; width: parent.width - 60px; text: root.hint; color: Theme.muted; font-size: 15px; }
+    if input.empty: Label { x: 48px; width: parent.width - 60px; text: root.hint; color: Theme.muted; font-size: Type.title; }
     input := SingleLine {
         x: 48px; width: parent.width - 60px; height: parent.height;
-        label: root.hint; font-size: 15px; ink: Theme.text;
+        label: root.hint; font-size: Type.title; ink: Theme.text;
         edited => { root.edited(); }
         key-pressed(e) => { return root.key(e); }
     }
     Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
 }
 
-// Find a chat or run a command. Available actions come first. Tab shows
-// every action, including ones that do not apply here.
+component Hint inherits HorizontalLayout {
+    in property <[Cap]> caps;
+    in property <string> text;
+    spacing: 6px;
+    VerticalLayout { alignment: center; KeyCombo { caps: root.caps; size: 18px; dim: true; } }
+    Text { text: root.text; font-size: Type.small; color: Theme.muted; vertical-alignment: center; }
+}
+
+// Find a chat or run a command. Chats and commands have a section each, and
+// the better match comes first. The last row searches messages for the same
+// words.
 export component Palette inherits Rectangle {
     in property <[PaletteItem]> items;
+    // How many rows open a section.
+    in property <int> heads;
     in-out property <string> query;
     in-out property <int> index;
-    in-out property <bool> all;
     in property <bool> open: true;
     in property <string> hint: "Find a chat or run a command";
     callback changed-query();
     callback run(int);
     callback close();
     private property <bool> ready: open;
-    private property <int> shown: min(root.items.length, 8);
+    private property <length> row-h: Density.px(44px);
+    private property <length> head-h: Density.px(28px);
+    // Up to eight rows and their headings. A cut row at the end shows that
+    // the list goes on.
+    private property <length> list-h: root.items.length == 0 ? row-h
+        : min(root.items.length * row-h + root.heads * head-h, 8.5 * row-h + head-h);
     width: 560px;
-    height: 52px + max(1, shown) * 48px + 12px + 34px;
-    border-radius: 16px; background: Theme.dialog; border-width: 1px; border-color: Theme.edge-soft;
-    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
+    height: 52px + 6px + list-h + 6px + 36px;
+    border-radius: Radius.xl; background: Theme.dialog; border-width: 1px; border-color: Theme.edge-soft;
+    drop-shadow-blur: Elevation.high-blur; drop-shadow-offset-y: Elevation.high-y; drop-shadow-color: Elevation.high;
     opacity: ready ? 1 : 0;
-    transform-scale: ready || Motion.reduce ? 1 : 0.96;
-    animate opacity { duration: Motion.menu; easing: ease-out; }
-    animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+    animate opacity { duration: Motion.hover; easing: ease-out; }
     accessible-role: groupbox;
-    accessible-label: "Find a chat or run a command";
+    accessible-label: root.hint;
     init => { field.focus(); }
     forward-focus: field;
 
@@ -62,58 +76,60 @@ export component Palette inherits Rectangle {
         y: 0; width: parent.width;
         text <=> root.query;
         hint: root.hint;
-        edited => { root.index = 0; root.changed-query(); }
+        edited => { root.index = 0; root.changed-query(); list.ensure-row-visible(0, ScrollBehavior.instant); }
         key(e) => {
             if e.text == Key.Escape { root.close(); return accept; }
-            if e.text == Key.DownArrow { root.step(1); return accept; }
-            if e.text == Key.UpArrow { root.step(-1); return accept; }
+            if e.text == Key.DownArrow || e.text == Key.Tab { root.step(1); return accept; }
+            if e.text == Key.UpArrow || e.text == Key.Backtab { root.step(-1); return accept; }
             if e.text == Key.PageDown { root.step(6); return accept; }
             if e.text == Key.PageUp { root.step(-6); return accept; }
             if e.text == Key.Return { if root.items.length > 0 { root.run(root.index); } return accept; }
-            if e.text == Key.Tab || e.text == Key.Backtab { root.all = !root.all; root.index = 0; root.changed-query(); return accept; }
             return reject;
         }
     }
     list := ListView {
-        x: 0; y: 58px; width: parent.width; height: max(1, root.shown) * 48px;
+        x: 0; y: 58px; width: parent.width; height: root.list-h;
         horizontal-scrollbar-policy: always-off;
         for item[i] in root.items: Rectangle {
-            height: 48px;
+            height: root.row-h + (item.head != "" ? root.head-h : 0px);
+            if item.head != "": Label {
+                x: 18px; y: 0; height: root.head-h; width: parent.width - 36px;
+                text: item.head; font-size: Type.small; font-weight: 600; color: Theme.muted;
+            }
             Rectangle {
-                x: 6px; width: parent.width - 20px; height: 46px; y: 1px; border-radius: 9px;
+                x: 6px; width: parent.width - 20px; height: root.row-h - 2px; y: parent.height - self.height - 1px; border-radius: Radius.md;
                 background: i == root.index ? Theme.menu-hover : hot.has-hover ? Theme.wash : transparent;
                 accessible-role: list-item;
-                accessible-label: item.label + (item.hint != "" ? ", " + item.hint : "") + (item.enabled ? "" : ", not available here");
-                if item.kind == "chat": Avatar { x: 10px; width: 30px; height: 30px; photo: item.photo; initials: item.initials; tint: item.tint; }
-                if item.kind != "chat": Rectangle {
-                    x: 10px; width: 30px; height: 30px; border-radius: 8px; background: Theme.well;
-                    Image { width: 16px; height: 16px; source: @image-url("../../../assets/icons/keyboard.svg"); colorize: item.enabled ? Theme.mint : Theme.muted; }
+                accessible-label: item.label + (item.detail != "" ? ", " + item.detail : "") + (item.hint != "" ? ", " + item.hint : "");
+                accessible-action-default => { root.index = i; root.run(i); }
+                if item.kind == "chat": Avatar { x: 10px; width: 28px; height: 28px; photo: item.photo; initials: item.initials; tint: item.tint; }
+                if item.kind != "chat": Image {
+                    x: 14px; width: 20px; height: 20px;
+                    source: item.icon; colorize: Theme.icon; opacity: item.enabled ? 1 : 0.5;
                 }
+                property <length> tail: item.hint != "" ? hint.width + 24px : 12px;
                 Label {
-                    x: 52px; width: parent.width - self.x - (item.hint != "" ? hint.width + 24px : 12px) - kind.preferred-width - 12px;
-                    text: item.label; font-size: 14px; color: item.enabled ? Theme.text : Theme.muted;
+                    x: 50px; width: parent.width - self.x - tail - (item.detail != "" ? detail.preferred-width + 12px : 0px);
+                    text: item.label; font-size: Type.message; color: item.enabled ? Theme.text : Theme.muted;
                 }
-                kind := Label {
-                    x: parent.width - self.preferred-width - (item.hint != "" ? hint.width + 24px : 12px);
-                    text: item.detail; font-size: 12px; color: Theme.muted;
+                detail := Label {
+                    x: parent.width - self.preferred-width - tail;
+                    text: item.detail; font-size: Type.small; color: Theme.muted;
                 }
                 hint := KeyCombo { x: parent.width - self.width - 12px; visible: item.hint != ""; caps: item.caps; size: 22px; dim: !item.enabled; }
                 hot := TouchArea { mouse-cursor: pointer; clicked => { root.index = i; root.run(i); } }
             }
         }
     }
-    if root.items.length == 0: Label { y: 58px; height: 48px; x: 20px; text: "No matching chats or commands"; color: Theme.muted; }
+    if root.items.length == 0: Label { y: 58px; height: root.row-h; x: 20px; width: parent.width - 40px; text: "No chat has that name"; color: Theme.muted; }
     Rectangle {
-        y: parent.height - 34px; height: 34px; width: parent.width;
+        y: parent.height - 36px; height: 36px; width: parent.width;
         Rectangle { y: 0; height: 1px; background: Theme.line; }
-        Label { x: 16px; width: parent.width - 200px; text: "Up and Down to move. Enter to run. Tab switches the list."; font-size: 12px; color: Theme.muted; }
-        for name[i] in ["Available", "All"]: Rectangle {
-            x: parent.width - (i == 0 ? 158px : 70px); y: 5px; height: 24px; width: i == 0 ? 82px : 54px;
-            border-radius: 12px;
-            background: (i == 1) == root.all ? Theme.mint-deep : seg.has-hover ? Theme.hover : transparent;
-            accessible-role: button; accessible-label: name; accessible-checked: (i == 1) == root.all;
-            Label { text: name; font-size: 12px; font-weight: 600; color: (i == 1) == root.all ? Theme.mint : Theme.text-soft; horizontal-alignment: center; }
-            seg := TouchArea { mouse-cursor: pointer; clicked => { root.all = i == 1; root.index = 0; root.changed-query(); field.focus(); } }
+        HorizontalLayout {
+            x: 18px; width: self.preferred-width; spacing: 16px;
+            Hint { caps: [{ kind: "arrow", text: "", turn: 90deg }, { kind: "arrow", text: "", turn: 270deg }]; text: "Move"; }
+            Hint { caps: [{ kind: "key", text: "Enter", turn: 0deg }]; text: "Open"; }
+            Hint { caps: [{ kind: "key", text: "Esc", turn: 0deg }]; text: "Close"; }
         }
     }
 }
@@ -135,12 +151,12 @@ export component Guide inherits Rectangle {
     callback close();
     private property <bool> ready: open;
     width: 560px;
-    border-radius: 16px; background: Theme.dialog; border-width: 1px; border-color: Theme.edge-soft;
-    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
+    border-radius: Radius.xl; background: Theme.dialog; border-width: 1px; border-color: Theme.edge-soft;
+    drop-shadow-blur: Elevation.high-blur; drop-shadow-offset-y: Elevation.high-y; drop-shadow-color: Elevation.high;
     opacity: ready ? 1 : 0;
     transform-scale: ready || Motion.reduce ? 1 : 0.96;
     animate opacity { duration: Motion.menu; easing: ease-out; }
-    animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+    animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
     accessible-role: groupbox;
     accessible-label: "Keyboard shortcuts";
     init => { field.focus(); }
@@ -157,7 +173,7 @@ export component Guide inherits Rectangle {
     }
 
     TouchArea {}
-    Label { x: 22px; y: 16px; height: 30px; font-weight: 600; font-size: 18px; text: "Keyboard shortcuts"; }
+    Label { x: 22px; y: 16px; height: 30px; font-weight: 600; font-size: Type.heading; text: "Keyboard shortcuts"; }
     IconBtn { x: parent.width - 52px; y: 12px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; fired => { root.close(); } }
     field := QueryInput {
         y: 54px; width: parent.width;
@@ -185,9 +201,9 @@ export component Guide inherits Rectangle {
         horizontal-scrollbar-policy: always-off;
         for row[i] in root.rows: Rectangle {
             height: row.header ? 38px : 34px;
-            if row.header: Label { x: 22px; y: 12px; height: 22px; text: row.label; font-size: 12px; font-weight: 700; color: Theme.mint; }
+            if row.header: Label { x: 22px; y: 12px; height: 22px; text: row.label; font-size: Type.small; font-weight: 700; color: Theme.mint; }
             if !row.header: Rectangle {
-                x: 10px; width: parent.width - 34px; height: 32px; y: 1px; border-radius: 8px;
+                x: 10px; width: parent.width - 34px; height: 32px; y: 1px; border-radius: Radius.md;
                 background: i == root.index ? Theme.menu-hover : hot.has-hover ? Theme.wash : transparent;
                 accessible-role: list-item;
                 accessible-label: row.label + ", " + row.keys;
@@ -195,7 +211,7 @@ export component Guide inherits Rectangle {
                 Label { x: 12px; width: parent.width - cap.width - 36px; text: row.label; }
                 cap := Rectangle {
                     x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
-                    width: combo.width + 8px; height: 26px; border-radius: 7px;
+                    width: combo.width + 8px; height: 26px; border-radius: Radius.sm;
                     background: !row.fixed && cap-area.has-hover ? Theme.wash : transparent;
                     combo := KeyCombo {
                         x: 4px; y: 2px;
@@ -212,19 +228,23 @@ export component Guide inherits Rectangle {
             }
         }
     }
-    if root.rows.length == 0: Label { x: 22px; y: 124px; text: "No matching shortcuts"; color: Theme.muted; }
+    if root.rows.length == 0: EmptyState {
+        y: 112px + max(16px, (parent.height - 170px - self.height) / 2); height: 180px;
+        icon: @image-url("../../../assets/icons/keyboard.svg");
+        title: "No shortcuts found"; note: "Try another word, or press the keys' names, such as Ctrl.";
+    }
     Rectangle {
         y: parent.height - 58px; height: 58px; width: parent.width;
         Rectangle { y: 0; height: 1px; background: Theme.line; }
         Text {
-            x: 22px; width: parent.width - 190px; height: parent.height;
+            x: 22px; width: parent.width - reset-all.width - 60px; height: parent.height;
             text: root.note != "" ? root.note : "Select a shortcut and press Enter to change it.";
-            color: root.capturing ? Theme.text : Theme.muted; font-size: 12px; wrap: word-wrap; vertical-alignment: center;
+            color: root.capturing ? Theme.text : Theme.muted; font-size: Type.small; wrap: word-wrap; vertical-alignment: center;
         }
-        MenuItem {
-            x: parent.width - 162px; y: 11px; width: 146px;
-            label: "Reset all"; icon: @image-url("../../../assets/icons/x.svg");
-            fired => { root.reset(); }
+        reset-all := Button {
+            x: parent.width - self.width - 22px; y: (parent.height - self.height) / 2;
+            label: "Reset all"; icon: @image-url("../../../assets/icons/rotate-ccw.svg");
+            fired => { root.reset(); field.focus(); }
         }
     }
 }

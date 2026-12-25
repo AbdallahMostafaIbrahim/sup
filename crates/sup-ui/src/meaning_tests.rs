@@ -293,11 +293,11 @@ fn settings_show_the_state_and_send_the_choices() {
     let s = setup(false);
     let ui = s.app.global::<Meaning>();
     s.app.global::<Prefs>().set_persists(true);
-    s.app.set_settings_section(3);
+    s.app.set_settings_section(2);
     s.app.set_modal("settings".into());
     // Events lay out the panel, as frames do in the app.
     s.key(Key::DownArrow);
-    assert_eq!(s.app.get_settings_section(), 11, "below Storage");
+    assert_eq!(s.app.get_settings_section(), 12, "Chats, below Privacy");
     s.key(Key::Shift);
     i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(1));
     assert!(
@@ -312,8 +312,11 @@ fn settings_show_the_state_and_send_the_choices() {
     }));
     assert!(!ui.get_on() && !ui.get_stored());
     assert_eq!(ui.get_note(), "Downloads a 200.0 MB model once");
-    // Tab goes from the sections to the switch, and Space turns it on.
-    s.key(Key::Tab);
+    // Tab goes from the sections past both reply gestures, quick replies
+    // and spelling to the switch, and Space turns it on.
+    for _ in 0..5 {
+        s.key(Key::Tab);
+    }
     s.key(" ");
     assert!(matches!(s.requests()[..], [Request::Meaning(Ask::On)]));
     s.status(Phase::Downloading {

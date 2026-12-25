@@ -1,6 +1,6 @@
 // The chat list: rows, the Archived row, view headers and the delete
 // confirmation. See docs/interactions.md, Navigation and selection.
-import {KeyButton, Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem, Tip, Density} from "controls.slint";
+import {KeyButton, Label, Avatar, Theme, Motion, Ease, IconBtn, MenuItem, Tip, Density, Type, Radius, Elevation, Button } from "controls.slint";
 
 // One chat or one starred message in the side panel. `marked` means marked
 // unread with no count.
@@ -26,6 +26,8 @@ export component ChatRow inherits Rectangle {
     in property <Entry> c;
     in property <bool> current;
     in property <bool> focus-ring;
+    // The open menu acts on this chat.
+    in property <bool> menu-target;
     // The chat list is collapsed: the avatar alone, the name in a tooltip.
     in property <bool> compact;
     // A click: Alt toggles the chat in the selection, Shift extends it.
@@ -68,8 +70,8 @@ export component ChatRow inherits Rectangle {
     height: Density.row;
     Rectangle {
         width: parent.width; height: inner; border-radius: Density.level == 2 ? 9px : 12px;
-        background: c.selected ? Theme.row-selected : root.current ? Theme.row-current : hot.pressed ? Theme.row-press : hot.has-hover ? Theme.row-hover : transparent;
-        border-width: root.focus-ring ? 2px : 0px; border-color: Theme.mint;
+        background: c.selected ? Theme.row-selected : root.current ? Theme.row-current : hot.pressed ? Theme.row-press : hot.has-hover || root.menu-target ? Theme.row-hover : transparent;
+        border-width: root.focus-ring || root.menu-target ? 2px : 0px; border-color: Theme.mint;
         animate background { duration: Motion.quick; }
         transform-scale: hot.pressed ? Motion.press : 1;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
@@ -84,7 +86,7 @@ export component ChatRow inherits Rectangle {
             width: av; height: av; photo: c.photo; initials: c.initials; tint: c.tint;
         }
         if c.selected: Rectangle {
-            x: av-box.x + av - 16px; y: av-box.y + av - 16px; width: 18px; height: 18px; border-radius: 9px; background: Theme.mint;
+            x: av-box.x + av - 16px; y: av-box.y + av - 16px; width: 18px; height: 18px; border-radius: self.height / 2; background: Theme.mint;
             border-width: 2px; border-color: Theme.panel;
             Image { width: 11px; height: 11px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
         }
@@ -96,7 +98,7 @@ export component ChatRow inherits Rectangle {
             background: c.muted ? Theme.badge-muted : Theme.mint;
             dot-count := Text {
                 visible: c.unread > 0; text: c.unread > 99 ? "99+" : c.unread;
-                color: c.muted ? Theme.on-badge-muted : Theme.on-accent; font-size: 10px; font-weight: 700;
+                color: c.muted ? Theme.on-badge-muted : Theme.on-accent; font-size: Type.caption; font-weight: 700;
                 horizontal-alignment: center; vertical-alignment: center;
             }
         }
@@ -134,8 +136,8 @@ export component ChatRow inherits Rectangle {
         if !root.compact && c.veiled && !show-typing && !show-draft: Rectangle {
             x: text-x; y: line-y + 4px; height: 12px; width: parent.width - self.x - right - icons-w;
             accessible-role: text; accessible-label: c.preview;
-            Rectangle { x: 0; width: min(parent.width, 118px); height: parent.height; border-radius: 6px; background: Theme.wash-strong; }
-            Rectangle { x: min(parent.width, 118px) + 6px; width: max(0px, min(parent.width - self.x, 54px)); height: parent.height; border-radius: 6px; background: Theme.wash; }
+            Rectangle { x: 0; width: min(parent.width, 118px); height: parent.height; border-radius: self.height / 2; background: Theme.wash-strong; }
+            Rectangle { x: min(parent.width, 118px) + 6px; width: max(0px, min(parent.width - self.x, 54px)); height: parent.height; border-radius: self.height / 2; background: Theme.wash; }
         }
         if c.pinned && !root.compact: Image {
             x: parent.width - right - 16px; y: line-y + (line-h - 15px) / 2; width: 15px; height: 15px;
@@ -157,7 +159,7 @@ export component ChatRow inherits Rectangle {
             x: parent.width - badge-w - 12px; y: line-y + (line-h - badge-h) / 2; width: badge-w; height: badge-h;
             visible: c.unread > 0 && !root.compact; text: c.unread; color: c.muted ? Theme.on-badge-muted : Theme.on-accent; font-weight: 700; font-size: Density.px(11px); horizontal-alignment: center;
         }
-        if root.compact && hot.has-hover && !hot.pressed: Tip { x: parent.width + 4px; y: (parent.height - self.height) / 2; text: c.name; }
+        Tip { active: root.compact && hot.has-hover && !hot.pressed; beside: true; text: c.name; }
     }
     // Outside the shrinking rectangle, so the pointer's place stays true.
     hot := TouchArea {
@@ -232,7 +234,7 @@ export component ChatGhost inherits Rectangle {
     visible: root.live || root.phase != "";
     x: root.phase == "return" ? root.home-x : root.pointer-x - root.grab-x;
     y: root.phase == "return" ? root.home-y : root.pointer-y - root.grab-y;
-    animate x, y { duration: root.phase == "return" ? 360ms : 0ms; easing: Ease.spring; }
+    animate x, y { duration: root.phase == "return" ? 280ms : 0ms; easing: Ease.glide; }
     height: Density.row;
     accessible-role: none;
     changed live => { if root.live { root.last-x = root.pointer-x; root.tilt = 0; } }
@@ -258,9 +260,9 @@ export component ChatGhost inherits Rectangle {
         animate drop-shadow-blur, drop-shadow-offset-y { duration: Motion.pop; easing: Ease.settle; }
         transform-origin: { x: clamp(root.grab-x, 0px, self.width), y: clamp(root.grab-y, 0px, self.height) };
         transform-scale: Motion.reduce ? 1 : root.phase == "land" ? 0.9 : root.live ? 1.03 : 1;
-        animate transform-scale { duration: root.phase == "land" ? 200ms : Motion.pop; easing: root.phase == "land" ? Ease.settle : Ease.spring; }
+        animate transform-scale { duration: root.phase == "land" ? 200ms : Motion.pop; easing: root.phase == "land" ? Ease.settle : Ease.glide; }
         transform-rotation: (root.live ? root.tilt : 0) * 1deg;
-        animate transform-rotation { duration: root.live || Motion.reduce ? 0ms : 300ms; easing: Ease.spring; }
+        animate transform-rotation { duration: root.live || Motion.reduce ? 0ms : 200ms; easing: Ease.settle; }
         ChatRow {
             y: 0; width: parent.width; height: parent.height + 4px;
             c: root.c; current: false; compact: root.compact; inert: true;
@@ -290,12 +292,12 @@ export component ChipBar inherits Rectangle {
     clip: true;
     function reveal(x: length, w: length) {
         if x < -strip.content-x { strip.content-x = -x + 1px; }
-        else if x + w > strip.width - strip.content-x { strip.content-x = min(0px, strip.width - x - w - 34px); }
+        else if x + w > strip.width - strip.content-x { strip.content-x = min(0px, strip.width - x - w - 8px); }
     }
     accessible-role: tab-list;
     accessible-label: "Chat filters";
     strip := Flickable {
-        width: parent.width; height: parent.height;
+        x: 0; width: parent.width - 34px; height: parent.height;
         content-width: max(self.width, row.preferred-width + 2px);
         interactive: root.drag-from < 0;
         row := HorizontalLayout {
@@ -308,7 +310,7 @@ export component ChipBar inherits Rectangle {
                 property <bool> under: root.drag-from >= 0 && root.drag-x >= self.absolute-position.x && root.drag-x < self.absolute-position.x + self.width;
                 changed under => { if self.under { root.drag-to = i; } }
                 width: label.preferred-width + (chip.count > 0 ? badge.width + 6px : 0px) + (chip.synced ? 14px : 0px) + 24px; height: 28px; y: 1px;
-                border-radius: 14px;
+                border-radius: self.height / 2;
                 background: on ? Theme.mint-deep : hit.has-hover ? Theme.hover : Theme.surface;
                 animate background { duration: Motion.quick; }
                 border-width: 1px; border-color: on ? Theme.mint.transparentize(70%) : root.drag-from >= 0 && root.drag-to == i && root.drag-from != i ? Theme.mint : transparent;
@@ -319,19 +321,19 @@ export component ChipBar inherits Rectangle {
                 accessible-role: tab; accessible-label: chip.label + (chip.count > 0 ? ", " + chip.count + " unread" : ""); accessible-checked: on;
                 accessible-action-default => { root.pick(chip.key); }
                 if chip.synced: Rectangle {
-                    x: 12px; y: (parent.height - self.height) / 2; width: 8px; height: 8px; border-radius: 4px;
+                    x: 12px; y: (parent.height - self.height) / 2; width: 8px; height: 8px; border-radius: self.height / 2;
                     background: chip.tint;
                 }
                 label := Label {
-                    x: chip.synced ? 26px : 12px; width: self.preferred-width; text: chip.label; font-size: 13px; font-weight: 600;
+                    x: chip.synced ? 26px : 12px; width: self.preferred-width; text: chip.label; font-size: Type.body; font-weight: 600;
                     color: on ? Theme.mint : Theme.text-soft; overflow: clip;
                 }
                 badge := Rectangle {
                     visible: chip.count > 0;
                     x: label.x + label.width + 6px; y: (parent.height - self.height) / 2;
-                    width: max(16px, n.preferred-width + 8px); height: 16px; border-radius: 8px;
+                    width: max(16px, n.preferred-width + 8px); height: 16px; border-radius: self.height / 2;
                     background: on ? Theme.mint : Theme.wash-strong;
-                    n := Text { text: chip.count > 99 ? "99+" : chip.count; font-size: 10px; font-weight: 700; color: on ? Theme.on-accent : Theme.text-soft; horizontal-alignment: center; vertical-alignment: center; }
+                    n := Text { text: chip.count > 99 ? "99+" : chip.count; font-size: Type.caption; font-weight: 700; color: on ? Theme.on-accent : Theme.text-soft; horizontal-alignment: center; vertical-alignment: center; }
                 }
                 KeyButton { radius: 14px; activate => { root.pick(chip.key); } }
                 hit := TouchArea {
@@ -354,26 +356,27 @@ export component ChipBar inherits Rectangle {
                     }
                 }
             }
-            add-chip := Rectangle {
-                width: 28px; height: 28px; y: 1px; border-radius: 14px;
-                background: add-hit.has-hover ? Theme.hover : transparent;
-                border-width: 1px; border-color: Theme.edge-soft;
-                accessible-role: button; accessible-label: "New folder";
-                accessible-action-default => { root.add(); }
-                Image { width: 14px; height: 14px; source: @image-url("../../../assets/icons/plus.svg"); colorize: Theme.icon; }
-                KeyButton { radius: 14px; activate => { root.add(); } }
-                add-hit := TouchArea { mouse-cursor: pointer; clicked => { root.add(); } }
-                if add-hit.has-hover && !add-hit.pressed: Tip { y: parent.height + 6px; x: min(0px, root.width - self.width - parent.x); text: "New folder"; }
-            }
         }
     }
     if row.preferred-width + strip.content-x > strip.width + 2px: Rectangle {
-        x: parent.width - self.width; width: 28px;
+        x: strip.width - self.width; width: 28px;
         background: @linear-gradient(90deg, Theme.panel.transparentize(100%) 0%, Theme.panel 100%);
     }
     if strip.content-x < -1px: Rectangle {
         x: 0; width: 20px;
         background: @linear-gradient(90deg, Theme.panel 0%, Theme.panel.transparentize(100%) 100%);
+    }
+    // Outside the scrolling row, so it is always in reach.
+    add-chip := Rectangle {
+        x: min(row.preferred-width + 6px, parent.width - self.width); y: 1px; width: 28px; height: 28px; border-radius: self.height / 2;
+        background: add-hit.has-hover ? Theme.hover : transparent;
+        border-width: 1px; border-color: Theme.edge-soft;
+        accessible-role: button; accessible-label: "New folder";
+        accessible-action-default => { root.add(); }
+        Image { width: 16px; height: 16px; source: @image-url("../../../assets/icons/plus.svg"); colorize: Theme.icon; }
+        KeyButton { radius: 14px; activate => { root.add(); } }
+        add-hit := TouchArea { mouse-cursor: pointer; clicked => { root.add(); } }
+        Tip { active: add-hit.has-hover && !add-hit.pressed; text: "New folder"; }
     }
 }
 
@@ -387,16 +390,19 @@ export component BulkBar inherits Rectangle {
     // An action and where its button sits, for actions that open a menu.
     callback act(string, length, length);
     private property <bool> shown;
-    init => { root.shown = true; }
+    // Reading `t` first gives it a start value. Slint does not animate a
+    // binding's first evaluation.
+    private property <float> t: root.shown ? 1 : 0;
+    animate t { duration: Motion.quick; easing: ease-out; }
+    init => { if root.t < 1 { root.shown = true; } }
     height: 78px;
     accessible-role: groupbox;
     accessible-label: root.bulk.count + " chats selected";
-    opacity: root.shown ? 1 : 0;
-    animate opacity { duration: Motion.quick; easing: ease-out; }
+    opacity: root.t;
     IconBtn { x: 0; y: 0; icon: @image-url("../../../assets/icons/x.svg"); label: "Clear selection (Esc)"; fired => { root.act("bulk-clear", 0, 0); } }
-    Label { x: 44px; y: 0; height: 36px; width: parent.width - 44px; text: root.bulk.count + (root.bulk.count == 1 ? " chat selected" : " chats selected"); font-size: 15px; font-weight: 600; }
+    Label { x: 44px; y: 0; height: 36px; width: parent.width - 44px; text: root.bulk.count + (root.bulk.count == 1 ? " chat selected" : " chats selected"); font-size: Type.title; font-weight: 600; }
     Rectangle {
-        y: 42px; height: 36px; border-radius: 10px; background: Theme.surface;
+        y: 42px; height: 36px; border-radius: Radius.md; background: Theme.surface;
         property <[string]> ids: [
             root.bulk.archived ? "chat-unarchive" : "chat-archive",
             root.bulk.pinned ? "chat-unpin" : "chat-pin",
@@ -413,10 +419,11 @@ export component BulkBar inherits Rectangle {
             root.bulk.favorite ? "Remove from favorites" : "Add to favorites",
             "Add to folder",
             "Delete"];
-        property <length> step: self.width / 7;
+        // Delete stands apart, so a miss does not hit it.
+        property <length> step: (self.width - 8px) / 7;
         for id[i] in self.ids: IconBtn {
-            x: parent.step * i + (parent.step - self.width) / 2; y: 0;
-            tip-end: i >= 5;
+            x: parent.step * i + (parent.step - self.width) / 2 + (i == 6 ? 8px : 0px); y: 0;
+            danger: i == 6;
             icon: i == 0 ? @image-url("../../../assets/icons/archive.svg")
                 : i == 1 ? @image-url("../../../assets/icons/pin.svg")
                 : i == 2 ? (root.bulk.muted ? @image-url("../../../assets/icons/bell.svg") : @image-url("../../../assets/icons/bell-off.svg"))
@@ -437,20 +444,21 @@ export component ArchivedRow inherits Rectangle {
     in property <int> unread;
     in property <bool> focus-ring;
     callback open();
-    height: 52px;
     Rectangle {
-        height: 48px; border-radius: 11px;
+        height: parent.height - 4px; border-radius: Density.level == 2 ? 9px : 12px;
         background: hit.pressed ? Theme.row-press : hit.has-hover ? Theme.row-hover : transparent;
         animate background { duration: Motion.quick; }
         transform-scale: hit.pressed ? Motion.press : 1;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         animate transform-scale { duration: hit.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+        // The icon and the name line up with the avatars and names below.
+        property <length> pad: Density.level == 2 ? 8px : 10px;
         border-width: root.focus-ring ? 2px : 0px; border-color: Theme.mint;
         accessible-role: button;
         accessible-label: "Archived, " + root.count + (root.count == 1 ? " chat" : " chats");
-        Image { x: 22px; width: 20px; height: 20px; source: @image-url("../../../assets/icons/archive.svg"); colorize: Theme.mint; }
-        Label { x: 66px; text: "Archived"; font-size: 15px; font-weight: 600; }
-        Label { x: parent.width - self.preferred-width - 14px; text: root.count; font-size: 12px; color: root.unread > 0 ? Theme.mint : Theme.muted; }
+        Image { x: pad + (Density.avatar - self.width) / 2; width: 20px; height: 20px; source: @image-url("../../../assets/icons/archive.svg"); colorize: Theme.icon; }
+        Label { x: pad + Density.avatar + (Density.level == 2 ? 10px : 12px); text: "Archived"; font-size: Density.px(Density.level == 0 ? 15px : Density.level == 1 ? 14.5px : 14px); font-weight: 600; }
+        Label { x: parent.width - self.preferred-width - 12px; text: root.count; font-size: Type.small; color: root.unread > 0 ? Theme.mint : Theme.muted; }
         hit := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
     }
 }
@@ -473,7 +481,7 @@ export component ListHeader inherits Rectangle {
         }
     }
     Rectangle {
-        height: 48px; border-radius: 11px;
+        height: 48px; border-radius: Radius.md;
         background: hit.pressed ? Theme.row-press : hit.has-hover ? Theme.row-hover : transparent;
         animate background { duration: Motion.quick; }
         transform-scale: hit.pressed ? Motion.press : 1;
@@ -488,38 +496,57 @@ export component ListHeader inherits Rectangle {
             colorize: hit.has-hover || keys.has-focus ? Theme.text : Theme.icon;
             accessible-role: none;
         }
-        Label { x: 52px; width: parent.width - self.x - 14px; text: root.title; font-size: 15px; font-weight: 600; }
+        Label { x: 52px; width: parent.width - self.x - 14px; text: root.title; font-size: Type.title; font-weight: 600; }
         hit := TouchArea { mouse-cursor: pointer; clicked => { root.back(false); } }
     }
 }
 
-// Asks before a destructive action. Enter confirms, Esc cancels.
+// Asks before an action that is hard to undo. Tab and the arrows move
+// between the two buttons, Enter picks the ringed one and Esc cancels.
 export component ConfirmDialog inherits Rectangle {
     in property <string> title;
     in property <string> text;
     in property <string> confirm-label;
     in property <string> cancel-label: "Cancel";
-    // A destructive confirm draws in red with a bin. Enter then picks the
-    // safe button when `enter-cancels` is set.
+    // A destructive confirm draws in red.
     in property <bool> danger: true;
+    // The safe button starts with the ring, so a stray Enter does no harm.
     in property <bool> enter-cancels;
     callback confirm();
     callback cancel();
-    width: 420px; height: max(190px, body.preferred-height + 142px); border-radius: 16px; background: Theme.dialog;
-    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
+    private property <bool> on-cancel;
+    private property <bool> shown;
+    // Reading `t` first gives it a start value. Slint does not animate a
+    // binding's first evaluation.
+    private property <float> t: root.shown ? 1 : 0;
+    animate t { duration: Motion.pop; easing: Ease.settle; }
+    init => { root.on-cancel = root.enter-cancels; if root.t < 1 { root.shown = true; } keys.focus(); }
+    opacity: root.t;
+    transform-scale: Motion.reduce ? 1 : 0.96 + 0.04 * root.t;
+    transform-origin: { x: self.width / 2, y: self.height / 2 };
+    width: 420px; height: head.preferred-height + body.preferred-height + 114px; border-radius: Radius.xl; background: Theme.dialog;
+    drop-shadow-blur: Elevation.high-blur; drop-shadow-offset-y: Elevation.high-y; drop-shadow-color: Elevation.high;
     border-width: 1px; border-color: Theme.edge-soft;
     accessible-role: groupbox; accessible-label: root.title;
     TouchArea {}
     keys := FocusScope {
-        init => { self.focus(); }
         key-pressed(e) => {
-            if e.text == Key.Return { if root.enter-cancels { root.cancel(); } else { root.confirm(); } return accept; }
+            if e.text == Key.Return || e.text == " " { if root.on-cancel { root.cancel(); } else { root.confirm(); } return accept; }
             if e.text == Key.Escape { root.cancel(); return accept; }
+            if e.text == Key.Tab || e.text == Key.Backtab || e.text == Key.LeftArrow || e.text == Key.RightArrow { root.on-cancel = !root.on-cancel; return accept; }
             return accept;
         }
     }
-    Text { x: 26px; y: 24px; width: parent.width - 52px; text: root.title; font-size: 18px; font-weight: 700; color: Theme.text; overflow: elide; }
-    body := Text { x: 26px; y: 60px; width: parent.width - 52px; text: root.text; font-size: 14px; color: Theme.muted; wrap: word-wrap; }
-    MenuItem { x: parent.width - 286px; y: parent.height - 58px; width: 120px; label: root.cancel-label; icon: @image-url("../../../assets/icons/x.svg"); fired => { root.cancel(); } }
-    MenuItem { x: parent.width - 156px; y: parent.height - 58px; width: 130px; label: root.confirm-label; danger: root.danger; icon: root.danger ? @image-url("../../../assets/icons/trash-2.svg") : @image-url("../../../assets/icons/folder-open.svg"); fired => { root.confirm(); } }
+    head := Text { x: 24px; y: 24px; width: parent.width - 48px; text: root.title; font-size: Type.heading; font-weight: 700; color: Theme.text; wrap: word-wrap; }
+    body := Text { x: 24px; y: head.y + head.preferred-height + 8px; width: parent.width - 48px; text: root.text; font-size: Type.message; color: Theme.muted; wrap: word-wrap; }
+    yes := Button {
+        x: parent.width - self.width - 24px; y: parent.height - 60px;
+        label: root.confirm-label; danger: root.danger; solid: root.danger; primary: !root.danger; height: Density.px(36px); ringed: !root.on-cancel;
+        fired => { root.confirm(); }
+    }
+    Button {
+        x: yes.x - self.width - 12px; y: yes.y;
+        label: root.cancel-label; height: Density.px(36px); ringed: root.on-cancel;
+        fired => { root.cancel(); }
+    }
 }

@@ -12,6 +12,9 @@ const PHRASES: &[(&str, &str)] = &[
     ("Start with Windows", "Open at login"),
     ("Sup starts in the tray", "Sup starts without a window"),
     ("Keep running in the tray", "Keep running in the menu bar"),
+    ("no tray icon", "no menu bar icon"),
+    ("Needs the tray icon", "Needs the menu bar icon"),
+    ("(Enter)", "(Return)"),
     (
         "Find it in the notification area. Quit from its menu.",
         "Find it in the menu bar. Quit from its menu.",
@@ -21,8 +24,8 @@ const PHRASES: &[(&str, &str)] = &[
         "When Low Power Mode is on",
     ),
     (
-        "Follows Animation effects in Windows settings",
-        "Follows Reduce motion in System Settings",
+        "Animation effects in Windows settings",
+        "Reduce motion in System Settings",
     ),
     ("suggestions from Windows", "suggestions from macOS"),
     (
@@ -88,7 +91,7 @@ pub fn keys(ctrl: bool, alt: bool, shift: bool, key: &str) -> Vec<String> {
             "Right" => "→",
             "Up" => "↑",
             "Down" => "↓",
-            "Enter" => "↩",
+            "Enter" => "Return",
             "Delete" | "Del" | "Backspace" => "⌫",
             other => other,
         }
@@ -148,6 +151,9 @@ pub fn mac(text: &str) -> String {
     }
     if text == "Shift" {
         return "⇧".into();
+    }
+    if text == "Enter" {
+        return "Return".into();
     }
     let mut out = String::with_capacity(text.len());
     let mut at = 0;

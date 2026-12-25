@@ -1,7 +1,7 @@
 // Sup's own title bar: back and forward, the command field, tabs and the
 // window buttons. Empty space moves the window; a double-click maximizes.
 // See src/frame.rs for the native side and src/tabs.rs for tab order.
-import {KeyButton, Label, Avatar, Theme, Motion, Ease, Tip} from "controls.slint";
+import {KeyButton, Label, Avatar, Theme, Motion, Ease, Tip, Tips, Type, Radius} from "controls.slint";
 import {KeyCombo, Cap} from "keys.slint";
 import {Os} from "os.slint";
 
@@ -16,7 +16,7 @@ component NavBtn inherits Rectangle {
     in property <string> label;
     in property <bool> enabled: true;
     callback fired();
-    width: 32px; height: 28px; border-radius: 7px;
+    width: 32px; height: 28px; border-radius: Radius.sm;
     background: area.pressed && root.enabled ? Theme.wash : area.has-hover && root.enabled ? Theme.wash-strong : transparent;
     animate background { duration: Motion.quick; }
     transform-scale: area.pressed && root.enabled ? Motion.press-small : 1;
@@ -30,13 +30,15 @@ component NavBtn inherits Rectangle {
     }
     KeyButton { enabled: root.enabled; activate => { root.fired(); } }
     area := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.fired(); } } }
-    if area.has-hover && !area.pressed && root.label != "": Tip { y: parent.height + 6px; x: 0; text: root.label; }
+    Tip { active: area.has-hover && !area.pressed && root.label != ""; text: root.label; }
 }
 
 // Windows-style caption button. Glyphs are drawn at 10 px like the system's.
 component CaptionBtn inherits Rectangle {
     in property <string> kind; // "min", "max", "restore" or "close"
     in property <bool> dim;
+    // On the dark viewer, whatever the theme.
+    in property <bool> night;
     // Hover and press for the maximize button come from Windows, which owns
     // it so snap layouts can open over it.
     in property <bool> native-hover;
@@ -51,7 +53,7 @@ component CaptionBtn inherits Rectangle {
     accessible-role: button;
     accessible-label: root.kind == "min" ? "Minimize" : root.kind == "close" ? "Close" : root.kind == "max" ? "Maximize" : "Restore";
     accessible-action-default => { root.fired(); }
-    private property <brush> ink: root.kind == "close" && root.hot ? white : root.dim ? Theme.muted : Theme.text-soft;
+    private property <brush> ink: root.kind == "close" && root.hot ? white : root.night ? #d3dbe0 : root.dim ? Theme.muted : Theme.text-soft;
     if root.kind == "min": Rectangle { width: 10px; height: 1px; background: root.ink; }
     if root.kind == "max": Rectangle { width: 10px; height: 10px; border-width: 1px; border-color: root.ink; border-radius: 1px; }
     if root.kind == "restore": Rectangle {
@@ -75,33 +77,36 @@ component TabChip inherits Rectangle {
     in property <bool> lifted;
     in property <bool> hovered;
     callback close();
-    height: 28px; border-radius: 8px;
+    height: 28px; border-radius: Radius.md;
     background: root.active ? Theme.surface : root.hovered ? Theme.wash : transparent;
     border-width: root.lifted ? 1px : 0px; border-color: Theme.edge;
-    drop-shadow-blur: root.lifted ? 12px : 0px; drop-shadow-offset-y: 3px; drop-shadow-color: Theme.shadow;
+    drop-shadow-blur: root.lifted ? 12px : 0px; drop-shadow-offset-y: root.lifted ? 3px : 0px; drop-shadow-color: root.lifted ? Theme.shadow : transparent;
     animate background { duration: Motion.hover; }
     // The tab's icon: its chat, or both chats of a split tab.
     private property <bool> narrow: self.width < 76px;
     private property <length> icon-w: tab.split ? 28px : 18px;
     Avatar { x: narrow ? (parent.width - icon-w) / 2 : 8px; width: 18px; height: 18px; photo: tab.photo; initials: tab.initials; tint: tab.tint; }
     if tab.split: Rectangle {
-        x: (narrow ? (parent.width - icon-w) / 2 : 8px) + 10px; width: 20px; height: 20px; border-radius: 10px; background: root.active ? Theme.surface : Theme.base;
+        x: (narrow ? (parent.width - icon-w) / 2 : 8px) + 10px; width: 20px; height: 20px; border-radius: self.height / 2; background: root.active ? Theme.surface : Theme.base;
         Avatar { width: 18px; height: 18px; photo: tab.other-photo; initials: tab.other-initials; tint: tab.other-tint; }
     }
-    if !narrow: Label {
+    // The title does not fit, so a tooltip gives it in full.
+    out property <bool> cut: narrow || title.preferred-width > title.width;
+    title := Label {
+        visible: !narrow;
         x: 8px + icon-w + 8px; width: parent.width - self.x - (root.closable && (root.active || root.hovered) ? 30px : 10px);
         text: tab.split ? tab.title + "  ·  " + tab.other-title : tab.title;
-        font-size: 13px; font-weight: root.active ? 600 : 400;
+        font-size: Type.body; font-weight: root.active ? 600 : 400;
         color: root.active ? Theme.text : tab.unread > 0 ? Theme.text : Theme.muted;
     }
     // Unread messages in a tab you are not looking at.
     if tab.unread > 0 && !root.active: Rectangle {
         x: narrow ? parent.width - 10px : parent.width - (root.closable && (root.hovered) ? 34px : 14px);
         y: narrow ? 4px : (parent.height - self.height) / 2;
-        width: 7px; height: 7px; border-radius: 3.5px; background: Theme.mint;
+        width: 7px; height: 7px; border-radius: self.height / 2; background: Theme.mint;
     }
     if root.closable && (root.active || root.hovered) && !narrow: Rectangle {
-        x: parent.width - 26px; y: 5px; width: 18px; height: 18px; border-radius: 5px;
+        x: parent.width - 26px; y: 5px; width: 18px; height: 18px; border-radius: Radius.xs;
         background: x-area.has-hover ? Theme.wash-strong : transparent;
         accessible-role: button; accessible-label: "Close tab (Ctrl+W)";
         Path {
@@ -127,6 +132,9 @@ export component TitleBar inherits Rectangle {
     in property <bool> window-active: true;
     // Only the window buttons show: onboarding and the lock screen.
     in property <bool> bare;
+    // 0 to 1: the photo viewer is open under the bar, which goes dark with
+    // it. The window buttons stay readable.
+    in property <float> night;
     in property <string> palette-keys: "Ctrl+K";
     in property <[Cap]> palette-caps;
     // A dragged tab is over the chat area, where a drop opens split view.
@@ -158,16 +166,37 @@ export component TitleBar inherits Rectangle {
     private property <length> strip-x: root.bare ? 0px : root.lead + 2 * 34px + 6px + root.search-w + 12px;
     // Leave at least 48 px of empty bar to grab the window.
     private property <length> strip-room: root.width - root.strip-x - root.buttons-w - 48px - 34px;
-    private property <length> tab-w: root.tabs.length == 0 ? 0px : clamp((root.strip-room - (root.tabs.length - 1) * 2px) / root.tabs.length, 40px, 200px);
+    // Tabs share the room evenly. Once that leaves less than 120 px each,
+    // the active one keeps 120 px for its name and close button and the
+    // others shrink to their pictures. Past that the strip scrolls.
+    private property <int> n: root.tabs.length;
+    // A closed tab takes its tooltip with it.
+    changed n => { Tips.clear(); }
+    private property <length> even-w: root.n == 0 ? 0px : (root.strip-room - (root.n - 1) * 2px) / root.n;
+    private property <bool> tight: root.n > 1 && root.even-w < 120px && root.active >= 0 && root.active < root.n;
+    private property <length> tab-w: root.n == 0 ? 0px : root.tight ? clamp((root.strip-room - 120px - (root.n - 1) * 2px) / (root.n - 1), 40px, 120px) : min(root.even-w, 200px);
+    private property <length> active-w: root.tight ? 120px : root.tab-w;
+    private property <length> extra: root.active-w - root.tab-w;
+    private property <length> strip-w: root.n * (root.tab-w + 2px) + root.extra;
+    pure function tab-x(i: int) -> length { return i * (root.tab-w + 2px) + (i > root.active ? root.extra : 0px); }
+    // The tab under `x` in the strip, and the gap between tabs nearest it.
+    pure function gap-at(x: length) -> int {
+        return x < root.tab-x(root.active) + root.active-w / 2 ? clamp(round(x / (root.tab-w + 2px)), 0, max(0, min(root.n, root.active)))
+            : clamp(round((x - root.extra) / (root.tab-w + 2px)), 0, root.n);
+    }
     in property <length> chat-x: -1px;
     out property <int> insert-at: root.chat-x < root.strip-x || root.chat-x >= root.width - root.buttons-w ? -1
-        : clamp(round((root.chat-x - root.strip-x) / (root.tab-w + 2px)), 0, root.tabs.length);
+        : root.gap-at(root.chat-x - root.strip-x - strip.content-x);
     // A chat dragged over the strip opens a gap at the insertion mark.
     private property <length> room: root.insert-at >= 0 ? 28px : 0px;
     private property <int> drag-from: -1;
     private property <bool> dragged;
     private property <length> drag-dx;
-    private property <int> drag-to: clamp(round((root.drag-from * (root.tab-w + 2px) + root.drag-dx) / (root.tab-w + 2px)), 0, max(0, root.tabs.length - 1));
+    private property <length> drag-w: root.drag-from == root.active ? root.active-w : root.tab-w;
+    // Where a dragged tab lands: past every tab whose middle it crossed.
+    private property <int> drag-to: root.drag-from < 0 ? 0
+        : root.drag-dx < 0px ? clamp(ceil((root.tab-x(root.drag-from) + root.drag-dx - root.tab-w / 2 - (root.drag-from > root.active ? min(root.extra, max(0px, root.tab-x(root.drag-from) + root.drag-dx - root.tab-x(root.active))) : 0px)) / (root.tab-w + 2px)), 0, root.drag-from)
+        : clamp(floor((root.tab-x(root.drag-from) + root.drag-dx + root.drag-w - (root.drag-from <= root.active ? root.extra : 0px) - (root.drag-from > root.active ? root.extra : 0px) + root.tab-w / 2) / (root.tab-w + 2px)) - 1, root.drag-from, max(0, root.n - 1));
 
     // Empty space: drag to move, double-click to maximize, right-click
     // for the window menu.
@@ -192,11 +221,11 @@ export component TitleBar inherits Rectangle {
         x: root.lead + 34px; icon: @image-url("../../../assets/icons/chevron-right.svg"); label: "Forward (Alt+Right)";
         enabled: root.can-forward; fired => { root.forward(); }
     }
-    if root.bare && !Os.mac: Label { x: 42px; text: "Sup"; font-size: 13px; font-weight: 600; color: root.window-active ? Theme.text : Theme.muted; }
+    if root.bare && !Os.mac: Label { x: 42px; text: "Sup"; font-size: Type.body; font-weight: 600; color: root.window-active ? Theme.text : Theme.muted; }
 
     // The command field opens the command menu.
     if !root.bare: Rectangle {
-        x: root.lead + 2 * 34px + 6px; width: root.search-w; height: 28px; border-radius: 8px;
+        x: root.lead + 2 * 34px + 6px; width: root.search-w; height: 28px; border-radius: Radius.md;
         background: field.has-hover ? Theme.hover : Theme.well;
         border-width: 1px; border-color: field.has-hover ? Theme.edge : Theme.edge-soft;
         animate background, border-color { duration: Motion.hover; }
@@ -205,7 +234,7 @@ export component TitleBar inherits Rectangle {
         Image { x: root.wide-search ? 10px : (parent.width - self.width) / 2; width: 14px; height: 14px; source: @image-url("../../../assets/icons/search.svg"); colorize: Theme.muted; }
         if root.wide-search: Label {
             x: 32px; width: parent.width - self.x - keys.width - 14px;
-            text: "Find a chat or command"; font-size: 13px; color: Theme.muted;
+            text: "Find a chat or command"; font-size: Type.body; color: Theme.muted;
         }
         keys := KeyCombo {
             x: parent.width - self.width - 6px; visible: root.wide-search;
@@ -217,20 +246,33 @@ export component TitleBar inherits Rectangle {
 
     // Tabs. Drag to reorder; drag into the right half of the window for
     // split view. Middle-click closes.
-    if !root.bare: Rectangle {
-        x: root.strip-x; y: 5px; height: 28px;
-        width: root.tabs.length * (root.tab-w + 2px);
+    strip := Flickable {
+        visible: !root.bare;
+        x: root.strip-x; y: 0; height: parent.height;
+        width: min(root.strip-w + root.room, root.strip-room + 2px);
+        content-width: root.strip-w + root.room; content-height: self.height;
+        interactive: false;
+        property <int> shown: root.active;
+        property <length> total: root.strip-w;
+        function reveal() {
+            if root.active < 0 { return; }
+            let left = root.tab-x(root.active);
+            self.content-x = min(0px, max(min(self.content-x, self.width - left - root.active-w - 2px), max(-left, self.width - self.content-width)));
+        }
+        changed shown => { self.reveal(); }
+        changed total => { self.reveal(); }
         for tab[i] in root.tabs: TabChip {
             property <bool> me: root.drag-from == i && root.dragged;
-            x: (me ? clamp(i * (root.tab-w + 2px) + root.drag-dx, -8px, parent.width - root.tab-w + 8px)
-                : root.dragged && root.drag-from >= 0 && i > root.drag-from && i <= root.drag-to ? (i - 1) * (root.tab-w + 2px)
-                : root.dragged && root.drag-from >= 0 && i < root.drag-from && i >= root.drag-to ? (i + 1) * (root.tab-w + 2px)
-                : i * (root.tab-w + 2px))
+            y: 5px;
+            x: (me ? clamp(root.tab-x(i) + root.drag-dx, -8px, root.strip-w - self.width + 8px)
+                : root.dragged && root.drag-from >= 0 && i > root.drag-from && i <= root.drag-to ? root.tab-x(i) - root.drag-w - 2px
+                : root.dragged && root.drag-from >= 0 && i < root.drag-from && i >= root.drag-to ? root.tab-x(i) + root.drag-w + 2px
+                : root.tab-x(i))
                 + (root.insert-at >= 0 && i >= root.insert-at ? root.room : 0px);
             // Tabs step aside for a dragged chat with a small bounce.
-            animate x { duration: me ? 0ms : root.insert-at >= 0 ? Motion.pop : Motion.hover * 2; easing: root.insert-at >= 0 ? Ease.spring : Ease.settle; }
+            animate x { duration: me ? 0ms : root.insert-at >= 0 ? Motion.pop : Motion.hover * 2; easing: root.insert-at >= 0 ? Ease.glide : Ease.settle; }
             z: me ? 2 : 0;
-            width: root.tab-w;
+            width: i == root.active ? root.active-w : root.tab-w;
             tab: tab; active: i == root.active; closable: true;
             lifted: me;
             hovered: grab.has-hover;
@@ -240,7 +282,13 @@ export component TitleBar inherits Rectangle {
             accessible-action-default => { root.select-tab(i); }
             close => { root.close-tab(i); }
             KeyButton { activate => { root.select-tab(i); } }
+            Tip { active: grab.has-hover && !grab.pressed && parent.cut; text: tab.split ? tab.title + "  ·  " + tab.other-title : tab.title; }
             grab := TouchArea {
+                scroll-event(e) => {
+                    if strip.content-width <= strip.width { return reject; }
+                    strip.content-x = clamp(strip.content-x + (abs(e.delta-x) > abs(e.delta-y) ? e.delta-x : e.delta-y), strip.width - strip.content-width, 0px);
+                    return accept;
+                }
                 // Under the close button, which sits later in the chip.
                 mouse-cursor: pointer;
                 z: -1;
@@ -273,29 +321,32 @@ export component TitleBar inherits Rectangle {
         }
     }
     if !root.bare: NavBtn {
-        x: root.strip-x + root.tabs.length * (root.tab-w + 2px) + 2px + root.room;
-        animate x { duration: root.insert-at >= 0 ? Motion.pop : Motion.hover * 2; easing: root.insert-at >= 0 ? Ease.spring : Ease.settle; }
+        x: root.strip-x + strip.width + 2px;
+        animate x { duration: root.insert-at >= 0 ? Motion.pop : Motion.hover * 2; easing: root.insert-at >= 0 ? Ease.glide : Ease.settle; }
         icon: @image-url("../../../assets/icons/plus.svg"); label: "New tab (Ctrl+T)";
         fired => { root.new-tab(); }
     }
 
+    // It takes no clicks: the bar still moves the window.
+    if root.night > 0: Rectangle { background: #0a0d0f; opacity: 0.86 * root.night; }
+
     if root.controls: CaptionBtn {
-        x: parent.width - 3 * 46px; kind: "min"; dim: !root.window-active;
+        x: parent.width - 3 * 46px; kind: "min"; dim: !root.window-active; night: root.night > 0.5;
         fired => { root.minimize(); }
     }
     if root.controls: CaptionBtn {
-        x: parent.width - 2 * 46px; kind: root.maximized ? "restore" : "max"; dim: !root.window-active;
+        x: parent.width - 2 * 46px; kind: root.maximized ? "restore" : "max"; dim: !root.window-active; night: root.night > 0.5;
         native-hover: root.max-hover; native-pressed: root.max-pressed;
         fired => { root.toggle-max(); }
     }
     if root.controls: CaptionBtn {
-        x: parent.width - 46px; kind: "close"; dim: !root.window-active;
+        x: parent.width - 46px; kind: "close"; dim: !root.window-active; night: root.night > 0.5;
         fired => { root.close(); }
     }
     // The mark sits in the middle of the gap.
     if root.insert-at >= 0: Rectangle {
-        x: root.strip-x + root.insert-at * (root.tab-w + 2px) - 2.5px + root.room / 2;
-        animate x { duration: Motion.pop; easing: Ease.spring; }
-        y: 5px; width: 3px; height: 28px; border-radius: 1.5px; background: Theme.mint;
+        x: root.strip-x + strip.content-x + root.tab-x(root.insert-at) - 2.5px + root.room / 2;
+        animate x { duration: Motion.pop; easing: Ease.glide; }
+        y: 5px; width: 3px; height: 28px; border-radius: self.height / 2; background: Theme.mint;
     }
 }

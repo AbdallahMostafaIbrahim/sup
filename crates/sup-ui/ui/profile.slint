@@ -3,7 +3,10 @@
 // member or sender. The open direct chat's person shows in the details
 // panel itself. Tab and Shift+Tab move through its controls, Enter runs
 // one, Esc goes back.
-import {Label, Avatar, Theme, Motion, Ease, IconBtn, Copyable} from "controls.slint";
+import {Label, Avatar, Theme, Motion, Ease, IconBtn, Button, KeyButton, Copyable, CopyButton, Density, Type, Radius} from "controls.slint";
+
+// When a business is open on one day of the week.
+export struct OpenHours { day: string, time: string, today: bool }
 
 export struct ProfileView {
     name: string,
@@ -27,7 +30,9 @@ export struct ProfileView {
     biz-websites: [string],
     biz-email: string,
     biz-address: string,
-    biz-hours: [string],
+    biz-hours: [OpenHours],
+    // The same as text, for the clipboard.
+    biz-hours-text: string,
     media: int,
     // The open group, when the profile came from it: their messages there
     // can be filtered.
@@ -49,15 +54,15 @@ export struct CommonGroup { name: string, detail: string, photo: image, initials
 export component UnsavedTag inherits Rectangle {
     in property <string> text: "Not in your contacts";
     in property <bool> large;
-    height: root.large ? 24px : 18px;
-    width: tag.preferred-width + (root.large ? 30px : 12px);
-    border-radius: root.large ? 12px : 6px;
+    height: root.large ? Density.px(24px) : Density.px(18px);
+    width: tag.preferred-width + (root.large ? 36px : 12px);
+    border-radius: root.large ? self.height / 2 : Radius.sm;
     background: Theme.warn;
     accessible-role: AccessibleRole.text; accessible-label: root.text;
     if root.large: Image { x: 10px; width: 13px; height: 13px; source: @image-url("../../../assets/icons/user-plus.svg"); colorize: Theme.warn-ink; }
     tag := Text {
         x: root.large ? 26px : 6px;
-        text: root.text; font-size: root.large ? 12px : 10.5px; font-weight: 600;
+        text: root.text; font-size: root.large ? Type.small : Type.caption; font-weight: 600;
         color: Theme.warn-ink; vertical-alignment: center;
     }
 }
@@ -66,78 +71,104 @@ export component Pill inherits Rectangle {
     in property <string> text;
     in property <image> icon;
     in property <color> ink: Theme.mint;
-    height: 24px; width: pill-text.preferred-width + 30px; border-radius: 12px;
+    height: Density.px(24px); width: pill-text.preferred-width + 36px; border-radius: self.height / 2;
     background: root.ink.transparentize(84%);
     accessible-role: AccessibleRole.text; accessible-label: root.text;
     Image { x: 10px; width: 13px; height: 13px; source: root.icon; colorize: root.ink; }
-    pill-text := Text { x: 26px; text: root.text; font-size: 12px; font-weight: 600; color: root.ink; vertical-alignment: center; }
+    pill-text := Text { x: 26px; text: root.text; font-size: Type.small; font-weight: 600; color: root.ink; vertical-alignment: center; }
 }
 
 // A focus ring for keyboard use.
 export component Ring inherits Rectangle {
     in property <bool> on;
-    border-radius: 12px; border-width: root.on ? 2px : 0px; border-color: Theme.mint;
+    border-radius: Radius.lg; border-width: root.on ? 2px : 0px; border-color: Theme.mint;
     background: transparent;
 }
 
-component Tile inherits Rectangle {
+// A chat action under a person's name: an icon over a word.
+export component ActionTile inherits Rectangle {
     in property <string> label;
     in property <image> icon;
     in property <bool> on;
+    // On and off, for a reader. Search and Message are plain buttons.
+    in property <bool> switches;
     in property <bool> focused;
+    // It takes the focus itself. A profile moves the ring instead.
+    in property <bool> tab-stop;
     callback fired();
     callback reveal(length, length);
-    height: 60px; border-radius: 12px;
+    height: Density.px(60px); border-radius: Radius.lg;
     background: area.pressed ? Theme.menu-press : root.on ? Theme.mint-deep : area.has-hover ? Theme.hover : Theme.surface;
     border-width: 1px; border-color: root.on ? Theme.mint.transparentize(70%) : transparent;
     animate background, border-color { duration: Motion.hover; }
-    accessible-role: button; accessible-label: root.label;
-    accessible-action-default => { root.fired(); }
+    transform-scale: area.pressed || keys.down ? Motion.press : 1;
+    transform-origin: { x: self.width / 2, y: self.height / 2 };
+    animate transform-scale { duration: area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+    // Slint wants a fixed role, so each kind has its own element.
+    if root.switches: Rectangle { accessible-role: switch; accessible-label: root.label; accessible-checkable: true; accessible-checked: root.on; accessible-action-default => { root.fired(); } }
+    if !root.switches: Rectangle { accessible-role: button; accessible-label: root.label; accessible-action-default => { root.fired(); } }
     changed focused => { if self.focused { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); } }
     Image {
-        y: 11px; width: 18px; height: 18px; source: root.icon;
+        y: Density.px(11px); width: Density.px(18px); height: self.width; source: root.icon;
         colorize: root.on ? Theme.mint : Theme.text-soft;
-        transform-scale: area.pressed && !Motion.reduce ? 0.86 : 1;
-        animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
     }
-    Label { y: 35px; height: 16px; width: parent.width - 8px; horizontal-alignment: center; text: root.label; font-size: 12px; color: root.on ? Theme.mint : Theme.text-soft; }
+    Label { y: Density.px(34px); height: Density.px(17px); width: parent.width - 8px; horizontal-alignment: center; text: root.label; font-size: Type.small; color: root.on ? Theme.mint : Theme.text-soft; }
+    keys := KeyButton { enabled: root.tab-stop; radius: Radius.lg; activate => { root.fired(); } }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
     Ring { on: root.focused; }
 }
 
-// One line of details: an icon, the text and an optional second line.
+// One line of details: an icon on the first line of the text and an
+// optional second line. Plain text can be selected. `link` copies its
+// value and `opens` leads somewhere.
 export component InfoLine inherits Rectangle {
     in property <image> icon;
     in property <string> text;
     in property <string> note;
     in property <bool> link;
+    in property <bool> opens;
     in property <bool> focused;
+    in property <bool> tab-stop;
     // What the text is, for the copy notice.
     in property <string> what: "Text";
     callback fired();
     callback reveal(length, length);
-    min-height: body.preferred-height + 20px;
-    border-radius: 10px;
-    background: root.link && area.has-hover ? Theme.wash : transparent;
-    accessible-role: AccessibleRole.text; accessible-label: root.text;
-    accessible-action-default => { root.fired(); }
+    private property <bool> live: root.link || root.opens;
+    // The height of one line of the text.
+    private property <length> line-h: Type.message * 1.4;
+    height: body.height + 20px;
+    border-radius: Radius.md;
+    background: root.live && (area.pressed || keys.down) ? Theme.wash-strong : root.live && area.has-hover ? Theme.wash : transparent;
+    animate background { duration: Motion.hover; }
+    if root.live: Rectangle { accessible-role: button; accessible-label: root.text; accessible-description: root.note; accessible-action-default => { root.fired(); } }
     changed focused => { if self.focused { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); } }
-    Image { x: 12px; y: 12px; width: 16px; height: 16px; source: root.icon; colorize: root.link ? Theme.mint : Theme.muted; }
+    Image { x: 12px; y: 10px + (root.line-h - self.height) / 2; width: Density.px(16px); height: self.width; source: root.icon; colorize: root.link ? Theme.mint : Theme.icon; }
     body := VerticalLayout {
-        x: 40px; y: 10px; width: parent.width - 52px; spacing: 2px;
-        if root.link: Text { text: root.text; font-size: 13.5px; color: Theme.mint; wrap: word-wrap; }
-        if !root.link: Copyable { text: root.text; what: root.what; size: 13.5px; }
-        if root.note != "": Text { text: root.note; font-size: 12px; color: Theme.muted; wrap: word-wrap; }
+        x: 12px + Density.px(16px) + 12px; y: 10px; width: parent.width - self.x - (root.live ? 36px : 12px); height: self.preferred-height; spacing: 2px;
+        if root.live: Text { min-height: root.line-h; vertical-alignment: center; text: root.text; font-size: Type.message; color: root.link ? Theme.mint : Theme.text; wrap: word-wrap; }
+        if !root.live: Copyable { text: root.text; what: root.what; size: Type.message; }
+        if root.note != "": Text { text: root.note; font-size: Type.small; color: Theme.muted; wrap: word-wrap; }
     }
-    area := TouchArea { enabled: root.link; mouse-cursor: root.link ? pointer : default; clicked => { root.fired(); } }
-    Ring { border-radius: 10px; on: root.focused; }
+    if root.live: Image {
+        x: parent.width - self.width - 12px; y: root.link ? 10px + (root.line-h - self.height) / 2 : (parent.height - self.height) / 2;
+        width: 14px; height: 14px; colorize: Theme.muted;
+        source: root.link ? @image-url("../../../assets/icons/copy.svg") : @image-url("../../../assets/icons/chevron-right.svg");
+    }
+    keys := KeyButton {
+        enabled: root.tab-stop && root.live; radius: Radius.md;
+        property <bool> at: self.has-focus;
+        changed at => { if self.at { root.reveal(root.absolute-position.y, root.absolute-position.y + root.height); } }
+        activate => { root.fired(); }
+    }
+    area := TouchArea { enabled: root.live; mouse-cursor: root.live ? pointer : default; clicked => { root.fired(); } }
+    Ring { border-radius: Radius.md; on: root.focused; }
 }
 
 // Text inside a card, lined up with its title.
 export component Para inherits VerticalLayout {
     in property <string> text;
     in property <color> ink: Theme.text;
-    in property <length> size: 14px;
+    in property <length> size: Type.message;
     // Placeholders such as "Checking WhatsApp" are not worth copying.
     in property <bool> copy: true;
     in property <string> what: "Text";
@@ -149,17 +180,176 @@ export component Para inherits VerticalLayout {
 export component Card inherits Rectangle {
     in property <string> title;
     in property <string> trailing;
-    border-radius: 14px; background: Theme.well;
+    border-radius: Radius.lg; background: Theme.well;
     border-width: 1px; border-color: Theme.edge-soft;
     min-height: col.preferred-height;
     col := VerticalLayout {
         padding: 6px; padding-top: root.title != "" ? 12px : 6px; spacing: 2px;
         if root.title != "": HorizontalLayout {
             padding-left: 12px; padding-right: 12px; padding-bottom: 4px;
-            Text { text: root.title; font-size: 12px; font-weight: 600; color: Theme.muted; }
-            Text { text: root.trailing; font-size: 12px; color: Theme.muted; horizontal-alignment: right; }
+            Text { text: root.title; font-size: Type.small; font-weight: 600; color: Theme.muted; }
+            Text { text: root.trailing; font-size: Type.small; color: Theme.muted; horizontal-alignment: right; }
         }
         @children
+    }
+}
+
+// Badges under a name: unsaved, business, verified, blocked.
+export component Badges inherits HorizontalLayout {
+    in property <ProfileView> view;
+    alignment: center; spacing: 6px;
+    if !root.view.saved: UnsavedTag { large: true; }
+    if root.view.business: Pill {
+        text: root.view.verified != "" ? "Verified business" : "Business";
+        icon: root.view.verified != "" ? @image-url("../../../assets/icons/badge-check.svg") : @image-url("../../../assets/icons/briefcase.svg");
+    }
+    if root.view.blocked: Pill { text: "Blocked"; icon: @image-url("../../../assets/icons/ban.svg"); ink: Theme.danger-ink; }
+}
+
+// What a person says about themselves and when Sup last checked.
+export component AboutCard inherits Card {
+    in property <ProfileView> view;
+    title: "About";
+    if root.view.about != "": Para { text: root.view.about; what: "About"; }
+    if root.view.about == "": Para {
+        copy: false;
+        text: root.view.loading ? "Checking WhatsApp" : "No about text, or their privacy settings hide it";
+        ink: Theme.muted; size: Type.body;
+    }
+    if root.view.about-when != "" || root.view.status != "": Para {
+        copy: false;
+        text: root.view.about-when != "" && root.view.status != "" ? root.view.about-when + "  ·  " + root.view.status : root.view.about-when + root.view.status;
+        ink: Theme.muted; size: Type.small;
+    }
+}
+
+// A business: what it does, where it is, how to reach it and when it is
+// open. Websites and the email address are copied on a click.
+export component BusinessCard inherits Card {
+    in property <ProfileView> view;
+    // The keyboard target, such as "website:0" or "email".
+    in property <string> lit;
+    in property <bool> tab-stop;
+    callback act(string, int);
+    callback reveal(length, length);
+    private property <bool> bare: root.view.biz-description == "" && root.view.biz-category == "" && root.view.biz-websites.length == 0
+        && root.view.biz-email == "" && root.view.biz-address == "" && root.view.biz-hours.length == 0;
+    title: root.view.verified != "" ? root.view.verified : "Business";
+    if root.view.biz-description != "": Para { text: root.view.biz-description; what: "Description"; }
+    if root.view.biz-category != "": InfoLine { icon: @image-url("../../../assets/icons/briefcase.svg"); text: root.view.biz-category; what: "Category"; }
+    if root.view.biz-address != "": InfoLine { icon: @image-url("../../../assets/icons/map-pin.svg"); text: root.view.biz-address; what: "Address"; }
+    for w[i] in root.view.biz-websites: InfoLine {
+        icon: @image-url("../../../assets/icons/globe.svg"); text: w; link: true; tab-stop: root.tab-stop;
+        focused: root.lit == "website:" + i; fired => { root.act("website", i); } reveal(t, b) => { root.reveal(t, b); }
+    }
+    if root.view.biz-email != "": InfoLine {
+        icon: @image-url("../../../assets/icons/mail.svg"); text: root.view.biz-email; link: true; tab-stop: root.tab-stop;
+        focused: root.lit == "email"; fired => { root.act("email", 0); } reveal(t, b) => { root.reveal(t, b); }
+    }
+    if root.view.biz-hours.length > 0: hours := TouchArea {
+        property <length> line-h: Density.px(26px);
+        height: 20px + Type.message * 1.4 + 4px + root.view.biz-hours.length * self.line-h;
+        accessible-role: AccessibleRole.text; accessible-label: "Opening hours. " + root.view.biz-hours-text;
+        Image { x: 12px; y: 10px + (Type.message * 1.4 - self.height) / 2; width: Density.px(16px); height: self.width; source: @image-url("../../../assets/icons/clock.svg"); colorize: Theme.icon; }
+        Label { x: 24px + Density.px(16px); y: 10px; height: Type.message * 1.4; width: parent.width - self.x - 40px; text: "Opening hours"; }
+        // Today stands out: people open this to see whether it is open now.
+        for h[i] in root.view.biz-hours: Rectangle {
+            x: 24px + Density.px(16px); y: 14px + Type.message * 1.4 + i * hours.line-h; width: parent.width - self.x - 12px; height: hours.line-h;
+            Label { x: 0; width: parent.width * 45%; text: h.day; font-size: Type.body; color: h.today ? Theme.text : Theme.muted; font-weight: h.today ? 600 : 400; accessible-role: none; }
+            Label { x: parent.width * 45%; width: parent.width * 55%; text: h.time; font-size: Type.body; color: h.today ? Theme.text : Theme.text-soft; font-weight: h.today ? 600 : 400; horizontal-alignment: right; accessible-role: none; }
+        }
+        if hours.has-hover: CopyButton { x: parent.width - self.width - 5px; y: 6px; what: "Opening hours"; text: root.view.biz-hours-text; }
+    }
+    if root.bare: Para {
+        text: root.view.loading ? "Checking WhatsApp" : "No business details shared";
+        copy: false; ink: Theme.muted; size: Type.body;
+    }
+}
+
+// The groups you share with a person.
+export component GroupsCard inherits Card {
+    in property <[CommonGroup]> groups;
+    in property <string> lit;
+    in property <bool> tab-stop;
+    callback act(string, int);
+    callback reveal(length, length);
+    title: root.groups.length == 1 ? "1 group in common" : root.groups.length + " groups in common";
+    for g[i] in root.groups: Rectangle {
+        property <bool> on: root.lit == "group:" + i;
+        changed on => { if self.on { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); } }
+        height: Density.px(52px); border-radius: Radius.md;
+        background: group-area.pressed ? Theme.wash-strong : group-area.has-hover ? Theme.wash : transparent;
+        animate background { duration: Motion.hover; }
+        accessible-role: button; accessible-label: "Open " + g.name;
+        accessible-action-default => { root.act("group", i); }
+        Avatar { x: 10px; width: Density.px(36px); height: self.width; photo: g.photo; initials: g.initials; tint: g.tint; }
+        Label { x: 22px + Density.px(36px); y: Density.px(7px); height: Density.px(20px); width: parent.width - self.x - 12px; text: g.name; }
+        Label { x: 22px + Density.px(36px); y: Density.px(27px); height: Density.px(17px); width: parent.width - self.x - 12px; text: g.detail; font-size: Type.small; color: Theme.muted; }
+        KeyButton {
+            enabled: root.tab-stop; radius: Radius.md;
+            property <bool> at: self.has-focus;
+            changed at => { if self.at { root.reveal(root.absolute-position.y + parent.y, root.absolute-position.y + parent.y + parent.height); } }
+            activate => { root.act("group", i); }
+        }
+        group-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("group", i); } }
+        Ring { border-radius: Radius.md; on: parent.on; }
+    }
+}
+
+// Blocking always asks first, with the focus on Cancel. Esc cancels, and
+// the focus goes back to the row that asked.
+export component BlockCard inherits Card {
+    in property <string> name;
+    in property <bool> blocked;
+    in property <bool> asking;
+    in property <string> lit;
+    in property <bool> tab-stop;
+    callback act(string, int);
+    callback reveal(length, length);
+    private property <string> what: (root.blocked ? "Unblock " : "Block ") + root.name;
+    private property <bool> returning;
+    function cancel() { root.returning = root.tab-stop; root.act("block-cancel", 0); }
+    if !root.asking: Rectangle {
+        property <bool> on: root.lit == "block";
+        changed on => { if self.on { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); } }
+        height: Density.px(44px); border-radius: Radius.md;
+        background: block-area.pressed ? Theme.danger-ink.transparentize(84%) : block-area.has-hover ? Theme.danger-ink.transparentize(92%) : transparent;
+        animate background { duration: Motion.hover; }
+        accessible-role: button; accessible-label: root.what;
+        accessible-action-default => { root.act("block", 0); }
+        Image { x: 12px; width: Density.px(16px); height: self.width; source: @image-url("../../../assets/icons/ban.svg"); colorize: Theme.danger-ink; }
+        Label { x: 24px + Density.px(16px); width: parent.width - self.x - 12px; text: root.what; color: Theme.danger-ink; }
+        KeyButton {
+            enabled: root.tab-stop; radius: Radius.md; ink: Theme.danger-ink;
+            init => { if root.returning { root.returning = false; self.focus(); } }
+            property <bool> at: self.has-focus;
+            changed at => { if self.at { root.reveal(root.absolute-position.y, root.absolute-position.y + root.height); } }
+            activate => { root.act("block", 0); }
+        }
+        block-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("block", 0); } }
+        Ring { border-radius: Radius.md; on: parent.on; }
+    }
+    if root.asking: FocusScope {
+        focus-on-click: false; focus-on-tab-navigation: false;
+        height: ask.preferred-height;
+        accessible-role: groupbox; accessible-label: "Block " + root.name + "?";
+        key-pressed(e) => { if e.text == Key.Escape { root.cancel(); return accept; } return reject; }
+        // The card has its new height one frame later.
+        Timer { interval: 16ms; running: true; triggered => { self.running = false; root.reveal(root.absolute-position.y, root.absolute-position.y + root.height); } }
+        ask := VerticalLayout {
+            padding: 10px; spacing: 8px;
+            Text { text: "Block " + root.name + "?"; font-size: Type.message; font-weight: 600; color: Theme.text; wrap: word-wrap; }
+            Text { text: "Blocked contacts can no longer call you or send you messages. WhatsApp does not tell them."; font-size: Type.body; color: Theme.muted; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: 12px; alignment: end; padding-top: 4px;
+                Button {
+                    label: "Cancel"; focus-on-tab-navigation: root.tab-stop; ringed: root.lit == "block-cancel";
+                    init => { if root.tab-stop { self.focus(); } }
+                    fired => { root.cancel(); }
+                }
+                Button { label: "Block"; danger: true; solid: true; focus-on-tab-navigation: root.tab-stop; ringed: root.lit == "block-confirm"; fired => { root.act("block-confirm", 0); } }
+            }
+        }
     }
 }
 
@@ -192,11 +382,14 @@ export component ProfileSheet inherits Rectangle {
     }
     changed key => { flick.content-y = 0; root.keyboard = false; }
 
-    // Slides in from the right. Reduced motion shows it at once.
+    // Fades in over the details panel. Reduced motion shows it at once.
     property <bool> shown;
-    init => { shown = true; keys.focus(); }
-    opacity: shown ? 1 : 0;
-    animate opacity { duration: Motion.side; easing: Ease.settle; }
+    // Reading `t` first gives it a start value. Slint does not animate a
+    // binding's first evaluation.
+    property <float> t: shown ? 1 : 0;
+    animate t { duration: Motion.quick; easing: ease-out; }
+    init => { if root.t < 1 { shown = true; } keys.focus(); }
+    opacity: root.t;
 
     keys := FocusScope {
         key-pressed(e) => {
@@ -218,7 +411,7 @@ export component ProfileSheet inherits Rectangle {
     Rectangle {
         y: 0; height: 64px; background: Theme.panel;
         IconBtn { x: 12px; y: 14px; icon: @image-url("../../../assets/icons/arrow-left.svg"); label: "Back (Esc)"; active: root.lit("back"); fired => { root.act("back", 0); } }
-        Label { x: 56px; y: 14px; height: 36px; width: parent.width - 112px; text: root.view.business ? "Business info" : "Contact info"; font-size: 15px; font-weight: 600; }
+        Label { x: 56px; y: 14px; height: 36px; width: parent.width - 112px; text: root.view.business ? "Business info" : "Contact info"; font-size: Type.title; font-weight: 600; }
         IconBtn { x: parent.width - 50px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close details (Ctrl+I)"; active: root.lit("close"); fired => { root.act("close", 0); } }
         Rectangle { y: parent.height - 1px; height: 1px; background: flick.content-y < 0 ? Theme.line : transparent; animate background { duration: Motion.hover; } }
     }
@@ -232,21 +425,19 @@ export component ProfileSheet inherits Rectangle {
 
             // The picture opens full size.
             Rectangle {
-                height: 148px;
+                height: Density.px(104px);
                 photo := Rectangle {
-                    x: (parent.width - self.width) / 2; width: 140px; height: 140px; border-radius: 70px;
+                    x: (parent.width - self.width) / 2; width: Density.px(104px); height: self.width; border-radius: self.height / 2;
                     border-width: root.lit("photo") ? 3px : 0px; border-color: Theme.mint;
                     accessible-role: button; accessible-label: "Show full-size profile photo";
                     accessible-action-default => { root.act("photo", 0); }
                     changed border-width => { if root.lit("photo") { root.reveal(self.absolute-position.y, self.absolute-position.y + self.height); } }
                     Avatar {
-                        x: 4px; y: 4px; width: 132px; height: 132px;
+                        x: 4px; y: 4px; width: parent.width - 8px; height: self.width;
                         photo: root.view.photo; initials: root.view.initials; tint: root.view.tint;
-                        transform-scale: zoom.has-hover && root.view.photo.width > 0 ? 1.03 : 1;
-                        animate transform-scale { duration: Motion.side; easing: Ease.settle; }
                     }
                     if zoom.has-hover && root.view.photo.width > 0: Rectangle {
-                        x: 4px; y: 4px; width: 132px; height: 132px; border-radius: 66px; background: #00000055;
+                        x: 4px; y: 4px; width: parent.width - 8px; height: self.width; border-radius: self.height / 2; background: #00000055;
                         Image { width: 24px; height: 24px; source: @image-url("../../../assets/icons/zoom-in.svg"); colorize: white; }
                     }
                     zoom := TouchArea { mouse-cursor: root.view.photo.width > 0 ? pointer : default; clicked => { root.act("photo", 0); } }
@@ -255,168 +446,75 @@ export component ProfileSheet inherits Rectangle {
 
             // Who this is.
             VerticalLayout {
-                spacing: 4px;
-                Copyable { text: root.view.name; what: "Name"; size: 21px; weight: 700; center: true; }
-                if root.view.push != "": Copyable { text: root.view.push; what: "Name"; size: 13.5px; ink: Theme.muted; center: true; }
-                if root.view.phone != "": Copyable { text: root.view.phone; what: "Phone number"; size: 14px; center: true; }
+                spacing: 2px;
+                Copyable { text: root.view.name; what: "Name"; size: Type.display; weight: 700; center: true; }
+                if root.view.push != "": Copyable { text: root.view.push; what: "Name"; size: Type.message; ink: Theme.muted; center: true; }
+                if root.view.phone != "": Copyable { text: root.view.phone; what: "Phone number"; size: Type.message; ink: Theme.muted; center: true; }
                 if root.view.phone == "": Text {
-                    text: "Phone number hidden"; font-size: 14px; color: Theme.muted; font-italic: true;
+                    text: "Phone number hidden"; font-size: Type.message; color: Theme.muted;
                     horizontal-alignment: center;
                 }
-                if root.view.username != "": Copyable { text: root.view.username; what: "Username"; size: 13.5px; ink: Theme.mint; center: true; }
+                if root.view.username != "": Copyable { text: root.view.username; what: "Username"; size: Type.message; ink: Theme.mint; center: true; }
             }
 
-            // Badges: unsaved, business, verified, blocked.
-            if !root.view.saved || root.view.business || root.view.blocked: HorizontalLayout {
-                alignment: center; spacing: 6px;
-                if !root.view.saved: UnsavedTag { large: true; }
-                if root.view.business: Pill {
-                    text: root.view.verified != "" ? "Verified business" : "Business";
-                    icon: root.view.verified != "" ? @image-url("../../../assets/icons/badge-check.svg") : @image-url("../../../assets/icons/briefcase.svg");
-                }
-                if root.view.blocked: Pill { text: "Blocked"; icon: @image-url("../../../assets/icons/ban.svg"); ink: Theme.danger-ink; }
-            }
+            if !root.view.saved || root.view.business || root.view.blocked: Badges { view: root.view; }
 
             HorizontalLayout {
                 spacing: 8px;
-                Tile { label: "Message"; icon: @image-url("../../../assets/icons/message-circle.svg"); focused: root.lit("message"); fired => { root.act("message", 0); } reveal(t, b) => { root.reveal(t, b); } }
-                Tile { label: "New tab"; icon: @image-url("../../../assets/icons/plus.svg"); focused: root.lit("tab"); fired => { root.act("tab", 0); } reveal(t, b) => { root.reveal(t, b); } }
-                Tile { label: "Search"; icon: @image-url("../../../assets/icons/search.svg"); focused: root.lit("search"); fired => { root.act("search", 0); } reveal(t, b) => { root.reveal(t, b); } }
-                Tile {
-                    label: root.view.muted ? "Muted" : "Mute"; on: root.view.muted;
+                ActionTile { label: "Message"; icon: @image-url("../../../assets/icons/message-circle.svg"); focused: root.lit("message"); fired => { root.act("message", 0); } reveal(t, b) => { root.reveal(t, b); } }
+                ActionTile { label: "New tab"; icon: @image-url("../../../assets/icons/plus.svg"); focused: root.lit("tab"); fired => { root.act("tab", 0); } reveal(t, b) => { root.reveal(t, b); } }
+                ActionTile { label: "Search"; icon: @image-url("../../../assets/icons/search.svg"); focused: root.lit("search"); fired => { root.act("search", 0); } reveal(t, b) => { root.reveal(t, b); } }
+                ActionTile {
+                    label: root.view.muted ? "Muted" : "Mute"; on: root.view.muted; switches: true;
                     icon: root.view.muted ? @image-url("../../../assets/icons/bell-off.svg") : @image-url("../../../assets/icons/bell.svg");
                     focused: root.lit("mute"); fired => { root.act("mute", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }
             }
 
-            Card {
-                InfoLine {
-                    icon: @image-url("../../../assets/icons/bell.svg"); text: "Notification settings"; note: "Which messages notify, and their sound";
-                    link: true; focused: root.lit("notify"); fired => { root.act("notify", 0); } reveal(t, b) => { root.reveal(t, b); }
-                }
+            if root.view.business: BusinessCard {
+                view: root.view; lit: root.keyboard ? root.focus-target : "";
+                act(a, i) => { root.act(a, i); } reveal(t, b) => { root.reveal(t, b); }
             }
 
-            Card {
-                title: "About";
-                if root.view.about != "": Para { text: root.view.about; what: "About"; }
-                if root.view.about == "": Para {
-                    copy: false;
-                    text: root.view.loading ? "Checking WhatsApp" : "No about text, or their privacy settings hide it";
-                    ink: Theme.muted; size: 13px;
-                }
-                if root.view.about-when != "" || root.view.status != "": Para {
-                    copy: false;
-                    text: root.view.about-when != "" && root.view.status != "" ? root.view.about-when + "  ·  " + root.view.status : root.view.about-when + root.view.status;
-                    ink: Theme.muted; size: 12px;
-                }
-            }
-
-            if root.view.business: Card {
-                title: root.view.verified != "" ? root.view.verified : "Business";
-                if root.view.biz-description != "": Para { text: root.view.biz-description; size: 13.5px; what: "Description"; }
-                if root.view.biz-category != "": InfoLine { icon: @image-url("../../../assets/icons/briefcase.svg"); text: root.view.biz-category; what: "Category"; }
-                for w[i] in root.view.biz-websites: InfoLine {
-                    icon: @image-url("../../../assets/icons/globe.svg"); text: w; link: true;
-                    focused: root.lit("website:" + i); fired => { root.act("website", i); } reveal(t, b) => { root.reveal(t, b); }
-                }
-                if root.view.biz-email != "": InfoLine {
-                    icon: @image-url("../../../assets/icons/mail.svg"); text: root.view.biz-email; link: true;
-                    focused: root.lit("email"); fired => { root.act("email", 0); } reveal(t, b) => { root.reveal(t, b); }
-                }
-                if root.view.biz-address != "": InfoLine { icon: @image-url("../../../assets/icons/map-pin.svg"); text: root.view.biz-address; what: "Address"; }
-                if root.view.biz-hours.length > 0: Rectangle {
-                    min-height: hours.preferred-height + 24px;
-                    Image { x: 12px; y: 12px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/clock.svg"); colorize: Theme.muted; }
-                    hours := VerticalLayout {
-                        x: 40px; y: 10px; width: parent.width - 52px; spacing: 3px;
-                        for h in root.view.biz-hours: Copyable { text: h; what: "Opening hours"; size: 13px; single: true; }
-                    }
-                }
-                if root.view.biz-description == "" && root.view.biz-category == "" && root.view.biz-websites.length == 0 && root.view.biz-email == "" && root.view.biz-address == "" && root.view.biz-hours.length == 0: Para {
-                    text: root.view.loading ? "Checking WhatsApp" : "No business details shared";
-                    copy: false;
-                    ink: Theme.muted; size: 13px;
-                }
-            }
+            AboutCard { view: root.view; }
 
             Card {
                 InfoLine {
-                    icon: @image-url("../../../assets/icons/image.svg"); link: true;
+                    icon: @image-url("../../../assets/icons/image.svg"); opens: true;
                     text: root.view.media == 0 ? "No photos, videos or files yet" : root.view.media == 1 ? "1 photo, video or file" : root.view.media + " photos, videos and files";
-                    note: "Media, files and links";
                     focused: root.lit("media"); fired => { root.act("media", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }
                 if root.view.in-group != "": InfoLine {
-                    icon: @image-url("../../../assets/icons/funnel.svg"); link: true;
+                    icon: @image-url("../../../assets/icons/funnel.svg"); opens: true;
                     text: "Messages from this person";
                     note: "In " + root.view.in-group;
                     focused: root.lit("sender"); fired => { root.act("sender", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }
-                if root.view.phone != "": InfoLine {
-                    icon: @image-url("../../../assets/icons/copy.svg"); link: true; text: "Copy phone number";
-                    focused: root.lit("copy"); fired => { root.act("copy", 0); } reveal(t, b) => { root.reveal(t, b); }
+                InfoLine {
+                    icon: @image-url("../../../assets/icons/bell.svg"); text: "Notification settings"; note: "Which messages notify, and their sound";
+                    opens: true; focused: root.lit("notify"); fired => { root.act("notify", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }
                 if root.view.can-save: InfoLine {
-                    icon: @image-url("../../../assets/icons/user-plus.svg"); link: true;
+                    icon: @image-url("../../../assets/icons/user-plus.svg"); opens: true;
                     text: root.view.saved ? "Edit contact name" : "Save to contacts";
                     note: "Syncs with your phone's contacts";
                     focused: root.lit("contact"); fired => { root.act("contact", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }
-            }
-
-            if root.groups.length > 0: Card {
-                title: root.groups.length == 1 ? "1 group in common" : root.groups.length + " groups in common";
-                for g[i] in root.groups: Rectangle {
-                    height: 52px; border-radius: 10px;
-                    background: group-area.has-hover ? Theme.wash : transparent;
-                    accessible-role: button; accessible-label: "Open " + g.name;
-                    accessible-action-default => { root.act("group", i); }
-                    Avatar { x: 10px; width: 36px; height: 36px; photo: g.photo; initials: g.initials; tint: g.tint; }
-                    Label { x: 58px; y: 8px; height: 18px; width: parent.width - self.x - 12px; text: g.name; font-size: 14px; }
-                    Label { x: 58px; y: 27px; height: 16px; width: parent.width - self.x - 12px; text: g.detail; font-size: 12px; color: Theme.muted; }
-                    group-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("group", i); } }
-                    Ring { border-radius: 10px; on: root.lit("group:" + i); }
+                if root.view.phone != "": InfoLine {
+                    icon: @image-url("../../../assets/icons/phone.svg"); link: true; text: "Copy phone number";
+                    focused: root.lit("copy"); fired => { root.act("copy", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }
             }
 
-            // Blocking always asks first.
-            if root.view.can-block: Card {
-                if !root.confirm-block: Rectangle {
-                    height: 44px; border-radius: 10px;
-                    background: block-area.has-hover ? Theme.danger-ink.transparentize(92%) : transparent;
-                    accessible-role: button; accessible-label: (root.view.blocked ? "Unblock " : "Block ") + root.view.name;
-                    accessible-action-default => { root.act("block", 0); }
-                    Image { x: 12px; width: 16px; height: 16px; source: @image-url("../../../assets/icons/ban.svg"); colorize: Theme.danger-ink; }
-                    Label { x: 40px; width: parent.width - 52px; text: (root.view.blocked ? "Unblock " : "Block ") + root.view.name; font-size: 13.5px; color: Theme.danger-ink; }
-                    block-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("block", 0); } }
-                    Ring { border-radius: 10px; on: root.lit("block"); }
-                }
-                if root.confirm-block: VerticalLayout {
-                    padding: 8px; spacing: 10px;
-                    Text { text: "Block " + root.view.name + "?"; font-size: 14px; font-weight: 600; color: Theme.text; wrap: word-wrap; }
-                    Text { text: "Blocked contacts can no longer call you or send you messages. WhatsApp does not tell them."; font-size: 12.5px; color: Theme.muted; wrap: word-wrap; }
-                    HorizontalLayout {
-                        spacing: 8px; alignment: end;
-                        Rectangle {
-                            width: 84px; height: 32px; border-radius: 9px;
-                            background: cancel-area.has-hover ? Theme.hover : Theme.surface;
-                            border-width: root.lit("block-cancel") ? 2px : 0px; border-color: Theme.mint;
-                            accessible-role: button; accessible-label: "Cancel";
-                            accessible-action-default => { root.act("block-cancel", 0); }
-                            Label { text: "Cancel"; font-size: 13px; horizontal-alignment: center; }
-                            cancel-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("block-cancel", 0); } }
-                        }
-                        Rectangle {
-                            width: 84px; height: 32px; border-radius: 9px;
-                            background: confirm-area.has-hover ? Theme.danger-ink.brighter(10%) : Theme.danger-ink;
-                            border-width: root.lit("block-confirm") ? 2px : 0px; border-color: Theme.text;
-                            accessible-role: button; accessible-label: "Block";
-                            accessible-action-default => { root.act("block-confirm", 0); }
-                            Label { text: "Block"; font-size: 13px; font-weight: 600; color: Theme.light ? #ffffff : #2a1210; horizontal-alignment: center; }
-                            confirm-area := TouchArea { mouse-cursor: pointer; clicked => { root.act("block-confirm", 0); } }
-                        }
-                    }
-                }
+            if root.groups.length > 0: GroupsCard {
+                groups: root.groups; lit: root.keyboard ? root.focus-target : "";
+                act(a, i) => { root.act(a, i); } reveal(t, b) => { root.reveal(t, b); }
+            }
+
+            if root.view.can-block: BlockCard {
+                name: root.view.name; blocked: root.view.blocked; asking: root.confirm-block;
+                lit: root.keyboard || root.confirm-block ? root.focus-target : "";
+                act(a, i) => { if a == "block" { root.keyboard = true; } root.act(a, i); } reveal(t, b) => { root.reveal(t, b); }
             }
 
             Rectangle { height: 8px; }

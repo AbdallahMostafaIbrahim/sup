@@ -95,6 +95,8 @@ pub(super) struct Search {
     /// One chat to search through, by index. Shown as a removable chip.
     pub scope: Option<usize>,
     near: Near,
+    /// The word last carried from one search mode to the other.
+    carried: String,
     model: Rc<VecModel<SearchHit>>,
 }
 
@@ -110,6 +112,7 @@ impl Default for Search {
             query: Query::default(),
             scope: None,
             near: Near::default(),
+            carried: String::new(),
             model: Rc::new(VecModel::default()),
         }
     }
@@ -174,8 +177,51 @@ impl Inbox {
     /// Open the panel, or move focus to it when open. The last query,
     /// filters and scroll position are still there.
     pub fn open_search(&mut self, app: &App) {
+        self.carry_search(app, true);
         app.invoke_focus_search();
         self.render_search(app);
+    }
+
+    /// Search every chat for `words`, from the command menu.
+    pub fn search_for(&mut self, app: &App, words: &str) {
+        self.search.scope = None;
+        self.search.carried = words.to_string();
+        app.set_search_query(words.into());
+        app.set_search_scroll(0.0);
+        self.search_changed(app);
+        app.invoke_focus_search();
+    }
+
+    /// The reader switches between chat names and messages. The word goes
+    /// along when the other mode has none, or still has the last one that
+    /// came this way. A query typed there stays.
+    pub fn carry_search(&mut self, app: &App, messages: bool) {
+        if app.get_search_open() == messages {
+            return;
+        }
+        let (from, to) = (app.get_filter_query(), app.get_search_query());
+        let (from, to) = if messages { (from, to) } else { (to, from) };
+        // A name has no filters, so only plain words go back to Chats.
+        let filters = !messages && {
+            let q = Query::parse(&from);
+            q.text.trim() != from.trim()
+        };
+        if from.trim().is_empty()
+            || filters
+            || from == to
+            || !(to.trim().is_empty() || to == self.search.carried.as_str())
+        {
+            return;
+        }
+        self.search.carried = from.to_string();
+        if messages {
+            app.set_search_query(from);
+            app.set_search_scroll(0.0);
+            self.search_changed(app);
+        } else {
+            app.set_filter_query(from);
+            self.render(app);
+        }
     }
 
     /// The query changed: start over from the first page.
@@ -464,7 +510,12 @@ impl Inbox {
         for h in &hits {
             let head = if h.near && !headed { NEAR_HEAD } else { "" };
             headed |= h.near;
-            let (pre, hit, post) = snippet(&h.text, &self.search.words, 24);
+            let (mut pre, hit, post) = snippet(&h.text, &self.search.words, 24);
+            // A cut lead gets a space, or the dots run into the first letter.
+            if pre.starts_with('…') && !h.text.starts_with('…') {
+                pre.insert('…'.len_utf8(), ' ');
+            }
+            let face = self.entry(h.chat);
             let chat = self.chats[h.chat].borrow();
             let sender = if chat.is_group() || h.sender == sup_core::YOU {
                 h.sender.clone()
@@ -473,7 +524,10 @@ impl Inbox {
             };
             self.search.model.push(SearchHit {
                 chat: chat.name.as_str().into(),
-                sender: sender.into(),
+                photo: face.photo,
+                initials: face.initials,
+                tint: face.tint,
+                sender: super::chats::first_name(&sender).into(),
                 rtl: right_to_left(&h.text),
                 pre: pre.into(),
                 hit: hit.into(),
@@ -588,6 +642,14 @@ impl Inbox {
     pub fn search_chip(&mut self, app: &App, key: &str) {
         let mut q = Query::parse(&app.get_search_query());
         match key {
+            "clear" => {
+                q = Query {
+                    text: q.text,
+                    ..Default::default()
+                };
+                self.search.scope = None;
+                self.search.near.only = false;
+            }
             "is:starred" => q.starred = !q.starred,
             "from" => q.from = None,
             "in" => q.chat = None,
@@ -620,7 +682,11 @@ impl Inbox {
             .map(|&k| {
                 chip(
                     &format!("has:{}", k.word()),
-                    k.label(),
+                    if k == Kind::Document {
+                        "Files"
+                    } else {
+                        k.label()
+                    },
                     q.kind == Some(k),
                     false,
                 )
@@ -658,10 +724,8 @@ impl Inbox {
         let shown = self.search.hits.len();
         let status = if q.is_empty() {
             match &scope {
-                Some(name) => format!(
-                    "Search every message in {name}, including older ones. Narrow it with from:name, file:name or has:image."
-                ),
-                None => "Search messages in every chat. Narrow it with from:name, in:\"chat\", file:name, link:site or has:image.".into(),
+                Some(name) => format!("Search every message in {name}, older ones included."),
+                None => "Search every chat. Use the filters above to narrow it.".into(),
             }
         } else if self.search.loading && shown == 0 {
             "Searching…".into()
@@ -678,6 +742,41 @@ impl Inbox {
         } else {
             String::new()
         };
+        let filtered = scope.is_some() || near.only || {
+            let words = Query {
+                text: q.text.clone(),
+                ..Default::default()
+            };
+            *q != words
+        };
+        let waiting = self.search.loading || near.loading;
+        let (title, note) = if q.is_empty() {
+            ("Search messages", status.clone())
+        } else if waiting && shown == 0 {
+            ("", String::new())
+        } else if near.percent().is_some() {
+            (
+                "No messages found",
+                "Search by meaning is still reading older messages. Try again later.".into(),
+            )
+        } else if filtered {
+            (
+                if q.starred {
+                    "No starred messages found"
+                } else {
+                    "No messages found"
+                },
+                "Clear the filters to search every message.".into(),
+            )
+        } else {
+            (
+                "No messages found",
+                "Try fewer words, or part of a word.".into(),
+            )
+        };
+        app.set_search_title(title.into());
+        app.set_search_note(note.into());
+        app.set_search_filtered(filtered && (!q.is_empty() || scope.is_some()));
         app.set_search_status(status.into());
         let similar = self.search.hits.iter().filter(|h| h.near).count();
         let mut count = match (shown, self.search.more) {

@@ -1,5 +1,5 @@
-//! Toasts: short notices that stack above the composer. Each one leaves
-//! after a few seconds. Hovering the stack pauses every timer. A toast
+//! Toasts: short notices over the conversation. Each one leaves after a
+//! few seconds, and one that reports a problem stays longer. Hovering the stack pauses every timer. A toast
 //! can carry one action, such as Undo.
 //!
 //! [`Toasts`] holds the order and the timers and takes the time as an
@@ -18,6 +18,8 @@ use std::{
 pub const PLAIN: Duration = Duration::from_millis(4000);
 /// A toast with an action stays longer, so there is time to use it.
 pub const WITH_ACTION: Duration = Duration::from_millis(6500);
+/// Bad news stays longest: the reader has to understand it and act.
+pub const PROBLEM: Duration = Duration::from_millis(8000);
 /// How long a leaving toast keeps its row while it fades out.
 pub const EXIT: Duration = Duration::from_millis(220);
 /// Toasts on screen at once. A new one past this pushes the oldest out.
@@ -35,6 +37,36 @@ pub const UNDO_CHATS: Action = Action {
     label: "Undo",
     run: "undo-chats",
 };
+
+/// Bring back the shortcuts that "Reset all" cleared.
+pub const UNDO_KEYS: Action = Action {
+    label: "Undo",
+    run: "undo-keys",
+};
+
+/// Whether a notice reports something that went wrong. Every notice of a
+/// failure opens with one of these, or names what blocked it.
+pub fn is_problem(text: &str) -> bool {
+    [
+        "Could not",
+        "Sup could not",
+        "Sup is busy",
+        "WhatsApp stopped",
+        "WhatsApp refused",
+        "None of",
+    ]
+    .iter()
+    .any(|s| text.starts_with(s))
+        || [
+            "blocked the",
+            "is off for Sup",
+            "could not be",
+            "was not sent",
+            "failed",
+        ]
+        .iter()
+        .any(|s| text.contains(s))
+}
 
 #[derive(Clone, Debug)]
 pub struct Toast {
@@ -92,7 +124,13 @@ impl Toasts {
     /// Add a toast and return its ID. The same text as a showing toast
     /// moves that toast to the front and restarts its timer instead.
     pub fn push(&mut self, text: &str, action: Option<Action>, now: Instant) -> u32 {
-        let life = if action.is_some() { WITH_ACTION } else { PLAIN };
+        let life = if is_problem(text) {
+            PROBLEM
+        } else if action.is_some() {
+            WITH_ACTION
+        } else {
+            PLAIN
+        };
         let since = (!self.paused).then_some(now);
         if let Some(i) = self
             .list
@@ -204,6 +242,7 @@ impl Toasts {
                     text: t.text.as_str().into(),
                     action: t.action.as_ref().map(|a| a.label).unwrap_or("").into(),
                     depth: depth.max(0),
+                    problem: is_problem(&t.text),
                     leaving: t.leaving(),
                 }
             })

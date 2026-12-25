@@ -4,7 +4,7 @@
 //! Demo people, without an address, show what the loaded messages know.
 
 use super::{Inbox, list, plural};
-use crate::{App, CommonGroup, ProfileView, Shown, history::sender_color};
+use crate::{App, CommonGroup, OpenHours, ProfileView, Shown, history::sender_color};
 use slint::{ComponentHandle, Image, Timer};
 use std::time::Duration;
 use sup_engine::{ProfileCard, Request};
@@ -81,6 +81,32 @@ fn checked_line(checked: i64, now: i64) -> String {
         }
         _ => format!("Updated on {}", long_date(checked)),
     }
+}
+
+/// Opening hours as the engine writes them, such as "Mon  09:00–17:00",
+/// for the table of a business. `today` is a day such as "Mon".
+pub(crate) fn open_hours(lines: &[String], today: &str) -> Vec<OpenHours> {
+    lines
+        .iter()
+        .map(|line| {
+            let (day, time) = line.split_once("  ").unwrap_or((line, ""));
+            OpenHours {
+                day: match day {
+                    "Mon" => "Monday",
+                    "Tue" => "Tuesday",
+                    "Wed" => "Wednesday",
+                    "Thu" => "Thursday",
+                    "Fri" => "Friday",
+                    "Sat" => "Saturday",
+                    "Sun" => "Sunday",
+                    other => other,
+                }
+                .into(),
+                time: time.trim().into(),
+                today: day == today,
+            }
+        })
+        .collect()
 }
 
 /// A phone number without spaces, for the clipboard.
@@ -301,9 +327,17 @@ impl Inbox {
             biz_hours: list(
                 business
                     .as_ref()
-                    .map(|b| b.hours.iter().map(|h| h.as_str().into()).collect())
+                    .map(|b| {
+                        let today = chrono::Local::now().format("%a").to_string();
+                        open_hours(&b.hours, &today)
+                    })
                     .unwrap_or_default(),
             ),
+            biz_hours_text: business
+                .as_ref()
+                .map(|b| b.hours.join("\n"))
+                .unwrap_or_default()
+                .into(),
             media: if synced { card.media } else { media_here } as i32,
             muted,
             blocked: card.blocked,
@@ -374,7 +408,7 @@ impl Inbox {
         if view.photo.size().width > 0 {
             targets.push("photo".into());
         }
-        targets.extend(["message", "tab", "search", "mute", "notify"].map(String::from));
+        targets.extend(["message", "tab", "search", "mute"].map(String::from));
         if let Some(b) = &business {
             targets.extend((0..b.websites.len()).map(|i| format!("website:{i}")));
             if !b.email.is_empty() {
@@ -385,11 +419,12 @@ impl Inbox {
         if !in_group.is_empty() {
             targets.push("sender".into());
         }
-        if !view.phone.is_empty() {
-            targets.push("copy".into());
-        }
+        targets.push("notify".into());
         if view.can_save {
             targets.push("contact".into());
+        }
+        if !view.phone.is_empty() {
+            targets.push("copy".into());
         }
         targets.extend((0..groups.len()).map(|i| format!("group:{i}")));
         if view.can_block {
@@ -461,6 +496,7 @@ impl Inbox {
         app.set_viewer_strip(Default::default());
         app.set_from_w(0.0);
         app.set_shown(Shown {
+            message: false,
             picture: picture.clone(),
             caption: "".into(),
             sender: name.into(),
@@ -697,6 +733,11 @@ impl Inbox {
             "block-cancel" => {
                 if let Some(state) = self.profile.as_mut() {
                     state.confirm = false;
+                }
+                self.render_profile(app);
+                // Back to the row that asked.
+                if let Some(state) = self.profile.as_mut() {
+                    state.focus = state.targets.iter().position(|t| t == "block");
                 }
                 self.render_profile(app);
             }

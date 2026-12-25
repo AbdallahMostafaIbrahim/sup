@@ -398,7 +398,7 @@ pub(crate) mod process {
 /// and stickers, with synthetic audio: `voice`, `voice-playing`,
 /// `voice-mine`, `voice-recording`, `voice-hold`,
 /// `voice-preview`, `voice-settings`, `now-playing`, `stickers` and
-/// `sticker-menu`. Skin tones and the sticker library: `emoji-tones`,
+/// `sticker-menu` and `sticker-info`. Skin tones and the sticker library: `emoji-tones`,
 /// `emoji-tone`, `emoji-toned`, `stickers-mine` and `sticker-editor`. Downloads and storage: `downloads`, `viewer-strip`,
 /// `viewer-zoom`, `viewer-menu`, `settings-storage`, `storage-chats`,
 /// `storage-chat`, `settings-diagnostics` and, with `--mock`,
@@ -548,6 +548,15 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
                 .map_or_else(|| find("photo"), |r| r.id);
             s.open_photo(app, sup_core::MessageId(id as u32), None)
         }
+        // A photo whose file is on its way, and one that did not arrive.
+        "viewer-loading" | "viewer-failed" => {
+            let id = find("photo");
+            s.open_photo(app, sup_core::MessageId(id as u32), None);
+            let loading = name == "viewer-loading";
+            app.set_viewer_load(if loading { "loading" } else { "failed" }.into());
+            app.set_viewer_load_note("1.0 of 2.4 MB".into());
+            app.set_viewer_fraction(0.42);
+        }
         // The video player in Mira's mock chat: playing with its controls,
         // held in its loading state, full screen, or a GIF.
         "video" | "video-loading" | "video-full" | "gif" => {
@@ -585,6 +594,7 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         }
         "voice-settings" => {
             s.voice.source = crate::inbox::VoiceSource::Synthetic;
+            app.set_settings_section(12);
             app.set_modal("settings".into());
         }
         // A voice note from Mira plays while another chat is open.
@@ -619,9 +629,16 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             s.voice_feed(5.2);
             s.voice_action(app, "send");
         }
-        // The in-chat filter: results that open in the chat on a click.
+        // Search inside the chat: its words marked in place.
+        "find" => {
+            app.invoke_show_search();
+            app.set_query("the".into());
+            s.refresh(app);
+        }
+        // Only the matching messages, which open in the chat on a click.
         "filter" => {
             app.invoke_show_search();
+            app.set_find_only(true);
             app.set_query("the".into());
             s.refresh(app);
         }
@@ -637,6 +654,10 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             let pane = app.global::<crate::EmojiPane>();
             pane.set_tab(10);
             s.emoji_changed(app);
+        }
+        "sticker-info" => {
+            let target = mira_media(app, &mut s, "sticker");
+            s.act(app, "sticker-info", target);
         }
         "sticker-menu" => {
             let target = mira_media(app, &mut s, "sticker");
@@ -999,7 +1020,7 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             s.refresh(app);
             s.search_whole_chat(app);
         }
-        // Search by meaning, with `--mock`: Settings → Search, turning it
+        // Search by meaning, with `--mock`: Settings → Chats, turning it
         // on, and a search in the panel.
         "settings-search" | "meaning-on" => {
             if name == "meaning-on" {
@@ -1361,7 +1382,7 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             app.set_details_tab("files".into());
         }
         // Switch the open details panel's tab: `details+tab-links`.
-        "tab-media" | "tab-files" | "tab-links" => {
+        "tab-media" | "tab-files" | "tab-links" | "tab-info" => {
             drop(s);
             app.set_details_tab(name.trim_start_matches("tab-").into());
         }
@@ -1470,6 +1491,7 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             drop(s);
             app.set_filter_query("zzzz".into());
             app.invoke_show_search();
+            app.set_find_only(true);
             app.set_query("zzzz".into());
             app.invoke_refresh();
         }
@@ -1507,7 +1529,8 @@ fn power_stage(app: &App, s: &mut Inbox, name: &str) -> bool {
     match name {
         // Three photos, a PDF and two texts, forwarded to two chats.
         "attach-menu" | "create-poll" | "create-contacts" | "create-location" | "create-event"
-        | "created" | "created-answers" | "missed-call" => s.stage_create(app, name),
+        | "event-date" | "event-time" | "event-end" | "created" | "created-answers"
+        | "missed-call" => s.stage_create(app, name),
         "forward" => {
             s.open(app, 4);
             let rows = app.get_messages();

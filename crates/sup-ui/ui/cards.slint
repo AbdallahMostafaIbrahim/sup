@@ -1,4 +1,4 @@
-import {Theme, Label, Motion, Ease, KeyButton} from "controls.slint";
+import {Theme, Label, Motion, Ease, KeyButton, Button, Density, Type, Radius} from "controls.slint";
 
 // One line of a card: a poll option, a contact or a button.
 // Polls fill count, share (0 to 1 of the leading option) and mine.
@@ -11,16 +11,18 @@ export struct CardLine { label:string, detail:string, count:int, share:float, mi
 export struct Tile { id:int, picture:image, video:bool, more:int }
 
 // A loading surface for media that has no preview yet. The sheen sweeps
-// across while the file downloads; reduced motion keeps it still.
+// across slowly while the file downloads; reduced motion keeps it still.
 export component Shimmer inherits Rectangle {
     in property <bool> running: true;
     background: Theme.wash;
     clip: true;
-    private property <float> phase: running && !Motion.reduce ? mod(animation-tick() / 1300ms, 1.0) : 0.35;
+    private property <float> phase: running && !Motion.reduce ? mod(animation-tick() / 1400ms, 1.0) : 0.35;
     Rectangle {
-        width: parent.width * 0.55;
+        width: parent.width * 0.6;
         x: -self.width + (parent.width + self.width) * root.phase;
-        background: @linear-gradient(90deg, Theme.wash.transparentize(100%) 0%, Theme.wash-strong 50%, Theme.wash.transparentize(100%) 100%);
+        // Light on dark and dark on light, both faint.
+        property <color> sheen: Theme.light ? #000000 : #ffffff;
+        background: @linear-gradient(90deg, self.sheen.transparentize(100%) 0%, self.sheen.transparentize(94%) 50%, self.sheen.transparentize(100%) 100%);
     }
 }
 
@@ -64,7 +66,7 @@ export component ArcRing inherits Rectangle {
 export component ProgressRing inherits Rectangle {
     in property <float> fraction;
     callback cancel();
-    width: 52px; height: 52px; border-radius: 26px;
+    width: 52px; height: 52px; border-radius: self.height / 2;
     background: cancel-area.has-hover ? #0b0e10e0 : #0b0e10c0;
     accessible-role: button;
     accessible-label: root.fraction > 0 ? "Cancel download, " + floor(root.fraction * 100) + "% done" : "Cancel download";
@@ -106,8 +108,8 @@ component CardButton inherits Rectangle {
     in property <image> icon;
     in property <bool> mine;
     callback clicked();
-    height: 40px;
-    background: area.has-hover ? Theme.wash : transparent;
+    height: Density.px(40px);
+    background: area.pressed ? Theme.wash-strong : area.has-hover ? Theme.wash : transparent;
     animate background { duration: Motion.hover; }
     accessible-role: button;
     accessible-label: root.text;
@@ -115,8 +117,8 @@ component CardButton inherits Rectangle {
     Rectangle { y: 0; height: 1px; background: root.mine ? Theme.wash-strong : Theme.wash; }
     HorizontalLayout {
         alignment: center; spacing: 7px;
-        Image { y: 13px; width: 15px; height: 15px; source: root.icon; colorize: Theme.mint; }
-        Label { text: root.text; font-size: 14px; font-weight: 600; color: Theme.mint; vertical-alignment: center; }
+        Image { y: (parent.height - self.height) / 2; width: 16px; height: 16px; source: root.icon; colorize: Theme.mint; }
+        Label { text: root.text; font-size: Type.message; font-weight: 600; color: Theme.mint; vertical-alignment: center; }
     }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
@@ -132,9 +134,9 @@ export component LocationCard inherits Rectangle {
     in property <bool> live;
     in property <bool> mine;
     callback open();
-    out property <length> want: 136px + info.preferred-height + 12px + 40px;
+    out property <length> want: 136px + info.preferred-height + 16px + Density.px(40px);
     height: want;
-    border-radius: 10px;
+    border-radius: Radius.md;
     clip: true;
     background: Theme.inset;
     Rectangle {
@@ -150,7 +152,7 @@ export component LocationCard inherits Rectangle {
         }
         // The pin points at the place, so its tip sits at the center.
         Rectangle {
-            width: 38px; height: 38px; border-radius: 19px;
+            width: 38px; height: 38px; border-radius: self.height / 2;
             y: parent.height / 2 - 30px;
             background: root.live ? Theme.danger : Theme.mint;
             drop-shadow-blur: 8px; drop-shadow-offset-y: 2px; drop-shadow-color: Theme.shadow;
@@ -160,22 +162,22 @@ export component LocationCard inherits Rectangle {
                 colorize: root.live ? #ffffff : Theme.on-accent;
             }
         }
-        Rectangle { y: parent.height / 2 + 9px; width: 10px; height: 4px; border-radius: 2px; background: #00000055; }
+        Rectangle { y: parent.height / 2 + 9px; width: 10px; height: 4px; border-radius: self.height / 2; background: #00000055; }
         if root.live: Rectangle {
-            x: 8px; y: 8px; width: live-text.preferred-width + 18px; height: 22px; border-radius: 11px;
+            x: 8px; y: 8px; width: live-text.preferred-width + 18px; height: Density.px(22px); border-radius: self.height / 2;
             background: #0b0e10c8;
-            live-text := Label { text: "Live location"; font-size: 11px; font-weight: 700; color: #ffb0b0; }
+            live-text := Label { text: "Live location"; font-size: Type.caption; font-weight: 700; color: #ffb0b0; }
         }
     }
     info := VerticalLayout {
         x: 12px; y: 144px; width: parent.width - 24px; height: self.preferred-height;
         spacing: 2px;
-        if root.name != "": Label { text: root.name; font-size: 14px; font-weight: 600; wrap: word-wrap; }
-        if root.address != "": Label { text: root.address; font-size: 13px; color: root.mine ? Theme.meta-out : Theme.muted; wrap: word-wrap; }
-        Label { text: root.coords; font-size: 12px; color: root.mine ? Theme.meta-out : Theme.muted; }
+        if root.name != "": Label { text: root.name; font-size: Type.message; font-weight: 600; wrap: word-wrap; }
+        if root.address != "": Label { text: root.address; font-size: Type.body; color: root.mine ? Theme.meta-out : Theme.muted; wrap: word-wrap; }
+        Label { text: root.coords; font-size: Type.small; color: root.mine ? Theme.meta-out : Theme.muted; }
     }
     CardButton {
-        y: parent.height - 40px; width: parent.width;
+        y: parent.height - self.height; width: parent.width;
         text: "Open in maps"; icon: @image-url("../../../assets/icons/external-link.svg"); mine: root.mine;
         clicked => { root.open(); }
     }
@@ -187,37 +189,34 @@ export component ContactsCard inherits Rectangle {
     in property <[CardLine]> lines;
     in property <bool> mine;
     callback message(int);
-    out property <length> want: max(1, lines.length) * 60px + 4px;
+    out property <length> want: max(1, lines.length) * root.line-h + 4px;
+    private property <length> line-h: Density.px(60px);
     height: want;
-    border-radius: 10px;
+    border-radius: Radius.md;
     background: Theme.inset;
     for line[i] in root.lines: Rectangle {
-        y: 2px + i * 60px; height: 60px;
+        y: 2px + i * root.line-h; height: root.line-h;
         accessible-role: list-item;
         accessible-label: line.label + ", " + line.detail;
         if i > 0: Rectangle { x: 60px; y: 0; height: 1px; width: parent.width - 60px; background: Theme.wash-strong; }
         Rectangle {
-            x: 10px; width: 40px; height: 40px; border-radius: 20px;
+            x: 10px; width: 40px; height: 40px; border-radius: self.height / 2;
             background: root.mine ? Theme.ink-out-rest : Theme.chip-hover;
             Image { width: 20px; height: 20px; source: @image-url("../../../assets/icons/user.svg"); colorize: Theme.text; }
         }
         Label {
-            x: 60px; y: 11px; height: 20px; width: parent.width - self.x - (line.action != "" ? 96px : 12px);
-            text: line.label; font-size: 14px; font-weight: 600;
+            x: 60px; y: Density.px(10px); height: Density.px(20px); width: parent.width - self.x - (line.action != "" ? message.width + 20px : 12px);
+            text: line.label; font-size: Type.message; font-weight: 600;
         }
         Label {
-            x: 60px; y: 31px; height: 18px; width: parent.width - self.x - (line.action != "" ? 96px : 12px);
-            text: line.detail; font-size: 12px; color: root.mine ? Theme.meta-out : Theme.muted;
+            x: 60px; y: Density.px(31px); height: Density.px(18px); width: parent.width - self.x - (line.action != "" ? message.width + 20px : 12px);
+            text: line.detail; font-size: Type.small; color: root.mine ? Theme.meta-out : Theme.muted;
         }
-        if line.action != "": Rectangle {
-            x: parent.width - 90px; y: 14px; width: 80px; height: 32px; border-radius: 16px;
-            background: msg-area.has-hover ? Theme.glow : Theme.mint.transparentize(88%);
-            animate background { duration: Motion.hover; }
-            accessible-role: button;
-            accessible-label: "Message " + line.label;
-            accessible-action-default => { root.message(i); }
-            Label { text: "Message"; font-size: 13px; font-weight: 600; color: Theme.mint; }
-            msg-area := TouchArea { mouse-cursor: pointer; clicked => { root.message(i); } }
+        message := Button {
+            visible: line.action != ""; enabled: line.action != "";
+            x: parent.width - self.width - 10px; y: (parent.height - self.height) / 2;
+            label: "Message"; accessible-label: "Message " + line.label;
+            fired => { root.message(i); }
         }
     }
 }
@@ -237,17 +236,17 @@ export component PollCard inherits Rectangle {
     lay := VerticalLayout {
         x: 7px; y: 4px; width: parent.width - 14px; height: self.preferred-height;
         spacing: 4px;
-        Label { text: root.question; font-size: 15px; font-weight: 600; wrap: word-wrap; }
+        Label { text: root.question; font-size: Type.title; font-weight: 600; wrap: word-wrap; }
         HorizontalLayout {
-            spacing: 6px; alignment: start; height: 20px;
-            Image { y: 3px; width: 14px; height: 14px; source: @image-url("../../../assets/icons/chart-bar.svg"); colorize: root.mine ? Theme.meta-out : Theme.muted; }
-            Label { text: root.hint; font-size: 12px; color: root.mine ? Theme.meta-out : Theme.muted; vertical-alignment: center; }
+            spacing: 6px; alignment: start; height: Density.px(20px);
+            Image { y: (parent.height - self.height) / 2; width: 14px; height: 14px; source: @image-url("../../../assets/icons/chart-bar.svg"); colorize: root.mine ? Theme.meta-out : Theme.muted; }
+            Label { text: root.hint; font-size: Type.small; color: root.mine ? Theme.meta-out : Theme.muted; vertical-alignment: center; }
         }
         for line[i] in root.lines: option := Rectangle {
             property <bool> radio: line.action == "radio";
             property <bool> lit: area.has-hover || keys.has-focus;
-            height: 44px;
-            border-radius: 8px;
+            height: Density.px(44px);
+            border-radius: Radius.md;
             background: area.pressed ? Theme.wash-strong : option.lit ? Theme.wash : transparent;
             animate background { duration: Motion.hover; }
             forward-focus: keys;
@@ -269,26 +268,26 @@ export component PollCard inherits Rectangle {
             }
             // A radio dot for one choice, a box with a check for several.
             Rectangle {
-                x: 4px; y: 6px; width: 20px; height: 20px;
+                x: 4px; y: Density.px(5px) + (Density.px(22px) - self.height) / 2; width: 20px; height: 20px;
                 border-radius: option.radio ? 10px : 5px;
                 border-width: line.mine ? 0px : 2px;
                 border-color: area.has-hover ? Theme.mint : (root.mine ? Theme.ink-out-rest : Theme.ink-rest);
                 background: line.mine ? Theme.mint : transparent;
                 animate background, border-color { duration: Motion.hover; }
-                if line.mine && option.radio: Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.on-accent; }
+                if line.mine && option.radio: Rectangle { width: 8px; height: 8px; border-radius: self.height / 2; background: Theme.on-accent; }
                 if line.mine && !option.radio: Image { width: 13px; height: 13px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
             }
-            Label { x: 34px; y: 5px; height: 22px; width: parent.width - 34px - 38px; text: line.label; font-size: 14px; accessible-role: none; }
+            Label { x: 34px; y: Density.px(5px); height: Density.px(22px); width: parent.width - 34px - 38px; text: line.label; font-size: Type.message; accessible-role: none; }
             Label {
-                x: parent.width - 34px; y: 5px; width: 30px; height: 22px;
-                text: line.count; font-size: 13px; horizontal-alignment: right; accessible-role: none;
+                x: parent.width - 34px; y: Density.px(5px); width: 30px; height: Density.px(22px);
+                text: line.count; font-size: Type.body; horizontal-alignment: right; accessible-role: none;
                 color: root.mine ? Theme.meta-out : Theme.muted;
             }
             Rectangle {
-                x: 34px; y: 32px; width: parent.width - 38px; height: 6px; border-radius: 3px;
+                x: 34px; y: Density.px(32px); width: parent.width - 38px; height: 6px; border-radius: self.height / 2;
                 background: root.mine || option.lit ? Theme.wash-strong : Theme.wash;
                 Rectangle {
-                    x: 0; height: parent.height; border-radius: 3px;
+                    x: 0; height: parent.height; border-radius: self.height / 2;
                     width: parent.width * line.share;
                     background: line.mine ? Theme.mint : (root.mine ? Theme.ink-out-rest : Theme.ink-rest);
                     animate width { duration: Motion.pop; easing: ease-out; }
@@ -298,7 +297,7 @@ export component PollCard inherits Rectangle {
             keys := KeyButton { radius: 8px; activate => { root.vote(i); } }
         }
         Rectangle { height: 1px; background: root.mine ? Theme.wash-strong : Theme.wash; }
-        Label { text: root.total; font-size: 12px; color: root.mine ? Theme.meta-out : Theme.muted; horizontal-alignment: center; height: 22px; vertical-alignment: center; }
+        Label { text: root.total; font-size: Type.small; color: root.mine ? Theme.meta-out : Theme.muted; horizontal-alignment: center; height: Density.px(22px); vertical-alignment: center; }
     }
 }
 
@@ -314,7 +313,7 @@ export component LinkCard inherits Rectangle {
     private property <length> lead: has-thumb ? 86px : 12px;
     out property <length> want: max(has-thumb ? 86px : 0px, lay.preferred-height + 16px);
     height: want;
-    border-radius: 8px;
+    border-radius: Radius.md;
     clip: true;
     background: area.has-hover ? Theme.inset-hover : Theme.inset;
     animate background { duration: Motion.hover; }
@@ -326,12 +325,12 @@ export component LinkCard inherits Rectangle {
     lay := VerticalLayout {
         x: root.lead + 4px; y: 8px; width: parent.width - self.x - 10px; height: self.preferred-height;
         spacing: 2px;
-        if root.title != "": Label { text: root.title; font-size: 14px; font-weight: 600; wrap: word-wrap; max-height: 40px; overflow: elide; }
-        if root.description != "": Label { text: root.description; font-size: 13px; color: root.mine ? Theme.meta-out : Theme.muted; wrap: word-wrap; max-height: 36px; overflow: elide; }
+        if root.title != "": Label { text: root.title; font-size: Type.message; font-weight: 600; wrap: word-wrap; max-height: Type.message * 1.4 * 2; overflow: elide; }
+        if root.description != "": Label { text: root.description; font-size: Type.body; color: root.mine ? Theme.meta-out : Theme.muted; wrap: word-wrap; max-height: Type.body * 1.4 * 2; overflow: elide; }
         HorizontalLayout {
-            spacing: 5px; alignment: start; height: 18px;
-            Image { y: 3px; width: 12px; height: 12px; source: @image-url("../../../assets/icons/link.svg"); colorize: root.mine ? Theme.meta-out : Theme.muted; }
-            Label { text: root.host; font-size: 12px; color: root.mine ? Theme.meta-out : Theme.muted; vertical-alignment: center; }
+            spacing: 5px; alignment: start; height: Density.px(18px);
+            Image { y: (parent.height - self.height) / 2; width: 12px; height: 12px; source: @image-url("../../../assets/icons/link.svg"); colorize: root.mine ? Theme.meta-out : Theme.muted; }
+            Label { text: root.host; font-size: Type.small; color: root.mine ? Theme.meta-out : Theme.muted; vertical-alignment: center; }
         }
     }
     area := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
@@ -356,34 +355,35 @@ export component InfoCard inherits Rectangle {
     private property <bool> answers: root.lines.length > 0 && root.lines[0].action == "rsvp";
     out property <length> want: lay.preferred-height + 20px;
     height: want;
-    border-radius: 10px;
+    border-radius: Radius.md;
     background: Theme.inset;
     lay := VerticalLayout {
         x: 12px; y: 10px; width: parent.width - 24px; height: self.preferred-height;
         spacing: 4px;
-        HorizontalLayout {
-            spacing: 7px; alignment: start; height: 20px;
-            Image { y: 2px; width: 16px; height: 16px; source: root.icon; colorize: Theme.mint; }
-            Label { text: root.kind; font-size: 12px; font-weight: 700; color: Theme.mint; vertical-alignment: center; }
+        // Some cards have no kind worth naming: the title says it.
+        if root.kind != "": HorizontalLayout {
+            spacing: 8px; alignment: start; height: Density.px(20px);
+            Image { y: (parent.height - self.height) / 2; width: 16px; height: 16px; source: root.icon; colorize: Theme.mint; }
+            Label { text: root.kind; font-size: Type.small; font-weight: 700; color: Theme.mint; vertical-alignment: center; }
         }
-        if root.title != "": Label { text: root.title; font-size: 15px; font-weight: 600; wrap: word-wrap; }
-        if root.body != "": Label { text: root.body; font-size: 14px; wrap: word-wrap; color: Theme.text; }
-        if root.footer != "": Label { text: root.footer; font-size: 12px; wrap: word-wrap; color: root.mine ? Theme.meta-out : Theme.muted; }
+        if root.title != "": Label { text: root.title; font-size: Type.title; font-weight: 600; wrap: word-wrap; }
+        if root.body != "": Label { text: root.body; font-size: Type.message; wrap: word-wrap; color: Theme.text; }
+        if root.footer != "": Label { text: root.footer; font-size: Type.small; wrap: word-wrap; color: root.mine ? Theme.meta-out : Theme.muted; }
         if root.note != "": HorizontalLayout {
             alignment: start;
             Rectangle {
-                height: 22px; width: note-text.preferred-width + 16px; border-radius: 11px;
+                height: Density.px(22px); width: note-text.preferred-width + 16px; border-radius: self.height / 2;
                 background: root.alert ? Theme.danger.transparentize(85%) : Theme.wash;
-                note-text := Label { text: root.note; font-size: 12px; font-weight: 600; color: root.alert ? Theme.danger-ink : (root.mine ? Theme.meta-out : Theme.muted); }
+                note-text := Label { text: root.note; font-size: Type.small; font-weight: 600; color: root.alert ? Theme.danger-ink : (root.mine ? Theme.meta-out : Theme.muted); }
             }
         }
         if root.lines.length > 0: Rectangle { height: 4px; }
         // An event's answers: Going, Maybe and Can't go, with counts. A
         // click, Enter or Space answers.
         if root.answers: HorizontalLayout {
-            spacing: 6px; height: 36px;
+            spacing: 6px; height: Density.px(36px);
             for line[i] in root.lines: answer := Rectangle {
-                border-radius: 18px;
+                border-radius: self.height / 2;
                 background: line.mine ? Theme.mint : area.pressed ? Theme.wash-strong : area.has-hover || keys.has-focus ? Theme.wash-strong : Theme.wash;
                 animate background { duration: Motion.hover; }
                 forward-focus: keys;
@@ -394,8 +394,8 @@ export component InfoCard inherits Rectangle {
                 accessible-action-default => { root.answer(i); }
                 HorizontalLayout {
                     alignment: center; spacing: 6px; padding-left: 8px; padding-right: 8px;
-                    Label { text: line.label; font-size: 13px; font-weight: 600; color: line.mine ? Theme.on-accent : Theme.text; accessible-role: none; }
-                    if line.count > 0: Label { text: line.count; font-size: 13px; color: line.mine ? Theme.on-accent : (root.mine ? Theme.meta-out : Theme.muted); accessible-role: none; }
+                    Label { text: line.label; font-size: Type.body; font-weight: 600; color: line.mine ? Theme.on-accent : Theme.text; accessible-role: none; }
+                    if line.count > 0: Label { text: line.count; font-size: Type.body; color: line.mine ? Theme.on-accent : (root.mine ? Theme.meta-out : Theme.muted); accessible-role: none; }
                 }
                 area := TouchArea { mouse-cursor: pointer; clicked => { root.answer(i); } }
                 keys := KeyButton { radius: 18px; ink: line.mine ? Theme.on-accent : Theme.mint; activate => { root.answer(i); } }
@@ -404,13 +404,13 @@ export component InfoCard inherits Rectangle {
         if !root.answers: VerticalLayout {
             spacing: 4px;
             for line in root.lines: Rectangle {
-                height: 36px;
-                border-radius: 8px;
+                height: Density.px(36px);
+                border-radius: Radius.md;
                 border-width: 1px;
                 border-color: Theme.wash-strong;
                 accessible-role: text;
                 accessible-label: line.label + ". Open on your phone to use this button";
-                Label { text: line.label; font-size: 13px; font-weight: 600; color: Theme.mint; opacity: 0.8; horizontal-alignment: center; width: parent.width - 16px; }
+                Label { text: line.label; font-size: Type.body; font-weight: 600; color: Theme.mint; opacity: 0.8; horizontal-alignment: center; width: parent.width - 16px; }
             }
         }
     }
@@ -433,7 +433,7 @@ export component AlbumGrid inherits Rectangle {
     callback get-all();
     callback cancel-all();
     clip: true;
-    border-radius: 10px;
+    border-radius: Radius.md;
     accessible-role: list;
     accessible-label: root.label;
     for tile[i] in root.tiles: Rectangle {
@@ -449,32 +449,32 @@ export component AlbumGrid inherits Rectangle {
         if tile.picture.width == 0: Shimmer { running: true; }
         Image { width: parent.width; height: parent.height; source: tile.picture; image-fit: cover; }
         if tile.video && tile.more == 0: Rectangle {
-            width: 40px; height: 40px; border-radius: 20px; background: #0b0e10b0;
-            Image { x: 14px; width: 15px; height: 15px; source: @image-url("../../../assets/icons/play.svg"); colorize: Theme.text; }
+            width: 40px; height: 40px; border-radius: self.height / 2; background: #0b0e10b0;
+            Image { x: 14px; width: 15px; height: 15px; source: @image-url("../../../assets/icons/play.svg"); colorize: #ffffff; }
         }
         if tile.more > 0: Rectangle {
             background: #0b0e10a8;
-            Label { text: "+" + tile.more; font-size: 26px; font-weight: 600; color: #ffffff; }
+            Label { text: "+" + tile.more; font-size: Type.hero; font-weight: 600; color: #ffffff; }
         }
         tile-area := TouchArea { mouse-cursor: pointer; clicked => { root.open(tile.id); } }
         Rectangle { background: tile-area.has-hover ? #ffffff10 : transparent; animate background { duration: Motion.hover; } }
     }
     if root.busy || root.get > 0: Rectangle {
         x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-        height: 40px; width: words.preferred-width + 54px;
-        border-radius: 20px;
+        height: Density.px(40px); width: words.preferred-width + 54px;
+        border-radius: self.height / 2;
         background: get-area.pressed ? #0b0e10f2 : get-area.has-hover ? #0b0e10e6 : #0b0e10c8;
         border-width: 1px; border-color: #ffffff24;
         animate background { duration: Motion.hover; }
         transform-scale: get-area.pressed && !Motion.reduce ? 0.95 : 1;
-        animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+        animate transform-scale { duration: Motion.pop; easing: Ease.glide; }
         accessible-role: button;
         accessible-label: root.busy ? "Getting album files, " + root.here + " of " + root.count + " here. Cancel"
             : root.phone ? "Get " + root.get + " files from your phone" : "Get " + root.get + " files";
         accessible-action-default => { if root.busy { root.cancel-all(); } else { root.get-all(); } }
-        if root.busy && !get-area.has-hover: Spinner { x: 15px; y: 11px; width: 18px; height: 18px; ink: #ffffff; }
+        if root.busy && !get-area.has-hover: Spinner { x: 15px; y: (parent.height - self.height) / 2; width: 18px; height: 18px; ink: #ffffff; }
         if !root.busy || get-area.has-hover: Image {
-            x: 15px; y: 11px; width: 18px; height: 18px;
+            x: 15px; y: (parent.height - self.height) / 2; width: 18px; height: 18px;
             source: root.busy ? @image-url("../../../assets/icons/x.svg")
                 : root.phone ? @image-url("../../../assets/icons/smartphone.svg")
                 : @image-url("../../../assets/icons/download.svg");
@@ -484,7 +484,7 @@ export component AlbumGrid inherits Rectangle {
             x: 41px; height: parent.height; vertical-alignment: center;
             text: root.busy ? root.here + " of " + root.count
                 : root.phone ? "Get " + root.get + " from phone" : "Get " + root.get + (root.get == 1 ? " file" : " files");
-            color: #ffffff; font-size: 13px; font-weight: 600;
+            color: #ffffff; font-size: Type.body; font-weight: 600;
         }
         get-area := TouchArea {
             mouse-cursor: pointer;

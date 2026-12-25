@@ -170,6 +170,7 @@ fn search_selects_only_visible_rows() {
     app.set_filter_query("".into());
     app.invoke_refresh();
     app.invoke_open_chat(1);
+    app.set_find_only(true);
     app.set_query("map".into());
     app.invoke_refresh();
     let rows = app.get_messages();
@@ -907,6 +908,7 @@ fn viewer_stays_within_its_list() {
     );
     app.set_modal("".into());
     app.invoke_open_chat(0);
+    app.set_find_only(true);
     app.set_query("cabin".into());
     app.invoke_refresh();
     let (_, photo) = find(&app, |r| r.kind == "photo");
@@ -1570,7 +1572,18 @@ fn synced_reactions_edits_and_deletes_go_through_the_engine() {
         id: 1,
         text: "just sent, fixed".into()
     }));
+    // Deleting asks first, and only the confirmation sends it.
     app.invoke_action("delete-all".into(), row0.id);
+    assert_eq!(app.get_modal(), "confirm");
+    assert!(!matches!(log.borrow().last(), Some(Request::Delete { .. })));
+    app.invoke_dismiss();
+    app.invoke_action("confirm-cancel".into(), 0);
+    assert_eq!(app.get_modal(), "", "Cancel keeps the message");
+    app.invoke_action("confirm".into(), 0);
+    assert!(!matches!(log.borrow().last(), Some(Request::Delete { .. })));
+    app.invoke_action("delete-all".into(), row0.id);
+    app.invoke_action("confirm".into(), 0);
+    assert_eq!(app.get_modal(), "");
     assert_eq!(
         log.borrow().last(),
         Some(&Request::Delete {
@@ -1832,6 +1845,10 @@ fn older_pages_keep_the_reading_place() {
     // At the very first message, the place holds too.
     app.invoke_reveal(0);
     frames(4);
+    // The note that a page loads takes room above the first row, where the
+    // page's last row shows next. Without it the top row is the reader's.
+    app.set_loading_older(false);
+    frames(4);
     let before = place_of(&app);
     assert_eq!(
         row(before.0),
@@ -1904,6 +1921,7 @@ fn a_filter_result_opens_in_the_chat() {
     let word: String = sample.body.split_whitespace().next().unwrap().into();
     let filter = |app: &App| {
         app.invoke_show_search();
+        app.set_find_only(true);
         app.set_query(word.as_str().into());
         app.invoke_refresh();
         assert!(app.get_history_filtered(), "the history shows results");
@@ -2085,7 +2103,8 @@ fn global_search_opens_results_and_returns() {
     let (app, _) = wide();
     with_two(&app, Key::Control, Key::Shift, "F");
     assert!(app.get_search_open(), "Ctrl+Shift+F opens the panel");
-    assert!(app.get_search_status().contains("from:"));
+    assert_eq!(app.get_search_title(), "Search messages");
+    assert!(app.get_search_note().contains("every chat"));
     key(&app, "coastal");
     assert_eq!(app.get_search_query(), "coastal", "the query has focus");
     let found = hits(&app);
@@ -2198,6 +2217,7 @@ fn whole_chat_search_takes_over_the_filter() {
     });
     let word = row.body.split_whitespace().find(plain).unwrap().to_string();
     app.invoke_show_search();
+    app.set_find_only(true);
     app.set_query(word.as_str().into());
     app.invoke_refresh();
     assert!(app.get_history_filtered());
@@ -2233,6 +2253,7 @@ fn in_chat_filter_matches_words_like_the_archive() {
     let words: Vec<&str> = row.body.split_whitespace().filter(plain).collect();
     // Two words in any order, not as one phrase.
     app.invoke_show_search();
+    app.set_find_only(true);
     app.set_query(format!("{} {}", words[2], words[0]).into());
     app.invoke_refresh();
     assert!(app.get_history_filtered());
@@ -2285,19 +2306,16 @@ fn command_menu_finds_chats_and_commands() {
     app.invoke_palette_run(0);
     assert!(app.get_search_open());
 
-    // Message actions need a message: available from the history only.
+    // Message actions need a message. Without one they show dimmed, and
+    // only when the query names them.
     app.set_search_open(false);
     app.invoke_restore_focus();
     with(&app, Key::Control, "k");
-    assert!(
-        palette_for(&app, "reply")
-            .iter()
-            .all(|i| i.label != "Reply")
-    );
-    app.set_palette_all(true);
-    let all = palette_for(&app, "reply");
-    let reply = all.iter().find(|i| i.label == "Reply").unwrap();
-    assert!(!reply.enabled, "the All view shows it dimmed");
+    assert!(palette(&app).iter().all(|i| i.enabled));
+    let named = palette_for(&app, "reply");
+    let reply = named.iter().find(|i| i.label == "Reply").unwrap();
+    assert!(!reply.enabled);
+    assert_eq!(reply.detail, "Not available here");
     key(&app, Key::Escape);
     assert_eq!(app.get_modal(), "");
 
@@ -2686,7 +2704,7 @@ fn the_chat_menu_acts_on_one_chat_or_the_selection() {
                 .to_string()
         })
         .collect();
-    assert_eq!(labels[3], "Unpin chat", "after the three ways to open it");
+    assert!(labels.contains(&"Unpin chat".to_string()), "{labels:?}");
     app.set_modal("".into());
 
     app.invoke_chat_menu(mira, 20.0, 200.0);
@@ -2702,15 +2720,13 @@ fn the_chat_menu_acts_on_one_chat_or_the_selection() {
     assert_eq!(
         labels,
         [
-            "Open 2 chats in new tabs",
-            "Pin 2 chats",
-            "Mute 2 chats for 8 hours",
-            "Mute 2 chats for 1 week",
-            "Mute 2 chats always",
-            "Archive 2 chats",
             "Mark 2 chats as unread",
+            "Pin 2 chats",
+            "Mute 2 chats",
             "Add 2 chats to favorites",
             "Add 2 chats to a folder",
+            "Open 2 chats in new tabs",
+            "Archive 2 chats",
             "Delete 2 chats"
         ],
         "the labels say how many chats the action affects"
@@ -2952,7 +2968,7 @@ fn starred_messages_open_in_their_chat_even_when_not_loaded() {
     assert_eq!(app.get_starred().row_count(), 2);
     let first = app.get_starred().row_data(0).unwrap();
     assert_eq!(first.name, "Mira (mock)");
-    assert_eq!(first.preview, "Mira: loaded");
+    assert_eq!(first.preview, "loaded", "the name is on the first line");
 
     app.invoke_open_starred(0);
     assert_eq!(app.get_person().name, "Mira (mock)");
@@ -3236,6 +3252,9 @@ fn emoji_picker_searches_pages_and_remembers() {
     );
 
     // The pick leads Recent next time, and Esc clears a search first.
+    settle(&app);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(200));
+    settle(&app);
     app.invoke_action("emoji".into(), -1);
     assert_eq!(app.get_modal(), "emoji");
     settle(&app);
@@ -3452,7 +3471,7 @@ fn settings_and_downloads_open_from_history_and_keep_the_draft() {
     with(&app, Key::Control, ",");
     settle(&app);
     assert_eq!(app.get_modal(), "settings");
-    for section in [7, 1, 2, 10, 3, 11, 4, 8, 5, 6, 9, 0] {
+    for section in [7, 1, 2, 12, 3, 10, 6, 9, 0] {
         key(&app, Key::DownArrow);
         assert_eq!(app.get_settings_section(), section);
     }
@@ -3607,11 +3626,13 @@ fn search_mode_switches_one_field_between_names_and_messages() {
         "message bodies are not names"
     );
     app.invoke_search_mode(true);
-    key(&app, "Cairo");
-    assert_eq!(app.get_search_query(), "Cairo");
+    assert_eq!(app.get_search_query(), "coastal", "the word comes along");
+    assert_eq!(hits(&app)[0].chat, "Lina Osman");
+    app.set_search_query("Cairo".into());
+    app.invoke_search_changed();
     assert!(hits(&app).iter().any(|h| h.chat == "Youssef Ali"));
     app.invoke_search_mode(false);
-    assert_eq!(app.get_filter_query(), "coastal");
+    assert_eq!(app.get_filter_query(), "Cairo", "and back again");
     with_two(&app, Key::Control, Key::Shift, "F");
     assert_eq!(app.get_search_query(), "Cairo");
     with(&app, Key::Control, "f");
@@ -3991,4 +4012,63 @@ fn a_preview_loads_its_page_when_the_chat_opens_and_the_tray_drops_it() {
         older: false,
     });
     assert_eq!(app.get_messages().row_count(), 5);
+}
+
+/// Photos and cards settle their height after they arrive. A reader at the
+/// newest message stays there; one who scrolled up is not moved.
+#[test]
+fn the_newest_message_stays_in_view_while_rows_grow() {
+    use sup_engine::Update;
+    let (app, state, frames) = long_chat(60);
+    let bottom = || app.get_history_visible() - app.get_history_height();
+    let grow = |i: i64| {
+        let mut m = mira_page(i, i + 1).remove(0);
+        m.text = "words ".repeat(400);
+        m.edited = true;
+        state.borrow_mut().apply(&app, Update::Changed(m));
+        frames(8);
+    };
+    app.invoke_bottom();
+    frames(8);
+    assert!((app.get_history_y() - bottom()).abs() < 5.0, "at the end");
+    grow(10_058);
+    assert!(
+        (app.get_history_y() - bottom()).abs() < 5.0,
+        "still at the end: {} of {}",
+        app.get_history_y(),
+        bottom()
+    );
+
+    app.invoke_scroll_by(-900.0);
+    frames(4);
+    grow(10_059);
+    assert!(
+        app.get_history_y() > bottom() + 300.0,
+        "the reader keeps their place: {} of {}",
+        app.get_history_y(),
+        bottom()
+    );
+}
+
+/// Editing puts the caret after the last word, so typing goes on there.
+#[test]
+fn editing_starts_at_the_end_of_the_message() {
+    i_slint_backend_testing::init_no_event_loop();
+    let app = App::new().unwrap();
+    let _state = bind(&app, Inbox::with_chats(backend::mock_chats()));
+    app.show().unwrap();
+    app.invoke_open_chat(0);
+    app.set_draft("مرحبا hello".into());
+    app.invoke_send();
+    let last = app.get_messages().row_count() - 1;
+    let id = app.get_messages().row_data(last).unwrap().id;
+    app.invoke_action("edit".into(), id);
+    assert_eq!(app.get_draft(), "مرحبا hello");
+    for text in [" ", "x"] {
+        app.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: text.into() });
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: text.into() });
+    }
+    assert_eq!(app.get_draft(), "مرحبا hello x");
 }

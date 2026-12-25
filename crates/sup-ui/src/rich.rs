@@ -224,7 +224,12 @@ fn info(c: &Card, m: &Message) -> CardView {
     };
     CardView {
         card: "card",
-        kind: c.kind.clone(),
+        // The title of a message with buttons already says what it is.
+        kind: if c.kind == "Message with buttons" {
+            Default::default()
+        } else {
+            c.kind.clone()
+        },
         icon: crate::assets::icon(icon),
         title: c.title.clone(),
         body: c.body.clone(),

@@ -1,52 +1,63 @@
 import {ListView} from "std-widgets.slint";
-import {KeyButton, Label, Theme, Motion} from "controls.slint";
+import {KeyButton, Label, Avatar, Theme, Motion, Type, Radius, Density, EmptyState, Button} from "controls.slint";
+import {Spinner} from "cards.slint";
 
 // `kind` says where the words matched when not in the text: "file" for a
 // file name, "link" for a web address, "meaning" for a message found by
 // meaning, empty otherwise. `head` is a heading above the row.
-export struct SearchHit { chat:string, sender:string, pre:string, hit:string, post:string, time:string, rtl:bool, kind:string, head:string }
+export struct SearchHit { chat:string, sender:string, pre:string, hit:string, post:string, time:string, rtl:bool, kind:string, head:string, photo:image, initials:string, tint:color }
 export struct FilterChip { key:string, label:string, active:bool, removable:bool }
 
-// One line of message text with the match highlighted. Arabic lines run
-// from the right, so the pieces are placed from the right edge.
+// One line of message text with the match highlighted, after the sender's
+// name. Arabic lines run from the right, so the pieces are placed from the
+// right edge of the text.
 component Snippet inherits Rectangle {
+    in property <string> lead;
     in property <string> pre;
     in property <string> hit;
     in property <string> post;
     in property <bool> rtl;
     clip: true;
-    height: 20px;
-    property <length> pre-w: min(a.preferred-width, self.width);
-    property <length> hit-w: min(b.preferred-width, max(0px, self.width - pre-w));
+    height: Density.px(20px);
+    private property <length> from: root.lead == "" ? 0px : min(name.preferred-width, self.width * 0.45) + 3px;
+    private property <length> room: max(0px, self.width - root.from);
+    private property <length> pre-w: min(a.preferred-width, root.room);
+    private property <length> hit-w: min(b.preferred-width, root.room - root.pre-w);
+    private property <length> post-w: min(c.preferred-width, root.room - root.pre-w - root.hit-w);
+    private property <length> end: root.from + root.pre-w + root.hit-w + root.post-w;
+    name := Text {
+        x: 0; width: max(0px, root.from - 3px); height: parent.height; visible: root.lead != "";
+        text: root.lead; color: Theme.muted; font-size: Type.body; vertical-alignment: center; overflow: elide;
+    }
     a := Text {
-        x: root.rtl ? root.width - root.pre-w : 0;
+        x: root.rtl ? root.end - root.pre-w : root.from;
         width: root.pre-w; height: parent.height;
-        text: root.pre; color: Theme.text-soft; font-size: 13px; vertical-alignment: center; overflow: elide;
+        text: root.pre; color: Theme.muted; font-size: Type.body; vertical-alignment: center; overflow: elide;
     }
     if root.hit != "": Rectangle {
-        x: b.x - 2px; width: root.hit-w + 4px; height: 18px; y: 1px;
-        border-radius: 4px; background: Theme.mint-deep;
+        x: b.x - 1px; width: root.hit-w + 2px; height: Density.px(18px); y: (parent.height - self.height) / 2;
+        border-radius: Radius.xs; background: Theme.mint-deep;
     }
     b := Text {
-        x: root.rtl ? root.width - root.pre-w - root.hit-w : root.pre-w;
+        x: root.rtl ? root.end - root.pre-w - root.hit-w : root.from + root.pre-w;
         width: root.hit-w; height: parent.height;
-        text: root.hit; color: Theme.mint; font-weight: 700; font-size: 13px; vertical-alignment: center; overflow: elide;
+        text: root.hit; color: Theme.mint; font-weight: 600; font-size: Type.body; vertical-alignment: center; overflow: elide;
     }
-    Text {
-        x: root.rtl ? 0 : root.pre-w + root.hit-w;
-        width: max(0px, root.width - root.pre-w - root.hit-w); height: parent.height;
+    c := Text {
+        x: root.rtl ? root.from : root.from + root.pre-w + root.hit-w;
+        width: root.post-w; height: parent.height;
         horizontal-alignment: root.rtl ? right : left;
-        text: root.post; color: Theme.text-soft; font-size: 13px; vertical-alignment: center; overflow: elide;
+        text: root.post; color: Theme.muted; font-size: Type.body; vertical-alignment: center; overflow: elide;
     }
 }
 
 component FilterButton inherits Rectangle {
     in property <FilterChip> chip;
-    in property <length> pad: 12px;
+    private property <length> pad: 12px;
     callback toggled();
-    height: 28px;
+    height: Density.px(28px);
     width: name.preferred-width + pad * 2 + (chip.removable ? 16px : 0px);
-    border-radius: 14px;
+    border-radius: self.height / 2;
     background: area.pressed ? Theme.menu-press : chip.active ? Theme.mint-deep : area.has-hover ? Theme.hover : Theme.surface;
     animate background { duration: Motion.hover; }
     accessible-role: button;
@@ -55,7 +66,7 @@ component FilterButton inherits Rectangle {
     accessible-action-default => { root.toggled(); }
     name := Label {
         x: root.pad; width: self.preferred-width;
-        text: chip.label; font-size: 12px; font-weight: 600;
+        text: chip.label; font-size: Type.small; font-weight: 600;
         color: chip.active ? Theme.mint : Theme.text-soft;
     }
     if chip.removable: Image {
@@ -66,31 +77,6 @@ component FilterButton inherits Rectangle {
     area := TouchArea { mouse-cursor: pointer; clicked => { root.toggled(); } }
 }
 
-export component SearchMode inherits Rectangle {
-    in property <bool> messages;
-    callback choose(bool);
-    height: 36px;
-    background: Theme.surface;
-    border-radius: 10px;
-    for label[i] in ["Chats", "Messages"]: Rectangle {
-        property <bool> active: root.messages == (i == 1);
-        x: i == 0 ? 3px : 55px; y: 3px;
-        height: parent.height - 6px; width: i == 0 ? 52px : parent.width - 58px;
-        border-radius: 7px;
-        background: active ? Theme.mint-deep : hot.has-hover ? Theme.hover : transparent;
-        animate background { duration: Motion.hover; }
-        accessible-role: button;
-        accessible-label: "Search " + label;
-        accessible-checked: active;
-        accessible-action-default => { root.choose(i == 1); }
-        Label {
-            text: label; font-size: 12px; font-weight: 600;
-            horizontal-alignment: center; color: active ? Theme.mint : Theme.text-soft;
-        }
-        hot := TouchArea { mouse-cursor: pointer; clicked => { root.choose(i == 1); } }
-    }
-}
-
 // Search across every chat. Results load a page at a time as the list
 // nears its end. The query, filters, selection and scroll position live on
 // the window, so closing and reopening the panel keeps them.
@@ -99,7 +85,12 @@ export component SearchPanel inherits Rectangle {
     // Kind chips, then Starred and the filters typed into the query.
     in property <[FilterChip]> kinds;
     in property <[FilterChip]> extra;
+    // Shown while there is nothing to list.
     in property <string> status;
+    in property <string> empty-title;
+    in property <string> note;
+    // Filters narrow the search, so an empty list can offer to clear them.
+    in property <bool> filtered;
     in property <string> count;
     in property <bool> more;
     in-out property <int> index;
@@ -121,74 +112,70 @@ export component SearchPanel inherits Rectangle {
     }
 
     TouchArea {}
-    Flickable {
-        x: root.width < 260px ? 10px : 16px; y: 4px; width: parent.width - 2 * self.x; height: 28px;
-        content-width: max(self.width, kinds-row.preferred-width);
-        content-height: self.height;
-        kinds-row := HorizontalLayout {
-            spacing: root.width < 306px ? 4px : 6px; alignment: start;
-            for c in root.kinds: FilterButton {
-                chip: c;
-                pad: root.width < 260px ? 5px : root.width < 306px ? 7px : 12px;
-                toggled => { root.index = 0; root.scroll = 0; root.chip(c.key); }
-            }
-        }
+    chips := FlexboxLayout {
+        x: 16px; y: 2px; width: parent.width - 32px; height: self.preferred-height;
+        spacing: 6px;
+        for c in root.kinds: FilterButton { chip: c; toggled => { root.pick(c.key); } }
+        for c in root.extra: FilterButton { chip: c; toggled => { root.pick(c.key); } }
     }
-    // Starred and the filters typed into the query, each removable.
-    Flickable {
-        x: 16px; y: 38px; width: parent.width - 32px; height: 28px;
-        content-width: max(self.width, extra-row.preferred-width);
-        content-height: self.height;
-        extra-row := HorizontalLayout {
-            spacing: 6px; alignment: start;
-            for c in root.extra: FilterButton {
-                chip: c;
-                toggled => { root.index = 0; root.scroll = 0; root.chip(c.key); }
-            }
-        }
-    }
-    Label { x: 20px; y: 74px; height: 20px; text: root.count; font-size: 12px; color: Theme.muted; }
+    function pick(key: string) { root.index = 0; root.scroll = 0; root.chip(key); }
+    private property <length> list-y: chips.y + chips.height + 8px + (root.count != "" ? Density.px(24px) : 0px);
+    Label { x: 20px; y: chips.y + chips.height + 8px; height: Density.px(20px); width: parent.width - 40px; text: root.count; font-size: Type.small; color: Theme.muted; }
     list := ListView {
-        x: 0; y: 98px; width: parent.width - 1px; height: parent.height - self.y;
+        x: 0; y: root.list-y; width: parent.width - 1px; height: parent.height - self.y;
         horizontal-scrollbar-policy: always-off;
         content-y <=> root.scroll;
         changed content-y => { root.near-end(); }
         changed content-height => { root.near-end(); }
         for h[i] in root.hits: Rectangle {
-            // Direct chats have no sender line.
-            property <length> head-h: h.head == "" ? 0px : 34px;
-            height: (h.sender == "" ? 58px : 76px) + self.head-h;
+            property <length> head-h: h.head == "" ? 0px : Density.px(34px);
+            height: Density.px(64px) + self.head-h;
             if h.head != "": Label {
-                x: 20px; y: 8px; height: 22px; width: parent.width - 40px;
-                text: h.head; font-size: 12px; font-weight: 700; color: Theme.mint;
+                x: 20px; y: 8px; height: Density.px(22px); width: parent.width - 40px;
+                text: h.head; font-size: Type.small; font-weight: 700; color: Theme.mint;
             }
             Rectangle {
-                x: 8px; width: parent.width - 22px; height: parent.height - parent.head-h - 4px; y: parent.head-h + 2px; border-radius: 10px;
-                background: i == root.index ? Theme.row-current : hot.has-hover ? Theme.row-hover : transparent;
+                x: 8px; width: parent.width - 22px; height: parent.height - parent.head-h - 4px; y: parent.head-h; border-radius: Radius.lg;
+                background: i == root.index ? Theme.row-current : hot.pressed ? Theme.row-press : hot.has-hover ? Theme.row-hover : transparent;
                 animate background { duration: Motion.hover; }
                 accessible-role: list-item;
                 accessible-label: h.chat + ", " + h.sender + ": "
                     + (h.kind == "file" ? "file name " : h.kind == "link" ? "link " : h.kind == "meaning" ? "similar meaning, " : "")
                     + h.pre + h.hit + h.post + ", " + h.time;
-                Label { x: 12px; y: 8px; height: 20px; width: parent.width - 24px - when.preferred-width - 8px; text: h.chat; font-weight: 600; }
-                when := Label { x: parent.width - self.preferred-width - 12px; y: 8px; height: 20px; text: h.time; font-size: 11px; color: Theme.muted; }
-                Label { x: 12px; y: 29px; height: 18px; width: parent.width - 24px; text: h.sender; font-size: 12px; color: Theme.muted; }
+                accessible-action-default => { root.index = i; root.open-hit(i); }
+                face := Avatar { x: 10px; width: 36px; height: 36px; photo: h.photo; initials: h.initials; tint: h.tint; }
+                property <length> text-x: face.x + face.width + 12px;
+                property <length> line-h: Density.px(20px);
+                property <length> top: (self.height - line-h * 2 - 2px) / 2;
+                Label { x: text-x; y: top; height: line-h; width: parent.width - self.x - when.preferred-width - 20px; text: h.chat; font-weight: 600; }
+                when := Label { x: parent.width - self.preferred-width - 12px; y: top; height: line-h; text: h.time; font-size: Type.caption; color: Theme.muted; }
                 // A file, link or meaning match leads with its icon.
                 if h.kind != "": Image {
-                    x: 12px; y: (h.sender == "" ? 29px : 47px) + 3px; width: 14px; height: 14px;
+                    x: text-x; y: top + line-h + 2px + (line-h - self.height) / 2; width: 16px; height: 16px;
                     source: h.kind == "file" ? @image-url("../../../assets/icons/file.svg") : h.kind == "meaning" ? @image-url("../../../assets/icons/sparkle.svg") : @image-url("../../../assets/icons/link.svg");
                     colorize: Theme.muted;
                 }
                 Snippet {
-                    x: h.kind != "" ? 32px : 12px; y: h.sender == "" ? 29px : 47px; width: parent.width - self.x - 12px;
+                    x: text-x + (h.kind != "" ? 20px : 0px); y: top + line-h + 2px; width: parent.width - self.x - 12px;
+                    lead: h.sender != "" ? h.sender + ":" : "";
                     pre: h.pre; hit: h.hit; post: h.post; rtl: h.rtl;
                 }
                 hot := TouchArea { mouse-cursor: pointer; clicked => { root.index = i; root.open-hit(i); } }
             }
         }
     }
-    if root.hits.length == 0: Text {
-        x: 32px; y: 100px; width: parent.width - 64px;
-        text: root.status; color: Theme.muted; font-size: 13px; wrap: word-wrap; horizontal-alignment: center;
+    if root.hits.length == 0 && root.empty-title == "": HorizontalLayout {
+        x: 20px; y: root.list-y + 12px; width: parent.width - 40px; height: Density.px(20px); spacing: 8px; alignment: center;
+        VerticalLayout { alignment: center; Spinner {} }
+        Label { text: root.status; color: Theme.muted; font-size: Type.body; }
+    }
+    if root.hits.length == 0 && root.empty-title != "": EmptyState {
+        y: root.list-y + 24px; height: 200px;
+        icon: @image-url("../../../assets/icons/search.svg");
+        title: root.empty-title; note: root.note;
+    }
+    if root.hits.length == 0 && root.empty-title != "" && root.filtered: Button {
+        x: (parent.width - self.width) / 2; y: root.list-y + 24px + Density.px(190px);
+        label: "Clear filters"; fired => { root.pick("clear"); }
     }
 }

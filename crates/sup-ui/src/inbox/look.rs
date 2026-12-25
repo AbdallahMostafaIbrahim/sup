@@ -31,6 +31,11 @@ fn picture(path: &str) -> Option<Image> {
     })
 }
 
+/// A color as markup writes it.
+fn hex(c: slint::Color) -> String {
+    format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue())
+}
+
 impl Inbox {
     /// A chat's key for favorites, folders and wallpapers: its address,
     /// or `local:<name>` for a demo chat.
@@ -67,6 +72,17 @@ impl Inbox {
         palette.apply(&app.global::<Theme>());
         for w in &self.windows {
             palette.apply(&w.window.global::<Theme>());
+        }
+        if crate::compose::set_inks(crate::compose::Inks {
+            accent: hex(palette.mint),
+            quote: hex(palette.text_soft),
+            found: hex(palette.warn_ink),
+        }) {
+            self.history.changed_all();
+            self.split.changed_all();
+            for w in &self.windows {
+                w.view.changed_all();
+            }
         }
         let d = app.global::<Density>();
         d.set_level(self.look.density as i32);
@@ -190,7 +206,7 @@ impl Inbox {
         }
         walls.push(Swatch {
             id: "image".into(),
-            label: "Picture…".into(),
+            label: "Your picture".into(),
             kind: "image".into(),
             a: Default::default(),
             b: Default::default(),

@@ -1,4 +1,4 @@
-import {KeyButton, Tip, SingleLine, Theme, Label, IconBtn, Motion, Ease} from "controls.slint";
+import {KeyButton, Tip, SingleLine, Theme, Label, IconBtn, Motion, Ease, Density, Type, Radius, Elevation} from "controls.slint";
 import {EmojiPicker} from "menu.slint";
 
 // Light text over the dark backdrop, whatever the theme.
@@ -77,7 +77,7 @@ export global EditorView {
 
 // A tool in the top bar.
 component ToolBtn inherits IconBtn { night: true;
-    width: 40px; height: 40px; border-radius: 12px; glyph: 20px;
+    width: 40px; height: 40px; border-radius: Radius.lg; glyph: 20px;
 }
 
 component Swatch inherits Rectangle {
@@ -85,7 +85,7 @@ component Swatch inherits Rectangle {
     in property <bool> current;
     in property <string> label;
     callback fired();
-    width: 30px; height: 30px; border-radius: 15px;
+    width: 30px; height: 30px; border-radius: self.height / 2;
     border-width: root.current ? 2px : 0;
     border-color: #f2f5f5;
     accessible-role: button; accessible-label: label; accessible-checked: current;
@@ -104,17 +104,15 @@ component Chip inherits Rectangle {
     in property <bool> current;
     in property <string> hint;
     callback fired();
-    width: max(48px, text.preferred-width + 22px); height: 30px; border-radius: 15px;
+    width: max(48px, text.preferred-width + 22px); height: 30px; border-radius: self.height / 2;
     background: root.current ? Theme.bright.transparentize(80%) : hot.has-hover ? #ffffff14 : transparent;
     border-width: root.current ? 0 : 1px; border-color: #ffffff1f;
     accessible-role: button; accessible-label: label; accessible-checked: current;
     accessible-action-default => { root.fired(); }
-    text := Ink { text: root.label; font-size: 13px; font-weight: 600; color: root.current ? Theme.bright : #d4dde2; horizontal-alignment: center; }
+    text := Ink { text: root.label; font-size: Type.body; font-weight: 600; color: root.current ? Theme.bright : #d4dde2; horizontal-alignment: center; }
     KeyButton { radius: 15px; activate => { root.fired(); } }
     hot := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
-    if hot.has-hover && !hot.pressed && root.hint != "": Tip {
-        y: -32px; x: (parent.width - self.width) / 2; text: root.hint;
-    }
+    Tip { active: hot.has-hover && !hot.pressed && root.hint != ""; above: true; text: root.hint; }
 }
 
 // Photos and files between picking and sending: crop, turn, draw, add
@@ -300,7 +298,7 @@ export component Editor inherits FocusScope {
             }
             // Resize from the corner; remove with the cross.
             if chosen && !editing: Rectangle {
-                x: parent.width - 7px; y: parent.height - 7px; width: 18px; height: 18px; border-radius: 9px;
+                x: parent.width - 7px; y: parent.height - 7px; width: 18px; height: 18px; border-radius: self.height / 2;
                 background: #f2f5f5; border-width: 2px; border-color: #0a0d0f;
                 accessible-role: button; accessible-label: "Resize";
                 TouchArea {
@@ -313,7 +311,7 @@ export component Editor inherits FocusScope {
                 }
             }
             if chosen && !editing: Rectangle {
-                x: -13px; y: -13px; width: 22px; height: 22px; border-radius: 11px;
+                x: -13px; y: -13px; width: 22px; height: 22px; border-radius: self.height / 2;
                 background: x-hot.has-hover ? #e5484d : #000000c8; border-width: 1px; border-color: #ffffff40;
                 accessible-role: button; accessible-label: "Remove (Delete)";
                 accessible-action-default => { EditorView.act("delete"); }
@@ -353,23 +351,23 @@ export component Editor inherits FocusScope {
             Rectangle { x: right ? ox : ox - 3px; y: bottom ? oy - 20px : oy - 3px; width: 3px; height: 23px; background: #f2f5f5; }
         }
         if EditorView.aspect == "free": Rectangle {
-            Rectangle { x: cx + cw / 2 - 12px; y: cy - 2px; width: 24px; height: 4px; border-radius: 2px; background: #f2f5f5; }
-            Rectangle { x: cx + cw / 2 - 12px; y: cy + ch - 2px; width: 24px; height: 4px; border-radius: 2px; background: #f2f5f5; }
-            Rectangle { x: cx - 2px; y: cy + ch / 2 - 12px; width: 4px; height: 24px; border-radius: 2px; background: #f2f5f5; }
-            Rectangle { x: cx + cw - 2px; y: cy + ch / 2 - 12px; width: 4px; height: 24px; border-radius: 2px; background: #f2f5f5; }
+            Rectangle { x: cx + cw / 2 - 12px; y: cy - 2px; width: 24px; height: 4px; border-radius: self.height / 2; background: #f2f5f5; }
+            Rectangle { x: cx + cw / 2 - 12px; y: cy + ch - 2px; width: 24px; height: 4px; border-radius: self.height / 2; background: #f2f5f5; }
+            Rectangle { x: cx - 2px; y: cy + ch / 2 - 12px; width: 4px; height: 24px; border-radius: self.height / 2; background: #f2f5f5; }
+            Rectangle { x: cx + cw - 2px; y: cy + ch / 2 - 12px; width: 4px; height: 24px; border-radius: self.height / 2; background: #f2f5f5; }
         }
     }
 
     // A document has no tools: it shows as a card.
     if !EditorView.photo: Rectangle {
         x: (root.width - self.width) / 2; y: area-y + (area-h - self.height) / 2;
-        width: min(area-w, 360px); height: 168px; border-radius: 16px; background: #242b31;
+        width: min(area-w, 360px); height: 96px + Density.px(72px); border-radius: Radius.xl; background: #242b31;
         Rectangle {
-            y: 26px; width: 56px; height: 56px; border-radius: 14px; background: #ffffff14;
+            y: 26px; width: 56px; height: 56px; border-radius: Radius.lg; background: #ffffff14;
             Image { width: 28px; height: 28px; source: @image-url("../../../assets/icons/file-text.svg"); colorize: #f2f5f5; }
         }
-        Ink { y: 96px; height: 22px; x: 20px; width: parent.width - 40px; text: EditorView.file-name; font-weight: 600; horizontal-alignment: center; }
-        Ink { y: 120px; height: 20px; x: 20px; width: parent.width - 40px; text: EditorView.file-meta; font-size: 12px; color: #a0acb4; horizontal-alignment: center; }
+        Ink { y: 96px; height: Density.px(22px); x: 20px; width: parent.width - 40px; text: EditorView.file-name; font-weight: 600; horizontal-alignment: center; }
+        Ink { y: 96px + Density.px(24px); height: Density.px(20px); x: 20px; width: parent.width - 40px; text: EditorView.file-meta; font-size: Type.small; color: #a0acb4; horizontal-alignment: center; }
     }
 
     // Top bar: close, tools, undo and redo, quality.
@@ -400,7 +398,7 @@ export component Editor inherits FocusScope {
         // Stickers are always 512 px.
         Rectangle {
             visible: !EditorView.making-sticker;
-            x: parent.width - self.width - 18px; y: (bar-h - 30px) / 2; width: hd-row.preferred-width + 20px; height: 30px; border-radius: 9px;
+            x: parent.width - self.width - 18px; y: (bar-h - 30px) / 2; width: hd-row.preferred-width + 20px; height: 30px; border-radius: Radius.md;
             background: EditorView.hd ? Theme.bright.transparentize(80%) : hd-hot.has-hover ? #ffffff14 : transparent;
             border-width: 1px; border-color: EditorView.hd ? Theme.bright : #ffffff38;
             animate background { duration: Motion.hover; }
@@ -408,15 +406,15 @@ export component Editor inherits FocusScope {
             accessible-label: "HD quality, up to 4096 pixels";
             accessible-action-default => { EditorView.act("hd"); }
             hd-row := HorizontalLayout {
-                padding-left: 10px; spacing: 6px; alignment: center;
-                Ink { text: "HD"; font-size: 13px; font-weight: 800; color: EditorView.hd ? Theme.bright : #c9d2d7; }
+                alignment: center;
+                Ink { text: "HD"; font-size: Type.body; font-weight: 700; color: EditorView.hd ? Theme.bright : #c9d2d7; }
             }
             KeyButton { activate => { EditorView.act("hd"); } }
             hd-hot := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("hd"); } }
             if hd-hot.has-hover: Rectangle {
                 y: parent.height + 6px; x: parent.width - self.width; width: hd-tip.preferred-width + 16px; height: 26px;
-                border-radius: 6px; background: #000000;
-                hd-tip := Ink { text: EditorView.hd ? "HD: up to 4096 px (H)" : "Standard: up to 1600 px (H)"; font-size: 12px; }
+                border-radius: Radius.sm; background: #000000;
+                hd-tip := Ink { text: EditorView.hd ? "HD: up to 4096 px (H)" : "Standard: up to 1600 px (H)"; font-size: Type.small; }
             }
         }
     }
@@ -435,7 +433,7 @@ export component Editor inherits FocusScope {
             if EditorView.tool == "draw": HorizontalLayout {
                 spacing: 2px;
                 for w[i] in [4px, 8px, 14px]: Rectangle {
-                    width: 36px; height: 36px; border-radius: 10px;
+                    width: 36px; height: 36px; border-radius: Radius.md;
                     background: i == EditorView.width-index ? #ffffff1f : w-hot.has-hover ? #ffffff10 : transparent;
                     accessible-role: button; accessible-label: ["Thin", "Medium", "Thick"][i] + " pen";
                     accessible-checked: i == EditorView.width-index;
@@ -463,7 +461,7 @@ export component Editor inherits FocusScope {
             Chip { label: "Done"; current: true; hint: "Enter"; fired => { EditorView.act("tool:crop"); } }
         }
         if EditorView.tool == "pixelate": Ink {
-            x: 0; width: parent.width; horizontal-alignment: center; color: #c9d2d7; font-size: 13px;
+            x: 0; width: parent.width; horizontal-alignment: center; color: #c9d2d7; font-size: Type.body;
             text: "Drag over anything you want to hide";
         }
     }
@@ -474,7 +472,7 @@ export component Editor inherits FocusScope {
         caption-box := Rectangle {
             visible: !EditorView.making-sticker;
             x: (parent.width - self.width) / 2; y: 4px;
-            width: min(parent.width - 48px, 640px); height: 48px; border-radius: 14px;
+            width: min(parent.width - 48px, 640px); height: 48px; border-radius: Radius.lg;
             background: #242b31;
             border-width: caption-input.has-focus ? 1px : 0; border-color: #62dfb980;
             IconBtn { night: true;
@@ -482,11 +480,11 @@ export component Editor inherits FocusScope {
                 active: EditorView.picker == "caption";
                 fired => { EditorView.act("picker:caption"); }
             }
-            if EditorView.caption == "": Ink { x: 50px; width: parent.width - 62px; text: "Add a caption"; color: #a0acb4; font-size: 15px; }
+            if EditorView.caption == "": Ink { x: 50px; width: parent.width - 62px; text: "Add a caption"; color: #a0acb4; font-size: Type.title; }
             caption-input := SingleLine {
                 x: 50px; width: parent.width - 62px; height: parent.height;
                 text <=> EditorView.caption;
-                font-size: 15px; ink: #f2f5f5;
+                font-size: Type.title; ink: #f2f5f5;
                 label: "Caption";
                 key-pressed(e) => {
                     if e.text == Key.Escape { EditorView.act("escape"); return accept; }
@@ -501,8 +499,8 @@ export component Editor inherits FocusScope {
         // A new sticker names where it goes instead of a caption and strip.
         if EditorView.making-sticker: VerticalLayout {
             x: 28px; y: strip-y; width: parent.width - 56px - 84px; height: 56px; alignment: center; spacing: 2px;
-            Ink { text: EditorView.making-avatar ? "Profile photo" : "New sticker"; font-size: 15px; font-weight: 700; }
-            Ink { text: EditorView.making-avatar ? "640 × 640, sent to WhatsApp as your profile photo" : "512 × 512, saved to My stickers in the sticker tab"; font-size: 13px; color: #a0acb4; }
+            Ink { text: EditorView.making-avatar ? "Profile photo" : "New sticker"; font-size: Type.title; font-weight: 700; }
+            Ink { text: EditorView.making-avatar ? "640 × 640, sent to WhatsApp as your profile photo" : "512 × 512, saved to My stickers in the sticker tab"; font-size: Type.body; color: #a0acb4; }
         }
         strip := HorizontalLayout {
             visible: !EditorView.making-sticker;
@@ -515,7 +513,7 @@ export component Editor inherits FocusScope {
                 accessible-label: (item.photo ? "Photo " : item.name + " ") + (i + 1) + " of " + EditorView.items.length;
                 accessible-action-default => { EditorView.act("select:" + i); }
                 Rectangle {
-                    border-radius: 11px; clip: true; background: #1c2328;
+                    border-radius: Radius.md; clip: true; background: #1c2328;
                     border-width: on ? 2px : 0; border-color: Theme.bright;
                     opacity: on || tile.has-hover ? 1 : 0.72;
                     animate opacity { duration: Motion.hover; }
@@ -523,11 +521,11 @@ export component Editor inherits FocusScope {
                     if !item.photo: Image { width: 22px; height: 22px; source: @image-url("../../../assets/icons/file-text.svg"); colorize: #f2f5f5; }
                 }
                 // Edited files carry a small mint dot.
-                if item.edited: Rectangle { x: 6px; y: parent.height - 12px; width: 7px; height: 7px; border-radius: 3.5px; background: Theme.bright; border-width: 1px; border-color: #0a0d0f; }
+                if item.edited: Rectangle { x: 6px; y: parent.height - 12px; width: 7px; height: 7px; border-radius: self.height / 2; background: Theme.bright; border-width: 1px; border-color: #0a0d0f; }
                 KeyButton { activate => { EditorView.act("select:" + i); } }
                 tile := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("select:" + i); } }
                 if tile.has-hover || on: Rectangle {
-                    x: parent.width - 16px; y: -6px; width: 22px; height: 22px; border-radius: 11px;
+                    x: parent.width - 16px; y: -6px; width: 22px; height: 22px; border-radius: self.height / 2;
                     background: rm.has-hover ? #e5484d : #000000d0; border-width: 1px; border-color: #ffffff40;
                     accessible-role: button; accessible-label: "Remove file " + (i + 1);
                     accessible-action-default => { EditorView.act("remove:" + i); }
@@ -537,7 +535,7 @@ export component Editor inherits FocusScope {
                 }
             }
             Rectangle {
-                width: 56px; height: 56px; border-radius: 11px;
+                width: 56px; height: 56px; border-radius: Radius.md;
                 background: add.has-hover ? #ffffff12 : transparent;
                 border-width: 1px; border-color: add.has-hover ? #ffffff60 : #ffffff30;
                 accessible-role: button; accessible-label: "Add photos or files";
@@ -547,14 +545,14 @@ export component Editor inherits FocusScope {
                 add := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("add"); } }
                 if add.has-hover: Rectangle {
                     y: -32px; x: (parent.width - self.width) / 2; width: add-tip.preferred-width + 16px; height: 26px;
-                    border-radius: 6px; background: #000000;
-                    add-tip := Ink { text: "Add photos or files"; font-size: 12px; }
+                    border-radius: Radius.sm; background: #000000;
+                    add-tip := Ink { text: "Add photos or files"; font-size: Type.small; }
                 }
             }
         }
         // Send: every file, each with its caption.
         Rectangle {
-            x: parent.width - self.width - 28px; y: strip-y; width: 56px; height: 56px; border-radius: 28px;
+            x: parent.width - self.width - 28px; y: strip-y; width: 56px; height: 56px; border-radius: self.height / 2;
             background: send.has-hover ? Theme.bright.brighter(15%) : Theme.bright;
             animate background { duration: Motion.hover; }
             accessible-role: button;
@@ -565,12 +563,12 @@ export component Editor inherits FocusScope {
                 width: 24px; height: 24px; colorize: #0f1a16;
                 source: EditorView.making-sticker ? @image-url("../../../assets/icons/check.svg") : @image-url("../../../assets/icons/send-horizontal.svg");
                 transform-scale: send.pressed ? 0.86 : 1;
-                animate transform-scale { duration: Motion.pop; easing: Ease.spring; }
+                animate transform-scale { duration: Motion.pop; easing: Ease.glide; }
             }
             if EditorView.items.length > 1 && !EditorView.making-sticker: Rectangle {
-                x: parent.width - 18px; y: -4px; width: max(22px, count.preferred-width + 10px); height: 22px; border-radius: 11px;
+                x: parent.width - 18px; y: -4px; width: max(22px, count.preferred-width + 10px); height: 22px; border-radius: self.height / 2;
                 background: #f2f5f5; border-width: 2px; border-color: #0a0d0f;
-                count := Ink { text: EditorView.items.length; font-size: 11px; font-weight: 800; color: #0a0d0f; horizontal-alignment: center; }
+                count := Ink { text: EditorView.items.length; font-size: Type.caption; font-weight: 700; color: #0a0d0f; horizontal-alignment: center; }
             }
             KeyButton { ink: Theme.on-accent; activate => { EditorView.act("send"); } }
             send := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("send"); } }
@@ -597,19 +595,19 @@ export component Editor inherits FocusScope {
         background: #000000a0;
         TouchArea {}
         dialog := Rectangle {
-            width: min(root.width - 32px, 380px); height: 164px; border-radius: 16px;
+            width: min(root.width - 32px, 380px); height: ask.y + ask.height + 24px + Density.px(36px) + 24px; border-radius: Radius.xl;
             background: #242b31; border-width: 1px; border-color: #455159;
-            drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: #00000088;
+            drop-shadow-blur: Elevation.high-blur; drop-shadow-offset-y: Elevation.high-y; drop-shadow-color: Elevation.high;
             accessible-role: groupbox; accessible-label: "Discard edits?";
-            Ink { x: 22px; y: 20px; height: 26px; font-size: 17px; font-weight: 700; text: "Discard edits?"; }
-            Text {
-                x: 22px; y: 52px; width: parent.width - 44px; wrap: word-wrap; color: #a0acb4; font-size: 13px;
+            Ink { x: 24px; y: 24px; height: Density.px(24px); font-size: Type.heading; font-weight: 700; text: "Discard edits?"; }
+            ask := Text {
+                x: 24px; y: 24px + Density.px(24px) + 8px; width: parent.width - 48px; height: self.preferred-height; wrap: word-wrap; color: #a0acb4; font-size: Type.body;
                 text: EditorView.making-avatar ? "Your profile photo will not change. Enter discards, Esc keeps editing."
                     : EditorView.making-sticker ? "The sticker will not be saved. Enter discards, Esc keeps editing."
                     : "Your edits and captions will be lost. Enter discards, Esc keeps editing.";
             }
             Rectangle {
-                x: parent.width - 268px; y: parent.height - 56px; width: 128px; height: 38px; border-radius: 10px;
+                x: parent.width - 24px - Density.px(100px) - 8px - self.width; y: parent.height - 24px - self.height; width: Density.px(120px); height: Density.px(36px); border-radius: Radius.md;
                 background: keep.has-hover ? #343d44 : #2a333a;
                 accessible-role: button; accessible-label: "Keep editing";
                 accessible-action-default => { EditorView.act("keep"); }
@@ -618,8 +616,8 @@ export component Editor inherits FocusScope {
                 keep := TouchArea { mouse-cursor: pointer; clicked => { EditorView.act("keep"); } }
             }
             Rectangle {
-                x: parent.width - 130px; y: parent.height - 56px; width: 108px; height: 38px; border-radius: 10px;
-                background: discard.has-hover ? #ff6b6b : #e5484d;
+                x: parent.width - 24px - self.width; y: parent.height - 24px - self.height; width: Density.px(100px); height: Density.px(36px); border-radius: Radius.md;
+                background: discard.has-hover ? #dc4a4f : #cf3a3f;
                 accessible-role: button; accessible-label: "Discard";
                 accessible-action-default => { EditorView.act("discard"); }
                 Ink { text: "Discard"; font-weight: 700; horizontal-alignment: center; }

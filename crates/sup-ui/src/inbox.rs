@@ -86,11 +86,16 @@ pub struct Inbox {
     pending_jump: Option<(usize, i64, Jump)>,
     /// Reading position before a search filtered the chat.
     before_search: Option<Anchor>,
+    /// The in-chat search as it last ran. See inbox/find.rs.
+    find: find::Find,
     /// Reading position per chat, restored when the chat opens again.
     positions: HashMap<usize, Anchor>,
     viewer: Vec<MessageId>,
     viewer_at: usize,
     backend: Option<Rc<dyn Backend>>,
+    /// The user left the code screen. A code still on its way does not bring
+    /// it back.
+    link_stopped: bool,
     /// Thumbnails, downloads, playback and saving for synced media.
     pub media: Rc<MediaStore>,
     /// Files waiting in the composer, per chat.
@@ -132,7 +137,7 @@ pub struct Inbox {
     /// The direct chat whose card was asked for since the panel opened.
     card_asked: RefCell<Option<String>>,
     /// Asking before blocking from the details panel.
-    card_confirm: bool,
+    card_confirm: Option<String>,
     /// The person the contact dialog saves, from the profile sheet or
     /// the details panel.
     contact_target: Option<String>,
@@ -269,6 +274,12 @@ enum Ask {
     Erase,
     /// The archive did not open. Confirm opens the account folder.
     Recovery(std::path::PathBuf),
+    /// Delete a message of `chat`, here or for everyone.
+    Message {
+        chat: usize,
+        id: sup_core::MessageId,
+        everyone: bool,
+    },
 }
 
 mod account;
@@ -280,6 +291,7 @@ mod contact;
 pub(crate) mod create;
 mod details;
 mod editor;
+mod find;
 mod folders;
 mod forward;
 mod gone;
@@ -306,6 +318,8 @@ pub(crate) use batch::has_link;
 pub use composer::{SPELL, Speller};
 pub use tabbar::TABS_KEY;
 pub use voice::Source as VoiceSource;
+#[cfg(test)]
+pub(crate) use {forward::summary as forward_summary, profile::open_hours};
 
 const DELETED: &str = "This message was deleted";
 use pictures::PICTURE_ROWS;
@@ -361,6 +375,8 @@ fn list<T: 'static + Clone>(v: Vec<T>) -> ModelRc<T> {
 fn entry(label: &str, hint: &str, action: &str, icon_name: &str) -> MenuEntry {
     MenuEntry {
         disabled: false,
+        gap: false,
+        sub: false,
         action: action.into(),
         label: crate::os::text(label).into(),
         hint: crate::os::text(hint).into(),
@@ -444,10 +460,12 @@ impl Inbox {
             pins: HashMap::new(),
             pending_jump: None,
             before_search: None,
+            find: Default::default(),
             positions: HashMap::new(),
             viewer: vec![],
             viewer_at: 0,
             backend: None,
+            link_stopped: false,
             media,
             staged: HashMap::new(),
             held: Default::default(),
@@ -466,7 +484,7 @@ impl Inbox {
             shared_asked: Default::default(),
             chat_card: None,
             card_asked: Default::default(),
-            card_confirm: false,
+            card_confirm: None,
             contact_target: None,
             details_media,
             details_files,
@@ -629,6 +647,18 @@ impl Inbox {
         let for_media = backend.clone();
         *self.media.ask.borrow_mut() = Some(Box::new(move |r| for_media.request(r)));
         self.backend = Some(backend);
+        self.link_stopped = false;
+    }
+
+    /// The user left the code screen: close the engine, so nothing connects
+    /// until they link again.
+    pub fn stop_linking(&mut self, app: &App) {
+        self.link_stopped = true;
+        *self.media.ask.borrow_mut() = None;
+        self.backend = None;
+        app.set_pairing_qr(Default::default());
+        app.set_pairing_note("".into());
+        app.set_connection("WhatsApp · not linked".into());
     }
 
     /// The engine owns this chat, so actions go through it.
@@ -887,7 +917,7 @@ impl Inbox {
     fn apply_update(&mut self, app: &App, update: Update) {
         // Filters store positions. A prepend, edit or deletion can change
         // which message a position refers to before the next keypress.
-        let refilter = self.history.is_filtered()
+        let refilter = (self.history.is_filtered() || self.find.active())
             && match &update {
                 Update::History { chat, .. } | Update::Removed { chat, .. } => {
                     *chat == self.current_jid()
@@ -1027,9 +1057,7 @@ impl Inbox {
                         if first_load {
                             self.history.show(thread.clone());
                             if let Some((_, unread)) = self.unread_wait.take_if(|w| w.0 == i) {
-                                let c = thread.borrow();
-                                let first = c.len().checked_sub(unread).map(|k| c.messages()[k].id);
-                                drop(c);
+                                let first = first_unread(&thread.borrow(), unread);
                                 self.history.set_unread_from(first);
                             }
                             scroll_bottom(app);
@@ -1085,7 +1113,15 @@ impl Inbox {
                 if i == self.current {
                     let follow = app.get_following() || m.from_me;
                     self.history.inserted(inserted_at);
+                    if m.from_me {
+                        // An answer means the messages above it were read.
+                        self.history.set_unread_from(None);
+                    }
                     if follow {
+                        if inserted_at + 1 == thread.borrow().len() {
+                            let id = thread.borrow().messages()[inserted_at].id;
+                            self.arrive(app, id);
+                        }
                         scroll_bottom(app);
                     } else if !m.from_me {
                         app.set_new_count(app.get_new_count() + 1);
@@ -1325,7 +1361,14 @@ impl Inbox {
                     Status::Blocked(reason) => format!("Stopped: {reason}"),
                 };
                 app.set_connection(text.into());
+                let locker = app.global::<crate::Locker>();
+                match &status {
+                    Status::LoggedOut | Status::Pairing(_) => locker.set_unlinked(true),
+                    Status::Online { .. } => locker.set_unlinked(false),
+                    _ => {}
+                }
                 match status {
+                    Status::Pairing(_) if self.link_stopped => {}
                     Status::Pairing(code) if self.live => {
                         app.set_pairing_qr(crate::backend::qr_image(&code));
                         app.set_pairing_note(crate::os::text("The code refreshes on its own. You can unlink this PC from your phone at any time.").into());
@@ -1446,7 +1489,8 @@ impl Inbox {
             Update::Error(e) => self.notify(app, &e),
         }
         if refilter {
-            self.refresh(app);
+            self.refind(app);
+            self.render(app);
         } else if self.batching {
             self.dirty = true;
         } else {
@@ -1950,12 +1994,9 @@ impl Inbox {
         }
         self.save_draft(self.current);
         app.set_draft("".into());
-        if self.history.is_filtered() {
-            app.set_query("".into());
-            app.set_is_search(false);
-            self.before_search = None;
-            self.history.set_filter(None);
-        }
+        self.end_find(app);
+        // An answer means the messages above it were read.
+        self.history.set_unread_from(None);
         self.render(app);
         app.invoke_type_here();
     }
@@ -2013,6 +2054,8 @@ impl Inbox {
         }
         self.save_draft(self.current);
         self.save_chat_place(self.current, Some(lasting));
+        // "Block?" was about the chat that closes.
+        self.card_confirm = None;
         self.current = id;
         // A request for the last chat's older messages no longer shows.
         self.loading_before = None;
@@ -2020,9 +2063,10 @@ impl Inbox {
         self.want_sender_pictures(id);
         self.tab_shows(id);
         self.before_search = None;
+        self.reset_find(app);
         let first_unread = {
             let c = self.chat();
-            (c.unread > 0 && c.unread <= c.len()).then(|| c.messages()[c.len() - c.unread].id)
+            first_unread(&c, c.unread)
         };
         // The divider moves to its place once the page arrives.
         let unread = self.chat().unread;
@@ -2063,48 +2107,6 @@ impl Inbox {
         }
     }
 
-    /// Apply the in-chat search box. It filters the loaded messages with
-    /// the archive's word rules; "Search the whole chat" looks further back.
-    pub fn refresh(&mut self, app: &App) {
-        let words: Vec<String> = sup_core::index_text(&app.get_query())
-            .split_whitespace()
-            .map(String::from)
-            .collect();
-        let mut filter = (!words.is_empty()).then(|| self.chat().search(&words));
-        if let Some((jid, name)) = &self.sender {
-            let chat = self.chat();
-            let from: Vec<usize> = chat
-                .messages()
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| {
-                    !m.mine
-                        && !m.is_system()
-                        && (m.sender_jid == *jid || (jid.is_empty() && m.sender == *name))
-                })
-                .map(|(i, _)| i)
-                .collect();
-            drop(chat);
-            app.set_sender_count(from.len() as i32);
-            filter = Some(match filter {
-                Some(rows) => rows.into_iter().filter(|r| from.contains(r)).collect(),
-                None => from,
-            });
-        }
-        match (self.history.is_filtered(), filter.is_some()) {
-            (false, true) => self.before_search = self.anchor(app),
-            (true, false) => {
-                self.history.set_filter(None);
-                if let Some(anchor) = self.before_search.take() {
-                    self.restore(app, anchor, false);
-                }
-            }
-            _ => {}
-        }
-        self.history.set_filter(filter);
-        self.render(app);
-    }
-
     pub fn send(&mut self, app: &App) {
         if self.chat().counts().total > 0 || !app.get_modal().is_empty() {
             return;
@@ -2126,13 +2128,10 @@ impl Inbox {
         } else {
             self.composer_sent(app, self.current);
             self.mirror(self.current, |h| h.appended());
-            if self.history.is_filtered() {
-                app.set_query("".into());
-                app.set_is_search(false);
-                self.before_search = None;
-                self.history.set_filter(None);
-            }
+            self.end_find(app);
+            self.history.set_unread_from(None);
             self.history.appended();
+            self.arrive(app, id);
             self.order.retain(|&c| c != self.current);
             self.order.insert(0, self.current);
         }
@@ -2535,13 +2534,22 @@ impl Inbox {
         } else {
             self.photos.get(&chat.avatar)
         };
+        let mut picture = self.photos.get(
+            m.media
+                .as_ref()
+                .and_then(Media::image_key)
+                .unwrap_or_default(),
+        );
+        // A photo whose row was never drawn has no decoded copy yet: its
+        // blurred preview shows until the file is here.
+        if picture.size().width == 0
+            && let Some(preview) = synced.and_then(|s| self.media.thumb_now(s))
+        {
+            picture = preview;
+        }
         app.set_shown(Shown {
-            picture: self.photos.get(
-                m.media
-                    .as_ref()
-                    .and_then(Media::image_key)
-                    .unwrap_or_default(),
-            ),
+            message: true,
+            picture,
             caption: m.text.as_str().into(),
             sender: m.sender.as_str().into(),
             time: m.time.as_str().into(),
@@ -2656,7 +2664,26 @@ impl Inbox {
         };
         // File dialogs and other apps need the window out of fullscreen.
         crate::video::leave_fullscreen(app);
-        self.act(app, action, id.ui());
+        match action {
+            // Only the item on screen, not the album it came in.
+            "forward" => self.forward_one(app, id),
+            // Another try at a photo that failed goes to the viewer too.
+            "download" => {
+                if let Some(sid) = self.media_id(Some(id)) {
+                    self.media.fetch(sid, false, Some(After::View));
+                }
+            }
+            _ => self.act(app, action, id.ui()),
+        }
+        if action == "reply" {
+            app.set_modal("".into());
+            app.invoke_type_here();
+        }
+        // The viewer went without its close animation: stop the video too.
+        if app.get_modal() != "viewer" {
+            self.media.view(None);
+            crate::video::close(app);
+        }
     }
 
     /// "Show in chat" from the viewer: close it and point at the message.
@@ -2710,12 +2737,10 @@ impl Inbox {
 
     /// Clear the text and sender filters. The list shows every message.
     fn clear_filter(&mut self, app: &App) {
-        app.set_query("".into());
-        app.set_is_search(false);
         if self.sender.take().is_some() {
             app.set_sender_filter("".into());
         }
-        self.before_search = None;
+        self.end_find(app);
         self.history.set_filter(None);
     }
 
@@ -2733,6 +2758,11 @@ impl Inbox {
 
     /// Keys while the history has focus. Returns whether the key was used.
     pub fn history_key(&mut self, app: &App, key: &str) -> bool {
+        match key {
+            "find-older" => return self.find_step(app, true),
+            "find-newer" => return self.find_step(app, false),
+            _ => {}
+        }
         let rows = self.history.row_count_now();
         if rows == 0 {
             return false;
@@ -3215,24 +3245,7 @@ impl Inbox {
             "delete-all" if self.live_blocked(app) => return,
             "delete" | "delete-me" | "delete-all" => {
                 let Some(id) = id else { return };
-                if self.synced(self.current) {
-                    if let Some(store_id) = self.chat().get(id).and_then(|m| m.store_id) {
-                        self.ask(
-                            app,
-                            Request::Delete {
-                                id: store_id,
-                                everyone: action == "delete-all",
-                            },
-                        );
-                    }
-                } else {
-                    let position = self.chat().remove(id);
-                    if let Some(p) = position {
-                        self.history.removed(p);
-                    }
-                    self.refresh(app);
-                }
-                self.refocus(app);
+                self.ask_delete_message(app, id, action == "delete-all");
                 return;
             }
             "withdraw" | "send-held" | "discard-held" => {
@@ -3262,11 +3275,14 @@ impl Inbox {
                 }
                 chat.editing = Some(id);
                 chat.reply = None;
+                let end = text.len() as i32;
                 app.set_draft(text.into());
                 drop(chat);
                 self.set_selection(Chat::clear_selection);
                 self.render(app);
                 app.invoke_type_here();
+                // Typing goes on after the last word.
+                app.invoke_composer_select(end, end);
                 return;
             }
             "reply" => {
@@ -3650,6 +3666,20 @@ thread_local! {
     pub static STAGED: RefCell<Option<StagedHandler>> = const { RefCell::new(None) };
     /// Delivers rendered photos ready to send. Set by `bind`.
     pub static PREPARED: RefCell<Option<PreparedHandler>> = const { RefCell::new(None) };
+}
+
+/// The message where the newest `unread` incoming ones start, when that many
+/// are loaded. Notices and the user's own messages do not count.
+fn first_unread(chat: &Chat, unread: usize) -> Option<MessageId> {
+    if unread == 0 {
+        return None;
+    }
+    chat.messages()
+        .iter()
+        .rev()
+        .filter(|m| crate::history::counts_unread(m))
+        .nth(unread - 1)
+        .map(|m| m.id)
 }
 
 pub fn scroll_bottom(app: &App) {

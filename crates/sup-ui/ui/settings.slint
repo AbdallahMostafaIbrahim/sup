@@ -1,16 +1,18 @@
-// Settings for notifications, privacy, the app lock and the tray.
-// Rust owns the values. Controls report changes through Prefs.set.
+// Settings: the panel, its section list and the pages that have no file of
+// their own. Rust owns the values. Controls report changes through Prefs.set.
 import { ScrollView } from "std-widgets.slint";
-import { SingleLine, Label, Theme, Motion, Ease, IconBtn, Tip, Density } from "controls.slint";
-import { KeyCombo, Cap } from "keys.slint";
+import { Label, Theme, Motion, Ease, IconBtn, Tip, Density, Type, Radius, Elevation, Button, FocusAt } from "controls.slint";
+import { ToggleRow, Secret, Heading, Gap, Group, Note, Reveal, SwitchRow, SegmentRow, RadioRow, StepRow, MenuRow, RowMenu, RowMenuLayer, ActionRow, LinkRow, InfoRow } from "rows.slint";
 import { AboutInfo } from "about.slint";
 import { Updater } from "update.slint";
 import { Os } from "os.slint";
-import { Storage, StoragePane, ReviewPane, DiagnosticsPane, Heading, Group, Note } from "storage.slint";
-import { QuickRepliesPage } from "quick.slint";
-import { Meaning, MeaningDetails } from "meaning.slint";
+import { Storage, StoragePane, ReviewPane, DiagnosticsPane } from "storage.slint";
+import { QuickRepliesPage, QuickReplies } from "quick.slint";
+import { Meaning, MeaningGroup } from "meaning.slint";
 import { Account, AccountPane, WhatsAppPrivacy } from "account.slint";
-import { Assistants, AssistantActivity, SetupText } from "mcp.slint";
+import { Assistants, AssistantsPage } from "mcp.slint";
+
+export { ToggleRow, Secret }
 
 export global Prefs {
     in-out property <bool> notifications: true;
@@ -21,6 +23,9 @@ export global Prefs {
     in-out property <string> dnd: "Off";
     in-out property <string> dnd-note;
     in-out property <bool> dnd-on;
+    // The pause menu. `dnd-at` is -1 when Sup only knows the end.
+    in property <[string]> dnd-options;
+    in property <int> dnd-at;
     // Activity switches. See docs/background.md.
     in-out property <bool> receipts: true;
     in-out property <bool> presence: true;
@@ -37,6 +42,10 @@ export global Prefs {
     in-out property <bool> quiet-on;
     in-out property <string> quiet-from: "22:00";
     in-out property <string> quiet-to: "07:00";
+    // The half hours of a day, and which two are in use.
+    in property <[string]> clocks;
+    in property <int> quiet-from-at;
+    in property <int> quiet-to-at;
     in-out property <bool> privacy;
     // Offer spelling suggestions in the composer menu.
     in-out property <bool> spellcheck: false;
@@ -62,6 +71,8 @@ export global Prefs {
     in-out property <bool> persists: true;
     in-out property <bool> passcode-set;
     in-out property <string> lock-after: "15 min";
+    in property <[string]> lock-options;
+    in property <int> lock-at;
     in-out property <bool> lock-with-windows: true;
     in-out property <bool> hello;
     in-out property <bool> hello-available;
@@ -71,9 +82,13 @@ export global Prefs {
     // Where Sup keeps its archive, shown under Storage.
     in-out property <string> data-folder;
     // A setting changed: "notifications" with "on" or "off", "quiet-from"
-    // with "+" or "-", "lock-now", "remove-passcode" and so on.
+    // with "+", "-" or "=" and an index, "lock-now", "remove-passcode" with
+    // the current passcode and so on.
     callback set(string, string);
+    // The new passcode twice. Only while none is set.
     callback set-passcode(string, string);
+    // The current passcode, then the new one twice.
+    callback change-passcode(string, string, string);
 }
 
 // The microphone for voice notes. Rust lists the devices when the
@@ -117,275 +132,12 @@ export global Looks {
     callback set(string, string);
 }
 
-component Switch inherits Rectangle {
-    in property <bool> on;
-    in property <bool> enabled: true;
-    width: 38px; height: 22px; border-radius: 11px;
-    background: !root.enabled ? Theme.raised : root.on ? Theme.mint : Theme.track;
-    animate background { duration: Motion.hover; }
-    Rectangle {
-        x: root.on ? parent.width - self.width - 3px : 3px; y: 3px;
-        width: 16px; height: 16px; border-radius: 8px;
-        background: !root.enabled ? Theme.muted : root.on ? Theme.on-accent : #ffffff;
-        animate x { duration: Motion.menu; easing: ease-out; }
-    }
-}
-
-// Shared look for a focusable row.
-component Plate inherits Rectangle {
-    in property <bool> focused;
-    in property <bool> hovered;
-    in property <bool> pressed;
-    border-radius: 8px;
-    background: root.pressed ? Theme.menu-press : root.hovered ? Theme.wash : transparent;
-    border-width: root.focused ? 2px : 0;
-    border-color: Theme.mint;
-}
-
-export component ToggleRow inherits FocusScope {
-    focus-on-click: false;
-    in property <string> label;
-    in property <string> note;
-    in property <bool> on;
-    callback toggled();
-    height: root.note == "" ? 44px : 60px;
-    accessible-role: checkbox;
-    accessible-checkable: true;
-    accessible-checked: root.on;
-    accessible-label: root.label;
-    accessible-description: root.note;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.toggled(); } }
-    key-pressed(e) => {
-        if root.enabled && (e.text == " " || e.text == Key.Return) { root.toggled(); return accept; }
-        return reject;
-    }
-    Plate { focused: root.has-focus; pressed: area.pressed && root.enabled; hovered: area.has-hover && root.enabled; }
-    Label { x: 12px; y: root.note == "" ? 0px : 9px; height: root.note == "" ? parent.height : 20px; width: parent.width - 80px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
-    if root.note != "": Label { x: 12px; y: 31px; height: 18px; width: parent.width - 80px; text: root.note; font-size: 12px; color: Theme.muted; }
-    Switch { x: parent.width - self.width - 12px; on: root.on; enabled: root.enabled; }
-    area := TouchArea {
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { if root.enabled { root.toggled(); } }
-    }
-}
-
-// One choice out of a few, side by side. Left and Right move it.
-export component ChoiceRow inherits FocusScope {
-    focus-on-click: false;
-    in property <string> label;
-    in property <string> note;
-    in property <[string]> options;
-    in property <int> current;
-    callback pick(int);
-    height: (root.note == "" ? 44px : 60px) + 44px;
-    accessible-role: tab-list;
-    accessible-label: root.label;
-    accessible-description: root.note;
-    accessible-value: root.options[root.current];
-    accessible-enabled: root.enabled;
-    key-pressed(e) => {
-        if !root.enabled { return reject; }
-        if e.text == Key.LeftArrow { root.pick(max(0, root.current - 1)); return accept; }
-        if e.text == Key.RightArrow { root.pick(min(root.options.length - 1, root.current + 1)); return accept; }
-        return reject;
-    }
-    Plate { focused: root.has-focus; }
-    Label { x: 12px; y: root.note == "" ? 12px : 9px; height: 20px; width: parent.width - 24px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
-    if root.note != "": Label { x: 12px; y: 31px; height: 18px; width: parent.width - 24px; text: root.note; font-size: 12px; color: Theme.muted; }
-    // The segmented control. The highlight slides between options.
-    track := Rectangle {
-        x: 12px; y: parent.height - 44px; width: parent.width - 24px; height: 34px;
-        border-radius: 9px; background: Theme.base;
-        property <length> cell: (self.width - 4px) / max(1, root.options.length);
-        Rectangle {
-            x: 2px + track.cell * root.current; y: 2px; width: track.cell; height: parent.height - 4px;
-            border-radius: 7px; background: root.enabled ? Theme.mint.transparentize(82%) : Theme.raised;
-            animate x { duration: Motion.menu; easing: Ease.settle; }
-        }
-        for option[i] in root.options: Rectangle {
-            x: 2px + track.cell * i; y: 2px; width: track.cell; height: parent.height - 4px;
-            accessible-role: tab;
-            accessible-label: option;
-            accessible-checked: i == root.current;
-            accessible-action-default => { if root.enabled { root.pick(i); } }
-            Label {
-                width: parent.width - 12px; horizontal-alignment: center; text: option; font-size: 13px;
-                font-weight: i == root.current ? 600 : 400;
-                color: !root.enabled ? Theme.muted : i == root.current ? Theme.mint : seg.has-hover ? Theme.text : Theme.text-soft;
-            }
-            seg := TouchArea { mouse-cursor: root.enabled ? pointer : default; clicked => { if root.enabled { root.pick(i); } } }
-        }
-    }
-}
-
-// One choice in a list: a radio dot and a label. Space or Enter picks it.
-export component RadioRow inherits FocusScope {
-    focus-on-click: false;
-    in property <string> label;
-    in property <bool> on;
-    callback picked();
-    height: 40px;
-    accessible-role: checkbox;
-    accessible-checkable: true;
-    accessible-checked: root.on;
-    accessible-label: root.label;
-    accessible-enabled: root.enabled;
-    accessible-action-default => { if root.enabled { root.picked(); } }
-    key-pressed(e) => {
-        if root.enabled && (e.text == " " || e.text == Key.Return) { root.picked(); return accept; }
-        return reject;
-    }
-    Plate { focused: root.has-focus; pressed: area.pressed && root.enabled; hovered: area.has-hover && root.enabled; }
-    Rectangle {
-        x: 12px; width: 18px; height: 18px; border-radius: 9px;
-        border-width: 2px; border-color: root.on && root.enabled ? Theme.mint : Theme.badge-muted;
-        animate border-color { duration: Motion.hover; }
-        Rectangle {
-            width: root.on ? 8px : 0px; height: self.width; border-radius: 4px; background: root.enabled ? Theme.mint : Theme.badge-muted;
-            animate width { duration: Motion.hover; easing: Ease.settle; }
-        }
-    }
-    Label { x: 42px; width: parent.width - 54px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
-    area := TouchArea {
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => { if root.enabled { root.picked(); } }
-    }
-}
-
-// A value changed with arrows: Left and Right, or the buttons.
-export component StepRow inherits FocusScope {
-    focus-on-click: false;
-    in property <string> label;
-    in property <string> value;
-    callback step(int);
-    height: 44px;
-    accessible-role: spinbox;
-    accessible-label: root.label;
-    accessible-value: root.value;
-    accessible-enabled: root.enabled;
-    accessible-action-increment => { if root.enabled { root.step(1); } }
-    accessible-action-decrement => { if root.enabled { root.step(-1); } }
-    key-pressed(e) => {
-        if !root.enabled { return reject; }
-        if e.text == Key.LeftArrow || e.text == "-" { root.step(-1); return accept; }
-        if e.text == Key.RightArrow || e.text == "+" { root.step(1); return accept; }
-        return reject;
-    }
-    Plate { focused: root.has-focus; }
-    Label { x: 12px; width: parent.width - 226px; text: root.label; color: root.enabled ? Theme.text : Theme.muted; }
-    IconBtn {
-        x: parent.width - 176px; y: 4px; enabled: root.enabled; tab-stop: false; glyph: 16px; label: "Decrease " + root.label;
-        icon: @image-url("../../../assets/icons/chevron-left.svg");
-        fired => { root.step(-1); }
-    }
-    Label { x: parent.width - 140px; width: 96px; horizontal-alignment: center; text: root.value; color: root.enabled ? Theme.text : Theme.muted; }
-    IconBtn {
-        x: parent.width - 48px; y: 4px; enabled: root.enabled; tab-stop: false; glyph: 16px; label: "Increase " + root.label;
-        icon: @image-url("../../../assets/icons/chevron-right.svg");
-        fired => { root.step(1); }
-    }
-}
-
-export component Action inherits FocusScope {
-    focus-on-click: false;
-    in property <string> label;
-    in property <bool> primary;
-    callback fired();
-    width: text.preferred-width + 28px; height: 34px;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-action-default => { root.fired(); }
-    key-pressed(e) => {
-        if e.text == " " || e.text == Key.Return { root.fired(); return accept; }
-        return reject;
-    }
-    Rectangle {
-        border-radius: 8px;
-        background: area.pressed && !root.primary ? Theme.menu-press : root.primary ? (area.has-hover ? Theme.mint-hover : Theme.mint) : area.has-hover ? Theme.hover : Theme.surface;
-        animate border-color { duration: Motion.quick; }
-        animate background { duration: Motion.hover; }
-        border-width: root.has-focus ? 2px : 0;
-        border-color: root.primary ? Theme.text : Theme.mint;
-    }
-    text := Label { text: root.label; color: root.primary ? Theme.on-accent : Theme.text; font-weight: 600; horizontal-alignment: center; }
-    area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
-}
-
-// A passcode field. The text never leaves Slint except through callbacks.
-export component Secret inherits Rectangle {
-    in property <string> hint;
-    in-out property <string> text <=> input.text;
-    callback accepted();
-    callback escape();
-    forward-focus: input;
-    height: 40px; border-radius: 9px; background: Theme.field;
-    border-width: input.has-focus ? 2px : 1px;
-    border-color: input.has-focus ? Theme.mint : Theme.line;
-    if input.empty: Label { x: 12px; width: parent.width - 24px; text: root.hint; color: Theme.muted; font-size: 13px; }
-    input := SingleLine {
-        x: 12px; width: parent.width - 24px; height: parent.height;
-        input-type: password;
-        label: root.hint;
-        ink: Theme.text; font-size: 15px;
-        accepted => { root.accepted(); }
-        key-pressed(e) => {
-            if e.text == Key.Escape { root.escape(); return accept; }
-            return reject;
-        }
-    }
-}
-
-// One shortcut with its keycaps.
-component KeyRow inherits Rectangle {
-    in property <string> label;
-    in property <[Cap]> caps;
-    height: 40px;
-    Label { x: 12px; width: parent.width - combo.width - 36px; text: root.label; }
-    combo := KeyCombo { x: parent.width - self.width - 12px; y: (parent.height - self.height) / 2; caps: root.caps; size: 22px; }
-}
-
-// A row of choices, one picked. Left and Right move.
-component Segmented inherits FocusScope {
-    focus-on-click: false;
-    in property <[string]> options;
-    in property <int> current;
-    in property <string> label;
-    callback picked(int);
-    height: 36px;
-    accessible-role: tab-list;
-    accessible-label: root.label;
-    key-pressed(e) => {
-        if e.text == Key.LeftArrow && root.current > 0 { root.picked(root.current - 1); return accept; }
-        if e.text == Key.RightArrow && root.current < root.options.length - 1 { root.picked(root.current + 1); return accept; }
-        return reject;
-    }
-    Rectangle {
-        border-radius: 10px; background: Theme.well; border-width: root.has-focus ? 2px : 1px;
-        border-color: root.has-focus ? Theme.mint : Theme.edge-soft;
-        property <length> w: (self.width - 6px) / max(1, root.options.length);
-        Rectangle {
-            x: 3px + parent.w * root.current; y: 3px; width: parent.w; height: parent.height - 6px;
-            border-radius: 8px; background: Theme.raised;
-            drop-shadow-blur: 4px; drop-shadow-offset-y: 1px; drop-shadow-color: Theme.shadow-soft;
-            animate x { duration: Motion.slide; easing: Ease.settle; }
-        }
-        for o[i] in root.options: Rectangle {
-            x: 3px + parent.w * i; width: parent.w;
-            accessible-role: tab; accessible-label: o; accessible-checked: i == root.current;
-            accessible-action-default => { root.picked(i); }
-            Label { text: o; font-size: 13px; font-weight: i == root.current ? 600 : 500; color: i == root.current ? Theme.text : Theme.muted; horizontal-alignment: center; width: parent.width - 8px; }
-            TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
-        }
-    }
-}
-
 // A small picture of Sup in one theme: the chat list, a header and two
 // bubbles.
 component ThemePreview inherits Rectangle {
     in property <bool> light;
     in property <color> accent;
-    border-radius: 9px; clip: true;
+    border-radius: Radius.md; clip: true;
     background: root.light ? #eceff0 : #101417;
     property <color> panel: root.light ? #ffffff : #181d21;
     property <color> ink: root.light ? #c9d1cf : #39434a;
@@ -393,20 +145,20 @@ component ThemePreview inherits Rectangle {
     for i in 3: Rectangle {
         x: 7px; y: 10px + i * 17px; width: parent.width * 0.36 - 14px; height: 11px; border-radius: 3px;
         background: i == 0 ? root.accent.transparentize(78%) : transparent;
-        Rectangle { x: 3px; y: 2px; width: 7px; height: 7px; border-radius: 3.5px; background: root.ink; }
-        Rectangle { x: 13px; y: 4px; width: parent.width - 18px; height: 3px; border-radius: 1.5px; background: root.ink; }
+        Rectangle { x: 3px; y: 2px; width: 7px; height: 7px; border-radius: self.height / 2; background: root.ink; }
+        Rectangle { x: 13px; y: 4px; width: parent.width - 18px; height: 3px; border-radius: self.height / 2; background: root.ink; }
     }
     Rectangle {
-        x: parent.width * 0.36 + 8px; y: 12px; width: parent.width * 0.3; height: 12px; border-radius: 6px;
+        x: parent.width * 0.36 + 8px; y: 12px; width: parent.width * 0.3; height: 12px; border-radius: self.height / 2;
         background: root.light ? #ffffff : #232b31;
         drop-shadow-blur: root.light ? 3px : 0px; drop-shadow-color: #0e201926;
     }
     Rectangle {
-        x: parent.width - self.width - 8px; y: 30px; width: parent.width * 0.3; height: 12px; border-radius: 6px;
+        x: parent.width - self.width - 8px; y: 30px; width: parent.width * 0.3; height: 12px; border-radius: self.height / 2;
         background: root.light ? root.accent.mix(#ffffff, 15%) : root.accent.mix(#101417, 25%);
     }
     Rectangle {
-        x: parent.width * 0.36 + 8px; y: parent.height - 16px; width: parent.width * 0.64 - 16px; height: 9px; border-radius: 4.5px;
+        x: parent.width * 0.36 + 8px; y: parent.height - 16px; width: parent.width * 0.64 - 16px; height: 9px; border-radius: self.height / 2;
         background: root.light ? #ffffff : #20272c;
         border-width: 1px; border-color: root.light ? #d2d9d7 : #2a3238;
     }
@@ -421,9 +173,10 @@ component ThemeCards inherits FocusScope {
     callback picked(string);
     private property <[string]> ids: ["dark", "light", "system"];
     private property <int> at: root.mode == "light" ? 1 : root.mode == "system" ? 2 : 0;
-    height: 124px;
+    height: 92px + Density.px(32px);
     accessible-role: tab-list;
     accessible-label: "Theme";
+    changed has-focus => { if self.has-focus { FocusAt.show(self.absolute-position.y, self.height); } }
     key-pressed(e) => {
         if e.text == Key.LeftArrow && root.at > 0 { root.picked(root.ids[root.at - 1]); return accept; }
         if e.text == Key.RightArrow && root.at < 2 { root.picked(root.ids[root.at + 1]); return accept; }
@@ -432,7 +185,7 @@ component ThemeCards inherits FocusScope {
     for id[i] in root.ids: Rectangle {
         property <length> w: (root.width - 24px) / 3;
         x: i * (self.w + 12px); width: self.w; height: parent.height;
-        border-radius: 12px;
+        border-radius: Radius.lg;
         background: area.has-hover ? Theme.wash : transparent;
         border-width: root.at == i ? 2px : 1px;
         border-color: root.at == i ? Theme.mint : Theme.edge-soft;
@@ -441,58 +194,65 @@ component ThemeCards inherits FocusScope {
         accessible-label: i == 0 ? "Dark" : i == 1 ? "Light" : "Follow Windows";
         accessible-action-default => { root.picked(id); }
         ThemePreview {
-            x: 8px; y: 8px; width: parent.width - 16px; height: 72px;
+            x: 8px; y: 8px; width: parent.width - 16px; height: 76px;
             light: i != 0;
             accent: i == 0 ? root.accent-dark : root.accent-light;
         }
         // Follow Windows: light on the left, dark on the right.
         if i == 2: Rectangle {
-            x: 8px + (parent.width - 16px) / 2; y: 8px; width: (parent.width - 16px) / 2; height: 72px; clip: true;
-            border-top-right-radius: 9px; border-bottom-right-radius: 9px;
-            ThemePreview { x: -parent.width; width: parent.width * 2; height: 72px; light: false; accent: root.accent-dark; }
+            x: 8px + (parent.width - 16px) / 2; y: 8px; width: (parent.width - 16px) / 2; height: 76px; clip: true;
+            border-top-right-radius: Radius.md; border-bottom-right-radius: Radius.md;
+            ThemePreview { x: -parent.width; width: parent.width * 2; height: 76px; light: false; accent: root.accent-dark; }
         }
-        Label { x: 12px; y: 88px; height: 24px; width: parent.width - 44px; text: i == 0 ? "Dark" : i == 1 ? "Light" : "Follow Windows"; font-size: 13px; font-weight: 600; }
+        Label { x: 12px; y: 88px; height: Density.px(32px); width: parent.width - 44px; text: i == 0 ? "Dark" : i == 1 ? "Light" : "Follow Windows"; font-size: Type.body; font-weight: 600; }
         if root.at == i: Rectangle {
-            x: parent.width - 30px; y: 90px; width: 20px; height: 20px; border-radius: 10px; background: Theme.mint;
+            x: parent.width - 32px; y: 88px + (Density.px(32px) - 20px) / 2; width: 20px; height: 20px; border-radius: self.height / 2; background: Theme.mint;
             Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
         }
-        if root.has-focus && root.at == i: Rectangle { border-radius: 14px; border-width: 2px; border-color: Theme.mint.transparentize(50%); x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; }
+        if root.has-focus && root.at == i: Rectangle { border-radius: Radius.lg + 3px; border-width: 2px; border-color: Theme.mint.transparentize(50%); x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; }
         area := TouchArea { mouse-cursor: pointer; clicked => { root.picked(id); } }
     }
 }
 
-// Round accent swatches. Left and Right move.
+// Round accent swatches at the right of their row. Left and Right move.
 component AccentRow inherits FocusScope {
     focus-on-click: false;
     in property <[Swatch]> items;
     in property <int> current;
     callback picked(int);
-    height: 44px;
+    private property <length> cell: 36px;
+    height: Density.px(52px);
     accessible-role: tab-list;
     accessible-label: "Accent color";
+    changed has-focus => { if self.has-focus { FocusAt.show(self.absolute-position.y, self.height); } }
     key-pressed(e) => {
         if e.text == Key.LeftArrow && root.current > 0 { root.picked(root.current - 1); return accept; }
         if e.text == Key.RightArrow && root.current < root.items.length - 1 { root.picked(root.current + 1); return accept; }
         return reject;
     }
+    Label { x: 12px; width: parent.width - 24px - root.items.length * root.cell; text: "Accent color"; }
     for sw[i] in root.items: Rectangle {
-        x: 12px + i * 44px; y: 4px; width: 36px; height: 36px; border-radius: 18px;
-        border-width: i == root.current ? 2px : 0px; border-color: Theme.light ? sw.b : sw.a;
+        x: root.width - 8px - (root.items.length - i) * root.cell; width: root.cell; height: 36px;
         accessible-role: tab; accessible-label: sw.label; accessible-checked: i == root.current;
         accessible-action-default => { root.picked(i); }
         Rectangle {
-            width: 26px; height: 26px; border-radius: 13px; background: Theme.light ? sw.b : sw.a;
-            transform-scale: hit.pressed ? Motion.press-small : hit.has-hover ? 1.08 : 1;
-            animate transform-scale { duration: hit.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
-            if i == root.current: Image { width: 14px; height: 14px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.light ? #ffffff : #0f1a16; }
+            width: 32px; height: 32px; border-radius: self.height / 2;
+            border-width: i == root.current ? 2px : 0px; border-color: Theme.light ? sw.b : sw.a;
         }
-        if root.has-focus && i == root.current: Rectangle { x: -3px; y: -3px; width: 42px; height: 42px; border-radius: 21px; border-width: 2px; border-color: Theme.mint.transparentize(40%); }
+        if root.has-focus && i == root.current: Rectangle { width: 38px; height: 38px; border-radius: self.height / 2; border-width: 2px; border-color: Theme.mint.transparentize(40%); }
+        Rectangle {
+            width: 24px; height: 24px; border-radius: self.height / 2; background: Theme.light ? sw.b : sw.a;
+            transform-scale: hit.pressed ? Motion.press-small : 1;
+            animate transform-scale { duration: hit.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+            if i == root.current: Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.light ? #ffffff : #0f1a16; }
+        }
         hit := TouchArea { mouse-cursor: pointer; clicked => { root.picked(i); } }
-        if hit.has-hover && !hit.pressed: Tip { y: parent.height + 6px; x: (parent.width - self.width) / 2; text: sw.label; }
+        Tip { active: hit.has-hover && !hit.pressed; text: sw.label; }
     }
 }
 
-// Wallpaper tiles in a grid. Arrows move, Enter or Space picks.
+// Wallpaper tiles in a grid, each with its name below. Arrows move, Enter
+// or Space picks.
 component WallGrid inherits FocusScope {
     focus-on-click: false;
     in property <[Swatch]> items;
@@ -500,47 +260,458 @@ component WallGrid inherits FocusScope {
     // Where the keyboard starts: the tile in use.
     in property <int> current-index;
     callback picked(string);
-    private property <int> cols: max(1, floor((self.width + 10px) / 94px));
+    private property <int> cols: max(1, floor((self.width + 12px) / 108px));
     private property <int> at: 0;
-    private property <length> tile-w: (self.width - (cols - 1) * 10px) / cols;
-    height: ceil(root.items.length / cols) * 78px - 10px;
+    private property <length> tile-w: (self.width - (cols - 1) * 12px) / cols;
+    private property <length> tile-h: tile-w * 0.62;
+    private property <length> step-y: tile-h + Density.px(20px) + 12px;
+    height: ceil(root.items.length / cols) * step-y - 12px;
     accessible-role: list;
     accessible-label: "Wallpaper";
-    changed has-focus => { if self.has-focus { root.at = root.current-index; } }
+    changed has-focus => { if self.has-focus { root.at = root.current-index; root.reveal(); } }
+    function reveal() { FocusAt.show(root.absolute-position.y + floor(root.at / root.cols) * root.step-y, root.step-y); }
     key-pressed(e) => {
-        if e.text == Key.RightArrow { root.at = min(root.at + 1, root.items.length - 1); return accept; }
-        if e.text == Key.LeftArrow { root.at = max(root.at - 1, 0); return accept; }
-        if e.text == Key.DownArrow && root.at + root.cols < root.items.length { root.at += root.cols; return accept; }
-        if e.text == Key.UpArrow && root.at >= root.cols { root.at -= root.cols; return accept; }
+        if e.text == Key.RightArrow { root.at = min(root.at + 1, root.items.length - 1); root.reveal(); return accept; }
+        if e.text == Key.LeftArrow { root.at = max(root.at - 1, 0); root.reveal(); return accept; }
+        if e.text == Key.DownArrow && root.at + root.cols < root.items.length { root.at += root.cols; root.reveal(); return accept; }
+        if e.text == Key.UpArrow && root.at >= root.cols { root.at -= root.cols; root.reveal(); return accept; }
         if e.text == " " || e.text == Key.Return { root.picked(root.items[root.at].id); return accept; }
         return reject;
     }
     for sw[i] in root.items: Rectangle {
-        x: mod(i, root.cols) * (root.tile-w + 10px); y: floor(i / root.cols) * 78px;
-        width: root.tile-w; height: 68px; border-radius: 10px;
-        property <bool> on: sw.id == root.current || (sw.kind == "image" && root.current == "image");
-        border-width: on ? 2px : 1px; border-color: on ? Theme.mint : Theme.edge-soft;
-        animate border-color { duration: Motion.quick; }
-        accessible-role: list-item; accessible-label: sw.label + (on ? ", in use" : "");
+        property <bool> on: sw.id == root.current;
+        // Dark wallpapers are near black. The tile lifts them so their
+        // colors can be told apart at this size.
+        property <color> top: Theme.light ? sw.a : sw.a.brighter(75%);
+        property <color> end: Theme.light ? sw.b : sw.b.brighter(75%);
+        x: mod(i, root.cols) * (root.tile-w + 12px); y: floor(i / root.cols) * root.step-y;
+        width: root.tile-w; height: root.step-y - 12px;
+        accessible-role: list-item; accessible-label: sw.label + (self.on ? ", in use" : "");
         accessible-action-default => { root.picked(sw.id); }
-        Rectangle {
-            x: 3px; y: 3px; width: parent.width - 6px; height: parent.height - 6px; border-radius: 7px; clip: true;
-            background: sw.kind == "gradient" ? @linear-gradient(160deg, sw.a 0%, sw.b 100%) : sw.kind == "image" ? Theme.well : sw.a;
+        picture := Rectangle {
+            x: 0; y: 0; width: parent.width; height: root.tile-h; border-radius: Radius.md; clip: true;
+            background: sw.kind == "gradient" ? @linear-gradient(160deg, parent.top 0%, parent.end 100%) : sw.kind == "image" ? Theme.well : parent.top;
             if sw.kind == "doodle": Image {
                 width: parent.width; height: parent.height;
                 source: @image-url("../../../assets/pattern.svg");
                 horizontal-tiling: repeat; vertical-tiling: repeat;
-                colorize: Theme.doodle; opacity: Theme.doodle-alpha * 2.4;
+                colorize: Theme.doodle; opacity: min(1, Theme.doodle-alpha * 2.4);
             }
-            if sw.kind == "image": Image { y: 12px; width: 20px; height: 20px; source: @image-url("../../../assets/icons/image-square.svg"); colorize: Theme.icon; }
-            Rectangle {
-                y: parent.height - 20px; height: 20px;
-                background: sw.kind == "image" ? transparent : Theme.light ? #ffffffb8 : #00000066;
-                Text { text: sw.label; font-size: 11px; font-weight: 600; color: Theme.text; horizontal-alignment: center; vertical-alignment: center; }
+            if sw.kind == "image": Image { width: 20px; height: 20px; source: @image-url("../../../assets/icons/image-square.svg"); colorize: Theme.icon; }
+            // One message in and one out, as they look on this wallpaper.
+            if sw.kind != "image": Rectangle {
+                x: 8px; y: parent.height * 0.22; width: parent.width * 0.46; height: parent.height * 0.22; border-radius: self.height / 2;
+                background: Theme.light ? Theme.incoming : Theme.incoming.brighter(85%);
+            }
+            if sw.kind != "image": Rectangle {
+                x: parent.width - self.width - 8px; y: parent.height * 0.56; width: parent.width * 0.4; height: parent.height * 0.22; border-radius: self.height / 2;
+                background: Theme.light ? Theme.outgoing.darker(6%) : Theme.outgoing.brighter(45%);
             }
         }
-        if root.has-focus && i == root.at: Rectangle { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-radius: 12px; border-width: 2px; border-color: Theme.mint.transparentize(40%); }
+        Rectangle {
+            x: 0; y: 0; width: parent.width; height: root.tile-h; border-radius: Radius.md;
+            border-width: parent.on ? 2px : 1px; border-color: parent.on ? Theme.mint : hit.has-hover ? Theme.edge : Theme.edge-soft;
+            animate border-color { duration: Motion.quick; }
+        }
+        if self.on: Rectangle {
+            x: parent.width - 24px; y: 6px; width: 18px; height: 18px; border-radius: self.height / 2; background: Theme.mint;
+            Image { width: 12px; height: 12px; source: @image-url("../../../assets/icons/check.svg"); colorize: Theme.on-accent; }
+        }
+        Label {
+            x: 0; y: root.tile-h + 2px; width: parent.width; height: Density.px(20px); horizontal-alignment: center;
+            text: sw.label; font-size: Type.small; font-weight: parent.on ? 600 : 400; color: parent.on ? Theme.text : Theme.text-soft;
+        }
+        if root.has-focus && i == root.at: Rectangle { x: -3px; y: -3px; width: parent.width + 6px; height: root.tile-h + 6px; border-radius: Radius.md + 3px; border-width: 2px; border-color: Theme.mint.transparentize(40%); }
         hit := TouchArea { mouse-cursor: pointer; clicked => { root.at = i; root.picked(sw.id); } }
+    }
+}
+
+component GeneralPage inherits VerticalLayout {
+    alignment: start;
+    Group {
+        SwitchRow {
+            label: "Keep running in the tray";
+            note: Prefs.tray ? "Closing the window keeps notifications coming" : "Sup has no tray icon right now, so closing the window quits it";
+            on: Prefs.close-to-tray; enabled: Prefs.tray;
+            toggled => { Prefs.set("close-to-tray", Prefs.close-to-tray ? "off" : "on"); }
+        }
+        SwitchRow {
+            label: "Start with Windows";
+            note: !Prefs.can-autostart ? "Needs Sup in the Applications folder" : !Prefs.tray ? "Needs the tray icon" : "Sup starts in the tray";
+            on: Prefs.autostart; enabled: Prefs.tray && Prefs.can-autostart;
+            toggled => { Prefs.set("autostart", Prefs.autostart ? "off" : "on"); }
+        }
+    }
+    Gap {}
+    Group {
+        SegmentRow {
+            label: "Save power";
+            note: Prefs.power == 0 ? "When Windows battery saver is on" : Prefs.power == 1 ? "Animations stay off" : "Animations always play";
+            options: ["Automatic", "Always", "Never"];
+            current: Prefs.power;
+            pick(i) => { Prefs.set("power", i); }
+        }
+    }
+    Note { text: Motion.reduce && Prefs.power != 1 ? "Animations are off now. Sup also follows Animation effects in Windows settings." : "Saving power turns animations off. Sup also follows Animation effects in Windows settings."; }
+}
+
+component AppearancePage inherits VerticalLayout {
+    alignment: start;
+    ThemeCards {
+        mode: Looks.mode;
+        accent-dark: Looks.accents.length > 0 ? Looks.accents[Looks.accent].a : Theme.mint;
+        accent-light: Looks.accents.length > 0 ? Looks.accents[Looks.accent].b : Theme.mint;
+        picked(m) => { Looks.set("mode", m); }
+    }
+    Rectangle { height: 12px; }
+    Group { AccentRow { items: Looks.accents; current: Looks.accent; picked(i) => { Looks.set("accent", i); } } }
+    Heading { text: "Wallpaper"; }
+    Group {
+        SegmentRow {
+            label: "Change it for"; cell: Density.px(120px);
+            options: ["All chats", Looks.chat-name == "" ? "This chat" : Looks.chat-name];
+            current: Looks.per-chat ? 1 : 0;
+            pick(i) => { Looks.set("per-chat", i == 1 ? "on" : "off"); }
+        }
+        if Looks.wall == "image": StepRow {
+            label: "Dim the picture"; value: Looks.dim + "%";
+            step(d) => { Looks.set("dim", d > 0 ? "+" : "-"); }
+        }
+        if Looks.per-chat && Looks.chat-own: ActionRow {
+            label: "This chat has its own wallpaper";
+            Button { label: "Use the one for all chats"; fired => { Looks.set("wall-default", ""); } }
+        }
+    }
+    Rectangle { height: 16px; }
+    WallGrid { items: Looks.walls; current: Looks.wall; current-index: Looks.wall-at; picked(id) => { Looks.set("wall", id); } }
+    Heading { text: "Layout"; }
+    Group {
+        SegmentRow {
+            label: "Density"; note: "Row height and spacing"; cell: Density.px(100px);
+            options: ["Comfortable", "Compact", "Dense"];
+            current: Looks.density;
+            pick(i) => { Looks.set("density", i); }
+        }
+        StepRow {
+            label: "Text size"; note: "Ctrl+= and Ctrl+- change it anywhere"; value: Looks.scale + "%";
+            step(d) => { Looks.set("scale", d > 0 ? "+" : "-"); }
+        }
+        SwitchRow {
+            label: "Show only avatars in the chat list"; note: "Also when the window is narrower than 860 px";
+            on: Looks.compact;
+            toggled => { Looks.set("compact", Looks.compact ? "off" : "on"); }
+        }
+        if Looks.custom-panes: ActionRow {
+            label: "Pane widths"; note: "You changed them";
+            Button { label: "Reset"; accessible-label: "Reset pane widths"; fired => { Looks.set("reset-panes", ""); } }
+        }
+    }
+    Note { text: "Drag the line beside the chat list or the details panel to resize it. Double-click the line to reset it."; }
+    Heading { text: "Theme file"; }
+    Group {
+        ActionRow {
+            label: Looks.custom-colors ? "Imported colors in use" : "Share or load a theme"; note: "A JSON file with the theme, accent and colors";
+            if Looks.custom-colors: Button { label: "Reset colors"; fired => { Looks.set("reset-colors", ""); } }
+            Button { label: "Import…"; fired => { Looks.set("import", ""); } }
+            Button { label: "Export…"; fired => { Looks.set("export", ""); } }
+        }
+    }
+}
+
+component NotificationsPage inherits VerticalLayout {
+    private property <bool> still: true;
+    private property <string> off: "Turn on notifications first";
+    alignment: start;
+    Timer { interval: 50ms; running: root.still; triggered => { root.still = false; } }
+    Group {
+        SwitchRow {
+            label: "Show notifications"; on: Prefs.notifications;
+            toggled => { Prefs.set("notifications", Prefs.notifications ? "off" : "on"); }
+        }
+        SegmentRow {
+            label: "Show in notifications"; cell: Density.px(108px);
+            note: Prefs.notifications ? "" : root.off;
+            options: ["Name and text", "Name only", "Nothing"];
+            current: Prefs.preview; enabled: Prefs.notifications;
+            pick(i) => { Prefs.set("preview", i == 0 ? "full" : i == 1 ? "sender" : "none"); }
+        }
+    }
+    if Prefs.notify-problem != "": Note { text: Prefs.notify-problem; alert: true; }
+    Heading { text: "Quiet time"; }
+    Group {
+        MenuRow {
+            key: "dnd"; label: "Pause notifications"; value: Prefs.dnd; enabled: Prefs.notifications;
+            note: Prefs.notifications ? "" : root.off;
+            options: Prefs.dnd-options; current: Prefs.dnd-at;
+            pick(i) => { Prefs.set("dnd", "=" + i); }
+            step(d) => { Prefs.set("dnd", d > 0 ? "+" : "-"); }
+        }
+        SwitchRow {
+            label: "Quiet hours"; note: "Every day from " + Prefs.quiet-from + " to " + Prefs.quiet-to;
+            on: Prefs.quiet-on; enabled: Prefs.notifications;
+            toggled => { Prefs.set("quiet", Prefs.quiet-on ? "off" : "on"); }
+        }
+        if Prefs.quiet-on: Reveal {
+            still: root.still;
+            MenuRow {
+                key: "quiet-from"; label: "From"; value: Prefs.quiet-from; enabled: Prefs.notifications;
+                options: Prefs.clocks; current: Prefs.quiet-from-at; menu-width: Density.px(132px);
+                pick(i) => { Prefs.set("quiet-from", "=" + i); }
+                step(d) => { Prefs.set("quiet-from", d > 0 ? "+" : "-"); }
+            }
+            MenuRow {
+                key: "quiet-to"; label: "Until"; value: Prefs.quiet-to; enabled: Prefs.notifications;
+                options: Prefs.clocks; current: Prefs.quiet-to-at; menu-width: Density.px(132px);
+                pick(i) => { Prefs.set("quiet-to", "=" + i); }
+                step(d) => { Prefs.set("quiet-to", d > 0 ? "+" : "-"); }
+            }
+        }
+    }
+    Note { text: Prefs.dnd-on ? Prefs.dnd-note : "Each chat has its own settings too. Right-click a chat and choose Notification settings."; }
+}
+
+// Sets, changes or removes the passcode. The words never leave this form
+// except through Prefs.
+component PasscodeForm inherits VerticalLayout {
+    // "new", "change" or "remove".
+    in property <string> mode;
+    callback done();
+    private property <string> current;
+    private property <string> first;
+    private property <string> again;
+    // Enter moves on to field `to`.
+    private property <int> to;
+    private property <int> turn;
+    function next(i: int) { root.to = i; root.turn += 1; }
+    function send() {
+        if root.mode == "remove" { Prefs.set("remove-passcode", root.current); }
+        else if root.mode == "change" { Prefs.change-passcode(root.current, root.first, root.again); }
+        else { Prefs.set-passcode(root.first, root.again); }
+        if Prefs.passcode-error == "" { root.done(); }
+    }
+    padding: 12px; spacing: 8px;
+    if root.mode != "new": Secret {
+        hint: "Current passcode"; text <=> root.current;
+        init => { self.focus(); }
+        accepted => { if root.mode == "remove" { root.send(); } else { root.next(1); } }
+        escape => { root.done(); }
+    }
+    if root.mode != "remove": Secret {
+        hint: "New passcode, at least 4 characters"; text <=> root.first;
+        property <int> turn: root.turn;
+        changed turn => { if root.to == 1 { self.focus(); } }
+        init => { if root.mode == "new" { self.focus(); } }
+        accepted => { root.next(2); }
+        escape => { root.done(); }
+    }
+    if root.mode != "remove": Secret {
+        hint: "Type it again"; text <=> root.again;
+        property <int> turn: root.turn;
+        changed turn => { if root.to == 2 { self.focus(); } }
+        accepted => { root.send(); }
+        escape => { root.done(); }
+    }
+    HorizontalLayout {
+        spacing: 8px; padding-top: 4px;
+        Text {
+            horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; font-size: Type.small;
+            text: Prefs.passcode-error != "" ? Prefs.passcode-error : root.mode == "remove" ? "Sup then opens without asking" : "If you forget it, you have to link this PC again";
+            color: Prefs.passcode-error != "" ? Theme.danger-ink : Theme.muted;
+        }
+        Button { label: "Cancel"; fired => { root.done(); } }
+        Button {
+            label: root.mode == "remove" ? "Remove passcode" : "Save passcode";
+            primary: root.mode != "remove"; danger: root.mode == "remove"; solid: root.mode == "remove";
+            fired => { root.send(); }
+        }
+    }
+}
+
+component PrivacyPage inherits VerticalLayout {
+    // The passcode form: "", "new", "change" or "remove".
+    in-out property <string> code;
+    callback lock();
+    // The form closed, so its row takes the focus back.
+    private property <bool> back;
+    private property <string> no-code: "Set a passcode first";
+    function ask(mode: string) { Prefs.passcode-error = ""; root.code = mode; }
+    alignment: start;
+    Group {
+        SwitchRow {
+            label: "Privacy mode"; note: "Hides chat previews and blurs pictures. Ctrl+Shift+H";
+            on: Prefs.privacy;
+            toggled => { Prefs.set("privacy", Prefs.privacy ? "off" : "on"); }
+        }
+    }
+    Heading { text: "App lock"; }
+    Group {
+        if root.code == "": ActionRow {
+            label: "Passcode"; note: Prefs.passcode-set ? "Sup asks for it when locked" : "Lock Sup with a passcode";
+            if !Prefs.passcode-set: Button { label: "Set passcode"; init => { if root.back { root.back = false; self.focus(); } } fired => { root.ask("new"); } }
+            if Prefs.passcode-set: Button { label: "Change"; accessible-label: "Change the passcode"; init => { if root.back { root.back = false; self.focus(); } } fired => { root.ask("change"); } }
+            if Prefs.passcode-set: Button { label: "Remove"; accessible-label: "Remove the passcode"; fired => { root.ask("remove"); } }
+        }
+        if root.code != "": PasscodeForm { mode: root.code; done => { root.back = true; root.code = ""; } }
+        MenuRow {
+            key: "lock-after"; label: "Lock when idle"; value: Prefs.lock-after; enabled: Prefs.passcode-set;
+            note: Prefs.passcode-set ? "" : root.no-code;
+            options: Prefs.lock-options; current: Prefs.lock-at; menu-width: Density.px(160px);
+            pick(i) => { Prefs.set("lock-after", "=" + i); }
+            step(d) => { Prefs.set("lock-after", d > 0 ? "+" : "-"); }
+        }
+        SwitchRow {
+            label: "Lock when Windows locks"; on: Prefs.lock-with-windows; enabled: Prefs.passcode-set;
+            note: Prefs.passcode-set ? "" : root.no-code;
+            toggled => { Prefs.set("lock-with-windows", Prefs.lock-with-windows ? "off" : "on"); }
+        }
+        SwitchRow {
+            label: "Unlock with Windows Hello";
+            note: !Prefs.hello-available ? "Set up Windows Hello in Windows settings first" : !Prefs.passcode-set ? root.no-code : "Face, fingerprint or PIN";
+            on: Prefs.hello; enabled: Prefs.passcode-set && Prefs.hello-available;
+            toggled => { Prefs.set("hello", Prefs.hello ? "off" : "on"); }
+        }
+        if Prefs.passcode-set: ActionRow {
+            label: "Lock Sup now"; note: "Ctrl+L";
+            Button { label: "Lock"; fired => { root.lock(); } }
+        }
+    }
+    Heading { text: "What others see"; }
+    Group {
+        SwitchRow {
+            label: "Send read receipts"; note: Account.receipts-busy ? "Saving…" : Account.receipts-note;
+            on: Prefs.receipts; enabled: !Account.receipts-busy;
+            toggled => { Account.act("receipts", Prefs.receipts ? "off" : "on"); }
+        }
+        SwitchRow {
+            label: "Let contacts see when I’m typing"; note: "They see “typing” while you write a message";
+            on: Prefs.send-typing;
+            toggled => { Prefs.set("send-typing", Prefs.send-typing ? "off" : "on"); }
+        }
+        SwitchRow {
+            label: "Appear online while Sup is focused"; note: "Your phone may hold back notifications meanwhile";
+            on: Prefs.appear-online;
+            toggled => { Prefs.set("appear-online", Prefs.appear-online ? "off" : "on"); }
+        }
+    }
+    Note { text: "Read receipts also change on WhatsApp for your whole account. WhatsApp still sends them in groups. With this off, Sup sends none in any chat."; }
+    Heading { text: "What I see"; }
+    Group {
+        SwitchRow {
+            label: "Show when contacts are typing or online"; note: "Shown in one-to-one chats";
+            on: Prefs.presence;
+            toggled => { Prefs.set("presence", Prefs.presence ? "off" : "on"); }
+        }
+    }
+    Heading { text: "Link previews"; }
+    Group {
+        SwitchRow {
+            label: "Make previews for links I send"; note: "Sup loads the page from this PC, so the site sees your IP address";
+            on: Prefs.link-previews;
+            toggled => { Prefs.set("link-previews", Prefs.link-previews ? "off" : "on"); }
+        }
+        SwitchRow {
+            label: "Load previews for links I receive"; note: "Only for links sent without one. The site sees your IP address";
+            on: Prefs.received-previews;
+            toggled => { Prefs.set("received-previews", Prefs.received-previews ? "off" : "on"); }
+        }
+    }
+    Note { text: "Previews load only secure (https) pages, stop after 6 seconds, skip local addresses and send no cookies. Previews that arrive with a message always show."; }
+    WhatsAppPrivacy {}
+}
+
+component ChatsPage inherits VerticalLayout {
+    // Opened for search by meaning, which is further down.
+    in property <bool> to-meaning;
+    callback quick();
+    alignment: start;
+    Timer { interval: 30ms; running: root.to-meaning; triggered => { self.running = false; FocusAt.show(meaning.absolute-position.y, meaning.height); } }
+    Group {
+        SwitchRow {
+            label: "Swipe to reply"; note: "Slide a message sideways. Slide yours right for message info";
+            on: Prefs.reply-swipe;
+            toggled => { Prefs.set("reply-swipe", Prefs.reply-swipe ? "off" : "on"); }
+        }
+        SwitchRow {
+            label: "Double-click to reply"; note: "Beside a message or on its edges. On text it selects a word";
+            on: Prefs.reply-double;
+            toggled => { Prefs.set("reply-double", Prefs.reply-double ? "off" : "on"); }
+        }
+    }
+    Heading { text: "Writing"; }
+    Group {
+        LinkRow {
+            label: "Quick replies"; note: "Type / and a shortcut to insert one";
+            value: QuickReplies.items.length == 0 ? "None" : QuickReplies.items.length;
+            open => { root.quick(); }
+        }
+        SwitchRow {
+            label: "Spelling suggestions"; note: "Right-click a word for suggestions from Windows";
+            on: Prefs.spellcheck;
+            toggled => { Prefs.set("spellcheck", Prefs.spellcheck ? "off" : "on"); }
+        }
+    }
+    Heading { text: "Search"; }
+    meaning := MeaningGroup { available: Prefs.persists; }
+    Heading { text: "Microphone"; init => { VoicePrefs.refresh(); } }
+    Group {
+        for name[i] in VoicePrefs.mics: RadioRow {
+            label: name; on: VoicePrefs.mic == i;
+            picked => { VoicePrefs.pick(i); }
+        }
+    }
+    Note { text: "Voice messages record from this microphone. Hold the microphone in the composer to record, or press Ctrl+Shift+R."; }
+}
+
+component AboutPage inherits VerticalLayout {
+    callback about();
+    callback shortcuts();
+    callback diagnostics();
+    alignment: start;
+    Group {
+        Rectangle {
+            height: max(72px, name.preferred-height + 24px);
+            Image { x: 12px; width: 44px; height: 44px; source: @image-url("../../../assets/icon.svg"); accessible-role: none; }
+            name := VerticalLayout {
+                x: 68px; y: (parent.height - self.height) / 2; width: parent.width - 80px; height: self.preferred-height; spacing: 2px;
+                Text { text: "Sup " + AboutInfo.version; font-size: Type.title; font-weight: 700; color: Theme.text; }
+                Text { text: AboutInfo.flavor; font-size: Type.small; color: Theme.muted; }
+            }
+        }
+        LinkRow { label: "About Sup"; open => { root.about(); } }
+        LinkRow { label: "Third-party notices"; note: "Opens in your browser"; out: true; open => { AboutInfo.notices(); } }
+    }
+    Heading { text: "Updates"; }
+    Group {
+        ActionRow {
+            label: Updater.status;
+            if Updater.configured && Updater.has-notes: Button { label: Updater.phase == "manual" ? "Open release page" : "Release notes"; fired => { Updater.act("notes", ""); } }
+            if Updater.configured && Updater.phase == "ready": Button { label: "Restart to update"; primary: true; fired => { Updater.act("restart", ""); } }
+            if Updater.configured && Updater.phase == "available": Button { label: "Download"; primary: true; fired => { Updater.act("download", ""); } }
+            if Updater.configured && Updater.phase != "ready" && Updater.phase != "available": Button {
+                label: "Check for updates"; enabled: Updater.phase != "checking" && Updater.phase != "downloading" && Updater.phase != "installing";
+                fired => { Updater.act("check", ""); }
+            }
+            if !Updater.configured && Os.mac: Button { label: "Get the latest version"; fired => { Updater.act("latest", ""); } }
+        }
+        if Updater.configured: SegmentRow {
+            label: "Install updates"; cell: Density.px(96px);
+            note: Updater.mode == 0 ? "Download, then install on restart or quit" : Updater.mode == 1 ? "Ask before downloading" : "Check only when you ask";
+            options: ["Automatic", "Notify only", "Off"];
+            current: Updater.mode;
+            pick(i) => { Updater.act("mode", i); }
+        }
+        if Updater.configured: SwitchRow {
+            label: "Include pre-releases"; note: "Sup is in alpha, so most builds are pre-releases";
+            on: Updater.prereleases;
+            toggled => { Updater.act("prereleases", Updater.prereleases ? "off" : "on"); }
+        }
+    }
+    if !Os.mac: Note { text: "Update checks ask GitHub for the list of Sup releases and send nothing about you or your account. Installers are checked against a signature before they run."; }
+    if Os.mac && !Updater.configured: Note { text: "The button opens the releases page on GitHub in your browser."; }
+    Heading { text: "Help"; }
+    Group {
+        LinkRow { label: "Keyboard shortcuts"; value: "Ctrl+/"; open => { root.shortcuts(); } }
+        LinkRow { label: "Diagnostics"; note: "Numbers and the log, for a bug report"; open => { root.diagnostics(); } }
     }
 }
 
@@ -551,7 +722,7 @@ component NavItem inherits Rectangle {
     in property <bool> current;
     in property <bool> focused;
     callback picked();
-    height: 38px; border-radius: 9px;
+    height: Density.px(36px); border-radius: Radius.md;
     background: root.current ? Theme.mint.transparentize(88%) : area.pressed ? Theme.wash-strong : area.has-hover ? Theme.wash : transparent;
     animate background { duration: Motion.quick; }
     border-width: root.focused ? 2px : 0px; border-color: Theme.mint;
@@ -560,6 +731,7 @@ component NavItem inherits Rectangle {
     animate transform-scale { duration: area.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
     accessible-role: tab;
     accessible-label: root.label;
+    accessible-checked: root.current;
     accessible-action-default => { root.picked(); }
     Image { x: 12px; width: 18px; height: 18px; source: root.icon; colorize: root.current ? Theme.mint : area.has-hover ? Theme.text : Theme.icon; animate colorize { duration: Motion.quick; } }
     Label { x: 42px; width: parent.width - 50px; text: root.label; font-weight: root.current ? 600 : 400; color: root.current ? Theme.text : Theme.text-soft; }
@@ -567,547 +739,189 @@ component NavItem inherits Rectangle {
 }
 
 // Settings in a large dialog: sections on the left, their rows on the
-// right. Up and Down in the section list change the section; Esc closes.
+// right. Up and Down in the section list change the section. Esc goes back
+// from a page inside a section, then closes.
 export component SettingsPanel inherits Rectangle {
     callback close();
-    callback about();
-    callback shortcuts();
+    // Opens a dialog that comes back here: "about", "shortcuts",
+    // "downloads" or "unlink".
+    callback opens(string);
+    // Section numbers are saved and used by callers, so they stay. 5 is
+    // Diagnostics, inside About. 8 is Quick replies and 11 is Search by
+    // meaning, inside Chats. 4 was the shortcut list and now shows About.
     in-out property <int> section;
-    private property <bool> setting-code;
+    private property <string> code;
     private property <bool> shown;
     // The focus ring shows once the keyboard moves through the list.
     private property <bool> keyed;
-    private property <[string]> names: ["General", "Notifications", "Privacy", "Storage", "Shortcuts", "Diagnostics", "About", "Appearance", "Quick replies", "Account", "Assistants", "Search"];
-    // The order sections show in. New sections take the next ID so saved
-    // section numbers stay valid.
-    private property <[int]> order: [9, 0, 7, 1, 2, 10, 3, 11, 4, 8, 5, 6];
-    private property <int> place: root.section == 9 ? 0 : root.section == 0 ? 1 : root.section == 7 ? 2 : root.section <= 2 ? root.section + 2 : root.section == 10 ? 5 : root.section == 3 ? 6 : root.section == 11 ? 7 : root.section == 4 ? 8 : root.section == 8 ? 9 : root.section + 5;
-    private property <length> nav-w: clamp(self.width * 0.26, 190px, 240px);
+    // The section the list marks.
+    private property <int> home: root.section == 4 || root.section == 5 ? 6 : root.section == 8 || root.section == 11 ? 12 : root.section;
+    private property <[int]> order: [9, 0, 7, 1, 2, 12, 3, 10, 6];
+    private property <int> place: root.home == 9 ? 0 : root.home == 0 ? 1 : root.home == 7 ? 2 : root.home == 1 ? 3 : root.home == 2 ? 4 : root.home == 12 ? 5 : root.home == 3 ? 6 : root.home == 10 ? 7 : 8;
+    pure function name(i: int) -> string {
+        return i == 0 ? "General" : i == 1 ? "Notifications" : i == 2 ? "Privacy" : i == 3 ? "Storage" : i == 7 ? "Appearance" : i == 9 ? "Account" : i == 10 ? "Assistants" : i == 12 ? "Chats" : "About";
+    }
+    // Pages inside a section have a back arrow.
+    private property <bool> inside: root.section == 5 || root.section == 8 || (root.section == 3 && Storage.page != "");
+    private property <string> title: root.section == 5 ? "Diagnostics" : root.section == 8 ? "Quick replies"
+        : root.section == 3 && Storage.page == "chats" ? "Usage by chat" : root.section == 3 && Storage.page == "chat" ? Storage.review-name : root.name(root.home);
+    private property <length> nav-w: clamp(Density.px(208px), 180px, self.width * 0.34);
+    private property <length> head-h: Density.px(56px);
+    // Reading `t` first gives it a start value. Slint does not animate a
+    // binding's first evaluation.
+    private property <float> t: root.shown ? 1 : 0;
+    animate t { duration: Motion.pop; easing: Ease.settle; }
+    function asks() { Account.act(root.section == 9 ? "open-profile" : root.section == 2 ? "open-privacy" : "close", ""); }
+    function up() {
+        if root.section == 5 { root.section = 6; }
+        else if root.section == 8 { root.section = 12; }
+        else { Storage.page = Storage.page == "chat" ? "chats" : ""; }
+        keys.focus();
+    }
+    function go(i: int) {
+        root.code = ""; RowMenu.on = false; Storage.page = "";
+        root.section = root.order[i];
+    }
     init => {
-        root.shown = true;
-        Account.act(root.section == 9 ? "open-profile" : root.section == 2 ? "open-privacy" : "close", "");
+        if root.t < 1 { root.shown = true; }
+        RowMenu.on = false;
+        root.asks();
     }
     // Storage and Diagnostics ask for fresh numbers as they open. Account
     // and Privacy read from WhatsApp when their cache is old.
     changed section => {
-        Storage.page = "";
-        Account.act(root.section == 9 ? "open-profile" : root.section == 2 ? "open-privacy" : "close", "");
+        page.content-y = 0;
+        root.code = "";
+        if root.section != 3 { Storage.page = ""; }
+        root.asks();
     }
-    border-radius: 18px; background: Theme.dialog; clip: true;
-    border-width: 1px; border-color: Theme.edge-soft;
-    drop-shadow-blur: 40px; drop-shadow-offset-y: 14px; drop-shadow-color: Theme.shadow;
-    opacity: root.shown ? 1 : 0;
-    transform-scale: root.shown || Motion.reduce ? 1 : 0.96;
+    private property <string> storage-page: Storage.page;
+    changed storage-page => { page.content-y = 0; }
+    // Keep the focused control in view. A click on something visible moves
+    // nothing.
+    private property <int> focus-turn: FocusAt.turn;
+    changed focus-turn => {
+        let top = FocusAt.y - page.absolute-position.y - 12px;
+        let over = FocusAt.y + FocusAt.h + 12px - page.absolute-position.y - page.height;
+        let by = top < 0px ? top : over > 0px ? min(over, top) : 0px;
+        if by != 0px { page.content-y = clamp(page.content-y - by, min(0px, page.visible-height - page.content-height), 0px); }
+    }
+    border-radius: Radius.xl; background: Theme.dialog; clip: true;
+    drop-shadow-blur: Elevation.high-blur; drop-shadow-offset-y: Elevation.high-y; drop-shadow-color: Elevation.high;
+    opacity: root.t;
+    transform-scale: Motion.reduce ? 1 : 0.96 + 0.04 * root.t;
     transform-origin: { x: self.width / 2, y: self.height / 2 };
-    animate opacity { duration: Motion.base; easing: ease-out; }
-    animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
     accessible-role: groupbox;
     accessible-label: "Settings";
     TouchArea {}
     keys := FocusScope {
         key-pressed(e) => {
+            if e.text == "l" && e.modifiers.control && Prefs.passcode-set { root.close(); Prefs.set("lock-now", ""); return accept; }
             if e.text == Key.Escape {
-                if root.setting-code { root.setting-code = false; return accept; }
-                if Storage.page != "" { Storage.page = Storage.page == "chat" ? "chats" : ""; return accept; }
+                if root.code != "" { root.code = ""; keys.focus(); return accept; }
+                if root.inside { root.up(); return accept; }
                 root.close();
                 return accept;
             }
-            if e.text == Key.DownArrow { root.keyed = true; root.section = root.order[mod(root.place + 1, root.order.length)]; return accept; }
-            if e.text == Key.UpArrow { root.keyed = true; root.section = root.order[mod(root.place + root.order.length - 1, root.order.length)]; return accept; }
+            // Focus stays in the panel. The list is its first stop.
+            if e.text == Key.Backtab && self.has-focus { return accept; }
+            if e.text == Key.DownArrow { root.keyed = true; root.go(mod(root.place + 1, root.order.length)); return accept; }
+            if e.text == Key.UpArrow { root.keyed = true; root.go(mod(root.place + root.order.length - 1, root.order.length)); return accept; }
             return reject;
         }
         init => { self.focus(); }
-    // Section list.
-    Rectangle {
-        x: 0; y: 0; width: root.nav-w; height: parent.height; background: Theme.well;
-        Rectangle { x: parent.width - 1px; y: 0; width: 1px; height: parent.height; background: Theme.line; }
-        Label { x: 22px; y: 20px; height: 30px; text: "Settings"; font-size: 20px; font-weight: 700; }
-        VerticalLayout {
-            x: 12px; y: 66px; width: parent.width - 24px; height: self.preferred-height; spacing: 2px;
-            for i in root.order: NavItem {
-                label: root.names[i]; current: root.section == i;
-                focused: keys.has-focus && root.keyed && root.section == i;
-                icon: i == 0 ? @image-url("../../../assets/icons/settings.svg")
-                    : i == 1 ? @image-url("../../../assets/icons/bell.svg")
-                    : i == 2 ? @image-url("../../../assets/icons/lock.svg")
-                    : i == 3 ? @image-url("../../../assets/icons/storage.svg")
-                    : i == 4 ? @image-url("../../../assets/icons/keyboard.svg")
-                    : i == 5 ? @image-url("../../../assets/icons/pulse.svg")
-                    : i == 7 ? @image-url("../../../assets/icons/palette.svg")
-                    : i == 8 ? @image-url("../../../assets/icons/message-circle.svg")
-                    : i == 9 ? @image-url("../../../assets/icons/user.svg")
-                    : i == 10 ? @image-url("../../../assets/icons/sparkle.svg")
-                    : i == 11 ? @image-url("../../../assets/icons/search.svg")
-                    : @image-url("../../../assets/icons/info.svg");
-                picked => { root.section = i; root.keyed = false; root.setting-code = false; keys.focus(); }
+        // Section list.
+        Rectangle {
+            x: 0; y: 0; width: root.nav-w; height: parent.height; background: Theme.well;
+            Label { x: 24px; y: 0; height: root.head-h; width: parent.width - 36px; text: "Settings"; font-size: Type.heading; font-weight: 700; }
+            nav := Flickable {
+                x: 0; y: root.head-h; width: parent.width; height: parent.height - self.y - (demo.visible ? demo.height + 24px : 12px);
+                interactive: false;
+                property <length> cell: Density.px(36px) + 2px;
+                property <int> at: root.place;
+                function follow() {
+                    if self.content-y + self.at * self.cell < 0px { self.content-y = -self.at * self.cell; }
+                    else if self.content-y + (self.at + 1) * self.cell > self.height { self.content-y = self.height - (self.at + 1) * self.cell; }
+                }
+                changed at => { self.follow(); }
+                changed height => { self.follow(); }
+                content-width: self.width; content-height: max(self.height, root.order.length * self.cell);
+                for i[at] in root.order: NavItem {
+                    x: 12px; y: at * nav.cell; width: nav.width - 24px;
+                    label: root.name(i); current: root.home == i;
+                    focused: keys.has-focus && root.keyed && root.home == i;
+                    icon: i == 0 ? @image-url("../../../assets/icons/settings.svg")
+                        : i == 1 ? @image-url("../../../assets/icons/bell.svg")
+                        : i == 2 ? @image-url("../../../assets/icons/lock.svg")
+                        : i == 3 ? @image-url("../../../assets/icons/storage.svg")
+                        : i == 7 ? @image-url("../../../assets/icons/palette.svg")
+                        : i == 9 ? @image-url("../../../assets/icons/user.svg")
+                        : i == 10 ? @image-url("../../../assets/icons/sparkle.svg")
+                        : i == 12 ? @image-url("../../../assets/icons/message-circle.svg")
+                        : @image-url("../../../assets/icons/info.svg");
+                    picked => { root.go(at); root.keyed = false; keys.focus(); }
+                }
+            }
+            demo := Text {
+                visible: !Prefs.persists;
+                x: 24px; y: parent.height - self.height - 16px; width: parent.width - 36px; height: self.preferred-height;
+                text: "The offline demo keeps settings until Sup quits.";
+                font-size: Type.small; color: Theme.muted; wrap: word-wrap;
             }
         }
-        if !Prefs.persists: Text {
-            x: 22px; y: parent.height - self.height - 18px; width: parent.width - 40px;
-            text: "The offline demo keeps settings until Sup quits.";
-            font-size: 12px; color: Theme.muted; wrap: word-wrap;
+        Rectangle { x: root.nav-w - 1px; y: 0; width: 1px; height: parent.height; background: Theme.line; }
+        // The open page: its title, then its rows.
+        Rectangle {
+            x: root.nav-w; y: 0; width: parent.width - self.x; height: root.head-h;
+            if root.inside: IconBtn {
+                x: 16px; glyph: 16px; icon: @image-url("../../../assets/icons/arrow-left.svg"); label: "Back (Esc)";
+                fired => { root.up(); }
+            }
+            Label {
+                x: root.inside ? 60px : 36px; height: parent.height; width: parent.width - self.x - 60px;
+                text: root.title; font-size: Type.heading; font-weight: 700;
+                accessible-role: text; accessible-label: root.title;
+            }
+            // Esc closes settings, so Tab goes from the section list to the page.
+            IconBtn { x: parent.width - 48px; glyph: 16px; tab-stop: false; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; fired => { root.close(); } }
+            Rectangle {
+                y: parent.height - 1px; height: 1px; background: Theme.line;
+                opacity: page.content-y < -1px ? 1 : 0;
+                animate opacity { duration: Motion.quick; }
+            }
         }
-    }
-    // Esc closes settings, so Tab goes from the section list to the open section.
-    IconBtn { x: parent.width - 52px; y: 14px; tab-stop: false; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; tip-end: true; fired => { root.close(); } }
-    // The open section.
-    Label { x: root.nav-w + 32px; y: 20px; height: 30px; width: parent.width - self.x - 70px; text: root.names[root.section]; font-size: 20px; font-weight: 700; }
-    ScrollView {
-        x: root.nav-w; y: 62px; height: parent.height - self.y; width: parent.width - root.nav-w;
-        content-width: self.visible-width;
-        content-height: col.preferred-height;
-        col := VerticalLayout {
-            width: parent.width;
-            padding-left: 20px; padding-right: 28px; padding-bottom: 28px; spacing: 4px;
-            alignment: start;
-
-            if root.section == 0: VerticalLayout {
-                spacing: 4px;
-                Heading { text: "Background"; }
-                Group {
-                    ToggleRow {
-                        label: "Keep running in the tray"; note: "Closing the window keeps notifications coming";
-                        on: Prefs.close-to-tray; enabled: Prefs.tray;
-                        toggled => { Prefs.set("close-to-tray", Prefs.close-to-tray ? "off" : "on"); }
-                    }
-                    ToggleRow {
-                        label: "Start with Windows"; note: "Sup starts in the tray";
-                        on: Prefs.autostart; enabled: Prefs.tray && Prefs.can-autostart;
-                        toggled => { Prefs.set("autostart", Prefs.autostart ? "off" : "on"); }
-                    }
+        page := ScrollView {
+            x: root.nav-w; y: root.head-h; height: parent.height - self.y; width: parent.width - root.nav-w;
+            content-width: self.visible-width;
+            content-height: col.preferred-height;
+            col := VerticalLayout {
+                width: page.visible-width;
+                padding-left: 24px; padding-right: 24px; padding-top: 4px; padding-bottom: 32px;
+                alignment: start;
+                if root.section == 0: GeneralPage {}
+                if root.section == 7: AppearancePage {}
+                if root.section == 1: NotificationsPage {}
+                if root.section == 9: AccountPane { unlink => { root.opens("unlink"); } }
+                if root.section == 10: AssistantsPage { set(key, value) => { Prefs.set(key, value); } }
+                if root.section == 2: PrivacyPage { code <=> root.code; lock => { root.close(); Prefs.set("lock-now", ""); } }
+                if root.section == 12 || root.section == 11: ChatsPage { to-meaning: root.section == 11; quick => { root.section = 8; keys.focus(); } }
+                if root.section == 8: QuickRepliesPage {}
+                if root.section == 3 && Storage.page == "": StoragePane { downloads => { root.opens("downloads"); } }
+                if root.section == 3 && Storage.page != "": ReviewPane {}
+                if root.section == 6 || root.section == 4: AboutPage {
+                    about => { root.opens("about"); }
+                    shortcuts => { root.opens("shortcuts"); }
+                    diagnostics => { root.section = 5; keys.focus(); }
                 }
-                Heading { text: "Replies"; }
-                Group {
-                    ToggleRow {
-                        label: "Swipe to reply"; note: "Slide a message sideways. Slide yours right for message info";
-                        on: Prefs.reply-swipe;
-                        toggled => { Prefs.set("reply-swipe", Prefs.reply-swipe ? "off" : "on"); }
-                    }
-                    ToggleRow {
-                        label: "Double-click to reply"; note: "Beside a message or on its edges. On text it selects a word";
-                        on: Prefs.reply-double;
-                        toggled => { Prefs.set("reply-double", Prefs.reply-double ? "off" : "on"); }
-                    }
-                }
-                Heading { text: "Power"; }
-                Group {
-                    Rectangle {
-                        height: 60px;
-                        Label { x: 12px; y: 9px; height: 20px; text: "Save power"; }
-                        Label {
-                            x: 12px; y: 31px; height: 18px; width: parent.width * 0.4; font-size: 12px; color: Theme.muted; overflow: elide;
-                            text: Prefs.power == 0 ? "When Windows battery saver is on" : Prefs.power == 1 ? "Animations stay off" : "Animations always play";
-                        }
-                        Segmented {
-                            x: parent.width - self.width - 12px; y: 12px; width: min(300px, parent.width * 0.55);
-                            label: "Save power";
-                            options: ["Automatic", "Always", "Never"];
-                            current: Prefs.power;
-                            picked(i) => { Prefs.set("power", i); }
-                        }
-                    }
-                }
-                Heading { text: "Microphone"; init => { VoicePrefs.refresh(); } }
-                Group {
-                    for name[i] in VoicePrefs.mics: RadioRow {
-                        label: name; on: VoicePrefs.mic == i;
-                        picked => { VoicePrefs.pick(i); }
-                    }
-                }
-                Note { text: "Voice messages record from this microphone. Hold the microphone in the composer to record, or press Ctrl+Shift+R."; }
-                Heading { text: "Composer"; }
-                Group {
-                    ToggleRow {
-                        label: "Spelling suggestions"; note: "Right-click a word for suggestions from Windows";
-                        on: Prefs.spellcheck;
-                        toggled => { Prefs.set("spellcheck", Prefs.spellcheck ? "off" : "on"); }
-                    }
-                    ToggleRow {
-                        label: "Generate link previews"; note: "Sup loads the page from this PC, so the site sees your IP address";
-                        on: Prefs.link-previews;
-                        toggled => { Prefs.set("link-previews", Prefs.link-previews ? "off" : "on"); }
-                    }
-                    ToggleRow {
-                        label: "Load previews for links I receive"; note: "Only for links sent without one. The site sees your IP address";
-                        on: Prefs.received-previews;
-                        toggled => { Prefs.set("received-previews", Prefs.received-previews ? "off" : "on"); }
-                    }
-                }
-                Note { text: "Previews load only secure (https) pages, stop after 6 seconds, skip local addresses and send no cookies. Previews that arrive with a message always show."; }
-                Heading { text: "Motion"; }
-                Group {
-                    Rectangle {
-                        height: 60px;
-                        Label { x: 12px; y: 9px; height: 20px; text: "Animations"; }
-                        Label { x: 12px; y: 31px; height: 18px; width: parent.width - 120px; font-size: 12px; color: Theme.muted; text: "Follows Animation effects in Windows settings"; }
-                        Label { x: parent.width - self.preferred-width - 16px; text: Motion.reduce ? "Off" : "On"; color: Theme.muted; }
-                    }
-                }
+                if root.section == 5: DiagnosticsPane {}
             }
-
-            if root.section == 7: VerticalLayout {
-                spacing: 4px;
-                Heading { text: "Theme"; }
-                ThemeCards {
-                    mode: Looks.mode;
-                    accent-dark: Looks.accents.length > 0 ? Looks.accents[Looks.accent].a : Theme.mint;
-                    accent-light: Looks.accents.length > 0 ? Looks.accents[Looks.accent].b : Theme.mint;
-                    picked(m) => { Looks.set("mode", m); }
-                }
-                Heading { text: "Accent color"; }
-                AccentRow { items: Looks.accents; current: Looks.accent; picked(i) => { Looks.set("accent", i); } }
-                Heading { text: "Wallpaper"; }
-                Segmented {
-                    label: "Apply the wallpaper to";
-                    options: ["All chats", Looks.chat-name == "" ? "This chat" : "Only " + Looks.chat-name];
-                    current: Looks.per-chat ? 1 : 0;
-                    picked(i) => { Looks.set("per-chat", i == 1 ? "on" : "off"); }
-                }
-                Rectangle { height: 8px; }
-                WallGrid { items: Looks.walls; current: Looks.wall; current-index: Looks.wall-at; picked(id) => { Looks.set("wall", id); } }
-                if Looks.wall == "image": Group {
-                    StepRow {
-                        label: "Dim the picture"; value: Looks.dim + "%";
-                        step(d) => { Looks.set("dim", d > 0 ? "+" : "-"); }
-                    }
-                }
-                if Looks.per-chat && Looks.chat-own: HorizontalLayout {
-                    padding-left: 4px; padding-top: 8px; alignment: start;
-                    Action { label: "Use the default for this chat"; fired => { Looks.set("wall-default", ""); } }
-                }
-                Heading { text: "Layout"; }
-                Group {
-                    Rectangle {
-                        height: 60px;
-                        Label { x: 12px; y: 9px; height: 20px; text: "Density"; }
-                        Label { x: 12px; y: 31px; height: 18px; width: parent.width * 0.4; font-size: 12px; color: Theme.muted; text: "Row height and spacing"; }
-                        Segmented {
-                            x: parent.width - self.width - 12px; y: 12px; width: min(300px, parent.width * 0.55);
-                            label: "Density";
-                            options: ["Comfortable", "Compact", "Dense"];
-                            current: Looks.density;
-                            picked(i) => { Looks.set("density", i); }
-                        }
-                    }
-                    StepRow {
-                        label: "Text size  ·  Ctrl+= and Ctrl+-"; value: Looks.scale + "%";
-                        step(d) => { Looks.set("scale", d > 0 ? "+" : "-"); }
-                    }
-                    ToggleRow {
-                        label: "Show avatars only in the chat list"; note: "Also when the window is narrower than 860 px";
-                        on: Looks.compact;
-                        toggled => { Looks.set("compact", Looks.compact ? "off" : "on"); }
-                    }
-                }
-                Note { text: "Drag the line beside the chat list or the details panel to resize it. Double-click the line to reset it."; }
-                if Looks.custom-panes: HorizontalLayout {
-                    padding-left: 4px; padding-top: 4px; alignment: start;
-                    Action { label: "Reset pane widths"; fired => { Looks.set("reset-panes", ""); } }
-                }
-                Heading { text: "Theme file"; }
-                Group {
-                    Rectangle {
-                        height: 60px;
-                        Label { x: 12px; y: 9px; height: 20px; text: Looks.custom-colors ? "Imported colors in use" : "Share or load a theme"; }
-                        Label { x: 12px; y: 31px; height: 18px; width: parent.width - 330px; font-size: 12px; color: Theme.muted; text: "A JSON file with the theme, accent and colors"; }
-                        HorizontalLayout {
-                            x: parent.width - self.width - 8px; width: self.preferred-width;
-                            alignment: end; spacing: 8px; padding-top: 13px; padding-bottom: 13px;
-                            if Looks.custom-colors: Action { label: "Reset colors"; fired => { Looks.set("reset-colors", ""); } }
-                            Action { label: "Import"; fired => { Looks.set("import", ""); } }
-                            Action { label: "Export"; fired => { Looks.set("export", ""); } }
-                        }
-                    }
-                }
-            }
-
-            if root.section == 1: VerticalLayout {
-                spacing: 4px;
-                Heading { text: "Messages"; }
-                Group {
-                    ToggleRow {
-                        label: "Show notifications"; on: Prefs.notifications;
-                        toggled => { Prefs.set("notifications", Prefs.notifications ? "off" : "on"); }
-                    }
-                    ChoiceRow {
-                        label: "Show in notifications";
-                        note: Prefs.preview == 0 ? "Sender and message text" : Prefs.preview == 1 ? "Sender only, with a count" : "“New message” only, no names";
-                        options: ["Name and text", "Name only", "Nothing"];
-                        current: Prefs.preview; enabled: Prefs.notifications;
-                        pick(i) => { Prefs.set("preview", i == 0 ? "full" : i == 1 ? "sender" : "none"); }
-                    }
-                }
-                if Prefs.notify-problem != "": Note { text: Prefs.notify-problem; }
-                Heading { text: "Quiet hours"; }
-                Group {
-                    ToggleRow {
-                        label: "Quiet hours"; note: "No notifications from " + Prefs.quiet-from + " to " + Prefs.quiet-to;
-                        on: Prefs.quiet-on; enabled: Prefs.notifications;
-                        toggled => { Prefs.set("quiet", Prefs.quiet-on ? "off" : "on"); }
-                    }
-                    if Prefs.quiet-on: StepRow {
-                        label: "Quiet from"; value: Prefs.quiet-from; enabled: Prefs.notifications;
-                        step(d) => { Prefs.set("quiet-from", d > 0 ? "+" : "-"); }
-                    }
-                    if Prefs.quiet-on: StepRow {
-                        label: "Quiet until"; value: Prefs.quiet-to; enabled: Prefs.notifications;
-                        step(d) => { Prefs.set("quiet-to", d > 0 ? "+" : "-"); }
-                    }
-                }
-                Heading { text: "Do not disturb"; }
-                Group {
-                    StepRow {
-                        label: "Pause notifications"; value: Prefs.dnd; enabled: Prefs.notifications;
-                        step(d) => { Prefs.set("dnd", d > 0 ? "+" : "-"); }
-                    }
-                }
-                Note { text: Prefs.dnd-on ? Prefs.dnd-note : "Each chat has its own settings too. Right-click a chat and choose Notification settings."; }
-            }
-
-            if root.section == 9: AccountPane {}
-
-            if root.section == 10: VerticalLayout {
-                spacing: 4px;
-                Heading { text: "Access"; }
-                Group {
-                    ToggleRow {
-                        label: "Let assistants use Sup"; note: Assistants.available ? "Programs on this PC connect over MCP" : Assistants.missing;
-                        on: Assistants.on; enabled: Assistants.available;
-                        toggled => { Prefs.set("mcp", Assistants.on ? "off" : "on"); }
-                    }
-                }
-                Note { text: "An assistant acts as you, on your account. What it reads goes to the company that runs it. Messages from others can try to mislead it. Turning this off disconnects every program at once."; }
-                Heading { text: "Access level"; }
-                Group {
-                    RadioRow { label: "Read only"; enabled: Assistants.available; on: Assistants.level == 0; picked => { Prefs.set("mcp-level", "read"); } }
-                    RadioRow { label: "Read and write"; enabled: Assistants.available; on: Assistants.level == 1; picked => { Prefs.set("mcp-level", "write"); } }
-                    RadioRow { label: "Full"; enabled: Assistants.available; on: Assistants.level == 2; picked => { Prefs.set("mcp-level", "full"); } }
-                }
-                Note {
-                    text: Assistants.level == 0 ? "Assistants can read chats, search and download files. They change nothing, and nobody gets a receipt."
-                        : Assistants.level == 1 ? "Assistants can also send, reply, react, edit and sort chats, and send any file you can open. Sup does not ask before each action."
-                        : "Assistants can also delete for everyone, clear chats, block people and change your profile, privacy and Sup's settings. Sup does not ask before each action.";
-                }
-                if Assistants.available: Heading { text: "Set up"; }
-                if Assistants.available && Assistants.temporary: Note { text: "macOS runs this copy of Sup from a temporary folder, so assistants would soon lose it. Quit Sup, move it to Applications and open it from there. Then come back here."; }
-                if Assistants.available && !Assistants.temporary: Group {
-                    ChoiceRow {
-                        label: "Assistant";
-                        note: Assistants.setup == 0 ? "Run this command in a terminal" : Assistants.setup == 1 ? "Add this to claude_desktop_config.json, then restart Claude" : "Add this to .codex\\config.toml in your user folder";
-                        options: ["Claude Code", "Claude Desktop", "Codex"];
-                        current: Assistants.setup;
-                        pick(i) => { Assistants.setup = i; }
-                    }
-                    SetupText {}
-                }
-                AssistantActivity {}
-            }
-
-            if root.section == 2: VerticalLayout {
-                spacing: 4px;
-                Heading { text: "Previews and receipts"; }
-                Group {
-                    ToggleRow {
-                        label: "Privacy mode"; note: "Veils chat previews and blurs pictures. Ctrl+Shift+H";
-                        on: Prefs.privacy;
-                        toggled => { Prefs.set("privacy", Prefs.privacy ? "off" : "on"); }
-                    }
-                    ToggleRow {
-                        label: "Send read receipts"; note: Account.receipts-busy ? "Saving…" : Account.receipts-note;
-                        on: Prefs.receipts; enabled: !Account.receipts-busy;
-                        toggled => { Account.act("receipts", Prefs.receipts ? "off" : "on"); }
-                    }
-                }
-                Note { text: "Read receipts also change on WhatsApp for your whole account. WhatsApp still sends them in groups. With this off, Sup sends none in any chat."; }
-                Heading { text: "Typing and online"; }
-                Group {
-                    ToggleRow {
-                        label: "Show when contacts are typing or online"; note: "Asks WhatsApp when you open a one-to-one chat";
-                        on: Prefs.presence;
-                        toggled => { Prefs.set("presence", Prefs.presence ? "off" : "on"); }
-                    }
-                    ToggleRow {
-                        label: "Let contacts see when I’m typing"; note: "Sends “typing” while you write a message";
-                        on: Prefs.send-typing;
-                        toggled => { Prefs.set("send-typing", Prefs.send-typing ? "off" : "on"); }
-                    }
-                    ToggleRow {
-                        label: "Appear online while Sup is focused"; note: "Your phone may hold back notifications meanwhile";
-                        on: Prefs.appear-online;
-                        toggled => { Prefs.set("appear-online", Prefs.appear-online ? "off" : "on"); }
-                    }
-                }
-                Heading { text: "App lock"; }
-                Group {
-                    if !root.setting-code: Rectangle {
-                        height: 60px;
-                        Label { x: 12px; y: 9px; height: 20px; text: "Passcode"; }
-                        Label {
-                            x: 12px; y: 31px; height: 18px; width: parent.width - 220px; font-size: 12px; color: Theme.muted;
-                            text: Prefs.passcode-set ? "Sup asks for it when locked" : "Lock Sup with a passcode";
-                        }
-                        HorizontalLayout {
-                            x: parent.width - self.width - 8px; width: self.preferred-width;
-                            alignment: end; spacing: 8px; padding-top: 13px; padding-bottom: 13px;
-                            if !Prefs.passcode-set: Action { label: "Set passcode"; fired => { Prefs.passcode-error = ""; root.setting-code = true; } }
-                            if Prefs.passcode-set: Action { label: "Change"; fired => { Prefs.passcode-error = ""; root.setting-code = true; } }
-                            if Prefs.passcode-set: Action { label: "Remove"; fired => { Prefs.set("remove-passcode", ""); } }
-                        }
-                    }
-                    if root.setting-code: VerticalLayout {
-                        padding: 12px; spacing: 8px;
-                        new-code := Secret {
-                            hint: "New passcode, at least 4 characters";
-                            init => { self.focus(); }
-                            accepted => { again.focus(); }
-                            escape => { root.setting-code = false; keys.focus(); }
-                        }
-                        again := Secret {
-                            hint: "Type it again";
-                            accepted => {
-                                Prefs.set-passcode(new-code.text, again.text);
-                                if Prefs.passcode-error == "" { root.setting-code = false; keys.focus(); }
-                            }
-                            escape => { root.setting-code = false; keys.focus(); }
-                        }
-                        if Prefs.passcode-error != "": Label { height: 20px; text: Prefs.passcode-error; color: Theme.danger-ink; font-size: 13px; }
-                        HorizontalLayout {
-                            alignment: end; spacing: 8px;
-                            Action { label: "Cancel"; fired => { root.setting-code = false; keys.focus(); } }
-                            Action {
-                                label: "Save passcode"; primary: true;
-                                fired => {
-                                    Prefs.set-passcode(new-code.text, again.text);
-                                    if Prefs.passcode-error == "" { root.setting-code = false; keys.focus(); }
-                                }
-                            }
-                        }
-                    }
-                    StepRow {
-                        label: "Lock when idle for"; value: Prefs.lock-after; enabled: Prefs.passcode-set;
-                        step(d) => { Prefs.set("lock-after", d > 0 ? "+" : "-"); }
-                    }
-                    ToggleRow {
-                        label: "Lock when Windows locks"; on: Prefs.lock-with-windows; enabled: Prefs.passcode-set;
-                        toggled => { Prefs.set("lock-with-windows", Prefs.lock-with-windows ? "off" : "on"); }
-                    }
-                    ToggleRow {
-                        label: "Unlock with Windows Hello";
-                        note: Prefs.hello-available ? "Face, fingerprint or PIN" : "Set up Windows Hello in Windows settings first";
-                        on: Prefs.hello; enabled: Prefs.passcode-set && Prefs.hello-available;
-                        toggled => { Prefs.set("hello", Prefs.hello ? "off" : "on"); }
-                    }
-                }
-                if Prefs.passcode-set: HorizontalLayout {
-                    padding-left: 4px; padding-top: 8px; alignment: start;
-                    Action { label: "Lock now  ·  Ctrl+L"; fired => { root.close(); Prefs.set("lock-now", ""); } }
-                }
-                WhatsAppPrivacy {}
-            }
-
-            if root.section == 3 && Storage.page == "": StoragePane {}
-            if root.section == 3 && Storage.page != "": ReviewPane {}
-
-            if root.section == 4: VerticalLayout {
-                spacing: 4px;
-                Heading { text: "Everywhere"; }
-                Group {
-                    KeyRow { label: "Find a chat or run a command"; caps: [{kind: "key", text: "Ctrl"}, {kind: "key", text: "K"}]; }
-                    KeyRow { label: "Search all chats"; caps: [{kind: "key", text: "Ctrl"}, {kind: "key", text: "Shift"}, {kind: "key", text: "F"}]; }
-                    KeyRow { label: "Settings"; caps: [{kind: "key", text: "Ctrl"}, {kind: "key", text: ","}]; }
-                    KeyRow { label: "Lock Sup"; caps: [{kind: "key", text: "Ctrl"}, {kind: "key", text: "L"}]; }
-                }
-                Heading { text: "Composer"; }
-                Group {
-                    KeyRow { label: "Bold"; caps: [{kind: "key", text: "Ctrl"}, {kind: "key", text: "B"}]; }
-                    KeyRow { label: "Italic, with text selected"; caps: [{kind: "key", text: "Ctrl"}, {kind: "key", text: "I"}]; }
-                    KeyRow { label: "Strikethrough"; caps: [{kind: "key", text: "Ctrl"}, {kind: "key", text: "Shift"}, {kind: "key", text: "X"}]; }
-                    KeyRow { label: "Monospace"; caps: [{kind: "key", text: "Ctrl"}, {kind: "key", text: "Shift"}, {kind: "key", text: "M"}]; }
-                    KeyRow { label: "New line"; caps: [{kind: "key", text: "Shift"}, {kind: "key", text: "Enter"}]; }
-                }
-                HorizontalLayout {
-                    padding-left: 4px; padding-top: 10px; alignment: start;
-                    Action { label: "All shortcuts  ·  Ctrl+/"; primary: true; fired => { root.shortcuts(); } }
-                }
-            }
-
-            if root.section == 5: DiagnosticsPane {}
-            if root.section == 8: QuickRepliesPage {}
-
-            if root.section == 11: VerticalLayout {
-                spacing: 4px;
-                Heading { text: "Search by meaning"; }
-                Group {
-                    ToggleRow {
-                        label: "Search by meaning"; note: Meaning.note;
-                        on: Meaning.on; enabled: Prefs.persists;
-                        toggled => { Meaning.act(Meaning.on ? "off" : "on"); }
-                    }
-                }
-                MeaningDetails {}
-            }
-
-            if root.section == 6: VerticalLayout {
-                spacing: 4px;
-                Heading { text: "Sup"; }
-                Group {
-                    Rectangle {
-                        height: 64px;
-                        Image { x: 12px; width: 40px; height: 40px; source: @image-url("../../../assets/icon.svg"); }
-                        Label { x: 64px; y: 12px; height: 20px; text: "Sup " + AboutInfo.version; font-weight: 600; }
-                        Label { x: 64px; y: 33px; height: 18px; text: AboutInfo.flavor; font-size: 12px; color: Theme.muted; }
-                    }
-                }
-                HorizontalLayout {
-                    padding-left: 4px; padding-top: 10px; alignment: start; spacing: 8px;
-                    Action { label: "About Sup"; fired => { root.about(); } }
-                    Action { label: "Third-party notices"; fired => { AboutInfo.notices(); } }
-                }
-                Heading { text: "Updates"; }
-                Group {
-                    Rectangle {
-                        height: max(44px, status.preferred-height + 24px);
-                        accessible-role: text; accessible-label: Updater.status;
-                        status := Text {
-                            x: 12px; width: parent.width - 24px; text: Updater.status;
-                            font-size: 14px; color: Theme.text; wrap: word-wrap; vertical-alignment: center;
-                        }
-                    }
-                    if Updater.configured: Rectangle {
-                        height: 60px;
-                        Label { x: 12px; y: 9px; height: 20px; text: "Install updates"; }
-                        Label {
-                            x: 12px; y: 31px; height: 18px; width: parent.width * 0.4; font-size: 12px; color: Theme.muted; overflow: elide;
-                            text: Updater.mode == 0 ? "Download, then install on restart or quit" : Updater.mode == 1 ? "Ask before downloading" : "Check only when you ask";
-                        }
-                        Segmented {
-                            x: parent.width - self.width - 12px; y: 12px; width: min(300px, parent.width * 0.55);
-                            label: "Install updates";
-                            options: ["Automatic", "Notify only", "Off"];
-                            current: Updater.mode;
-                            picked(i) => { Updater.act("mode", i); }
-                        }
-                    }
-                    if Updater.configured: ToggleRow {
-                        label: "Include pre-releases"; note: "Sup is in alpha, so most builds are pre-releases";
-                        on: Updater.prereleases;
-                        toggled => { Updater.act("prereleases", Updater.prereleases ? "off" : "on"); }
-                    }
-                }
-                if Updater.configured: HorizontalLayout {
-                    padding-left: 4px; padding-top: 10px; alignment: start; spacing: 8px;
-                    if Updater.phase == "ready": Action { label: "Restart to update"; primary: true; fired => { Updater.act("restart", ""); } }
-                    if Updater.phase == "available": Action { label: "Download"; primary: true; fired => { Updater.act("download", ""); } }
-                    if Updater.phase != "ready" && Updater.phase != "available": Action {
-                        label: "Check for updates"; primary: Updater.phase == "idle";
-                        fired => { Updater.act("check", ""); }
-                    }
-                    if Updater.has-notes: Action { label: Updater.phase == "manual" ? "Open release page" : "Release notes"; fired => { Updater.act("notes", ""); } }
-                }
-                if !Os.mac: Note { text: "Update checks ask GitHub for the list of Sup releases and send nothing about you or your account. Installers are checked against a signature before they run."; }
-            }
+        }
+        RowMenuLayer { width: parent.width; height: parent.height; }
+        // Tab after the last control returns to the section list.
+        FocusScope {
+            width: 1px; height: 1px; focus-on-click: false;
+            changed has-focus => { if self.has-focus { root.keyed = true; keys.focus(); } }
         }
     }
-}
-    
+    Rectangle { border-radius: Radius.xl; border-width: 1px; border-color: Theme.edge-soft; }
 }

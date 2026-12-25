@@ -3,7 +3,8 @@
 // them, its emojis, whether it moves or plays a sound, and favorites.
 // Rust fills `StickerSheet` from the message and its file; see
 // src/inbox/stickers.rs.
-import { Theme, Label, Motion, Ease, IconBtn, MenuItem } from "controls.slint";
+import { Theme, Label, Motion, Type, Button, Density } from "controls.slint";
+import { Dialog } from "dialog.slint";
 
 export struct StickerSheet {
     picture: image,
@@ -20,88 +21,66 @@ export struct StickerSheet {
     favorite: bool,
 }
 
-export component StickerInfo inherits Rectangle {
+export component StickerInfo inherits Dialog {
     in property <StickerSheet> sheet;
     // "favorite" or "sound".
     callback act(string);
-    callback close();
-    private property <bool> shown;
+    private property <int> step;
     private property <bool> moving: root.sheet.frames.length > 0 && !Motion.reduce && !Motion.hidden;
     private property <string> kind: root.sheet.lottie ? "Lottie sticker. Sup shows its still picture"
         : root.sheet.animated ? "Animated sticker" : "Sticker";
-    init => { root.shown = true; keys.focus(); }
+    title: root.sheet.pack != "" ? root.sheet.pack : "Sticker";
+    subtitle: root.sheet.publisher;
+    primary: root.sheet.favorite ? "Remove from favorites" : "Add to favorites";
+    primary-icon: root.sheet.favorite ? @image-url("../../../assets/icons/heart-off.svg") : @image-url("../../../assets/icons/heart.svg");
+    secondary: "";
     width: 340px;
-    height: col.preferred-height;
-    border-radius: 16px; background: Theme.dialog; clip: true;
-    border-width: 1px; border-color: Theme.edge-soft;
-    drop-shadow-blur: 24px; drop-shadow-offset-y: 8px; drop-shadow-color: Theme.shadow;
-    opacity: root.shown ? 1 : 0;
-    transform-scale: root.shown || Motion.reduce ? 1 : 0.96;
-    transform-origin: { x: self.width / 2, y: self.height / 2 };
-    animate opacity { duration: Motion.base; easing: ease-out; }
-    animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
-    accessible-role: groupbox;
-    accessible-label: root.sheet.pack != "" ? "Sticker from " + root.sheet.pack : "Sticker info";
-    // Clicks inside stay inside; the scrim behind closes the sheet.
-    TouchArea {}
+    body-height: col.preferred-height;
+    fired => { root.act("favorite"); }
+    init => { keys.focus(); }
     // Enter or Space toggles the favorite, P plays the sound, Esc closes.
     keys := FocusScope {
+        x: 0; y: 0; width: root.inner; height: root.body-height;
         key-pressed(e) => {
             if e.text == Key.Escape { root.close(); return accept; }
             if e.text == Key.Return || e.text == " " { root.act("favorite"); return accept; }
             if (e.text == "p" || e.text == "P") && root.sheet.sound { root.act("sound"); return accept; }
             return reject;
         }
-    }
-    col := VerticalLayout {
-        padding: 20px; padding-top: 16px; spacing: 6px;
-        HorizontalLayout {
-            Rectangle { horizontal-stretch: 1; }
-            IconBtn {
-                icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; tip-end: true;
-                fired => { root.close(); }
+        col := VerticalLayout {
+            spacing: 8px; alignment: start;
+            Rectangle {
+                height: 180px;
+                accessible-role: image;
+                accessible-label: root.sheet.emojis != "" ? "Sticker, " + root.sheet.emojis : "Sticker";
+                if !root.moving: Image {
+                    width: 180px; height: 180px; source: root.sheet.picture; image-fit: contain;
+                }
+                Timer {
+                    running: root.moving;
+                    interval: max(root.sheet.frame-ms, 20) * 1ms;
+                    triggered => { root.step = mod(root.step + 1, root.sheet.frames.length); }
+                }
+                if root.moving: Image {
+                    width: 180px; height: 180px; image-fit: contain;
+                    source: root.sheet.frames[mod(root.step, root.sheet.frames.length)];
+                }
             }
-        }
-        Rectangle {
-            height: 180px;
-            accessible-role: image;
-            accessible-label: root.sheet.emojis != "" ? "Sticker, " + root.sheet.emojis : "Sticker";
-            if !root.moving: Image {
-                width: 180px; height: 180px; source: root.sheet.picture; image-fit: contain;
+            if root.sheet.emojis != "": Label {
+                text: root.sheet.emojis; font-size: Type.display; horizontal-alignment: center;
+                accessible-label: "Emojis: " + root.sheet.emojis;
             }
-            if root.moving: Image {
-                width: 180px; height: 180px; image-fit: contain;
-                source: root.sheet.frames[mod(floor(animation-tick() / (max(root.sheet.frame-ms, 20) * 1ms)), root.sheet.frames.length)];
+            Label {
+                text: root.kind + (root.sheet.sound ? " with sound" : "");
+                color: Theme.muted; font-size: Type.small; horizontal-alignment: center; wrap: word-wrap;
             }
-        }
-        Rectangle { height: 8px; }
-        Label {
-            text: root.sheet.pack != "" ? root.sheet.pack : "Sticker";
-            font-size: 17px; font-weight: 700; horizontal-alignment: center; overflow: elide;
-        }
-        if root.sheet.publisher != "": Label {
-            text: root.sheet.publisher; color: Theme.muted; font-size: 13px;
-            horizontal-alignment: center; overflow: elide;
-        }
-        if root.sheet.emojis != "": Label {
-            text: root.sheet.emojis; font-size: 22px; horizontal-alignment: center;
-            accessible-label: "Emojis: " + root.sheet.emojis;
-        }
-        Label {
-            text: root.kind + (root.sheet.sound ? " with sound" : "");
-            color: Theme.muted; font-size: 12px; horizontal-alignment: center; wrap: word-wrap;
-        }
-        Rectangle { height: 8px; }
-        MenuItem {
-            label: root.sheet.favorite ? "Remove from favorites" : "Add to favorites";
-            hint: "Enter";
-            icon: root.sheet.favorite ? @image-url("../../../assets/icons/heart-off.svg") : @image-url("../../../assets/icons/heart.svg");
-            fired => { root.act("favorite"); }
-        }
-        if root.sheet.sound: MenuItem {
-            label: "Play sound"; hint: "P";
-            icon: @image-url("../../../assets/icons/volume-2.svg");
-            fired => { root.act("sound"); }
+            if root.sheet.sound: HorizontalLayout {
+                alignment: center;
+                Button {
+                    label: "Play sound"; icon: @image-url("../../../assets/icons/volume-2.svg");
+                    fired => { root.act("sound"); }
+                }
+            }
         }
     }
 }

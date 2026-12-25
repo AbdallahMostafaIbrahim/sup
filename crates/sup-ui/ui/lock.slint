@@ -1,50 +1,112 @@
 // The lock screen. While it shows, the rest of the window is hidden, so no
 // chat names, previews or pictures render.
-import { Label, Theme } from "controls.slint";
-import { Secret, Action } from "settings.slint";
+import { Label, Theme, Motion, Ease, Density, Type, Button, IconBtn, KeyButton, Radius } from "controls.slint";
+import { Secret } from "rows.slint";
 
 export global Locker {
     in-out property <bool> locked;
     in-out property <string> error;
+    // Goes up with each wrong passcode.
+    in-out property <int> misses;
     // Windows Hello is turned on and available.
     in-out property <bool> hello;
+    // The phone unlinked this computer, so Sup may delete the history here
+    // without the passcode.
+    in-out property <bool> unlinked;
     callback unlock(string);
     callback hello-unlock();
+    callback erase();
+}
+
+// A quiet line of text that acts as a button.
+component TextLink inherits Rectangle {
+    in property <string> label;
+    callback fired();
+    width: words.preferred-width + 24px; height: Density.px(28px); border-radius: Radius.md;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.fired(); }
+    keys := KeyButton { radius: Radius.md; activate => { root.fired(); } }
+    words := Label { text: root.label; font-size: Type.body; color: area.has-hover ? Theme.text : Theme.muted; horizontal-alignment: center; animate color { duration: Motion.quick; } }
+    area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
 }
 
 export component LockScreen inherits Rectangle {
+    private property <bool> help;
+    // Delete history asks for a second press within 4 seconds.
+    private property <bool> sure;
+    private property <bool> shown;
+    // Reading `t` first gives it a start value. Slint does not animate a
+    // binding's first evaluation.
+    private property <float> t: root.shown ? 1 : 0;
+    animate t { duration: Motion.pop; easing: Ease.settle; }
+    init => { if root.t < 1 { root.shown = true; } }
+    // A wrong passcode shakes the field: `s` runs from one whole number to
+    // the next, and the field rests on whole numbers.
+    private property <float> s: Locker.misses;
+    animate s { duration: Motion.reduce ? 0ms : 420ms; }
+    private property <float> part: root.s - floor(root.s);
+    Timer { interval: 4s; running: root.sure; triggered => { root.sure = false; } }
+    function send() { Locker.unlock(code.text); code.text = ""; code.focus(); }
     background: Theme.base;
     accessible-role: groupbox;
     accessible-label: "Sup is locked";
     TouchArea {}
-    VerticalLayout {
-        alignment: center;
-        spacing: 12px;
-        HorizontalLayout {
-            alignment: center;
-            Image { width: 56px; height: 56px; source: @image-url("../../../assets/icon.svg"); }
-        }
-        Label { text: "Sup is locked"; font-size: 21px; font-weight: 700; horizontal-alignment: center; }
-        Label { text: "Enter your passcode to open your chats"; color: Theme.muted; horizontal-alignment: center; }
-        HorizontalLayout {
-            alignment: center;
-            padding-top: 6px;
+    col := VerticalLayout {
+        width: min(root.width - 48px, Density.px(320px)); height: self.preferred-height;
+        x: (parent.width - self.width) / 2;
+        // A little above the middle, where a dialog would sit. The help
+        // text grows down, so the field stays put.
+        y: max(24px, min(parent.height * 0.42 - Density.px(130px), parent.height - self.height - 24px));
+        opacity: root.t;
+        alignment: start;
+        Image { height: 64px; source: @image-url("../../../assets/icon.svg"); image-fit: contain; accessible-role: none; }
+        Text { text: "Sup is locked"; font-size: Type.display; font-weight: 700; color: Theme.text; horizontal-alignment: center; }
+        Rectangle { height: 20px; }
+        Rectangle {
+            height: Density.px(40px);
             code := Secret {
-                width: 280px;
-                hint: "Passcode";
+                x: 8px * (1 - root.part) * sin(root.part * 1080deg);
+                width: parent.width; height: parent.height; room: Density.px(32px);
+                hint: "Enter your passcode";
                 init => { self.focus(); }
-                accepted => { Locker.unlock(self.text); self.text = ""; }
+                accepted => { root.send(); }
+            }
+            IconBtn {
+                x: code.x + parent.width - self.width - 5px; width: Density.px(30px); height: Density.px(30px); glyph: 16px;
+                primary: code.text != ""; enabled: code.text != "";
+                icon: @image-url("../../../assets/icons/chevron-right.svg"); label: "Unlock (Enter)";
+                fired => { root.send(); }
             }
         }
-        Label {
-            height: 20px; text: Locker.error; color: Theme.danger-ink; font-size: 13px; horizontal-alignment: center;
+        Text {
+            height: Density.px(32px); text: Locker.error; color: Theme.danger-ink; font-size: Type.body;
+            horizontal-alignment: center; vertical-alignment: center; wrap: word-wrap;
             accessible-role: text;
+        }
+        if Locker.hello: HorizontalLayout {
+            alignment: center; padding-bottom: 8px;
+            Button { label: "Use Windows Hello"; fired => { Locker.hello-unlock(); } }
         }
         HorizontalLayout {
             alignment: center;
-            spacing: 10px;
-            if Locker.hello: Action { label: "Use Windows Hello"; fired => { Locker.hello-unlock(); } }
-            Action { label: "Unlock"; primary: true; fired => { Locker.unlock(code.text); code.text = ""; code.focus(); } }
+            TextLink { label: root.help ? "Hide help" : "Forgot passcode?"; fired => { root.help = !root.help; root.sure = false; } }
+        }
+        if root.help: VerticalLayout {
+            padding-top: 8px; spacing: 12px;
+            Text {
+                text: Locker.unlinked
+                    ? "Your phone unlinked this PC. Delete the history here, then restart Sup and link again. Your phone keeps your chats."
+                    : "Sup cannot recover a passcode. On your phone, open WhatsApp, Linked devices, and log out Sup. Then you can delete the history on this PC here and link again. Your phone keeps your chats.";
+                font-size: Type.body; color: Theme.text-soft; wrap: word-wrap; horizontal-alignment: center;
+            }
+            if Locker.unlinked: HorizontalLayout {
+                alignment: center;
+                Button {
+                    label: root.sure ? "Press again to delete" : "Delete history on this PC"; danger: true; solid: root.sure;
+                    fired => { if root.sure { root.sure = false; Locker.erase(); } else { root.sure = true; } }
+                }
+            }
         }
     }
 }

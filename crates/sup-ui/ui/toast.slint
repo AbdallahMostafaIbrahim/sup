@@ -1,10 +1,11 @@
-// Toasts: short notices that stack above the composer. See src/toast.rs.
+// Toasts: short notices that hang under the conversation's header, or rise
+// from the bottom of the home page. See src/toast.rs.
 //
-// The newest toast sits at the bottom. Older ones tuck behind it, a step
-// higher and a little smaller each. Hovering the stack fans it out and
+// The newest toast sits at the edge. Older ones tuck behind it, a step
+// further in and a little smaller each. Hovering the stack fans it out and
 // pauses every timer. A toast can be dragged sideways to dismiss it; a
 // quick flick is enough.
-import {Theme, Motion, Ease, KeyButton} from "controls.slint";
+import {Theme, Motion, Ease, KeyButton, Type, Radius, Elevation, Density} from "controls.slint";
 
 export struct ToastItem {
     id: int,
@@ -13,6 +14,8 @@ export struct ToastItem {
     action: string,
     // 0 for the newest showing toast.
     depth: int,
+    // It says that something went wrong.
+    problem: bool,
     // Fading out before Rust drops the row.
     leaving: bool,
 }
@@ -26,12 +29,23 @@ component Toast inherits Rectangle {
     callback act();
     callback over(bool);
 
-    private property <length> h: 44px;
     private property <length> gap: 8px;
     private property <bool> shown;
     private property <int> depth: root.item.depth;
-    // Collapsed toasts peek out above the newest by this much each.
-    private property <length> lift: root.open ? root.depth * (root.h + root.gap) : root.depth * 9px;
+    // The newest toast's size, which the tucked ones take, and the height of
+    // the one behind it. The stack fans out by these.
+    in property <length> first-w;
+    in property <length> first-h;
+    in property <length> second-h;
+    // Its own size: as wide as its words need, up to three lines.
+    out property <length> own-w: clamp(line.preferred-width + root.chrome + 2px, Density.px(220px), min(root.area-width, Density.px(420px)));
+    out property <length> own-h: max(Density.px(44px), min(tall.preferred-height, line.preferred-height * 3.05) + 24px);
+    private property <length> chrome: 44px + 16px + (root.item.action != "" ? action.width : 0px);
+    private property <bool> tucked: root.depth > 0 && !root.open;
+    // Tucked toasts peek out by this much each. A fanned one clears those
+    // before it.
+    private property <length> lift: !root.open ? root.depth * 9px
+        : root.depth == 0 ? 0px : root.depth == 1 ? root.first-h + root.gap : root.first-h + root.second-h + 2 * root.gap;
     private property <float> squeeze: root.open ? 1 : 1 - root.depth * 0.05;
 
     // Sideways drag. `vel` is in pixels per millisecond.
@@ -41,13 +55,14 @@ component Toast inherits Rectangle {
     private property <float> vel;
     private property <duration> last-t;
 
-    // One width for every toast, so the tucked ones line up behind the
-    // newest.
-    width: min(root.area-width, 420px);
     in property <length> area-width;
-    height: root.h;
+    // The stack hangs from the top edge instead of standing on the bottom.
+    in property <bool> from-top;
+    width: root.tucked ? root.first-w : root.own-w;
+    height: root.tucked ? root.first-h : root.own-h;
     x: (root.area-width - self.width) / 2 + root.drag-x;
-    y: root.area-height - root.h - root.lift + (root.shown && !root.item.leaving ? 0px : Motion.rise * 1.6);
+    private property <length> enter: root.shown && !root.item.leaving ? 0px : Motion.rise * 1.6;
+    y: root.from-top ? root.lift - root.enter : root.area-height - root.height - root.lift + root.enter;
     opacity: !root.shown || root.item.leaving || root.depth > 2 ? 0
         : 1 - min(1, abs(root.drag-x) / (root.width * 0.9));
     // Tucked toasts show only their edge; their text appears as the stack
@@ -55,14 +70,16 @@ component Toast inherits Rectangle {
     private property <float> content: root.open || root.depth == 0 ? 1 : 0;
     animate content { duration: Motion.quick; }
     transform-scale: (root.shown && !root.item.leaving ? root.squeeze : root.squeeze * 0.96);
-    transform-origin: { x: self.width / 2, y: 0px };
-    animate y, transform-scale { duration: Motion.reduce ? 0ms : 380ms; easing: Ease.spring; }
+    transform-origin: { x: self.width / 2, y: root.from-top ? self.height : 0px };
+    animate y, transform-scale { duration: Motion.reduce ? 0ms : 280ms; easing: Ease.settle; }
     animate opacity { duration: Motion.reduce ? 0ms : (root.item.leaving ? 200ms : 160ms); easing: ease-out; }
     animate x {
         duration: root.dragging || Motion.reduce ? 0ms : root.flung ? 200ms : 320ms;
-        easing: root.flung ? ease-out : Ease.spring;
+        easing: root.flung ? ease-out : Ease.throw;
     }
-    init => { root.shown = true; }
+    // Reading the position first gives it a start value. Slint does not
+    // animate a binding's first evaluation.
+    init => { if root.y + root.opacity * 1px > -9999px { root.shown = true; } }
 
     accessible-role: text;
     accessible-label: root.item.text;
@@ -110,48 +127,56 @@ component Toast inherits Rectangle {
     }
 
     Rectangle {
-        border-radius: 14px;
+        border-radius: Radius.lg;
         border-width: 1px; border-color: Theme.edge-soft;
-        drop-shadow-blur: 18px; drop-shadow-offset-y: 6px; drop-shadow-color: Theme.shadow;
+        drop-shadow-blur: Elevation.mid-blur; drop-shadow-offset-y: Elevation.mid-y; drop-shadow-color: Elevation.mid;
         background: root.depth == 0 || root.open ? Theme.raised : Theme.raised.mix(Theme.base, 0.75);
         animate background { duration: Motion.quick; }
         Image {
             opacity: root.content;
-            x: 16px; width: 17px; height: 17px;
-            source: @image-url("../../../assets/icons/info.svg"); colorize: Theme.mint;
+            x: 16px; width: 16px; height: 16px;
+            source: root.item.problem ? @image-url("../../../assets/icons/circle-alert.svg") : @image-url("../../../assets/icons/info.svg");
+            colorize: root.item.problem ? Theme.danger-ink : Theme.mint;
             accessible-role: none;
         }
-        message := Text {
-            x: 42px; width: parent.width - self.x - 16px - (root.item.action != "" ? action.width + 10px : 0px);
+        Text {
+            x: 44px; width: root.own-w - root.chrome; height: root.own-h - 24px + 2px; y: 11px;
             opacity: root.content;
-            text: root.item.text; font-size: 14px; color: Theme.text;
+            text: root.item.text; font-size: Type.message; color: Theme.text; wrap: word-wrap;
             vertical-alignment: center; overflow: elide;
             accessible-role: none;
         }
+        // The text on one line and wrapped, to measure it.
+        line := Text { visible: false; text: root.item.text; font-size: Type.message; accessible-role: none; }
+        tall := Text { visible: false; x: 0; width: root.own-w - root.chrome; text: root.item.text; font-size: Type.message; wrap: word-wrap; accessible-role: none; }
         action := Rectangle {
             visible: root.item.action != "";
             opacity: root.content;
-            x: parent.width - self.width - 6px; y: 6px; height: parent.height - 12px;
+            x: parent.width - self.width - 6px; y: (parent.height - self.height) / 2; height: Density.px(32px);
             width: action-text.preferred-width + 24px;
-            border-radius: 10px;
+            border-radius: Radius.sm;
             background: action-area.pressed ? Theme.mint-deep.darker(10%) : action-area.has-hover ? Theme.mint-deep : transparent;
             animate background { duration: Motion.quick; }
             accessible-role: button; accessible-label: root.item.action;
             accessible-action-default => { root.act(); }
             action-text := Text {
-                text: root.item.action; color: Theme.mint; font-size: 13px; font-weight: 700;
+                text: root.item.action; color: Theme.mint; font-size: Type.body; font-weight: 700;
                 vertical-alignment: center; horizontal-alignment: center;
             }
-            KeyButton { radius: 10px; activate => { root.act(); } }
+            KeyButton { radius: 6px; activate => { root.act(); } }
             action-area := TouchArea { mouse-cursor: pointer; clicked => { root.act(); } }
         }
     }
 }
 
-// The stack fills the area it is given and draws from the bottom edge up.
+// The stack fills the area it is given and draws from one of its edges.
 // Only the toasts take input.
 export component ToastStack inherits Rectangle {
     in property <[ToastItem]> items;
+    in property <bool> from-top;
+    private property <length> first-w: Density.px(220px);
+    private property <length> first-h: Density.px(44px);
+    private property <length> second-h: Density.px(44px);
     callback dismiss(int);
     callback act(int);
     // The pointer entered or left the stack.
@@ -166,6 +191,18 @@ export component ToastStack inherits Rectangle {
         open: root.open;
         area-width: root.width;
         area-height: root.height;
+        from-top: root.from-top;
+        first-w: root.first-w; first-h: root.first-h; second-h: root.second-h;
+        function measure() {
+            if t.leaving { return; }
+            if t.depth == 0 { root.first-w = self.own-w; root.first-h = self.own-h; }
+            if t.depth == 1 { root.second-h = self.own-h; }
+        }
+        property <int> place: t.depth;
+        changed place => { self.measure(); }
+        changed own-w => { self.measure(); }
+        changed own-h => { self.measure(); }
+        init => { self.measure(); }
         over(on) => {
             if on { root.hovered = t.id; } else if root.hovered == t.id { root.hovered = -1; }
         }

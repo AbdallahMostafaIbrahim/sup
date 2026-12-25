@@ -3,7 +3,7 @@
 // then who played, read and got it. Esc closes it, Tab reaches the close
 // button, and the arrow keys scroll. The same panel lists a poll's votes
 // or an event's answers: one section per option, with its voters.
-import {Label, Avatar, Theme, Motion, Ease, IconBtn} from "controls.slint";
+import {Label, Avatar, Theme, Motion, Ease, IconBtn, Density, Type, Radius} from "controls.slint";
 import {Bubble, Row} from "bubble.slint";
 
 // One recipient and when they reached this step.
@@ -26,7 +26,7 @@ component Section inherits Rectangle {
         : @image-url("../../../assets/icons/check-check.svg");
     private property <color> ink: root.section.kind == "delivered" ? Theme.muted
         : root.section.kind == "option" || root.section.kind == "answer" ? Theme.mint : Theme.read;
-    border-radius: 14px; background: root.flat ? transparent : Theme.well;
+    border-radius: Radius.lg; background: root.flat ? transparent : Theme.well;
     border-width: root.flat ? 0px : 1px; border-color: Theme.edge-soft;
     min-height: col.preferred-height;
     accessible-role: groupbox;
@@ -38,7 +38,7 @@ component Section inherits Rectangle {
             spacing: 10px;
             Image { width: 16px; height: 16px; source: root.icon; colorize: root.ink; accessible-role: none; }
             Text {
-                text: root.section.title; font-size: 13.5px; font-weight: 600; color: Theme.text;
+                text: root.section.title; font-size: Type.body; font-weight: 600; color: Theme.text;
                 vertical-alignment: center; overflow: elide;
             }
         }
@@ -47,26 +47,26 @@ component Section inherits Rectangle {
             padding-left: 38px; padding-right: 12px;
             Text {
                 text: root.section.time != "" ? root.section.time : root.loading ? "Checking" : "—";
-                font-size: 13px; color: Theme.muted; wrap: word-wrap;
+                font-size: Type.body; color: Theme.muted; wrap: word-wrap;
                 accessible-role: text;
                 accessible-label: root.section.title + ", " + (root.section.time != "" ? root.section.time : "not yet");
             }
         }
         if !root.group: Rectangle { height: 6px; }
         for p in root.section.people: Rectangle {
-            height: 52px;
+            height: Density.px(52px);
             accessible-role: text;
             accessible-label: p.time != "" ? p.name + ", " + p.time : p.name;
             Avatar { x: 10px; width: 36px; height: 36px; photo: p.photo; initials: p.initials; tint: p.tint; }
             // A voter has no time, so the name sits in the middle.
-            Label { x: 58px; y: p.time != "" ? 8px : 16px; height: 20px; width: parent.width - self.x - 12px; text: p.name; font-size: 14px; }
-            if p.time != "": Label { x: 58px; y: 28px; height: 16px; width: parent.width - self.x - 12px; text: p.time; font-size: 12px; color: Theme.muted; }
+            Label { x: 58px; y: Density.px(p.time != "" ? 8px : 16px); height: Density.px(20px); width: parent.width - self.x - 12px; text: p.name; font-size: Type.message; }
+            if p.time != "": Label { x: 58px; y: Density.px(28px); height: Density.px(16px); width: parent.width - self.x - 12px; text: p.time; font-size: Type.small; color: Theme.muted; }
         }
         if root.group && (root.section.remaining != "" || root.section.people.length == 0): HorizontalLayout {
-            padding-left: 12px; padding-right: 12px; height: 28px;
+            padding-left: 12px; padding-right: 12px; height: Density.px(28px);
             Text {
                 text: root.section.remaining != "" ? root.section.remaining : root.loading ? "Checking" : "No one yet";
-                font-size: 12.5px; color: Theme.muted; vertical-alignment: center;
+                font-size: Type.small; color: Theme.muted; vertical-alignment: center;
             }
         }
         if root.group: Rectangle { height: 4px; }
@@ -93,9 +93,12 @@ export component MessageInfo inherits Rectangle {
 
     // Fades in over the details panel. Reduced motion shows it at once.
     property <bool> shown;
-    init => { shown = true; keys.focus(); }
-    opacity: shown ? 1 : 0;
-    animate opacity { duration: Motion.side; easing: Ease.settle; }
+    // Reading `t` first gives it a start value. Slint does not animate a
+    // binding's first evaluation.
+    property <float> t: shown ? 1 : 0;
+    animate t { duration: Motion.quick; easing: ease-out; }
+    init => { if root.t < 1 { shown = true; } keys.focus(); }
+    opacity: root.t;
 
     function scroll(by: length) {
         flick.content-y = clamp(flick.content-y + by, min(0px, flick.height - flick.content-height), 0px);
@@ -122,7 +125,7 @@ export component MessageInfo inherits Rectangle {
     Rectangle {
         y: 0; height: 64px; background: Theme.panel;
         IconBtn { x: 12px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; active: root.keyboard; fired => { root.act("close"); } }
-        Label { x: 56px; y: 14px; height: 36px; width: parent.width - 72px; text: root.title; font-size: 15px; font-weight: 600; }
+        Label { x: 56px; y: 14px; height: 36px; width: parent.width - 72px; text: root.title; font-size: Type.title; font-weight: 600; }
         Rectangle { y: parent.height - 1px; height: 1px; background: flick.content-y < 0 ? Theme.line : transparent; animate background { duration: Motion.hover; } }
     }
 
@@ -138,7 +141,7 @@ export component MessageInfo inherits Rectangle {
             // message, not a second copy to act on.
             Rectangle {
                 height: bubble.height + 14px;
-                border-radius: 14px; background: Theme.base; clip: true;
+                border-radius: Radius.lg; background: Theme.base; clip: true;
                 accessible-role: groupbox;
                 accessible-label: "The message";
                 bubble := Bubble { y: 2px; width: parent.width; margin: 10px; msg: root.preview; }
@@ -152,7 +155,7 @@ export component MessageInfo inherits Rectangle {
                 for s in root.sections: Section { section: s; group: true; loading: root.loading; }
             }
             if !root.group: Rectangle {
-                border-radius: 14px; background: Theme.well;
+                border-radius: Radius.lg; background: Theme.well;
                 border-width: 1px; border-color: Theme.edge-soft;
                 min-height: steps.preferred-height;
                 steps := VerticalLayout {

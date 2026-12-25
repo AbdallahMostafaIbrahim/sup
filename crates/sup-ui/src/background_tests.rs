@@ -581,7 +581,7 @@ fn settings_open_from_the_keyboard_and_save_with_the_prefix() {
     assert!(keys.contains(&"settings.lock-after".into()));
     assert!(keys.iter().all(|k| k.starts_with("settings.")), "{keys:?}");
     // Removing the passcode clears its key and turns the lock off.
-    prefs.invoke_set("remove-passcode".into(), "".into());
+    prefs.invoke_set("remove-passcode".into(), "2468".into());
     assert!(!prefs.get_passcode_set());
     assert_eq!(
         saved(&r).last().unwrap(),
@@ -596,6 +596,8 @@ fn assistants_are_off_until_chosen_and_work_from_the_keyboard() {
     assert!(!a.get_on());
     assert_eq!(a.get_level(), 0, "read only first");
     a.set_available(true);
+    // Rows that slide open are there at once.
+    r.app.global::<crate::Motion>().set_reduce(true);
     r.app.set_settings_section(10);
     press(&r.app, &[Key::Control], ",");
     r.app.set_settings_section(10);
@@ -607,6 +609,13 @@ fn assistants_are_off_until_chosen_and_work_from_the_keyboard() {
     press(&r.app, &[], &SharedString::from(Key::Tab));
     press(&r.app, &[], " ");
     assert_eq!(a.get_level(), 1);
+    press(&r.app, &[], &SharedString::from(Key::Tab));
+    press(&r.app, &[], " ");
+    assert_eq!(a.get_level(), 1, "Full asks first");
+    // The next frame builds the question, then it takes the focus.
+    press(&r.app, &[], &SharedString::from(Key::Shift));
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(50));
+    // The question starts on Cancel. Tab reaches "Allow full access".
     press(&r.app, &[], &SharedString::from(Key::Tab));
     press(&r.app, &[], " ");
     assert_eq!(a.get_level(), 2);

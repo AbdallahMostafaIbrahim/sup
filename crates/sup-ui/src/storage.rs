@@ -63,6 +63,15 @@ pub fn min_label(step: usize) -> String {
     }
 }
 
+/// Space on a drive. Tenths of a gigabyte say nothing above 100 GB.
+pub fn disk_size(bytes: u64) -> String {
+    if bytes >= 100 * GB {
+        format!("{} GB", bytes / GB)
+    } else {
+        file_size(bytes)
+    }
+}
+
 /// "1 file" or "12 files".
 pub fn files(n: u64) -> String {
     format!("{n} {}", if n == 1 { "file" } else { "files" })

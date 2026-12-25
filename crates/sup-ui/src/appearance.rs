@@ -596,6 +596,9 @@ palette! {
     field, set_field, "field";
     field_focus, set_field_focus, "field-focus";
     glow, set_glow, "glow";
+    button, set_button, "button";
+    button_hover, set_button_hover, "button-hover";
+    button_press, set_button_press, "button-press";
     tooltip, set_tooltip, "tooltip";
     tooltip_text, set_tooltip_text, "tooltip-text";
     pill, set_pill, "pill";
@@ -682,6 +685,9 @@ impl Palette {
             field: rgb(0x20272c),
             field_focus: rgb(0x262f35),
             glow: alpha(a, 0x33),
+            button: rgb(0x333d45),
+            button_hover: rgb(0x3c4850),
+            button_press: rgb(0x46535c),
             tooltip: rgb(0x0b0e10),
             tooltip_text: rgb(0xf2f5f5),
             pill: rgb(0x1c2328),
@@ -759,6 +765,9 @@ impl Palette {
             field: white,
             field_focus: white,
             glow: alpha(a, 0x2e),
+            button: rgb(0xe4e9e8),
+            button_hover: rgb(0xd9e0de),
+            button_press: rgb(0xcdd6d3),
             tooltip: rgb(0x1f2a30),
             tooltip_text: rgb(0xf5f7f7),
             pill: white,
