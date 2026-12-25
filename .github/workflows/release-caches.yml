@@ -1,0 +1,63 @@
+name: Release caches
+# Compiles the dependencies that a release needs, so the release itself only
+# compiles Sup's own crates. A release can read a cache only if main saved it.
+# Pushes to main save the ones that the Windows workflow also uses. This
+# workflow saves the rest every night.
+#
+# A job stops when its cache is current. Restoring it still counts as a use,
+# so GitHub does not delete it after a week.
+on:
+  schedule:
+    - cron: '40 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-caches
+
+jobs:
+  # Each command matches the job in release.yml that uses the same cache. If
+  # they drift apart, releases get slower, but nothing breaks.
+  save:
+    name: ${{ matrix.cache }} on ${{ matrix.os }}
+    if: github.ref == 'refs/heads/main'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            cache: app-live
+            build: cargo build --release --locked -p sup --features live
+          - os: windows-latest
+            cache: check-adapter
+            build: cargo test --release --locked --no-run -p sup-wa --features whatsapp
+          - os: macos-15
+            cache: app-live
+            build: cargo build --release --locked -p sup --features live
+          - os: macos-15
+            cache: app-offline
+            build: cargo build --release --locked -p sup
+          - os: macos-15
+            cache: check-lint
+            build: >-
+              cargo clippy --release --locked --workspace --all-targets &&
+              cargo clippy --release --locked -p sup --features live
+          - os: macos-15
+            cache: check-interface
+            build: cargo test --release --locked --no-run -p sup-ui --tests
+          - os: macos-15
+            cache: check-engine
+            build: cargo test --release --locked --no-run --workspace --exclude sup-ui
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        id: cache
+        with:
+          shared-key: ${{ matrix.cache }}
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: ${{ matrix.build }}
