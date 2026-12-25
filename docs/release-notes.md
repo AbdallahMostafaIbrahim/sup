@@ -1,3 +1,28 @@
+# Sup 0.1.7
+
+Released December 25, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. Macs with Apple silicon and macOS 13 or later.
+
+Everything below is **tested** with synthetic data and **unverified live**.
+
+## What's new
+
+- **Sup updates itself on a Mac.** It checks, downloads and verifies new versions in the background, as on Windows. Choose **Restart to update**, or Sup updates when you quit. Settings, About has the same choices: Automatic, Notify only or Off.
+- **Fewer prompts after an update.** The old version passes the database key to the new one, so macOS should not ask for your login password. An update also opens without **Open Anyway**.
+- **A failed update says why.** The version you have stays in place.
+
+macOS may ask again for the microphone, your location or notifications after an update. That is not checked yet. See [updates on a Mac](macos.md#updates).
+
+Windows has no new features in this version.
+
+## Update on a Mac, one last time by hand
+
+Sup 0.1.6 and older cannot update themselves on a Mac. Later versions install on their own.
+
+1. Quit Sup from its menu bar icon.
+2. Unzip `Sup-0.1.7-live-macos-arm64.zip` and replace Sup.app in Applications. Your chats and settings stay.
+3. Open it. macOS blocks it because it is not notarized. Open System Settings, Privacy & Security, and choose **Open Anyway**.
+4. macOS may ask for your login password, because the new version has a new signature. Choose **Always Allow**.
+
 # Sup 0.1.6
 
 Released December 25, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. Macs with Apple silicon and macOS 13 or later.
