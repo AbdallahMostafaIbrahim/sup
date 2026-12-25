@@ -19,10 +19,14 @@ sup-embed = { path = "crates/sup-embed" }
 sup-engine = { path = "crates/sup-engine" }
 sup-mcp = { path = "crates/sup-mcp" }
 sup-update = { path = "crates/sup-update" }
-slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "renderer-skia", "unstable-winit-030", "unstable-fontique-012"] }
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "renderer-skia", "unstable-winit-030", "unstable-wgpu-30", "unstable-fontique-012"] }
 
 [profile.dev]
 debug = 0
 
 [profile.release]
 strip = "debuginfo"
+
+# Slint's window crate with a small macOS patch. See vendor/README.md.
+[patch.crates-io]
+i-slint-backend-winit = { path = "vendor/i-slint-backend-winit" }
