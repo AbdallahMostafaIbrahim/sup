@@ -13,32 +13,87 @@ concurrency:
   group: windows-${{ github.ref }}
   cancel-in-progress: true
 
+# The jobs compile different parts of Sup at the same time. Together they run
+# every test in the workspace. Only main saves caches: every branch can read
+# those, and a branch's own copies would push them out of the 10 GB limit. A
+# changed Cargo.lock restores the closest previous cache, so a dependency bump
+# rebuilds only what changed. The runner's Strawberry Perl builds OpenSSL for
+# SQLCipher.
+#
+# A pull request from this repository is left out, because the push to its
+# branch already runs these jobs.
 jobs:
-  desktop:
+  lint:
+    name: Lint
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # Restores the closest previous cache when Cargo.lock changes, so a
-      # dependency bump rebuilds only what changed. The runner's Strawberry
-      # Perl builds OpenSSL for SQLCipher.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: windows-release
+          shared-key: check-lint
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: true
       - run: cargo fmt --all --check
-      - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-nextest@0.9.154,cargo-audit,cargo-deny
+          tool: cargo-audit,cargo-deny
       # Fails on a dependency license that deny.toml does not accept.
       - run: cargo deny --locked check licenses
-      - run: cargo nextest run --release --workspace --locked
+      - run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
+      - run: cargo audit
+
+  test:
+    name: Test the ${{ matrix.part }}
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: interface
+            # Without --tests, cargo also builds the plain library, which no
+            # test here uses. That doubles the slowest compile in Sup.
+            crates: -p sup-ui --tests
+          # A new crate joins this part on its own.
+          - part: engine
+            crates: --workspace --exclude sup-ui --exclude sup
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: check-${{ matrix.part }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.154
+      - run: cargo nextest run --release --locked --no-fail-fast ${{ matrix.crates }}
+
+  app:
+    name: Build and test the app
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: app-offline
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.154
       - run: cargo build --release --locked -p sup
+      - run: cargo nextest run --release --locked -p sup
       - uses: actions/upload-artifact@v4
         with:
           name: sup-offline-windows-x64
           path: target/release/sup.exe
           if-no-files-found: error
-      - run: cargo audit
