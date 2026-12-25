@@ -6048,7 +6048,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "sup"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "ico",
  "resvg",
@@ -6061,7 +6061,7 @@ dependencies = [
 
 [[package]]
 name = "sup-bench"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "criterion",
  "egui",
@@ -6075,11 +6075,11 @@ dependencies = [
 
 [[package]]
 name = "sup-core"
-version = "0.1.5"
+version = "0.1.6"
 
 [[package]]
 name = "sup-embed"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "rayon",
  "rten",
@@ -6093,7 +6093,7 @@ dependencies = [
 
 [[package]]
 name = "sup-engine"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "image",
  "rustls",
@@ -6110,7 +6110,7 @@ dependencies = [
 
 [[package]]
 name = "sup-mcp"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6129,7 +6129,7 @@ dependencies = [
 
 [[package]]
 name = "sup-platform"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "aes-gcm",
  "block2 0.6.2",
@@ -6154,7 +6154,7 @@ dependencies = [
 
 [[package]]
 name = "sup-protocol"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "getrandom 0.4.4",
  "hex",
@@ -6164,7 +6164,7 @@ dependencies = [
 
 [[package]]
 name = "sup-store"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "getrandom 0.4.4",
  "hex",
@@ -6178,7 +6178,7 @@ dependencies = [
 
 [[package]]
 name = "sup-ui"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "arboard",
  "argon2",
@@ -6232,7 +6232,7 @@ dependencies = [
 
 [[package]]
 name = "sup-update"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "hex",
  "ring",
@@ -6246,7 +6246,7 @@ dependencies = [
 
 [[package]]
 name = "sup-wa"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "diesel",
  "sup-protocol",
