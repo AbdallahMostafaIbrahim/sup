@@ -25,6 +25,8 @@ The workspace version in [Cargo.toml](../Cargo.toml) (`[workspace.package] versi
 
 To release a new version, change the workspace version, commit, and tag it as `v<version>`.
 
+[release-caches.yml](../.github/workflows/release-caches.yml) compiles the dependencies every night, so a release only compiles Sup's own crates. If a dependency changed today, run it on `main` before you tag. Without it, the release still works but takes longer.
+
 ## Build the installers
 
 You need the tools from the [README](../README.md), Inno Setup 6 and, for third-party notices, cargo-about:
