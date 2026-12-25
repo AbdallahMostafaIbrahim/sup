@@ -1,3 +1,15 @@
+# Sup 0.1.8
+
+Released December 26, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. Macs with Apple silicon and macOS 13 or later, where 0.1.7 updates itself.
+
+Everything below is **tested** with synthetic data and **unverified live**.
+
+## What's new
+
+- **Switching to Sup on a Mac is faster.** Sup waited for macOS each time it came to the front. **Measured** with the mock server and another window covering Sup: about 140 ms from the switch to the first drawn frame before, 20 to 35 ms now.
+
+Windows has no new features in this version.
+
 # Sup 0.1.7
 
 Released December 25, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. Macs with Apple silicon and macOS 13 or later.
