@@ -270,7 +270,7 @@ export component TitleBar inherits Rectangle {
                 : root.tab-x(i))
                 + (root.insert-at >= 0 && i >= root.insert-at ? root.room : 0px);
             // Tabs step aside for a dragged chat with a small bounce.
-            animate x { duration: me ? 0ms : root.insert-at >= 0 ? Motion.pop : Motion.hover * 2; easing: root.insert-at >= 0 ? Ease.glide : Ease.settle; }
+            animate x { duration: me ? 0ms : root.insert-at >= 0 ? Motion.pop : Motion.side; easing: root.insert-at >= 0 ? Ease.glide : Ease.settle; }
             z: me ? 2 : 0;
             width: i == root.active ? root.active-w : root.tab-w;
             tab: tab; active: i == root.active; closable: true;
@@ -322,7 +322,7 @@ export component TitleBar inherits Rectangle {
     }
     if !root.bare: NavBtn {
         x: root.strip-x + strip.width + 2px;
-        animate x { duration: root.insert-at >= 0 ? Motion.pop : Motion.hover * 2; easing: root.insert-at >= 0 ? Ease.glide : Ease.settle; }
+        animate x { duration: root.insert-at >= 0 ? Motion.pop : Motion.side; easing: root.insert-at >= 0 ? Ease.glide : Ease.settle; }
         icon: @image-url("../../../assets/icons/plus.svg"); label: "New tab (Ctrl+T)";
         fired => { root.new-tab(); }
     }

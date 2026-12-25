@@ -607,7 +607,7 @@ impl Inbox {
                         self.editor.picker = if self.editor.picker == "sticker" {
                             ""
                         } else {
-                            self.emoji.open(app);
+                            self.emoji.open(&app.global());
                             "sticker"
                         };
                         return self.editor_render(app);
@@ -765,7 +765,7 @@ impl Inbox {
                 self.editor.picker = if self.editor.picker == "caption" {
                     ""
                 } else {
-                    self.emoji.open(app);
+                    self.emoji.open(&app.global());
                     "caption"
                 };
             }

@@ -183,8 +183,12 @@ export component ToastStack inherits Rectangle {
     callback hover(bool);
 
     private property <int> hovered: -1;
-    private property <bool> open: root.hovered >= 0;
+    // It folds a moment after the pointer leaves, so the pointer can cross
+    // to the next toast even when nothing moves between the two states.
+    private property <bool> open;
+    changed hovered => { if root.hovered >= 0 { root.open = true; } }
     changed open => { root.hover(root.open); }
+    Timer { interval: 140ms; running: root.open && root.hovered < 0; triggered => { root.open = false; } }
 
     for t in root.items: Toast {
         item: t;

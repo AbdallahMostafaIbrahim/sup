@@ -95,7 +95,7 @@ pub fn message_group(id: &str) -> u8 {
         "star" | "unstar" | "sticker-favorite" | "sticker-unfavorite" | "sticker-info"
         | "view-gif" | "select" | "select-media" | "select-links" | "select-sender"
         | "select-invert" => 1,
-        "delete" | "delete-me" | "delete-all" | "clear" => 2,
+        "delete" | "delete-me" | "delete-all" | "delete-selection" | "clear" => 2,
         _ => 0,
     }
 }
@@ -286,6 +286,7 @@ impl Action {
                 }
             ),
             "forward-selection" => format!("Forward {}", ctx.selection_forward),
+            "delete-selection" => format!("Delete {}", ctx.selection),
             "copy-links" => format!("Copy links ({})", ctx.selection_links),
             "save-zip" => format!("Save {} as ZIP", ctx.selection_files),
             "delete" if ctx.synced => "Delete for me".into(),
@@ -1343,6 +1344,18 @@ pub static ACTIONS: &[Action] = &[
         ),
         Menu::Selection,
         "selection-inverse",
+    ),
+    menu(
+        act(
+            "delete-selection",
+            "Delete selected",
+            Group::Selection,
+            "",
+            Scope::Global,
+            |c| c.selection > 0,
+        ),
+        Menu::Selection,
+        "trash",
     ),
     menu(
         act(

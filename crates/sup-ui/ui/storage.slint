@@ -317,13 +317,8 @@ export component DiagnosticsPane inherits VerticalLayout {
     init => { Storage.act("refresh", ""); Storage.act("perf", ""); }
     alignment: start;
     Group {
-        for line in Storage.diag: InfoRow { label: line.label; value: line.value; }
-    }
-    Note { text: "CPU and frame times update each second while this page is open. Frames count only while something moves."; }
-    Gap {}
-    Group {
         ActionRow {
-            label: "Details for a bug report"; note: "Copies the list above";
+            label: "Details for a bug report"; note: "Copies the list below";
             Button { label: "Refresh"; fired => { Storage.act("refresh", ""); } }
             Button { label: "Copy details"; fired => { Storage.act("copy-diag", ""); } }
         }
@@ -332,4 +327,9 @@ export component DiagnosticsPane inherits VerticalLayout {
             Button { label: "Open log folder"; fired => { Storage.act("open-log", ""); } }
         }
     }
+    Gap {}
+    Group {
+        for line in Storage.diag: InfoRow { label: line.label; value: line.value; }
+    }
+    Note { text: "CPU and frame times update each second while this page is open. Frames count only while something moves."; }
 }

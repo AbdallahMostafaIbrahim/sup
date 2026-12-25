@@ -11,8 +11,8 @@
 //! only the rows on screen exist, and hovering or moving with the keyboard
 //! changes one index instead of rebuilding the model.
 
-use crate::{App, EmojiCell, EmojiPane, EmojiRow};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use crate::{EmojiCell, EmojiPane, EmojiRow};
+use slint::{Model, ModelRc, SharedString, VecModel};
 use std::{collections::HashMap, sync::OnceLock};
 
 /// Emoji per row. Matches `EmojiPicker.columns`.
@@ -209,8 +209,9 @@ pub fn tab(tab: usize) -> Vec<&'static str> {
         .collect()
 }
 
-/// Emoji whose words start with every word of `query`. Names that start
-/// with the first word come first.
+/// Emoji whose words start with every word of `query`. The emoji with
+/// that exact shortcode comes first, so "heart" gives ❤️. Then come the ones
+/// people use most, then names that start with the first word.
 pub fn search(query: &str) -> Vec<&'static str> {
     let query = normalize(query);
     let terms: Vec<&str> = query.split_whitespace().collect();
@@ -222,12 +223,38 @@ pub fn search(query: &str) -> Vec<&'static str> {
             .iter()
             .all(|t| e.words.iter().any(|w| w.starts_with(t)) || e.emoji == *t)
     };
-    let (mut first, rest): (Vec<_>, Vec<_>) = catalog()
-        .iter()
-        .filter(matches)
-        .partition(|e| e.words.first().is_some_and(|w| w.starts_with(terms[0])));
-    first.extend(rest);
-    first.into_iter().map(|e| e.emoji).collect()
+    let exact = emojis::get_by_shortcode(&terms.join("_")).map(|e| e.as_str());
+    let common = |e: &Entry| {
+        SEED.iter()
+            .position(|s| emojis::get(s).is_some_and(|s| s.as_str() == e.emoji))
+            .filter(|_| e.words.iter().any(|w| terms.contains(&w.as_str())))
+            .unwrap_or(SEED.len())
+    };
+    let mut found: Vec<&Entry> = catalog().iter().filter(matches).collect();
+    // Stable: equal ranks keep the catalog's order.
+    found.sort_by_cached_key(|e| {
+        (
+            Some(e.emoji) != exact,
+            common(e),
+            !e.words.first().is_some_and(|w| w.starts_with(terms[0])),
+        )
+    });
+    found.into_iter().map(|e| e.emoji).collect()
+}
+
+/// The shortcode of `emoji` that `query` found, or its main one.
+pub fn code(emoji: &str, query: &str) -> Option<&'static str> {
+    let query = normalize(query);
+    let found = emojis::get(emoji)?;
+    found
+        .shortcodes()
+        .find(|c| c.starts_with(&query))
+        .or_else(|| {
+            found
+                .shortcodes()
+                .find(|c| c.split(['_', '-']).any(|w| w.starts_with(&query)))
+        })
+        .or_else(|| found.shortcode())
 }
 
 /// Whether an emoji comes in skin tones.
@@ -393,16 +420,14 @@ impl Picker {
     }
 
     /// Open on the Recent tab with an empty search.
-    pub fn open(&self, app: &App) {
-        let pane = app.global::<EmojiPane>();
+    pub fn open(&self, pane: &EmojiPane<'_>) {
         pane.set_query(SharedString::new());
         pane.set_tab(0);
-        self.show(app);
+        self.show(pane);
     }
 
     /// Show the search results, or the current tab when the search is empty.
-    pub fn show(&self, app: &App) {
-        let pane = app.global::<EmojiPane>();
+    pub fn show(&self, pane: &EmojiPane<'_>) {
         let query = pane.get_query();
         let list: Vec<String> = if !query.trim().is_empty() {
             search(&query)
@@ -424,12 +449,11 @@ impl Picker {
         pane.set_index(0);
         pane.set_tone_for(-2);
         pane.set_rows(rows(&list));
-        self.show_tone(app);
+        self.show_tone(pane);
     }
 
     /// The default tone on the tone button.
-    pub fn show_tone(&self, app: &App) {
-        let pane = app.global::<EmojiPane>();
+    pub fn show_tone(&self, pane: &EmojiPane<'_>) {
         pane.set_tone(i32::from(self.tone));
         pane.set_tone_hand(toned(TONE_HAND, self.tone).into());
         pane.set_tone_name(TONE_NAMES[usize::from(self.tone)].into());
@@ -437,8 +461,7 @@ impl Picker {
 
     /// Open the tone strip for the cell at `index`, or for the default
     /// tone when `index` is -1. Returns false when that emoji has no tones.
-    pub fn open_tones(&self, app: &App, index: i32) -> bool {
-        let pane = app.global::<EmojiPane>();
+    pub fn open_tones(&self, pane: &EmojiPane<'_>, index: i32) -> bool {
         let emoji = if index < 0 {
             TONE_HAND.to_owned()
         } else {
@@ -546,6 +569,11 @@ mod tests {
         assert!(search("اهلا").contains(&"👋"), "hamza folds to alef");
         assert!(search("أهلا").contains(&"👋"));
         assert!(search("heart").len() > 10);
+        assert_eq!(search("heart").first(), Some(&"❤️"));
+        assert_eq!(search("قلب").first(), Some(&"❤️"));
+        assert_eq!(search("fire").first(), Some(&"🔥"));
+        assert_eq!(code("😄", "smi"), Some("smile"));
+        assert_eq!(code("😊", "blu"), Some("blush"));
         assert!(search("red heart").contains(&"❤️"));
         assert!(search("zzzz-nothing").is_empty());
         assert!(search("   ").is_empty());

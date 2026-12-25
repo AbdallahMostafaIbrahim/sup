@@ -74,18 +74,19 @@ export component AssistantsPage inherits VerticalLayout {
     if Assistants.problem != "": Note { text: Assistants.problem; alert: true; }
     Note { text: "An assistant acts as you, on your account. What it reads goes to the company that runs it. Messages from others can try to mislead it. Turning this off disconnects every program at once."; }
     Heading { text: "Access"; }
+    if Assistants.available && !Assistants.on: Note { text: "Turn on “Let assistants use Sup” to choose what they may do."; }
     Group {
         RadioRow {
             label: "Read only"; note: "Reads chats, searches and downloads files. Changes nothing, and nobody gets a receipt";
-            enabled: Assistants.available; on: Assistants.level == 0 && !root.asking; picked => { root.level(0); }
+            enabled: Assistants.available && Assistants.on; on: Assistants.level == 0 && !root.asking; picked => { root.level(0); }
         }
         RadioRow {
             label: "Read and write"; note: "Also sends, replies, reacts, edits, sorts chats and sends any file you can open";
-            enabled: Assistants.available; on: Assistants.level == 1 && !root.asking; picked => { root.level(1); }
+            enabled: Assistants.available && Assistants.on; on: Assistants.level == 1 && !root.asking; picked => { root.level(1); }
         }
         full := RadioRow {
             label: "Full"; note: "Also deletes for everyone, clears chats, blocks people and changes your profile, privacy and settings";
-            enabled: Assistants.available; on: Assistants.level == 2 || root.asking; picked => { root.level(2); }
+            enabled: Assistants.available && Assistants.on; on: Assistants.level == 2 || root.asking; picked => { root.level(2); }
         }
         if root.asking: Reveal {
             // Focus set in `init` is lost here, so it waits for the row.

@@ -22,20 +22,60 @@ pub(super) enum Item {
     Messages,
 }
 
-/// The pages of Settings: section, name and icon. About is an action of its
+/// The pages of Settings: section, name, icon and other words that find it. About is an action of its
 /// own, and the page replaces the action that opens Appearance.
-const PAGES: [(i32, &str, &str); 11] = [
-    (9, "Account", "user"),
-    (0, "General", "settings"),
-    (7, "Appearance", "palette"),
-    (1, "Notifications", "bell"),
-    (2, "Privacy", "lock"),
-    (12, "Chats", "message-circle"),
-    (11, "Search by meaning", "search"),
-    (8, "Quick replies", "message-circle"),
-    (3, "Storage", "storage"),
-    (10, "Assistants", "sparkle"),
-    (5, "Diagnostics", "pulse"),
+const PAGES: [(i32, &str, &str, &str); 11] = [
+    (
+        9,
+        "Account",
+        "user",
+        "profile photo about unlink log out link device passcode",
+    ),
+    (
+        0,
+        "General",
+        "settings",
+        "start sign in tray menu bar close window language update",
+    ),
+    (
+        7,
+        "Appearance",
+        "palette",
+        "theme dark light accent color wallpaper background density text size font motion",
+    ),
+    (
+        1,
+        "Notifications",
+        "bell",
+        "sound mute alert banner quiet badge",
+    ),
+    (
+        2,
+        "Privacy",
+        "lock",
+        "passcode lock touch id read receipts last seen blocked contacts typing",
+    ),
+    (
+        12,
+        "Chats",
+        "message-circle",
+        "enter to send spelling link preview emoji",
+    ),
+    (11, "Search by meaning", "search", "semantic model download"),
+    (
+        8,
+        "Quick replies",
+        "message-circle",
+        "templates snippets shortcut",
+    ),
+    (
+        3,
+        "Storage",
+        "storage",
+        "disk space media downloads clean cache backup",
+    ),
+    (10, "Assistants", "sparkle", "mcp claude ai agent access"),
+    (5, "Diagnostics", "pulse", "log report troubleshoot"),
 ];
 
 /// Rows the command menu shows.
@@ -338,6 +378,21 @@ impl Inbox {
         let Some(a) = self.keymap.lookup(&combo, in_history) else {
             return self.tab_number(app, &combo) || self.chat_number(app, &combo);
         };
+        // With messages selected, a key acts on all of them, as the bar and
+        // the menu do.
+        if in_history
+            && self.chat().counts().total > 0
+            && let Some(all) = match a.id {
+                "forward-message" => Some("forward-selection"),
+                "delete" => Some("delete-selection"),
+                "copy" => Some("copy-selection"),
+                "save" => Some("save-selection"),
+                _ => None,
+            }
+        {
+            self.run_action(app, all, None);
+            return true;
+        }
         // In the history, actions apply to the focused row, or the newest
         // one before any row has focus.
         let target = in_history
@@ -504,11 +559,11 @@ impl Inbox {
                     commands.push((available, score, Item::Action(a.id)));
                 }
             }
-            for (section, name, _) in PAGES.iter().filter(|_| !query.is_empty()) {
+            for (section, name, _, words) in PAGES.iter().filter(|_| !query.is_empty()) {
                 // "settings" lists every page in the order Settings has.
                 let score = fuzzy(&query, "Settings")
                     .map(|s| s - 60)
-                    .max(best(name, &format!("settings {name}")));
+                    .max(best(name, &format!("settings {name} {words}")));
                 if let Some(score) = score {
                     commands.push((true, score, Item::Page(*section)));
                 }
@@ -590,7 +645,7 @@ impl Inbox {
                 }
             }
             Item::Page(section) => {
-                let (_, name, icon) = PAGES
+                let (_, name, icon, _) = PAGES
                     .iter()
                     .find(|p| p.0 == section)
                     .expect("a listed page");

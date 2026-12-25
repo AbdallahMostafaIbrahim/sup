@@ -125,13 +125,14 @@ impl Inbox {
     }
 
     /// A click in the chat list. `toggle` (Alt+click) toggles a chat in
-    /// the selection, Shift extends it, a plain click opens the chat.
+    /// the selection, Shift extends it, a plain click opens the chat. While
+    /// chats are selected, a plain click toggles too, as it does in history.
     /// Ctrl+click opens a tab instead; see [`Inbox::chat_open_tab`].
     pub fn chat_click(&mut self, app: &App, id: usize, toggle: bool, shift: bool) {
         if id >= self.chats.len() {
             return;
         }
-        if toggle {
+        if toggle || (!shift && !self.chat_selection.is_empty()) {
             if !self.chat_selection.remove(&id) {
                 self.chat_selection.insert(id);
             }
@@ -410,6 +411,21 @@ impl Inbox {
                 self.focus_list(app);
                 return true;
             }
+            "archived-read" => {
+                self.chat_menu = self
+                    .order
+                    .iter()
+                    .copied()
+                    .filter(|&i| {
+                        let c = self.chats[i].borrow();
+                        c.archived && (c.unread > 0 || c.marked_unread)
+                    })
+                    .collect();
+                if self.chat_menu.is_empty() {
+                    return true;
+                }
+                ChatChange::Read(true)
+            }
             "chat-pin" => ChatChange::Pin(true),
             "chat-unpin" => ChatChange::Pin(false),
             "chat-mute-8h" => ChatChange::Mute(now + 8 * HOUR_MS),
@@ -516,8 +532,7 @@ impl Inbox {
             ),
             _ => {}
         }
-        let n = targets.len();
-        let chats = plural(n, "chat", "chats");
+        let chats = self.chats_named(&targets);
         let notice = match change {
             ChatChange::Archive(true) => format!("Archived {chats}"),
             ChatChange::Archive(false) => format!("Unarchived {chats}"),

@@ -709,7 +709,7 @@ impl Palette {
             on_badge_muted: rgb(0x10161a),
             read: rgb(0x53bdeb),
             danger: rgb(0xff6b6b),
-            danger_ink: rgb(0xff8a8a),
+            danger_ink: rgb(0xff9494),
             warn: rgb(0x3a301c),
             warn_ink: rgb(0xe9bf6b),
             info_ink: rgb(0x8fb6ff),

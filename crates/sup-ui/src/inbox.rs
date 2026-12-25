@@ -280,6 +280,11 @@ enum Ask {
         id: sup_core::MessageId,
         everyone: bool,
     },
+    /// Delete the selected messages of `chat` here.
+    Messages {
+        chat: usize,
+        ids: Vec<sup_core::MessageId>,
+    },
 }
 
 mod account;
@@ -1593,7 +1598,7 @@ impl Inbox {
         m.store_id.filter(|s| self.media.info(*s).is_some())
     }
 
-    fn chat(&self) -> std::cell::RefMut<'_, Chat> {
+    pub(crate) fn chat(&self) -> std::cell::RefMut<'_, Chat> {
         self.chats[self.current].borrow_mut()
     }
 
@@ -1643,7 +1648,7 @@ impl Inbox {
             draft: if crate::privacy::on() {
                 SharedString::default()
             } else {
-                chat.draft.trim().replace('\n', " ").into()
+                crate::history::plain(&chat.draft.trim().replace('\n', " ")).into()
             },
             delivery: match last {
                 Some(m) if m.mine => match m.delivery {
@@ -2243,7 +2248,7 @@ impl Inbox {
 
     /// The picker's search or tab changed.
     pub fn emoji_changed(&mut self, app: &App) {
-        self.emoji.show(app);
+        self.emoji.show(&app.global());
         if app.global::<crate::EmojiPane>().get_tab() == stickers::TAB {
             self.load_stickers(app);
         }
@@ -2252,7 +2257,7 @@ impl Inbox {
     /// Open the tone strip for an emoji in the picker, or for the default
     /// tone with -1.
     pub fn emoji_tones(&mut self, app: &App, index: i32) {
-        self.emoji.open_tones(app, index);
+        self.emoji.open_tones(&app.global(), index);
     }
 
     /// The user chose a default skin tone. The picker stays open and shows
@@ -2264,7 +2269,7 @@ impl Inbox {
         self.show_quick_reactions(app);
         let pane = app.global::<crate::EmojiPane>();
         let index = pane.get_index();
-        self.emoji.show(app);
+        self.emoji.show(&app.global());
         pane.set_index(index.clamp(0, (pane.get_count() - 1).max(0)));
     }
 
@@ -2284,8 +2289,8 @@ impl Inbox {
             .set_reactions(slint::ModelRc::new(slint::VecModel::from(list)));
     }
 
-    pub fn pick_emoji(&mut self, app: &App, emoji: &str) {
-        app.set_modal("".into());
+    /// Put a picked emoji first in Recent, and keep that for next time.
+    pub(super) fn emoji_used(&mut self, app: &App, emoji: &str) {
         self.emoji.used(emoji);
         if self.backend.is_some() {
             let saved = self.emoji.saved();
@@ -2299,6 +2304,11 @@ impl Inbox {
             let tones = self.emoji.saved_tones();
             self.save_state("emoji.tones", (!tones.is_empty()).then_some(tones));
         }
+    }
+
+    pub fn pick_emoji(&mut self, app: &App, emoji: &str) {
+        app.set_modal("".into());
+        self.emoji_used(app, emoji);
         match self.picker {
             Picker::Composer => {
                 app.invoke_restore_selection();
@@ -3034,7 +3044,7 @@ impl Inbox {
                     .and_then(|m| m.reaction_of(YOU).map(String::from));
                 app.set_menu_reaction(current.unwrap_or_default().into());
                 app.set_picker_title("React".into());
-                self.emoji.open(app);
+                self.emoji.open(&app.global());
                 self.open_modal(app, "emoji");
                 return;
             }
@@ -3044,7 +3054,7 @@ impl Inbox {
                 app.set_picker_title("Insert emoji".into());
                 app.invoke_save_selection();
                 app.invoke_picker_for_composer();
-                self.emoji.open(app);
+                self.emoji.open(&app.global());
                 self.open_modal(app, "emoji");
                 return;
             }
@@ -3246,6 +3256,10 @@ impl Inbox {
             "delete" | "delete-me" | "delete-all" => {
                 let Some(id) = id else { return };
                 self.ask_delete_message(app, id, action == "delete-all");
+                return;
+            }
+            "delete-selection" => {
+                self.ask_delete_selection(app);
                 return;
             }
             "withdraw" | "send-held" | "discard-held" => {

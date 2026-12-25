@@ -40,6 +40,8 @@ struct Snap {
 
 /// The last undoable change: the chats as they were, and the folders.
 pub struct Undo {
+    /// The notice that offered it.
+    text: String,
     chats: Vec<(usize, Snap)>,
     folders: Folders,
 }
@@ -119,6 +121,15 @@ impl Inbox {
             })
             .collect();
         app.set_chips(list(chips));
+        let chip = app.get_chip();
+        app.set_chip_name(self.chip_label(&chip).into());
+        app.set_chip_editable(
+            self.folders.by_key(&chip).is_some()
+                || self
+                    .folders
+                    .synced_by_key(&chip)
+                    .is_some_and(|l| !l.business),
+        );
     }
 
     pub fn chip_pick(&mut self, app: &App, key: &str) {
@@ -170,6 +181,20 @@ impl Inbox {
         self.show_menu(app, entries, x, y);
     }
 
+    /// The menu of the Archived row.
+    pub fn archived_menu(&mut self, app: &App, x: f32, y: f32) {
+        let mut entries = vec![entry("Open archived chats", "", "show-archived", "archive")];
+        if app.get_archived_unread() > 0 {
+            entries.push(entry(
+                "Mark all as read",
+                "",
+                "archived-read",
+                "check-check",
+            ));
+        }
+        self.show_menu(app, entries, x, y);
+    }
+
     fn show_menu(&mut self, app: &App, entries: Vec<crate::MenuEntry>, x: f32, y: f32) {
         app.set_menu_reaction("".into());
         app.set_menu_strip(false);
@@ -211,12 +236,19 @@ impl Inbox {
                 }
             }
             "chip-delete" => self.delete_chip(app, &chip),
+            // The empty folder's button: edit the folder that shows.
+            "chip-choose" => {
+                let chip = app.get_chip().to_string();
+                self.chip_target = chip.clone();
+                self.open_folder(app, Some(&chip), vec![]);
+            }
             "folder-new" => {
                 let targets = std::mem::take(&mut self.chat_menu);
                 self.open_folder(app, None, targets);
             }
             "undo-chats" => self.undo_chats(app),
             "undo-keys" => self.undo_reset(app),
+            "undo-quick" => self.quick_restore(app),
             "sender-clear" => self.clear_sender(app),
             _ => {
                 if let Some(id) = action.strip_prefix("folder-toggle:") {
@@ -263,7 +295,7 @@ impl Inbox {
         self.chat_selection.clear();
         self.chat_anchor = None;
         self.render(app);
-        let chats = plural(targets.len(), "chat", "chats");
+        let chats = self.chats_named(&targets);
         self.notify_undo(
             app,
             &if on {
@@ -316,16 +348,7 @@ impl Inbox {
                 )
             }))
             .collect();
-        entries.push(entry(
-            if entries.is_empty() {
-                "New folder with these chats"
-            } else {
-                "New folder"
-            },
-            "",
-            "folder-new",
-            "plus",
-        ));
+        entries.push(entry("New folder", "", "folder-new", "plus"));
         if let [.., _, new] = &mut entries[..] {
             new.gap = true;
         }
@@ -348,7 +371,7 @@ impl Inbox {
         self.chat_selection.clear();
         self.chat_anchor = None;
         self.render(app);
-        let chats = plural(targets.len(), "chat", "chats");
+        let chats = self.chats_named(&targets);
         self.notify_undo(
             app,
             &if added {
@@ -389,7 +412,7 @@ impl Inbox {
         self.chat_selection.clear();
         self.chat_anchor = None;
         self.render(app);
-        let chats = plural(targets.len(), "chat", "chats");
+        let chats = self.chats_named(&targets);
         self.notify_undo(
             app,
             &if added {
@@ -834,6 +857,15 @@ impl Inbox {
         }
     }
 
+    /// One chat by its name, several by their number. Privacy mode gives
+    /// the number alone.
+    pub(super) fn chats_named(&self, targets: &[usize]) -> String {
+        match targets {
+            [one] if !crate::privacy::on() => self.chats[*one].borrow().name.to_string(),
+            _ => plural(targets.len(), "chat", "chats"),
+        }
+    }
+
     /// Take a snapshot of `targets` and the folders before a change.
     pub(super) fn remember_chats(&mut self, targets: &[usize]) {
         let chats = targets
@@ -853,13 +885,17 @@ impl Inbox {
             })
             .collect();
         self.undo = Some(Undo {
+            text: String::new(),
             chats,
             folders: self.folders.clone(),
         });
     }
 
     /// A toast with Undo. It stays longer than a plain toast.
-    pub(super) fn notify_undo(&self, _app: &App, text: &str) {
+    pub(super) fn notify_undo(&mut self, _app: &App, text: &str) {
+        if let Some(undo) = &mut self.undo {
+            undo.text = text.into();
+        }
         let undo = self.undo.is_some().then_some(crate::toast::UNDO_CHATS);
         self.toasts.push(text, undo);
     }
@@ -918,7 +954,15 @@ impl Inbox {
         }
         self.keep_pins_on_top();
         self.render(app);
-        self.notify(app, "Undone");
+        // "Undone: pinned Sara" names the change that went back.
+        let mut words = undo.text.chars();
+        let text: String = words
+            .next()
+            .into_iter()
+            .flat_map(char::to_lowercase)
+            .chain(words)
+            .collect();
+        self.notify(app, &format!("Undone: {text}"));
     }
 
     /// Show only `name`'s messages in the open chat.

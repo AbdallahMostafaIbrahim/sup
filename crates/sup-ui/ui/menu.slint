@@ -1,6 +1,6 @@
 import {Os} from "os.slint";
 import {ListView, ScrollView} from "std-widgets.slint";
-import {SingleLine, Theme, Label, MenuItem, Motion, Ease, IconBtn, Tip, Type, Radius, Elevation, Density} from "controls.slint";
+import {SingleLine, Theme, Label, MenuItem, Motion, Ease, IconBtn, Tip, Type, Radius, Elevation, Density, Button} from "controls.slint";
 
 // `gap` draws a separator above the entry. `sub` opens a second level beside
 // it; Rust fills that when the entry opens. See Inbox::menu_sub.
@@ -344,7 +344,7 @@ export component ContextMenu inherits Rectangle {
                 width: 28px; height: 28px; border-radius: self.height / 2;
                 background: lit ? Theme.menu-press : Theme.hover;
                 animate background { duration: Motion.hover; }
-                transform-scale: lit ? 1.08 : 1;
+                transform-scale: lit && !Motion.reduce ? 1.08 : 1;
                 transform-origin: { x: self.width / 2, y: self.height / 2 };
                 animate transform-scale { duration: Motion.hover; easing: Ease.settle; }
                 Image { width: 16px; height: 16px; source: @image-url("../../../assets/icons/plus.svg"); colorize: Theme.text; }
@@ -426,9 +426,9 @@ export component EmojiPicker inherits Rectangle {
     private property <int> sticker-cols: 4;
     private property <length> sticker-cell: (root.columns * root.cell) / root.sticker-cols;
     private property <length> grid-y: tabs-y + 36px;
-    // Buttons right of the search: the tone, or Create and Add for stickers.
+    // The skin tone button, right of the search.
     private property <length> tool: 34px;
-    private property <length> tools-w: root.sticker-mode ? root.tool * 2 + 4px : root.tool;
+    private property <length> tools-w: root.tool;
     private property <[string]> tab-names: ["Recent", "Smileys and emotion", "People", "Animals and nature", "Food and drink", "Activities", "Travel and places", "Objects", "Symbols", "Flags", "Stickers"];
     // The tone strip: six cells and its inset.
     private property <length> tone-cell: 34px;
@@ -439,7 +439,7 @@ export component EmojiPicker inherits Rectangle {
     border-radius: Radius.lg; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
     drop-shadow-blur: Elevation.mid-blur; drop-shadow-offset-y: Elevation.mid-y; drop-shadow-color: Elevation.mid;
     opacity: ready ? 1 : 0;
-    transform-scale: ready ? 1 : 0.92;
+    transform-scale: ready || Motion.reduce ? 1 : 0.92;
     transform-origin: { x: clamp(root.origin-x, 0px, root.width), y: clamp(root.origin-y, 0px, root.height) };
     animate opacity { duration: Motion.menu; easing: ease-out; }
     animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
@@ -544,8 +544,10 @@ export component EmojiPicker inherits Rectangle {
         return reject;
     }
 
-    // Search. Typing anywhere in the picker lands here.
+    // Search. Typing anywhere in the picker lands here. Stickers have no
+    // names to search, so their tab shows a title until a letter is typed.
     Rectangle {
+        opacity: root.sticker-mode ? 0 : 1;
         x: root.inset; y: root.pad; width: parent.width - root.inset * 2 - root.tools-w - 6px; height: 34px;
         border-radius: Radius.md; background: Theme.base;
         border-width: 1px; border-color: input.has-focus ? Theme.mint.transparentize(50%) : transparent;
@@ -554,7 +556,7 @@ export component EmojiPicker inherits Rectangle {
         input := SingleLine {
             x: 33px; width: parent.width - 41px; height: parent.height;
             font-size: Type.message; ink: Theme.text;
-            label: "Search emoji";
+            label: root.sticker-mode ? "Stickers. Type to search emoji" : "Search emoji";
             text <=> EmojiPane.query;
             edited => { EmojiPane.tone-for = -2; EmojiPane.changed(); grid.content-y = 0; }
             key-pressed(e) => { return root.keys(e); }
@@ -575,17 +577,23 @@ export component EmojiPicker inherits Rectangle {
         }
         Tip { active: tone-area.has-hover && EmojiPane.tone-for != -1; text: "Skin tone (Alt+T)"; }
     }
+    if root.sticker-mode: Label {
+        x: root.inset + 4px; y: root.pad; height: 34px; width: 90px;
+        text: "Stickers"; font-size: Type.title; font-weight: 600;
+    }
     if root.sticker-mode: HorizontalLayout {
-        x: root.width - root.inset - root.tools-w; y: root.pad; width: root.tools-w; height: 34px; spacing: 4px;
-        IconBtn {
-            width: root.tool; height: 34px; border-radius: Radius.md; glyph: 18px; tab-stop: false;
-            icon: @image-url("../../../assets/icons/pencil.svg"); label: "Make a sticker from a picture (Ctrl+N)";
+        x: root.width - root.inset - self.width; y: root.pad + (34px - Density.px(32px)) / 2; width: self.preferred-width; height: Density.px(32px); spacing: 6px;
+        Button {
+            focus-on-tab-navigation: false;
+            icon: @image-url("../../../assets/icons/pencil.svg"); label: "Make";
+            accessible-label: "Make a sticker from a picture (Ctrl+N)";
             enabled: !StickerPane.busy;
             fired => { StickerPane.create(); }
         }
-        IconBtn {
-            width: root.tool; height: 34px; border-radius: Radius.md; glyph: 18px; tab-stop: false;
-            icon: @image-url("../../../assets/icons/folder-plus.svg"); label: "Add stickers from files (Ctrl+O)";
+        Button {
+            focus-on-tab-navigation: false;
+            icon: @image-url("../../../assets/icons/folder-plus.svg"); label: "Add files";
+            accessible-label: "Add stickers from files (Ctrl+O)";
             enabled: !StickerPane.busy;
             fired => { StickerPane.add(); }
         }
@@ -596,7 +604,7 @@ export component EmojiPicker inherits Rectangle {
         x: root.pad; y: root.grid-y; width: root.columns * root.cell + root.gutter; height: 6 * root.cell;
         horizontal-scrollbar-policy: always-off;
         for row in EmojiPane.rows: Rectangle {
-            height: root.cell;
+            x: 0; width: grid.visible-width; height: root.cell;
             for c[j] in row.cells: Rectangle {
                 property <bool> lit: EmojiPane.index == c.index;
                 x: root.gutter / 2 + j * root.cell + 1px; y: 1px; width: root.cell - 2px; height: root.cell - 2px; border-radius: Radius.md;
@@ -604,10 +612,10 @@ export component EmojiPicker inherits Rectangle {
                 accessible-role: button; accessible-label: c.name;
                 accessible-action-default => { root.pick(c.emoji); }
                 Rectangle {
-                    transform-scale: lit ? 1.18 : 1;
+                    transform-scale: lit && !Motion.reduce ? 1.18 : 1;
                     transform-origin: { x: self.width / 2, y: self.height / 2 };
                     animate transform-scale { duration: Motion.hover; easing: Ease.settle; }
-                    Label { text: c.emoji; font-size: 22px; horizontal-alignment: center; }
+                    Label { x: 0; width: parent.width; text: c.emoji; font-size: 22px; horizontal-alignment: center; overflow: clip; }
                 }
                 TouchArea {
                     mouse-cursor: pointer;

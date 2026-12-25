@@ -666,12 +666,14 @@ fn named(digits: &str) -> Option<crate::compose::Named> {
     })
 }
 
-/// A message preview with mentions written as names.
+/// A message preview without formatting marks, with mentions written as
+/// names.
 pub fn plain(text: &str) -> String {
+    let text = crate::compose::unmarked(text);
     if !text.contains('@') {
-        return text.to_owned();
+        return text;
     }
-    crate::compose::plain_with(text, &named)
+    crate::compose::plain_with(&text, &named)
 }
 
 /// A message body with WhatsApp formatting and named mentions, for

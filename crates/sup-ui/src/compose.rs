@@ -322,6 +322,58 @@ fn block(line: &str) -> Block<'_> {
     Block::Plain
 }
 
+/// `text` without the marks of WhatsApp formatting: `*bold*` gives "bold".
+/// A mark that formats nothing stays, as in "2 * 3".
+pub fn unmarked(text: &str) -> String {
+    if !text.contains(['*', '_', '~', '`']) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        strip(line, &mut out);
+    }
+    out
+}
+
+/// The same walk as [`inline`], without the output's own marks.
+fn strip(line: &str, out: &mut String) {
+    let chars: Vec<(usize, char)> = line.char_indices().collect();
+    let after = |end: usize| chars.partition_point(|(o, _)| *o < end);
+    let mut i = 0;
+    while i < chars.len() {
+        let (at, c) = chars[i];
+        if line[at..].starts_with(MONO)
+            && let Some(rel) = line[at + 3..].find(MONO)
+            && rel > 0
+        {
+            out.push_str(&line[at + 3..at + 3 + rel]);
+            i = after(at + rel + 6);
+        } else if c == '`'
+            && !line[at..].starts_with("``")
+            && let Some(rel) = line[at + 1..].find('`')
+            && rel > 0
+        {
+            out.push_str(&line[at + 1..at + 1 + rel]);
+            i = after(at + rel + 2);
+        } else if Mark::of(c).is_some()
+            && opens(&chars, i)
+            && let Some(j) = closing(&chars, i, c)
+        {
+            strip(&line[chars[i + 1].0..chars[j].0], out);
+            i = j + 1;
+        } else if let Some(len) = link_at(&line[at..]) {
+            out.push_str(&line[at..at + len]);
+            i = after(at + len);
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+}
+
 /// Plain text with `@123` mentions written as names, for previews that
 /// show no formatting: the chat list, notifications and reply bars.
 pub fn plain_with(text: &str, names: Resolver) -> String {
@@ -723,6 +775,24 @@ mod tests {
                 slint::StyledText::from_markdown(&to_markdown(s)).is_ok(),
                 "{s}"
             );
+        }
+    }
+
+    #[test]
+    fn previews_drop_the_marks_that_format() {
+        for (text, plain) in [
+            ("meet at the *north* gate", "meet at the north gate"),
+            ("*_both_* and ~gone~", "both and gone"),
+            ("2 * 3 * 4", "2 * 3 * 4"),
+            ("snake_case_name", "snake_case_name"),
+            ("run `cargo test` or ```x*y```", "run cargo test or x*y"),
+            (
+                "see https://a.example/_x_ now",
+                "see https://a.example/_x_ now",
+            ),
+            ("*غدا* بعد الظهر", "غدا بعد الظهر"),
+        ] {
+            assert_eq!(unmarked(text), plain);
         }
     }
 }

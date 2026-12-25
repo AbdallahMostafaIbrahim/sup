@@ -305,6 +305,8 @@ export component HomePage inherits FocusScope {
 
     Rectangle { background: Theme.base; }
     Wallpaper { wall: root.wall; }
+    // The last chat stays built below. Nothing here may reach it.
+    TouchArea { scroll-event(e) => { return accept; } }
 
     flick := Flickable {
         content-width: root.width;

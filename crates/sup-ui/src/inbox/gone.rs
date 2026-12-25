@@ -132,7 +132,7 @@ impl Inbox {
         app.set_confirm_label("Unlink".into());
         app.set_confirm_cancel_label("Cancel".into());
         app.set_confirm_danger(true);
-        app.set_confirm_enter_cancels(false);
+        app.set_confirm_enter_cancels(true);
         self.asking = Some(Ask::Unlink);
         app.set_modal("confirm".into());
     }
@@ -191,6 +191,46 @@ impl Inbox {
         app.set_modal("confirm".into());
     }
 
+    /// Delete every selected message here, after one question. A message
+    /// still on its way out stays: it has its own actions.
+    pub(super) fn ask_delete_selection(&mut self, app: &App) {
+        let synced = self.synced(self.current);
+        let ids: Vec<_> = self
+            .chat()
+            .selection()
+            .iter()
+            .filter(|m| {
+                let queued = matches!(
+                    m.delivery,
+                    sup_core::Delivery::Pending | sup_core::Delivery::Failed
+                );
+                !(synced && (queued || m.store_id.is_none()))
+            })
+            .map(|m| m.id)
+            .collect();
+        match ids[..] {
+            [] => {
+                return self.notify(
+                    app,
+                    "Could not delete these messages while they are sending",
+                );
+            }
+            [one] => return self.ask_delete_message(app, one, false),
+            _ => {}
+        }
+        app.set_confirm_title(format!("Delete {} messages for you?", ids.len()).into());
+        app.set_confirm_text("Other people in the chat still see them.".into());
+        app.set_confirm_label("Delete".into());
+        app.set_confirm_cancel_label("Cancel".into());
+        app.set_confirm_danger(true);
+        app.set_confirm_enter_cancels(false);
+        self.asking = Some(Ask::Messages {
+            chat: self.current,
+            ids,
+        });
+        app.set_modal("confirm".into());
+    }
+
     fn delete_message(&mut self, app: &App, id: sup_core::MessageId, everyone: bool) {
         if self.synced(self.current) {
             let store_id = self.chat().get(id).and_then(|m| m.store_id);
@@ -221,6 +261,14 @@ impl Inbox {
             Ask::Message { chat, id, everyone } => {
                 if chat == self.current {
                     self.delete_message(app, id, everyone);
+                }
+            }
+            Ask::Messages { chat, ids } => {
+                if chat == self.current {
+                    self.set_selection(sup_core::Chat::clear_selection);
+                    for id in ids {
+                        self.delete_message(app, id, false);
+                    }
                 }
             }
             Ask::Recovery(folder) => {

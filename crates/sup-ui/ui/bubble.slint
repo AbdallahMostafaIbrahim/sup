@@ -831,6 +831,9 @@ export component Bubble inherits Rectangle {
 
             if msg.kind == "document": Rectangle {
                 property <bool> waiting: msg.media-state == "loading";
+                // The download failed. One button tries again, and there is
+                // no file to open yet.
+                property <bool> failed: msg.media-state == "failed" && msg.media-note == "Retry";
                 y: root.doc-preview ? root.page-h : 0px; height: root.file-h;
                 background: Theme.inset;
                 TouchArea {
@@ -844,7 +847,7 @@ export component Bubble inherits Rectangle {
                 Label { x: 58px; y: Density.px(9px); height: Density.px(20px); width: parent.width - 138px; text: msg.file-name; font-weight: 600; }
                 Label {
                     x: 58px; y: Density.px(29px); height: Density.px(18px); width: parent.width - 138px;
-                    text: msg.media-state == "" || msg.media-state == "remote" ? msg.file-meta : msg.media-note;
+                    text: msg.media-state == "" || msg.media-state == "remote" ? msg.file-meta : failed ? "Could not download" : msg.media-note;
                     font-size: Type.small;
                     color: msg.media-state == "failed" ? Theme.danger-ink : root.msg.mine ? Theme.meta-out : Theme.muted;
                 }
@@ -854,19 +857,19 @@ export component Bubble inherits Rectangle {
                     cancel => { root.action("cancel-download"); }
                 }
                 for icon[i] in [@image-url("../../../assets/icons/download.svg"), @image-url("../../../assets/icons/external-link.svg")]: Rectangle {
-                    visible: !(waiting && msg.asked) && msg.media-state != "sending" && msg.media-state != "paused";
+                    visible: !(failed && i == 0) && !(waiting && msg.asked) && msg.media-state != "sending" && msg.media-state != "paused";
                     x: parent.width - 72px + i * 36px; y: (parent.height - self.height) / 2; width: 32px; height: 32px; border-radius: Radius.md;
                     background: doc-area.has-hover ? Theme.wash-strong : transparent;
                     opacity: waiting || msg.media-state == "gone" ? 0.45 : 1;
                     accessible-role: button;
-                    accessible-label: (i == 0 ? "Download " : "Open ") + msg.file-name;
-                    accessible-action-default => { root.action(i == 0 ? "save" : "open-file"); }
-                    Image { width: 17px; height: 17px; source: icon; colorize: Theme.text; }
+                    accessible-label: (failed ? "Retry " : i == 0 ? "Download " : "Open ") + msg.file-name;
+                    accessible-action-default => { root.action(failed ? "download" : i == 0 ? "save" : "open-file"); }
+                    Image { width: 17px; height: 17px; source: failed ? @image-url("../../../assets/icons/arrow-clockwise.svg") : icon; colorize: Theme.text; }
                     doc-area := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
                             if root.held || waiting || msg.media-state == "gone" { return; }
-                            if root.selecting { root.action("select"); } else { root.action(i == 0 ? "save" : "open-file"); }
+                            if root.selecting { root.action("select"); } else { root.action(failed ? "download" : i == 0 ? "save" : "open-file"); }
                         }
                     }
                 }
@@ -1216,7 +1219,7 @@ export component Bubble inherits Rectangle {
         x: root.msg.mine ? bubble.x - 38px : bubble.x + bubble.width + 6px;
         y: bubble.y + (bubble.height - 30px) / 2;
         width: 30px; height: 30px; border-radius: self.height / 2;
-        transform-scale: !live ? 0.6 : react-area.pressed ? 0.9 : react-area.has-hover ? 1.08 : 1;
+        transform-scale: Motion.reduce ? 1 : !live ? 0.6 : react-area.pressed ? 0.9 : react-area.has-hover ? 1.08 : 1;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         opacity: live ? 1 : 0;
         animate transform-scale { duration: Motion.menu; easing: Ease.settle; }

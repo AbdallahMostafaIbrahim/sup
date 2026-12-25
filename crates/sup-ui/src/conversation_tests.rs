@@ -144,3 +144,39 @@ fn a_few_emoji_show_large_and_a_star_shows_on_its_message() {
     app.invoke_action("star".into(), last.id);
     assert!(rows(&app).last().unwrap().starred);
 }
+
+#[test]
+fn keys_act_on_the_whole_selection() {
+    let (app, state) = open();
+    let ids: Vec<_> = state
+        .borrow()
+        .chat()
+        .messages()
+        .iter()
+        .rev()
+        .filter(|m| !m.is_system())
+        .take(3)
+        .map(|m| m.id)
+        .collect();
+    let before = state.borrow().chat().len();
+    for id in &ids {
+        app.invoke_action("select".into(), id.ui());
+    }
+    assert_eq!(app.get_counts().total, 3);
+    assert!(app.invoke_shortcut(
+        slint::platform::Key::Delete.into(),
+        false,
+        false,
+        false,
+        true
+    ));
+    assert_eq!(app.get_modal(), "confirm");
+    assert_eq!(app.get_confirm_title(), "Delete 3 messages for you?");
+    app.invoke_action("confirm".into(), 0);
+    assert_eq!(state.borrow().chat().len(), before - 3);
+    assert_eq!(app.get_counts().total, 0);
+    assert!(
+        ids.iter()
+            .all(|&id| state.borrow().chat().get(id).is_none())
+    );
+}

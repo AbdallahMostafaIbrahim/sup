@@ -61,6 +61,7 @@ export component LockScreen inherits Rectangle {
         opacity: root.t;
         alignment: start;
         Image { height: 64px; source: @image-url("../../../assets/icon.svg"); image-fit: contain; accessible-role: none; }
+        Rectangle { height: 12px; }
         Text { text: "Sup is locked"; font-size: Type.display; font-weight: 700; color: Theme.text; horizontal-alignment: center; }
         Rectangle { height: 20px; }
         Rectangle {

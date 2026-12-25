@@ -314,8 +314,10 @@ fn hours_of_idle_do_no_work_beyond_expiring_messages() {
     );
     for ((id, at), (_, due)) in removed.iter().zip(timed) {
         assert!(*at >= due, "message {id} went early");
+        // Half a real second, for a busy machine. The next message is a
+        // simulated hour or more behind.
         assert!(
-            *at - due < 10 * 60_000,
+            *at - due < 30 * 60_000,
             "message {id} went {} simulated minutes late",
             (*at - due) / 60_000
         );

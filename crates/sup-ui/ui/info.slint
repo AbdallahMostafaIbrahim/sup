@@ -124,8 +124,8 @@ export component MessageInfo inherits Rectangle {
     // The header stays put while the body scrolls.
     Rectangle {
         y: 0; height: 64px; background: Theme.panel;
-        IconBtn { x: 12px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; active: root.keyboard; fired => { root.act("close"); } }
-        Label { x: 56px; y: 14px; height: 36px; width: parent.width - 72px; text: root.title; font-size: Type.title; font-weight: 600; }
+        IconBtn { x: parent.width - 48px; y: 14px; icon: @image-url("../../../assets/icons/x.svg"); label: "Close (Esc)"; active: root.keyboard; fired => { root.act("close"); } }
+        Label { x: 20px; y: 14px; height: 36px; width: parent.width - 80px; text: root.title; font-size: Type.title; font-weight: 600; }
         Rectangle { y: parent.height - 1px; height: 1px; background: flick.content-y < 0 ? Theme.line : transparent; animate background { duration: Motion.hover; } }
     }
 

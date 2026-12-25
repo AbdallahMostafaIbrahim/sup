@@ -91,7 +91,7 @@ export global Theme {
     in-out property <color> read: #53bdeb;
     in-out property <color> danger: #ff6b6b;
     // Red text and icons: delete, failed sends, errors.
-    in-out property <color> danger-ink: #ff8a8a;
+    in-out property <color> danger-ink: #ff9494;
     // "Not in contacts" and other warnings.
     in-out property <color> warn: #3a301c;
     in-out property <color> warn-ink: #e9bf6b;
@@ -217,10 +217,14 @@ export global Motion {
     in-out property <bool> reduce;
     // The window is minimized or in the tray. Looping animations stop.
     in-out property <bool> hidden;
-    out property <duration> hover: reduce ? 0ms : 85ms;
+    // Colours are changing with the theme. Fills then change with it at once,
+    // so no frame mixes the two themes.
+    in-out property <bool> recolor;
+    // Row and tile fills under the pointer.
+    out property <duration> hover: reduce || recolor ? 0ms : 100ms;
     out property <duration> menu: reduce ? 0ms : 100ms;
     // Fills and fades on hover, tooltips and placeholders.
-    out property <duration> quick: reduce ? 0ms : 120ms;
+    out property <duration> quick: reduce || recolor ? 0ms : 120ms;
     out property <duration> side: reduce ? 0ms : 160ms;
     // The composer's focus ring and growth.
     out property <duration> base: reduce ? 0ms : 160ms;
@@ -249,6 +253,23 @@ export global Motion {
     out property <length> arrive-rise: reduce ? 0px : 4px;
     // Tooltips wait this long under a still pointer.
     out property <duration> tip-delay: 450ms;
+}
+
+// The photo viewer and editor stay dark in both themes, so a photo looks the
+// same in each. These are their surfaces and inks.
+export global Night {
+    out property <color> text: #f2f5f5;
+    out property <color> soft: #c3cdd3;
+    out property <color> muted: #a0acb4;
+    out property <color> surface: #242b31;
+    out property <color> edge: #455159;
+    out property <color> button: #2a333a;
+    out property <color> button-hover: #343d44;
+    out property <color> hover: #37434b;
+    out property <color> press: #3f4b53;
+    out property <color> danger: #cf3f3f;
+    out property <color> danger-hover: #b83232;
+    out property <color> danger-ink: #ff9494;
 }
 
 // Easing curves. Kept apart from Motion, which Rust reads.
@@ -353,6 +374,9 @@ export component Label inherits Text {
     overflow: elide;
 }
 
+// A label over a photo.
+export component Ink inherits Label { color: Night.text; }
+
 export component Avatar inherits Rectangle {
     in property <image> photo;
     // Shown on a tinted circle when there is no photo.
@@ -418,6 +442,8 @@ export component IconBtn inherits Rectangle {
     out property <bool> hovered: area.has-hover;
     in property <bool> tab-stop: true;
     private property <bool> pressing: (area.pressed && area.has-hover) || keys.down;
+    // A click puts the tooltip away until the pointer comes back.
+    private property <bool> clicked;
     accessible-enabled: root.enabled;
     forward-focus: keys;
     width: 36px;
@@ -449,8 +475,12 @@ export component IconBtn inherits Rectangle {
         ink: root.primary ? Theme.on-accent : Theme.mint;
         activate => { root.fired(); }
     }
-    area := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.fired(); } }
-    Tip { active: area.has-hover && !area.pressed && root.label != ""; above: root.tip-above; text: root.label; }
+    area := TouchArea {
+        enabled: root.enabled; mouse-cursor: pointer;
+        changed has-hover => { if !self.has-hover { root.clicked = false; } }
+        clicked => { root.clicked = true; Tips.on = false; root.fired(); }
+    }
+    Tip { active: area.has-hover && !area.pressed && !root.clicked && root.label != ""; above: root.tip-above; text: root.label; }
 }
 
 // A button with a label. Plain, the primary action, or a destructive one:
@@ -486,7 +516,7 @@ export component Button inherits FocusScope {
         border-radius: Radius.md;
         opacity: root.enabled ? 1 : 0.45;
         background: root.primary ? (area.has-hover && root.enabled ? Theme.mint-hover : Theme.mint)
-            : root.danger && root.solid ? (area.has-hover ? #e25555 : #cf3f3f)
+            : root.danger && root.solid ? (area.has-hover ? #b83232 : #cf3f3f)
             : root.danger ? Theme.danger.transparentize(root.down ? 70% : area.has-hover ? 76% : 84%)
             : root.down ? Theme.button-press : area.has-hover && root.enabled ? Theme.button-hover : Theme.button;
         animate background { duration: Motion.hover; }
@@ -666,11 +696,11 @@ export component MenuItem inherits Rectangle {
     in property <bool> danger;
     callback fired();
     callback hovered();
-    private property <color> ink: root.danger ? Theme.danger-ink : root.night ? #f2f5f5 : Theme.text;
+    private property <color> ink: root.danger ? Theme.danger-ink : root.night ? Night.text : Theme.text;
     height: Density.px(34px);
     background: !root.enabled ? transparent
-        : (area.pressed && area.has-hover) || keys.down ? (root.night ? #3f4b53 : Theme.menu-press)
-        : area.has-hover || root.current ? (root.night ? #37434b : Theme.menu-hover) : transparent;
+        : (area.pressed && area.has-hover) || keys.down ? (root.night ? Night.press : Theme.menu-press)
+        : area.has-hover || root.current ? (root.night ? Night.hover : Theme.menu-hover) : transparent;
     animate background { duration: Motion.quick; }
     border-radius: Radius.sm;
     transform-scale: area.pressed ? Motion.press : 1;
@@ -681,11 +711,11 @@ export component MenuItem inherits Rectangle {
     accessible-action-default => { if root.enabled { root.fired(); } }
     Image {
         x: 10px; width: 16px; height: 16px; source: root.icon;
-        colorize: area.has-hover || root.current ? root.ink : root.danger ? Theme.danger-ink : root.night ? #c3cdd3 : Theme.text-soft;
+        colorize: area.has-hover || root.current ? root.ink : root.danger ? Theme.danger-ink : root.night ? Night.soft : Theme.text-soft;
         animate colorize { duration: Motion.quick; }
     }
     Label { x: 36px; text: root.label; color: root.ink; width: parent.width - 48px - hint-text.preferred-width; }
-    hint-text := Label { x: parent.width - self.preferred-width - 12px; text: root.hint; color: root.night ? #a0acb4 : Theme.muted; font-size: Type.small; }
+    hint-text := Label { x: parent.width - self.preferred-width - 12px; text: root.hint; color: root.night ? (area.has-hover || root.current ? Night.soft : Night.muted) : area.has-hover || root.current ? Theme.text-soft : Theme.muted; font-size: Type.small; }
     keys := KeyButton { enabled: root.tab-stop && root.enabled; radius: root.border-radius; activate => { root.fired(); } }
     area := TouchArea {
         enabled: root.enabled;

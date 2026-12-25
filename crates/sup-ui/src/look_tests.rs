@@ -300,7 +300,7 @@ fn bulk_changes_apply_to_the_selection_and_undo() {
     assert_eq!(app.get_notice(), "Archived 2 chats");
     s.act(&app, "undo-chats", -1);
     assert!(!s.chats[1].borrow().archived && !s.chats[2].borrow().archived);
-    assert_eq!(app.get_notice(), "Undone");
+    assert_eq!(app.get_notice(), "Undone: archived 2 chats");
     // Mute opens a menu of durations for the selection.
     s.chat_click(&app, 3, true, false);
     s.bulk_act(&app, "bulk-mute", 100.0, 100.0);

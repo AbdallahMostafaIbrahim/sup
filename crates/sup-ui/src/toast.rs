@@ -44,6 +44,12 @@ pub const UNDO_KEYS: Action = Action {
     run: "undo-keys",
 };
 
+/// Bring back the quick reply that was just deleted.
+pub const UNDO_QUICK: Action = Action {
+    label: "Undo",
+    run: "undo-quick",
+};
+
 /// Whether a notice reports something that went wrong. Every notice of a
 /// failure opens with one of these, or names what blocked it.
 pub fn is_problem(text: &str) -> bool {
@@ -132,6 +138,13 @@ impl Toasts {
             PLAIN
         };
         let since = (!self.paused).then_some(now);
+        // One change can be undone at a time, the last. An older toast must
+        // not offer to undo it under another change's name.
+        if action.is_some() {
+            for t in self.list.iter_mut().filter(|t| t.action == action) {
+                t.action = None;
+            }
+        }
         if let Some(i) = self
             .list
             .iter()

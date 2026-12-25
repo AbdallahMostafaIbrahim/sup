@@ -390,3 +390,102 @@ fn closed_overlays_fade_and_reopen_fresh() {
     press(&app, Key::Escape);
     assert_eq!(frame(1), "");
 }
+
+#[test]
+fn only_the_last_change_offers_undo_and_names_its_chat() {
+    let (app, state) = demo();
+    let mut s = state.borrow_mut();
+    let name = s.chats[2].borrow().name.to_string();
+    s.change_chats(&app, vec![1], sup_protocol::ChatChange::Pin(true));
+    s.change_chats(&app, vec![2], sup_protocol::ChatChange::Archive(true));
+    let shown = rows(app.get_toasts());
+    let undo: Vec<_> = shown.iter().filter(|t| t.action == "Undo").collect();
+    assert_eq!(undo.len(), 1, "the older notice lost its button");
+    assert_eq!(undo[0].text, format!("Archived {name}").as_str());
+    s.act(&app, "undo-chats", -1);
+    assert!(!s.chats[2].borrow().archived);
+    assert!(s.chats[1].borrow().pinned_at > 0, "the pin stays");
+}
+
+#[test]
+fn a_click_picks_more_chats_while_some_are_selected() {
+    let (app, state) = demo();
+    let open = state.borrow().current;
+    app.invoke_chat_click(2, true, false);
+    app.invoke_chat_click(3, false, false);
+    assert_eq!(app.get_bulk().count, 2);
+    assert_eq!(state.borrow().current, open, "no chat opened");
+    app.invoke_chat_click(3, false, false);
+    app.invoke_chat_click(2, false, false);
+    assert_eq!(app.get_bulk().count, 0);
+    app.invoke_chat_click(3, false, false);
+    assert_eq!(state.borrow().current, 3, "then a click opens again");
+}
+
+#[test]
+fn the_archived_row_has_a_menu_that_marks_all_read() {
+    let (app, state) = demo();
+    state
+        .borrow_mut()
+        .change_chats(&app, vec![2], sup_protocol::ChatChange::Archive(true));
+    state
+        .borrow_mut()
+        .change_chats(&app, vec![2], sup_protocol::ChatChange::Read(false));
+    app.invoke_archived_menu(40.0, 120.0);
+    assert_eq!(app.get_modal(), "menu");
+    let labels: Vec<_> = rows(app.get_menu_entries())
+        .into_iter()
+        .map(|e| e.label.to_string())
+        .collect();
+    assert_eq!(labels, ["Open archived chats", "Mark all as read"]);
+    app.invoke_action("archived-read".into(), -2);
+    assert_eq!(app.get_archived_unread(), 0);
+}
+
+#[test]
+fn settings_pages_answer_to_what_is_on_them() {
+    let (app, _state) = demo();
+    app.invoke_action("palette".into(), -1);
+    for (query, page) in [
+        ("wallpaper", "Appearance"),
+        ("passcode", "Privacy"),
+        ("disk", "Storage"),
+    ] {
+        assert!(
+            find(&app, query).iter().any(|i| i.label == page),
+            "{query} finds {page}"
+        );
+    }
+}
+
+#[test]
+fn a_closed_tab_leaves_the_others_in_place() {
+    let (app, state) = demo();
+    for chat in [1, 2, 3] {
+        state.borrow_mut().open_in_tab(&app, chat);
+    }
+    let before = app.get_tabs();
+    let ids: Vec<i32> = before.iter().map(|t| t.id).collect();
+    state.borrow_mut().close_tab(&app, 1);
+    assert!(app.get_tabs() == before, "the same strip, changed in place");
+    let left: Vec<i32> = app.get_tabs().iter().map(|t| t.id).collect();
+    let mut want = ids.clone();
+    want.remove(1);
+    assert_eq!(left, want);
+}
+
+#[test]
+fn esc_closes_the_details_panel_from_inside_it() {
+    let (app, _state) = demo();
+    app.invoke_toggle_info();
+    wait(400);
+    assert!(app.get_info());
+    // Tab moves into the panel, wherever its first control is.
+    for _ in 0..3 {
+        press(&app, Key::Tab);
+    }
+    press(&app, Key::Escape);
+    press(&app, Key::Escape);
+    wait(400);
+    assert!(!app.get_info(), "Esc reaches the window");
+}

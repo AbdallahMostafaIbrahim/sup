@@ -594,6 +594,7 @@ component PrivacyPage inherits VerticalLayout {
         }
     }
     Note { text: "Read receipts also change on WhatsApp for your whole account. WhatsApp still sends them in groups. With this off, Sup sends none in any chat."; }
+    WhatsAppPrivacy {}
     Heading { text: "What I see"; }
     Group {
         SwitchRow {
@@ -616,7 +617,6 @@ component PrivacyPage inherits VerticalLayout {
         }
     }
     Note { text: "Previews load only secure (https) pages, stop after 6 seconds, skip local addresses and send no cookies. Previews that arrive with a message always show."; }
-    WhatsAppPrivacy {}
 }
 
 component ChatsPage inherits VerticalLayout {

@@ -8,7 +8,7 @@ use crate::{
     history::History,
     tabs::{MAX, Side, Tabs},
 };
-use slint::{ComponentHandle, Timer};
+use slint::{ComponentHandle, Model, Timer, VecModel};
 use std::{collections::BTreeSet, rc::Rc, time::Duration};
 use sup_core::MessageId;
 
@@ -171,7 +171,35 @@ impl Inbox {
                 }
             })
             .collect();
-        app.set_tabs(list(items));
+        // Change the strip in place, so the tabs that stay can glide.
+        let tabs = app.get_tabs();
+        match tabs.as_any().downcast_ref::<VecModel<TabItem>>() {
+            Some(old) => {
+                for row in (0..old.row_count()).rev() {
+                    let gone = |t: TabItem| items.iter().all(|i| i.id != t.id);
+                    if old.row_data(row).is_some_and(gone) {
+                        old.remove(row);
+                    }
+                }
+                for (at, item) in items.into_iter().enumerate() {
+                    match (at..old.row_count())
+                        .find(|&r| old.row_data(r).is_some_and(|t| t.id == item.id))
+                    {
+                        Some(r) if r == at => {
+                            if old.row_data(at).as_ref() != Some(&item) {
+                                old.set_row_data(at, item);
+                            }
+                        }
+                        Some(r) => {
+                            old.remove(r);
+                            old.insert(at, item);
+                        }
+                        None => old.insert(at, item),
+                    }
+                }
+            }
+            None => app.set_tabs(list(items)),
+        }
         app.set_tab_active(if self.home() {
             -1
         } else {

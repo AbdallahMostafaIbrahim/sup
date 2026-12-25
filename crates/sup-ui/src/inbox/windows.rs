@@ -3,7 +3,7 @@
 //! arrive reach every window. Closing one leaves Sup running.
 
 use super::{Inbox, scroll_bottom};
-use crate::{App, ChatWindow, Motion, history::History};
+use crate::{App, ChatWindow, EmojiPane, Motion, history::History};
 use slint::{ComponentHandle, ModelRc};
 use std::{cell::RefCell, rc::Rc};
 use sup_core::{Message, YOU};
@@ -104,6 +104,10 @@ impl Inbox {
             }
         });
         window.on_text_rtl(|text| crate::compose::rtl(&text));
+        window.on_emoji_backspace(|text, cursor| {
+            crate::text::emoji_cluster_start(&text, cursor.max(0) as usize).map_or(-1, |s| s as i32)
+        });
+        self.bind_window_emoji(app, &window);
         let (me, main) = (self.me.clone(), app.as_weak());
         window.on_jump_pin(move || {
             let (Some(state), Some(app)) = (me.upgrade(), main.upgrade()) else {
@@ -153,6 +157,52 @@ impl Inbox {
             window,
             pending_pin: None,
         });
+    }
+
+    /// The emoji picker of a chat window. It shares Recent and the skin
+    /// tones with the main window.
+    fn bind_window_emoji(&self, app: &App, window: &ChatWindow) {
+        let pane = window.global::<EmojiPane>();
+        // Run `act` on the inbox and the window's own picker.
+        let hook = |act: fn(&mut Inbox, &App, &ChatWindow, &str)| {
+            let (me, main, weak) = (self.me.clone(), app.as_weak(), window.as_weak());
+            move |value: &str| {
+                if let (Some(state), Some(app), Some(win)) =
+                    (me.upgrade(), main.upgrade(), weak.upgrade())
+                    && let Ok(mut s) = state.try_borrow_mut()
+                {
+                    act(&mut s, &app, &win, value);
+                }
+            }
+        };
+        let open = hook(|s, _, win, _| s.emoji.open(&win.global()));
+        window.on_open_emoji(move || open(""));
+        let changed = hook(|s, _, win, _| s.emoji.show(&win.global()));
+        pane.on_changed(move || changed(""));
+        let tones = hook(|s, _, win, index| {
+            s.emoji
+                .open_tones(&win.global(), index.parse().unwrap_or(-1));
+        });
+        pane.on_tones(move |index| tones(&index.to_string()));
+        let tone = hook(|s, app, win, tone| {
+            s.set_emoji_tone(app, tone.parse().unwrap_or(0));
+            s.emoji.show(&win.global());
+        });
+        pane.on_set_tone(move |t| tone(&t.to_string()));
+        let pick = hook(|s, app, win, emoji| {
+            s.emoji_used(app, emoji);
+            let text = win.get_draft().to_string();
+            let (a, b) = (win.get_anchor().max(0), win.get_cursor().max(0));
+            let start = (a.min(b) as usize).min(text.len());
+            let end = (a.max(b) as usize).min(text.len());
+            let (Some(before), Some(after)) = (text.get(..start), text.get(end..)) else {
+                return;
+            };
+            win.set_draft(format!("{before}{emoji}{after}").into());
+            let at = (start + emoji.len()) as i32;
+            win.invoke_select(at, at);
+        });
+        window.on_pick_emoji(move |e| pick(&e));
     }
 
     fn jump_window_pin(&mut self, app: &App, chat: usize) {

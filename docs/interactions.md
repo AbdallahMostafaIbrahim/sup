@@ -6,7 +6,7 @@ Keep the chat list on the left and the conversation in the center. Show message 
 
 Drag the line beside the chat list to resize it, from 240 to 520 px. Drag it past 170 px to collapse the list to avatars. Drag the edge of the details panel to resize it, from 320 to 560 px; it starts at 360 to 392 px, by window width. A double-click on either line resets it. Widths persist.
 
-The chat list collapses to avatars when the window is narrower than 860 px, or when the button at the bottom of the list or "Show avatars only in the chat list" turns it on. A collapsed row shows the unread count on the avatar and the name in a tooltip. Its search button opens Ctrl+K. In a narrow window, the button at the bottom opens the full list over the conversation. Esc, a click outside it or opening a chat closes it. This never changes the setting.
+The chat list collapses to avatars when the window is narrower than 860 px, or when the button at the bottom of the list or "Show avatars only in the chat list" turns it on. A collapsed row shows the unread count on the avatar and the name in a tooltip. Its search button opens Ctrl+K. When a filter other than All is on, a filter button under the search shows its name and goes back to all chats. In a narrow window, the button at the bottom opens the full list over the conversation. Esc, a click outside it or opening a chat closes it. This never changes the setting.
 
 Appearance lives in Settings, after General. Layouts are comfortable (the default), compact and dense: they set the chat row height (68, 58 or 48 px), the avatar and the space between messages. Text size runs from 90% to 130% in steps of 10 and scales the chat list, messages, the composer and Settings. Ctrl+= or Ctrl++ makes text bigger, Ctrl+- smaller and Ctrl+0 resets it.
 
@@ -20,7 +20,7 @@ A message's reaction button opens the reaction bar above the button, growing awa
 
 Switching chats hides the history in the same frame, so the old chat never shows under the new header. The new chat lays out and finds its reading place for 48 ms, then fades in over 120 ms as it rises 4 px. Reduced motion shows it at once.
 
-The history stays at the newest message while photos and cards settle their height, unless the reader scrolled away. "Jump to latest" glides there from up to three screens away and jumps from further. On a wide window, messages keep to a 920 px column in the middle.
+The history stays at the newest message while photos and cards settle their height, unless the reader scrolled away. "Jump to latest" glides there from up to three screens away and jumps from further. On a wide window, messages keep to a 920 px column in the middle. The "Jump to latest" button appears half a screen from the end, or when new messages arrive below.
 
 Deleting a chat or a message asks first. Tab and the arrows move between the two buttons, Enter picks the ringed one and Esc cancels. "Delete chat" starts on Cancel.
 
@@ -30,7 +30,7 @@ Tab and Shift+Tab move between controls. A ring marks the focused button. Press 
 
 A faint doodle pattern sits behind the conversation. It never competes with message text. The tile is `assets/pattern.svg`, written by `scripts/pattern.py`: about 120 small original line doodles in 50 motifs, scattered at random turns on a seamless 420 px tile, with dots and rings in the gaps.
 
-Toasts hang 12 px under the conversation header, centered, so they never cover the newest message. On the home page they rise from the bottom edge. The newest sits at the edge; up to two older ones tuck behind it, each a step further in and 5% smaller. A toast is as wide as its text, from 220 to 420 px, and wraps to three lines. Hovering the stack fans it out and pauses every timer. A toast leaves after 4 seconds, or 6.5 seconds when it offers an action such as Undo. One that reports a problem has a red alert icon and stays 8 seconds. Drag one sideways to dismiss it; a quick flick is enough. Esc dismisses the newest toast when focus is outside the composer. A fourth toast pushes the oldest out, and the same text again moves its toast to the front instead of adding another.
+Toasts hang 12 px under the conversation header, centered, so they never cover the newest message. On the home page they rise from the bottom edge. The newest sits at the edge; up to two older ones tuck behind it, each a step further in and 5% smaller. A toast is as wide as its text, from 220 to 420 px, and wraps to three lines. Hovering the stack fans it out and pauses every timer. A toast leaves after 4 seconds, or 6.5 seconds when it offers an action such as Undo. One that reports a problem has a red alert icon and stays 8 seconds. Drag one sideways to dismiss it; a quick flick is enough. Esc dismisses the newest toast when focus is outside the composer. Only the newest change can be undone, so older notices lose their Undo button. A fourth toast pushes the oldest out, and the same text again moves its toast to the front instead of adding another.
 
 Motion tokens live in the `Motion` and `Ease` globals in `controls.slint`. Hover fills take 120 ms, focus rings and composer growth 160 ms, and sliding bars 200 ms. A press shrinks a surface to 98% over 90 ms and comes back over 200 ms. Chat rows, bubbles, menu items and chips use 98%. Icon buttons and chips use 92%, so the change shows on a small target. Tooltips wait 450 ms under a still pointer, then fade in. Reduced motion sets every duration to zero and turns off every scale and slide.
 
@@ -48,17 +48,17 @@ A press on a chat row opens the chat unless the pointer moves more than 8 px fir
 
 Split view shows two chats side by side in one tab. Drag a tab into the right half of the window, or use "Open in split view" from the chat menu or the command menu. The second pane shows its chat as it is. A click in it makes it the working pane, where the composer, menus and shortcuts act; both chats keep their sides and places. Ctrl+\ switches panes. The chat list hides in split view when the window is narrower than 980 px.
 
-"Open in new window" opens a chat in its own window. It shares the inbox, caches and engine with the main window, so new messages reach every window. It has its own composer for plain replies. Closing it keeps its draft and leaves Sup running. Locking Sup hides it.
+"Open in new window" opens a chat in its own window. It shares the inbox, caches and engine with the main window, so new messages reach every window. It has its own composer for plain replies, with an emoji picker (Ctrl+.). Closing it keeps its draft and leaves Sup running. Locking Sup hides it.
 
 ## Navigation and selection
 
 Support pinning, archiving, muting, marking chats read or unread and applying actions to several chats.
 
-The Archived and Starred messages views show their name in a header above the list, in place of the folder chips. A starred row names the sender, then the chat. Click anywhere on the header to go back to the chats, or focus it and press Enter, Space or Esc.
+The Archived and Starred messages views show their name in a header above the list, in place of the folder chips. A starred row names the sender, then the chat. Click anywhere on the header to go back to the chats, or focus it and press Enter, Space or Esc. Right-click the Archived row, or press Shift+F10 on it, to open the archive or mark its chats as read.
 
 Chips above the chat list filter it: All, Unread, Favorites, Groups and custom folders, with each folder's unread count. A search covers every chat whatever the chip. Ctrl+] and Ctrl+[ move between chips. Drag a chip to reorder it, or right-click it to move it, edit its folder or delete the folder. "+" creates a folder: name it, search and tick its chats, then press Enter. The chat menu adds chats to favorites or to a folder. Favorites, folders and their order stay on this PC, under `folders.` in the archive's UI state; they never reach WhatsApp.
 
-With chats selected (Alt+click or Shift+click), a toolbar replaces the search box. It archives, pins, mutes (with a choice of 8 hours, a week or always), marks read or unread, adds to favorites or a folder, or deletes the selected chats. Each button names how many chats it affects. Every change except delete shows a notice with Undo for 6 seconds. Undo restores the chats' state, favorites and folders; marking read cannot take back receipts already sent.
+With chats selected (Alt+click or Shift+click), a toolbar replaces the search box, and a plain click adds or removes a chat. It archives, pins, mutes (with a choice of 8 hours, a week or always), marks read or unread, adds to favorites or a folder, or deletes the selected chats. Each button names how many chats it affects. Every change except delete shows a notice with Undo for 6 seconds. Undo restores the chats' state, favorites and folders; marking read cannot take back receipts already sent.
 
 "Messages from this person" in a group member's profile filters the group's history to their messages. A bar under the header names them and counts the messages; its x or Esc shows everyone again. Switching chats clears it.
 
@@ -82,7 +82,7 @@ Support copying with names and times, Markdown, links or files. Allow ZIP downlo
 
 ### Batch operations
 
-The selection bar shows Copy text, Save and Forward with exact counts. Its "⋯" button, a right-click on a selected message and the command menu add the rest:
+The selection bar shows Copy text, Save, Forward and Delete with exact counts. A narrow bar shows icons. Where Delete does not fit, it is in the menu. F, C, S and Delete act on the whole selection. Delete asks first. Its "⋯" button, a right-click on a selected message and the command menu add the rest:
 
 | Action | Result |
 | --- | --- |
@@ -149,7 +149,7 @@ Bubbles draw "@123" mentions of known people as their names in the link color; a
 
 Bubbles render every WhatsApp format: `*bold*`, `_italic_`, `~strikethrough~`, three-backtick monospace, single-backtick inline code, `> ` quotes (a mint bar and softer text), `* ` and `- ` bullets and `1. ` numbered items. A marker counts only at a word boundary with text right inside it, so `2*3*4` and `* not bold *` stay plain. List and quote markers need the space after them.
 
-Typing `:` after a space and two letters lists matching emoji by shortcode, up to six, as in `:smi`. Up and Down move, Tab or Enter picks, Esc closes.
+Typing `:` after a space and two letters lists matching emoji by shortcode, up to six, as in `:smi`. An exact shortcode comes first, then common emoji. Up and Down move, Tab or Enter picks, Esc closes.
 
 Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. Sup keeps its own history per chat, so formatting, mentions, emoji and pastes undo in one step each. Typing joins into words; a pause or a space starts a new step.
 
@@ -282,7 +282,7 @@ The emoji picker opened from the composer has a Stickers tab after Flags. Its se
 
 Clicking a sticker in a chat, or Sticker info in its menu, opens the sticker sheet: a large preview, the pack name and publisher from the sticker's file, its emojis, and whether it is animated or has sound. Add to favorites or Remove from favorites (Enter) uses the same favorites as the picker. Play sound (P) plays a sticker's sound. Esc or a click outside closes the sheet. A sticker with sound plays it when the sheet opens and carries a small speaker mark in its bubble. Lottie stickers show their still picture: Sup has no Lottie renderer yet.
 
-Two buttons sit beside the search on the Stickers tab. Add stickers from files (Ctrl+O) turns PNG, JPEG, WebP and GIF files into 512 by 512 stickers in My stickers. Animated GIF and WebP files stay animated. Make a sticker from a picture (Ctrl+N) opens the photo editor with a square crop: crop, draw, add text or emoji, then Save puts the sticker in My stickers. The cross on one of My stickers, or Delete, removes it. My stickers stay on this PC.
+The Stickers tab has two buttons at its top. Add files (Ctrl+O) turns PNG, JPEG, WebP and GIF files into 512 by 512 stickers in My stickers. Animated GIF and WebP files stay animated. Make (Ctrl+N) opens the photo editor with a square crop: crop, draw, add text or emoji, then Save puts the sticker in My stickers. The cross on one of My stickers, or Delete, removes it. My stickers stay on this PC.
 
 ## Search and media
 

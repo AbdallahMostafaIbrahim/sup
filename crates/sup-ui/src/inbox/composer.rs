@@ -376,6 +376,9 @@ impl Inbox {
     fn emoji_hints(&mut self, app: &App) {
         let text = app.get_draft();
         let cursor = app.get_composer_cursor().max(0) as usize;
+        let typed = draft::emoji_query(&text, cursor)
+            .map(|(_, q)| q.to_owned())
+            .unwrap_or_default();
         let hits: Vec<String> = match draft::emoji_query(&text, cursor) {
             Some((_, query)) => crate::emoji::search(query)
                 .into_iter()
@@ -391,8 +394,7 @@ impl Inbox {
             .iter()
             .map(|e| EmojiHint {
                 emoji: e.as_str().into(),
-                code: emojis::get(&crate::emoji::base(e))
-                    .and_then(|x| x.shortcode())
+                code: crate::emoji::code(&crate::emoji::base(e), &typed)
                     .map_or_else(|| e.to_string(), |c| format!(":{c}:"))
                     .into(),
             })

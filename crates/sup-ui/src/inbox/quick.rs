@@ -20,6 +20,8 @@ pub struct Quick {
     hits: Vec<usize>,
     /// The next ID for a quick reply made without an engine.
     next_local: u32,
+    /// The reply deleted last, for Undo.
+    gone: Option<QuickReply>,
 }
 
 /// The "/word" before the cursor: where the slash is and the word after
@@ -212,7 +214,37 @@ impl Inbox {
             self.ask(app, Request::DeleteQuickReply(id.into()));
         }
         self.render_quick_replies(app);
-        self.notify(app, &format!("Deleted /{}", gone.shortcut));
+        self.toasts.push(
+            &format!("Deleted /{}", gone.shortcut),
+            Some(crate::toast::UNDO_QUICK),
+        );
+        self.quick.gone = Some(gone);
+    }
+
+    /// Undo: save the deleted reply again. WhatsApp gives it a new ID.
+    pub(super) fn quick_restore(&mut self, app: &App) {
+        let Some(gone) = self.quick.gone.take() else {
+            return;
+        };
+        let notice = format!("Restored /{}", gone.shortcut);
+        if self.backend.is_some() {
+            self.ask(
+                app,
+                Request::SaveQuickReply {
+                    id: None,
+                    shortcut: gone.shortcut,
+                    message: gone.message,
+                    keywords: gone.keywords,
+                },
+            );
+        } else {
+            self.quick.replies.push(gone);
+            self.quick
+                .replies
+                .sort_by_key(|r| r.shortcut.to_lowercase());
+            self.render_quick_replies(app);
+        }
+        self.notify(app, &notice);
     }
 
     /// Suggestions for the "/word" being typed.

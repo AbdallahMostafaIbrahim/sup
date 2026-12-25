@@ -361,6 +361,14 @@ fn chat_menu_offers_tabs_split_and_windows() {
     window.invoke_send();
     assert_eq!(window.get_messages().row_count(), before + 1);
     assert!(window.get_draft().is_empty());
+    // Its emoji picker puts the pick at the cursor.
+    window.set_draft("Hi there".into());
+    window.invoke_select(2, 2);
+    window.invoke_open_emoji();
+    assert!(window.global::<crate::EmojiPane>().get_count() > 0);
+    window.invoke_pick_emoji("🎉".into());
+    assert_eq!(window.get_draft(), "Hi🎉 there");
+    window.set_draft("".into());
     // Opening it again brings the same window forward.
     state.borrow_mut().open_window(&app, 5);
     settle();
@@ -644,5 +652,5 @@ fn toasts_stack_dismiss_and_run_their_action() {
     assert_eq!(undo.action, "Undo");
     app.invoke_toast_act(undo.id);
     assert!(!state.borrow().chats[1].borrow().archived);
-    assert_eq!(app.get_notice(), "Undone");
+    assert!(app.get_notice().starts_with("Undone: archived "));
 }

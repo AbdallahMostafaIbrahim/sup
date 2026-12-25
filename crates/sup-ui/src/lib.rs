@@ -95,8 +95,7 @@ mod update_tests;
 mod voice_tests;
 
 fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
-    app.global::<Motion>()
-        .set_reduce(sup_platform::reduced_motion());
+    app.global::<Motion>().set_reduce(perf::reduced_motion());
     app.global::<RowPress>().on_drags(gesture::row_drag);
     let state = Rc::new(RefCell::new(inbox));
     state.borrow_mut().me = Rc::downgrade(&state);
@@ -320,6 +319,7 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_chip_pick, |s, app, key| s.chip_pick(&app, &key));
     on!(on_chip_menu, |s, app, key, x, y| s
         .chip_menu(&app, &key, x, y));
+    on!(on_archived_menu, |s, app, x, y| s.archived_menu(&app, x, y));
     on!(on_chip_add, |s, app| s.open_folder(&app, None, vec![]));
     on!(on_chip_dropped, |s, app, key, to| s
         .chip_dropped(&app, &key, to));

@@ -69,6 +69,16 @@ impl Inbox {
     pub fn apply_look(&mut self, app: &App) {
         self.system_light = system_light();
         let palette = self.look.palette(self.system_light);
+        // Fills change with the theme in one frame. Their hover fades come
+        // back a moment later.
+        let motion = app.global::<crate::Motion>();
+        motion.set_recolor(true);
+        let weak = app.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(60), move || {
+            if let Some(app) = weak.upgrade() {
+                app.global::<crate::Motion>().set_recolor(false);
+            }
+        });
         palette.apply(&app.global::<Theme>());
         for w in &self.windows {
             palette.apply(&w.window.global::<Theme>());

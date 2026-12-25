@@ -7,6 +7,7 @@ import {KeyButton, Label, Avatar, Theme, Motion, IconBtn, Wall, Wallpaper, Type,
 import {Bubble, Row} from "bubble.slint";
 import {Entry} from "chats.slint";
 import {ComposerCard, ComposerField} from "composer.slint";
+import {EmojiPicker} from "menu.slint";
 
 export component PinBar inherits Rectangle {
     in property <length> gap;
@@ -187,6 +188,11 @@ export component ChatWindow inherits Window {
     out property <int> cursor: input.cursor;
     callback send();
     callback show-in-main();
+    // The emoji picker over the composer.
+    in-out property <bool> picking;
+    callback open-emoji();
+    callback pick-emoji(string);
+    pure callback emoji-backspace(string, int) -> int;
     // Command+W on a Mac. Windows closes with Alt+F4 itself.
     callback close-window();
     // Wrap the selection in a WhatsApp marker. See src/compose.rs.
@@ -224,17 +230,35 @@ export component ChatWindow inherits Window {
         focused: input.focused;
         input := ComposerField {
             width: parent.width;
-            show-attach: false; show-emoji: false; voice: false; custom-history: false;
+            // Files, photos and voice messages go from the main window.
+            show-attach: false; voice: false; custom-history: false;
+            emoji => { if root.picking { root.picking = false; } else { root.open-emoji(); root.picking = true; } }
             placeholder: root.send-locked ? "Sending is off for this test" : "Write a message";
             rtl: root.text-rtl(self.text);
             send => { root.send(); }
             format(m) => { root.format(m); }
             paste-image => { return false; }
-            emoji-backspace(t, i) => { return -1; }
+            emoji-backspace(t, i) => { return root.emoji-backspace(t, i); }
             key(e) => {
                 if Os.mac && e.modifiers.control && e.text == "w" { root.close-window(); return accept; }
+                if e.modifiers.control && !e.modifiers.shift && !e.modifiers.alt && e.text == "." { self.emoji(); return accept; }
                 return reject;
             }
+        }
+    }
+    if root.picking && !root.locked: TouchArea {
+        clicked => { root.picking = false; input.focus-input(); }
+        scroll-event(e) => { return accept; }
+        property <bool> up;
+        init => { self.up = true; }
+        EmojiPicker {
+            x: clamp(compose.x, 8px, max(8px, root.width - self.width - 8px));
+            y: max(8px, compose.y - self.height - 8px);
+            open: parent.up;
+            origin-x: 26px; origin-y: self.height;
+            label: "Insert emoji"; stickers: false;
+            pick(e) => { root.picking = false; input.focus-input(); root.pick-emoji(e); }
+            close => { root.picking = false; input.focus-input(); }
         }
     }
     if root.locked: Rectangle {

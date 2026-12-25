@@ -720,5 +720,9 @@ fn skin_tones_follow_the_default_and_each_emoji_s_choice() {
     let hints = app.get_emoji_hints();
     assert!(hints.row_count() > 0);
     assert_eq!(hints.row_data(0).unwrap().emoji, "👍🏽");
-    assert_eq!(hints.row_data(0).unwrap().code, ":+1:");
+    assert_eq!(
+        hints.row_data(0).unwrap().code,
+        ":thumbsup:",
+        "the typed code"
+    );
 }

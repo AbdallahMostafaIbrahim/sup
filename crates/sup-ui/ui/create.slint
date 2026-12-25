@@ -247,7 +247,7 @@ export component LocationDialog inherits Dialog {
     title: "Share location"; subtitle: Create.chat; error: Create.error; primary: "Send";
     body-height: root.name-y + Rhythm.field * 2 - 14px;
     fired => { Create.send(); }
-    init => { here.focus(); }
+    init => { place.focus(); }
     // Use the PC's location. Windows asks for permission first.
     here := Rectangle {
         y: 0; height: root.here-h; width: root.inner; border-radius: Radius.md;
@@ -270,7 +270,7 @@ export component LocationDialog inherits Dialog {
         here-keys := KeyButton { radius: Radius.md; activate => { if !Create.locating { Create.locate(); } } }
         here-area := TouchArea { mouse-cursor: Create.locating ? default : pointer; clicked => { if !Create.locating { Create.locate(); } } }
     }
-    Entry {
+    place := Entry {
         y: root.text-y; width: root.inner;
         label: "Coordinates or map link"; hint: "30.0444, 31.2357";
         text <=> Create.place-text;

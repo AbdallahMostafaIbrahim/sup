@@ -432,7 +432,7 @@ export component BulkBar inherits Rectangle {
                 : i == 5 ? @image-url("../../../assets/icons/folder-plus.svg")
                 : @image-url("../../../assets/icons/trash-2.svg");
             active: (i == 1 && root.bulk.pinned) || (i == 4 && root.bulk.favorite);
-            label: parent.labels[i] + " (" + root.bulk.count + ")";
+            label: root.bulk.count > 0 ? parent.labels[i] + " (" + root.bulk.count + ")" : "";
             fired => { root.act(id, self.absolute-position.x, self.absolute-position.y + self.height); }
         }
     }
@@ -444,6 +444,7 @@ export component ArchivedRow inherits Rectangle {
     in property <int> unread;
     in property <bool> focus-ring;
     callback open();
+    callback menu(length, length);
     Rectangle {
         height: parent.height - 4px; border-radius: Density.level == 2 ? 9px : 12px;
         background: hit.pressed ? Theme.row-press : hit.has-hover ? Theme.row-hover : transparent;
@@ -459,7 +460,15 @@ export component ArchivedRow inherits Rectangle {
         Image { x: pad + (Density.avatar - self.width) / 2; width: 20px; height: 20px; source: @image-url("../../../assets/icons/archive.svg"); colorize: Theme.icon; }
         Label { x: pad + Density.avatar + (Density.level == 2 ? 10px : 12px); text: "Archived"; font-size: Density.px(Density.level == 0 ? 15px : Density.level == 1 ? 14.5px : 14px); font-weight: 600; }
         Label { x: parent.width - self.preferred-width - 12px; text: root.count; font-size: Type.small; color: root.unread > 0 ? Theme.mint : Theme.muted; }
-        hit := TouchArea { mouse-cursor: pointer; clicked => { root.open(); } }
+        hit := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.open(); }
+            pointer-event(e) => {
+                if e.button == PointerEventButton.right && e.kind == PointerEventKind.down {
+                    root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                }
+            }
+        }
     }
 }
 

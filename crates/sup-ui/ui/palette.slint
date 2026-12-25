@@ -1,4 +1,5 @@
 import {ListView} from "std-widgets.slint";
+import {Os} from "os.slint";
 import {SingleLine, Label, Avatar, Theme, Motion, Ease, IconBtn, Type, Radius, Elevation, Density, Button, EmptyState} from "controls.slint";
 import {KeyCombo, Cap} from "keys.slint";
 
@@ -59,7 +60,6 @@ export component Palette inherits Rectangle {
     border-radius: Radius.xl; background: Theme.dialog; border-width: 1px; border-color: Theme.edge-soft;
     drop-shadow-blur: Elevation.high-blur; drop-shadow-offset-y: Elevation.high-y; drop-shadow-color: Elevation.high;
     opacity: ready ? 1 : 0;
-    animate opacity { duration: Motion.hover; easing: ease-out; }
     accessible-role: groupbox;
     accessible-label: root.hint;
     init => { field.focus(); }
@@ -207,7 +207,10 @@ export component Guide inherits Rectangle {
                 background: i == root.index ? Theme.menu-hover : hot.has-hover ? Theme.wash : transparent;
                 accessible-role: list-item;
                 accessible-label: row.label + ", " + row.keys;
-                hot := TouchArea { clicked => { root.index = i; field.focus(); } }
+                hot := TouchArea {
+                    clicked => { root.index = i; field.focus(); }
+                    double-clicked => { if !row.fixed { root.capture(row.id); } }
+                }
                 Label { x: 12px; width: parent.width - cap.width - 36px; text: row.label; }
                 cap := Rectangle {
                     x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
@@ -231,14 +234,15 @@ export component Guide inherits Rectangle {
     if root.rows.length == 0: EmptyState {
         y: 112px + max(16px, (parent.height - 170px - self.height) / 2); height: 180px;
         icon: @image-url("../../../assets/icons/keyboard.svg");
-        title: "No shortcuts found"; note: "Try another word, or press the keys' names, such as Ctrl.";
+        title: "No shortcuts found"; note: "Try another word, or type a key's name, such as " + (Os.mac ? "Command." : "Ctrl.");
     }
     Rectangle {
         y: parent.height - 58px; height: 58px; width: parent.width;
         Rectangle { y: 0; height: 1px; background: Theme.line; }
         Text {
             x: 22px; width: parent.width - reset-all.width - 60px; height: parent.height;
-            text: root.note != "" ? root.note : "Select a shortcut and press Enter to change it.";
+            property <bool> fixed: root.index >= 0 && root.index < root.rows.length && root.rows[root.index].fixed;
+            text: root.note != "" ? root.note : self.fixed ? "This shortcut always stays the same." : "Select a shortcut and press Enter to change it, or double-click it.";
             color: root.capturing ? Theme.text : Theme.muted; font-size: Type.small; wrap: word-wrap; vertical-alignment: center;
         }
         reset-all := Button {

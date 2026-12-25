@@ -397,7 +397,13 @@ pub fn lines() -> Vec<(&'static str, String)> {
         }
         let hz = p.hz.map(|h| format!(" at {h:.0} Hz")).unwrap_or_default();
         if s.frames < 2 {
-            out.push(("Frames", format!("None drawn since this page opened{hz}")));
+            out.push((
+                "Frames",
+                match p.hz {
+                    Some(hz) => format!("Nothing has moved yet. Screen: {hz:.0} Hz"),
+                    None => "Nothing has moved yet".into(),
+                },
+            ));
         } else {
             out.push((
                 "Frames",
@@ -491,12 +497,18 @@ pub fn set_power_mode(app: &App, mode: PowerMode) {
     apply_power(app);
 }
 
+/// Whether the system asks for less motion. Tests always animate, so they
+/// do not depend on the settings of the computer that runs them.
+pub fn reduced_motion() -> bool {
+    !cfg!(test) && sup_platform::reduced_motion()
+}
+
 fn apply_power(app: &App) {
     let mode = POWER.with(|p| p.borrow().mode);
     let saving = should_save(sup_platform::power(), mode);
     POWER.with(|p| p.borrow_mut().saving = saving);
     app.global::<crate::Motion>()
-        .set_reduce(sup_platform::reduced_motion() || saving);
+        .set_reduce(reduced_motion() || saving);
 }
 
 pub fn watch_power(app: &App) {

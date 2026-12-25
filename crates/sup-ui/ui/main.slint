@@ -180,12 +180,19 @@ export component App inherits Window {
     in-out property <bool> peek;
     private property <float> peek-t: root.peek ? 1 : 0;
     animate peek-t { duration: root.peek ? Motion.slide : Motion.side; easing: Ease.drawer; }
-    private property <bool> peeking: root.peek || root.peek-t > 0;
+    // The curve ends slowly. The last 3% is under the cover, so skip it.
+    private property <bool> peeking: root.peek || root.peek-t > 0.03;
+    // The full list and the avatars share this place. A cover hides the
+    // change from one to the other while the panel is nearly closed.
+    private property <float> veil: root.peeking ? clamp((0.45 - root.peek-t) / 0.35, 0, 1) : 0;
+    animate veil { duration: root.peeking ? 0ms : Motion.quick; easing: ease-out; }
+    private property <float> lock-t: Locker.locked ? 1 : 0;
+    animate lock-t { duration: Locker.locked ? 0ms : Motion.side; easing: ease-out; }
     changed narrow => { root.peek = false; }
     // The open chat, or -1 on the home page. A new one closes the list.
     private property <int> shown-chat: root.home ? -1 : root.person.id;
     changed shown-chat => { root.peek = false; }
-    function open-peek() { root.peek = true; root.focus-chat-list(); }
+    function open-peek() { root.peek = true; chat-keys.by-key = true; root.focus-chat-list(); }
     function close-peek() {
         root.peek = false;
         if root.search-open { root.search-open = false; }
@@ -711,6 +718,10 @@ export component App inherits Window {
     callback layout-changed(string, length);
     callback chip-pick(string);
     callback chip-menu(string, length, length);
+    callback archived-menu(length, length);
+    // The chip in use by name, and whether its chats can be picked here.
+    in property <string> chip-name;
+    in property <bool> chip-editable;
     callback chip-add();
     callback chip-dropped(string, int);
     // A selection toolbar button, and where it sits for its menu.
@@ -936,7 +947,7 @@ export component App inherits Window {
     public function focus-search() { root.show-mode(true); }
     public function toggle-info() { root.info = !root.home && !root.info; }
     public function menu-at-focus() { menu-request += 1; }
-    public function focus-chats() { chat-keys.focus(); root.chat-key("focus"); }
+    public function focus-chats() { chat-keys.by-key = true; chat-keys.focus(); root.chat-key("focus"); }
     // Focus only, for Rust, which already holds the state.
     public function focus-chat-list() { chat-keys.focus(); }
     // Scroll the visible side list so `row` is on screen.
@@ -1054,6 +1065,16 @@ export component App inherits Window {
         if Prefs.privacy && !slim: IconBtn { x: parent.width - 165px; y: 13px; active: true; icon: @image-url("../../../assets/icons/eye-off.svg"); label: "Privacy mode is on (Ctrl+Shift+H)"; fired => { Prefs.set("privacy", "off"); } }
         // Collapsed: search opens the command menu, which finds chats.
         if slim: IconBtn { x: (parent.width - self.width) / 2; y: 61px; icon: @image-url("../../../assets/icons/search.svg"); label: "Find a chat (Ctrl+K)"; fired => { root.action("palette", -1); } }
+        // Collapsed, the chips and the view's title are out of sight, so one
+        // button says that chats are missing and brings them back.
+        property <bool> slim-filter: slim && (root.side-view != "" || root.chip != "all");
+        if slim-filter: IconBtn {
+            x: (parent.width - self.width) / 2; y: 101px; active: true;
+            icon: root.side-view == "archived" ? @image-url("../../../assets/icons/archive.svg")
+                : root.side-view == "starred" ? @image-url("../../../assets/icons/star.svg") : @image-url("../../../assets/icons/funnel.svg");
+            label: "Only " + (root.side-view == "archived" ? "Archived" : root.side-view == "starred" ? "Starred messages" : root.chip-name) + ". Show all chats";
+            fired => { if root.side-view != "" { root.action("side-main", 0); } else { root.chip-pick("all"); } }
+        }
         // The second row holds the filter chips. While the reader searches it
         // holds the choice between names and messages instead.
         property <bool> searching: find.visible && (find.focused || find.query != "" || root.search-open);
@@ -1114,7 +1135,7 @@ export component App inherits Window {
         // Archived chats leave the list. One row at the top opens them. A
         // search covers every chat, so the row hides while searching.
         property <bool> archived-row: root.side-view == "" && root.archived-count > 0 && root.filter-query == "" && !slim;
-        property <length> head-h: slim ? 110px : second-row || root.bulk.count > 0 ? filters-y + 42px : filters-y - 2px;
+        property <length> head-h: slim ? (slim-filter ? 146px : 110px) : second-row || root.bulk.count > 0 ? filters-y + 42px : filters-y - 2px;
         property <length> top-row: archived-row ? archived-h : root.side-view != "" && !slim ? 52px : 0px;
         property <length> archived-h: Density.px(Density.level == 0 ? 52px : Density.level == 1 ? 46px : 40px);
         property <length> sync-h: root.syncing && root.side-view == "" && !slim ? 42px : 0px;
@@ -1145,8 +1166,11 @@ export component App inherits Window {
         if archived-row: ArchivedRow {
             x: 8px; y: head-h + sync-h; width: parent.width - 23px; height: archived-h;
             count: root.archived-count; unread: root.archived-unread;
-            focus-ring: root.archived-focus && chat-keys.has-focus;
+            focus-ring: root.archived-focus && chat-keys.ring;
             open => { root.action("show-archived", 0); }
+            menu(x, y) => { chat-keys.by-key = false; root.archived-menu(x, y); }
+            property <int> menu-request: root.chat-menu-request;
+            changed menu-request => { if root.archived-focus { root.archived-menu(self.absolute-position.x + 60px, self.absolute-position.y + 40px); } }
         }
         if root.side-view != "" && !slim: ListHeader {
             x: 8px; y: head-h + sync-h; width: parent.width - 23px;
@@ -1166,9 +1190,9 @@ export component App inherits Window {
                 width: chat-list.visible-width - (slim ? 8px : 14px);
                 c: c; current: !root.home && (c.id == root.person.id || (root.split-open && c.id == root.split-person.id));
                 compact: slim;
-                focus-ring: c.focused && chat-keys.has-focus;
+                focus-ring: c.focused && chat-keys.ring;
                 menu-target: root.modal == "menu" && root.menu-chat == c.id;
-                click(toggle, shift) => { root.chat-click(c.id, toggle, shift); if !toggle && !shift { root.peek = false; } }
+                click(toggle, shift) => { chat-keys.by-key = false; let picking = root.bulk.count > 0; root.chat-click(c.id, toggle, shift); if !toggle && !shift && !picking { root.peek = false; } }
                 open-tab => { root.chat-open-tab(c.id); }
                 open-split => { root.chat-open-split(c.id); }
                 lifted: root.ghost-on && c.id == root.drag-source;
@@ -1180,7 +1204,7 @@ export component App inherits Window {
                 }
                 drag-chat(id, x, y, done) => { root.drag-chat(id, x, y, done); }
                 drag-lost => { root.cancel-chat-drag(); }
-                menu(x, y) => { root.chat-menu(c.id, x, y); }
+                menu(x, y) => { chat-keys.by-key = false; root.chat-menu(c.id, x, y); }
                 property <int> menu-request: root.chat-menu-request;
                 changed menu-request => { if c.focused { root.chat-menu(c.id, self.absolute-position.x + 60px, self.absolute-position.y + 40px); } }
             }
@@ -1192,7 +1216,7 @@ export component App inherits Window {
             for s in root.starred: ChatRow {
                 width: starred-list.visible-width - 14px;
                 c: s; current: false; compact: slim;
-                focus-ring: s.focused && chat-keys.has-focus;
+                focus-ring: s.focused && chat-keys.ring;
                 click => { root.open-starred(s.id); root.peek = false; }
             }
         }
@@ -1200,6 +1224,10 @@ export component App inherits Window {
         // selects, Enter opens, Shift+F10 opens the chat menu, Esc returns.
         chat-keys := FocusScope {
             x: chat-list.x; y: chat-list.y; width: 0; height: 0;
+            // The ring shows for the keyboard. A click needs none.
+            in-out property <bool> by-key;
+            property <bool> ring: self.has-focus && self.by-key;
+            capture-key-pressed(e) => { self.by-key = true; return reject; }
             key-pressed(e) => {
                 if e.text == Key.Escape { if !root.chat-key("escape") { root.dismiss(); } return accept; }
                 if root.keys(e) == EventResult.accept { return accept; }
@@ -1232,7 +1260,7 @@ export component App inherits Window {
                 : root.side-view == "archived" ? "Archived chats leave the list until you open them here."
                 : find.query != "" ? "Try another name."
                 : root.chip == "favorites" ? "Right-click a chat and choose Add to favorites."
-                : root.chip != "all" && root.chip != "unread" && root.chip != "groups" ? "Right-click a chat and choose Add to folder, or edit this folder."
+                : root.chip != "all" && root.chip != "unread" && root.chip != "groups" ? "Choose its chats here, or right-click a chat and choose Add to folder."
                 : "You are all caught up.";
         }
         if root.side-view != "starred" && root.chats.length == 0 && !slim && find.query != "" && !root.search-open: Button {
@@ -1240,6 +1268,11 @@ export component App inherits Window {
             width: min(parent.width - 48px, Density.px(264px));
             label: "Search messages for “" + find.query + "”";
             fired => { root.search-mode(true); }
+        }
+        if root.side-view == "" && root.chats.length == 0 && !slim && find.query == "" && !root.search-open && root.chip-editable && !root.upgrading: Button {
+            x: (parent.width - self.width) / 2; y: list-top + 196px;
+            label: "Choose chats";
+            fired => { root.action("chip-choose", 0); }
         }
         if root.side-view == "starred" && root.starred.length == 0 && !slim: EmptyState {
             y: list-top + 24px; height: 200px;
@@ -1287,6 +1320,10 @@ export component App inherits Window {
         }
     }
 
+    if root.veil > 0 && root.side > 0 && !Locker.locked && !root.onboarding-up: Rectangle {
+        x: side-panel.x; y: side-panel.y; width: side-panel.width - 1px; height: side-panel.height;
+        background: Theme.panel; opacity: root.veil;
+    }
     // Drag the line beside the chat list to resize it. Dragging it far
     // left collapses the list to avatars; a double-click resets it.
     if root.side > 0 && !root.peeking && !(root.narrow && !root.search-open) && !Locker.locked && !root.onboarding-up: TouchArea {
@@ -1436,7 +1473,7 @@ export component App inherits Window {
                 msg: row; width: history.visible-width; margin: root.gap;
                 head: i == 0 && root.loading-older ? 40px : 0px;
                 foot: i == root.messages.length - 1 ? root.tuck + 10px : 0px;
-                show-focus: root.history-focus;
+                show-focus: root.history-focus && (history-keys.has-focus || root.modal != "");
                 arrive-id: root.arrive-id;
                 focus-at(top, bottom) => { root.clear-composer(top, bottom); }
                 selecting: root.counts.total > 0;
@@ -1628,9 +1665,12 @@ export component App inherits Window {
         // Jump to the newest message. It pops in when the reader scrolls up
         // and counts messages that arrived below.
         down-btn := Rectangle {
-            property <bool> live: !root.at-bottom && root.messages.length > 0;
+            // It waits until the newest messages are out of view, so a small
+            // scroll never puts it over their times. New ones bring it back.
+            property <length> below: history.content-height + history.content-y - history.visible-height;
+            property <bool> live: !root.at-bottom && root.messages.length > 0 && (root.new-count > 0 || self.below > history.visible-height / 2);
             visible: self.opacity > 0.01;
-            x: parent.width - root.gap - 42px; y: compose-box.y - 56px; width: 42px; height: 42px; border-radius: self.height / 2;
+            x: root.gap >= 62px ? parent.width - root.gap + 10px : parent.width - root.gap - 42px; y: compose-box.y - 56px; width: 42px; height: 42px; border-radius: self.height / 2;
             background: down-area.has-hover ? Theme.pill-hover : Theme.pill;
             animate background { duration: Motion.quick; }
             border-width: 1px; border-color: Theme.edge-soft;
@@ -1645,14 +1685,14 @@ export component App inherits Window {
             accessible-action-default => { root.jump-latest(); }
             Image { width: 20px; height: 20px; source: @image-url("../../../assets/icons/arrow-down.svg"); colorize: down-area.has-hover ? Theme.text : Theme.text-soft; }
             KeyButton { activate => { root.jump-latest(); } }
-            down-area := TouchArea { mouse-cursor: pointer; clicked => { root.jump-latest(); } }
+            down-area := TouchArea { enabled: down-btn.live; mouse-cursor: pointer; clicked => { root.jump-latest(); } }
             if root.new-count > 0: Rectangle {
                 x: parent.width - self.width + 4px; y: -6px; height: 20px;
                 width: max(20px, new-label.preferred-width + 10px); border-radius: self.height / 2; background: Theme.mint;
                 border-width: 2px; border-color: Theme.base;
                 new-label := Text { text: root.new-count > 99 ? "99+" : root.new-count; color: Theme.on-accent; font-size: Type.caption; font-weight: 700; vertical-alignment: center; horizontal-alignment: center; }
             }
-            Tip { active: down-area.has-hover && !down-area.pressed; above: true; text: root.new-count > 0 ? root.new-count + " new" : "Jump to latest"; }
+            Tip { active: down-area.has-hover && !down-area.pressed && down-btn.live; above: true; text: root.new-count > 0 ? root.new-count + " new" : "Jump to latest"; }
         }
         // The voice note playing, in this chat or another.
         if root.now-playing.show: NowPlayingBar {
@@ -1713,6 +1753,15 @@ export component App inherits Window {
             opacity: history.content-y < -4px ? 1 : 0;
             animate opacity { duration: Motion.quick; }
             background: @linear-gradient(180deg, Theme.shadow-soft.transparentize(Theme.light ? 40% : 0%) 0%, transparent 100%);
+            accessible-role: none;
+        }
+        // Messages fade out as they pass under the composer.
+        Rectangle {
+            y: compose-box.y - 26px; width: parent.width; height: 26px + root.tuck;
+            opacity: root.at-bottom ? 0 : 1; visible: self.opacity > 0.01;
+            animate opacity { duration: Motion.quick; }
+            property <color> base: root.wall.kind == "solid" ? root.wall.a : root.wall.kind == "gradient" ? root.wall.b : root.wall.kind == "image" ? #000000.transparentize(35%) : Theme.base;
+            background: @linear-gradient(180deg, base.transparentize(100%) 0%, base.transparentize(15%) 62%, base 100%);
             accessible-role: none;
         }
         // The day of the top visible message floats while the history
@@ -1818,15 +1867,23 @@ export component App inherits Window {
             }
             if root.counts.total > 0: Rectangle {
                 width: parent.width; height: parent.height; background: Theme.mint-deep; border-radius: parent.border-radius;
+                // Delete is in the menu too, so it shows only where it fits.
+                property <bool> roomy: tight || self.width >= Density.px(660px);
+                // A bar too narrow for names shows icons with tooltips.
+                property <bool> tight: self.width < Density.px(580px);
                 Label { x: 20px; text: root.counts.total + " selected"; font-weight: 600; }
                 HorizontalLayout {
-                    x: parent.width - self.width - 92px; width: self.preferred-width; height: parent.height;
+                    x: parent.width - self.width - (roomy ? 132px : 92px); width: self.preferred-width; height: parent.height;
                     padding-top: (parent.height - 36px) / 2; padding-bottom: self.padding-top;
                     spacing: 4px;
-                    if root.counts.text > 0: MenuItem { width: 136px; label: "Copy text (" + root.counts.text + ")"; icon: @image-url("../../../assets/icons/copy.svg"); fired => { root.action("copy-selection", 0); } }
-                    if root.counts.files > 0: MenuItem { width: 128px; label: "Save " + root.counts.files + (root.counts.files == 1 ? " file" : " files"); icon: @image-url("../../../assets/icons/download.svg"); fired => { root.action("save-selection", 0); } }
-                    if root.counts.forward > 0: MenuItem { width: 128px; label: "Forward " + root.counts.forward; icon: @image-url("../../../assets/icons/forward.svg"); fired => { root.action("forward-selection", 0); } }
+                    if !tight && root.counts.text > 0: MenuItem { width: Density.px(136px); label: "Copy text (" + root.counts.text + ")"; icon: @image-url("../../../assets/icons/copy.svg"); fired => { root.action("copy-selection", 0); } }
+                    if tight && root.counts.text > 0: IconBtn { label: "Copy text (" + root.counts.text + ")"; icon: @image-url("../../../assets/icons/copy.svg"); tip-above: true; fired => { root.action("copy-selection", 0); } }
+                    if !tight && root.counts.files > 0: MenuItem { width: Density.px(128px); label: "Save " + root.counts.files + (root.counts.files == 1 ? " file" : " files"); icon: @image-url("../../../assets/icons/download.svg"); fired => { root.action("save-selection", 0); } }
+                    if tight && root.counts.files > 0: IconBtn { label: "Save " + root.counts.files + (root.counts.files == 1 ? " file" : " files"); icon: @image-url("../../../assets/icons/download.svg"); tip-above: true; fired => { root.action("save-selection", 0); } }
+                    if !tight && root.counts.forward > 0: MenuItem { width: Density.px(128px); label: "Forward " + root.counts.forward; icon: @image-url("../../../assets/icons/forward.svg"); fired => { root.action("forward-selection", 0); } }
+                    if tight && root.counts.forward > 0: IconBtn { label: "Forward " + root.counts.forward; icon: @image-url("../../../assets/icons/forward.svg"); tip-above: true; fired => { root.action("forward-selection", 0); } }
                 }
+                if roomy: IconBtn { x: parent.width - 126px; danger: true; icon: @image-url("../../../assets/icons/trash-2.svg"); label: "Delete " + root.counts.total + " (Delete)"; tip-above: true; fired => { root.action("delete-selection", 0); } }
                 IconBtn {
                     x: parent.width - 86px; icon: @image-url("../../../assets/icons/dots-three.svg"); label: "More: filter, invert, copy as, save as ZIP"; tip-above: true;
                     fired => { root.menu-x = self.absolute-position.x + self.width / 2; root.menu-y = self.absolute-position.y; root.action("selection-menu", 0); }
@@ -1906,31 +1963,36 @@ export component App inherits Window {
         }
     }
 
-    if root.info-t > 0 && !Locker.locked && !root.onboarding-up: Details {
+    if root.info-t > 0 && !Locker.locked && !root.onboarding-up: FocusScope {
+        // Keys the panel does not use reach the window: Esc and shortcuts.
+        focus-on-click: false; focus-on-tab-navigation: false;
+        key-pressed(e) => { return root.keys(e); }
         z: root.peeking ? -1 : 0;
         width: root.details-w; x: root.width - self.width * root.info-t;
         y: root.bar-h; height: root.height - root.bar-h;
-        drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: Theme.shadow;
-        person: root.person; line: root.details-line; group: root.details-group;
-        card: root.details-card; groups: root.details-groups; confirm-block: root.details-confirm;
-        info-first: root.details-info-first;
-        key: root.details-key;
-        list-moved(y) => { root.details-list-top = self.y + y; }
-        members: root.details-members; member-count: root.details-member-count;
-        media: root.details-media; files: root.details-files; links: root.details-links;
-        muted: root.details-muted; pinned: root.details-pinned; archived: root.details-archived;
-        description: root.details-description; created: root.details-created; timer: root.details-timer;
-        admin: root.details-admin; invite: root.details-invite; invite-state: root.details-invite-state;
-        picking: root.details-picking; pick: root.details-pick;
-        member-picks: root.details-member-picks;
-        query <=> root.details-query;
-        tab <=> root.details-tab;
-        close => { root.info = false; root.restore-focus(); }
-        photo => { root.action("chat-photo", -1); }
-        search-messages => { root.info = false; root.show-search(); }
-        search-members => { root.details-search(); }
-        act(a, id) => { root.action("details-" + a, id); }
-        drag-out(what, k, x, y) => { root.details-drag(what, k, x, y); }
+        Details {
+            drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: Theme.shadow;
+            person: root.person; line: root.details-line; group: root.details-group;
+            card: root.details-card; groups: root.details-groups; confirm-block: root.details-confirm;
+            info-first: root.details-info-first;
+            key: root.details-key;
+            list-moved(y) => { root.details-list-top = root.bar-h + y; }
+            members: root.details-members; member-count: root.details-member-count;
+            media: root.details-media; files: root.details-files; links: root.details-links;
+            muted: root.details-muted; pinned: root.details-pinned; archived: root.details-archived;
+            description: root.details-description; created: root.details-created; timer: root.details-timer;
+            admin: root.details-admin; invite: root.details-invite; invite-state: root.details-invite-state;
+            picking: root.details-picking; pick: root.details-pick;
+            member-picks: root.details-member-picks;
+            query <=> root.details-query;
+            tab <=> root.details-tab;
+            close => { root.info = false; root.restore-focus(); }
+            photo => { root.action("chat-photo", -1); }
+            search-messages => { root.info = false; root.show-search(); }
+            search-members => { root.details-search(); }
+            act(a, id) => { root.action("details-" + a, id); }
+            drag-out(what, k, x, y) => { root.details-drag(what, k, x, y); }
+        }
     }
     // Drag the details panel's edge to resize it; a double-click resets it.
     if root.info && root.width >= 1000px && !Locker.locked && !root.onboarding-up: TouchArea {
@@ -1953,24 +2015,34 @@ export component App inherits Window {
             animate opacity { duration: Motion.quick; }
         }
     }
-    if root.info-t > 0 && root.profile-open && !Locker.locked && !root.onboarding-up: ProfileSheet {
+    if root.info-t > 0 && root.profile-open && !Locker.locked && !root.onboarding-up: FocusScope {
+        // Keys the panel does not use reach the window: Esc and shortcuts.
+        focus-on-click: false; focus-on-tab-navigation: false;
+        key-pressed(e) => { return root.keys(e); }
         z: root.peeking ? -1 : 0;
         width: root.details-w; x: root.width - self.width * root.info-t;
         y: root.bar-h; height: root.height - root.bar-h;
-        drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: Theme.shadow;
-        view: root.profile; groups: root.profile-groups; key: root.profile-key;
-        focus-target: root.profile-focus; confirm-block: root.profile-confirm;
-        act(a, i) => { root.action("profile-" + a, i); }
+        ProfileSheet {
+            drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: Theme.shadow;
+            view: root.profile; groups: root.profile-groups; key: root.profile-key;
+            focus-target: root.profile-focus; confirm-block: root.profile-confirm;
+            act(a, i) => { root.action("profile-" + a, i); }
+        }
     }
-    if root.info-t > 0 && root.info-open && !Locker.locked && !root.onboarding-up: MessageInfo {
+    if root.info-t > 0 && root.info-open && !Locker.locked && !root.onboarding-up: FocusScope {
+        // Keys the panel does not use reach the window: Esc and shortcuts.
+        focus-on-click: false; focus-on-tab-navigation: false;
+        key-pressed(e) => { return root.keys(e); }
         z: root.peeking ? -1 : 0;
         width: root.details-w; x: root.width - self.width * root.info-t;
         y: root.bar-h; height: root.height - root.bar-h;
-        drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: Theme.shadow;
-        preview: root.info-preview; group: root.info-group; sections: root.info-sections;
-        title: root.info-title;
-        key: root.info-key; loading: root.info-loading;
-        act(a) => { root.action("info-" + a, -1); }
+        MessageInfo {
+            drop-shadow-blur: root.width < 1000px ? 24px : 0px; drop-shadow-offset-x: -4px; drop-shadow-color: Theme.shadow;
+            preview: root.info-preview; group: root.info-group; sections: root.info-sections;
+            title: root.info-title;
+            key: root.info-key; loading: root.info-loading;
+            act(a) => { root.action("info-" + a, -1); }
+        }
     }
 
     // Keep results mounted so switching modes preserves their scroll position.
@@ -2278,7 +2350,8 @@ export component App inherits Window {
         quit => { root.action("live-quit", 0); }
     }
 
-    if Locker.locked: LockScreen { y: root.bar-h; height: root.height - root.bar-h; }
+    // Locking covers the window at once. Unlocking fades the cover away.
+    if Locker.locked || root.lock-t > 0: LockScreen { y: root.bar-h; height: root.height - root.bar-h; opacity: Locker.locked ? 1 : root.lock-t; }
 
     titlebar := TitleBar {
         x: 0; y: 0; width: root.width;
