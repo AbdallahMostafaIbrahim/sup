@@ -368,6 +368,37 @@ impl Inbox {
         self.persist_tabs();
     }
 
+    /// The menu of a tab, at the pointer.
+    fn tab_menu(&mut self, app: &App, index: usize) {
+        let Some(chat) = self.tabs.list().get(index).map(|t| t.chat) else {
+            return;
+        };
+        let item = |label: &str, what: &str, icon: &str| {
+            super::entry(label, "", &format!("tab-menu:{what}:{index}"), icon)
+        };
+        let mut entries = vec![item("Close tab", "close", "x")];
+        if self.tabs.len() > 1 {
+            entries.push(item("Close other tabs", "others", "x"));
+        }
+        let mut more = vec![];
+        if chat != self.current && !self.home() {
+            more.push(item("Open in split view", "split", "columns"));
+        }
+        more.push(item("Open in new window", "window", "external-link"));
+        more[0].gap = true;
+        entries.extend(more);
+        self.show_menu(app, entries, app.get_menu_x(), app.get_menu_y());
+    }
+
+    fn close_other_tabs(&mut self, app: &App, keep: usize) {
+        self.activate_tab(app, keep);
+        for i in (0..self.tabs.len()).rev().filter(|&i| i != keep) {
+            self.tabs.close(i);
+        }
+        self.render_tabs(app);
+        self.persist_tabs();
+    }
+
     /// Show `chat` beside the open chat.
     pub fn split_with(&mut self, app: &App, chat: usize, side: Side) {
         if chat >= self.chats.len() || self.leave_home(app, chat) || chat == self.current {
@@ -446,6 +477,24 @@ impl Inbox {
             "tab-close" => {
                 let i = index.unwrap_or(self.tabs.active_index());
                 self.close_tab(app, i);
+            }
+            "tab-menu" => {
+                if let Some(i) = index.filter(|&i| i < self.tabs.len()) {
+                    self.tab_menu(app, i);
+                }
+            }
+            a if a.starts_with("tab-menu:") => {
+                if let Some((what, i)) = a["tab-menu:".len()..].split_once(':')
+                    && let Ok(i) = i.parse::<usize>()
+                    && let Some(chat) = self.tabs.list().get(i).map(|t| t.chat)
+                {
+                    match what {
+                        "close" => self.close_tab(app, i),
+                        "others" => self.close_other_tabs(app, i),
+                        "split" => self.split_with(app, chat, Side::Right),
+                        _ => self.open_window(app, chat),
+                    }
+                }
             }
             "tab-next" | "tab-previous" => {
                 let to = self.tabs.step(action == "tab-next");

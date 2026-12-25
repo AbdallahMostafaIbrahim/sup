@@ -95,6 +95,15 @@ export component FolderEditor inherits Dialog {
         submit => { root.save(); }
         key(e) => {
             if e.text == Key.DownArrow { keys.focus(); return accept; }
+            // Return after a search picks the match, so names can go in one
+            // after another. With no search it saves, as everywhere else.
+            if e.text == Key.Return && !e.modifiers.control && root.query != "" {
+                if root.rows.length > 0 {
+                    root.toggle(root.rows[min(root.index, root.rows.length - 1)].id);
+                    root.query = ""; root.index = 0; root.changed-query();
+                }
+                return accept;
+            }
             if e.text == Key.Escape && root.query != "" { root.query = ""; root.changed-query(); return accept; }
             return root.common(e);
         }

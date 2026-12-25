@@ -79,7 +79,7 @@ component Face inherits Rectangle {
         x: 12px + root.lead; y: (parent.height - self.height) / 2;
         width: parent.width - self.x - 12px - (root.room > 0px ? root.room + 16px : 0px); height: self.preferred-height;
         spacing: 2px;
-        Text { text: root.label; font-size: Type.message; font-weight: root.weight; color: root.enabled ? Theme.text : Theme.muted; wrap: word-wrap; }
+        Text { text: root.label; font-size: Type.message; font-weight: root.weight; color: !root.enabled ? Theme.muted : root.alert && root.note == "" ? Theme.danger-ink : Theme.text; wrap: word-wrap; }
         if root.note != "": Text { text: root.note; font-size: Type.small; color: root.alert ? Theme.danger-ink : Theme.muted; wrap: word-wrap; }
     }
     if root.focused: Rectangle {

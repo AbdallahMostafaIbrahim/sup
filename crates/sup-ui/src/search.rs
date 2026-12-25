@@ -816,8 +816,10 @@ impl Inbox {
                 .and_then(|s| self.chats[hit.chat].borrow().by_store_id(s))
         });
         // A result in the open chat at the same message adds no step.
-        self.remember(app, true);
-        if self.open_chat() != Some(hit.chat) {
+        let switched = self.open_chat() != Some(hit.chat);
+        let seen = !switched && id.is_some_and(|id| self.on_screen(app, id));
+        self.remember(app, !seen);
+        if switched {
             self.switch(app, hit.chat);
         }
         let overlays = app.get_search_overlays();
@@ -826,7 +828,7 @@ impl Inbox {
             app.set_search_open(false);
         }
         match (id, hit.store_id) {
-            (Some(id), _) => self.reveal(app, id, overlays),
+            (Some(id), _) => self.reveal(app, id, overlays, switched),
             (None, Some(store_id)) => {
                 let (jid, oldest) = {
                     let c = self.chats[hit.chat].borrow();
@@ -864,9 +866,12 @@ impl Inbox {
         if let Some(id) = found {
             self.pending_jump = None;
             match from {
-                super::Jump::Search => {
-                    self.reveal(app, id, app.get_search_overlays() || !app.get_search_open())
-                }
+                super::Jump::Search => self.reveal(
+                    app,
+                    id,
+                    app.get_search_overlays() || !app.get_search_open(),
+                    false,
+                ),
                 super::Jump::Saved => self.jump(app, id),
             }
         }

@@ -253,6 +253,9 @@ impl Inbox {
                 true
             }
             "up" | "down" | "shift-up" | "shift-down" => {
+                if rows.is_empty() && !archived_row {
+                    return true;
+                }
                 let step: isize = if key.ends_with("up") { -1 } else { 1 };
                 let top = if archived_row { -1 } else { 0 };
                 let at = position(self.chat_focus).unwrap_or(top - step.min(0));
@@ -453,7 +456,9 @@ impl Inbox {
                     many => format!("Delete {} chats?", many.len()),
                 };
                 app.set_confirm_title(title.into());
-                app.set_confirm_text("Sup deletes the messages here and on your phone.".into());
+                app.set_confirm_text(
+                    "Sup deletes the messages here and on your phone. You can't undo this.".into(),
+                );
                 app.set_confirm_label("Delete".into());
                 app.set_confirm_cancel_label("Cancel".into());
                 app.set_confirm_danger(true);

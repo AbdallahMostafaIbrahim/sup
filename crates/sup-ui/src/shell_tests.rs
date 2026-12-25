@@ -654,3 +654,137 @@ fn toasts_stack_dismiss_and_run_their_action() {
     assert!(!state.borrow().chats[1].borrow().archived);
     assert!(app.get_notice().starts_with("Undone: archived "));
 }
+
+#[test]
+fn a_tab_menu_closes_the_tab_or_the_others() {
+    let (app, state) = demo();
+    for chat in [1, 2, 3] {
+        app.invoke_chat_open_tab(chat);
+    }
+    let labels = |app: &App| -> Vec<String> {
+        app.get_menu_entries()
+            .iter()
+            .map(|e| e.label.to_string())
+            .collect()
+    };
+    let before = titles(&app);
+    app.invoke_action("tab-menu".into(), 1);
+    assert_eq!(app.get_modal(), "menu");
+    assert_eq!(
+        labels(&app),
+        [
+            "Close tab",
+            "Close other tabs",
+            "Open in split view",
+            "Open in new window"
+        ]
+    );
+    app.invoke_action("tab-menu:split:1".into(), -2);
+    assert_eq!(app.get_modal(), "", "the menu closes");
+    assert!(app.get_split_open());
+    assert_eq!(app.get_split_person().name, before[1]);
+    app.invoke_action("split-close".into(), -1);
+    let before = titles(&app);
+    app.invoke_action("tab-menu:close:0".into(), -2);
+    assert_eq!(titles(&app), before[1..]);
+    app.invoke_action("tab-menu:others:0".into(), -2);
+    assert_eq!(titles(&app), [before[1].clone()]);
+    assert_eq!(app.get_person().name, before[1], "the kept tab shows");
+    app.invoke_action("tab-menu".into(), 0);
+    assert_eq!(labels(&app), ["Close tab", "Open in new window"]);
+    assert_eq!(state.borrow().split_chat(), None);
+}
+
+#[test]
+fn undo_reaches_the_last_change_once_no_typing_is_left() {
+    let (app, state) = demo();
+    let archive = || {
+        let mut s = state.borrow_mut();
+        s.chat_click(&app, 1, true, false);
+        s.bulk_act(&app, "chat-archive", 0.0, 0.0);
+    };
+    let archived = || state.borrow().chats[1].borrow().archived;
+    archive();
+    assert!(archived());
+    app.invoke_type_here();
+    ctrl(&app, "z");
+    assert!(!archived(), "from an empty composer");
+    archive();
+    app.invoke_focus_history_quiet();
+    ctrl(&app, "z");
+    assert!(!archived(), "from the messages");
+    // Typing is undone first.
+    archive();
+    app.invoke_type_here();
+    press(&app, "h");
+    ctrl(&app, "z");
+    assert!(app.get_draft().is_empty());
+    assert!(archived(), "the archived chat stays");
+}
+
+#[test]
+fn return_in_the_folder_search_picks_the_match() {
+    let (app, state) = demo();
+    state.borrow_mut().open_folder(&app, None, vec![]);
+    settle();
+    app.set_folder_name("Work".into());
+    // From the name to the search, past the sync switch if it shows.
+    while !app.get_folder_query().starts_with('a') {
+        press(&app, Key::Tab);
+        press(&app, "a");
+        assert!(
+            app.get_folder_name().len() < 9,
+            "the search takes the focus"
+        );
+    }
+    let first = app.get_folder_rows().row_data(0).unwrap();
+    press(&app, Key::Return);
+    assert_eq!(app.get_modal(), "folder", "it does not save yet");
+    assert_eq!(app.get_folder_query(), "", "ready for the next name");
+    assert_eq!(app.get_folder_picked(), 1);
+    assert!(
+        app.get_folder_rows()
+            .iter()
+            .any(|r| r.id == first.id && r.picked)
+    );
+    press(&app, Key::Return);
+    assert_ne!(app.get_modal(), "folder", "with no search it saves");
+}
+
+#[test]
+fn arrows_in_a_list_with_no_chats_do_nothing() {
+    let (app, state) = demo();
+    app.set_filter_query("no chat has this name".into());
+    app.invoke_refresh();
+    for key in ["down", "down", "up", "shift-down", "shift-up"] {
+        state.borrow_mut().chat_key(&app, key);
+    }
+    assert_eq!(app.get_chats().row_count(), 0);
+}
+
+// Reads element opacity, which needs Slint's debug info. Release builds and
+// tests share one build in CI, so it is not on by default.
+#[test]
+#[ignore = "run with SLINT_EMIT_DEBUG_INFO=1 at build time"]
+fn every_tab_shows_from_the_start_and_after_the_bar_settles() {
+    use i_slint_backend_testing::ElementHandle;
+    let (app, _) = demo();
+    let seen = |title: &str| {
+        ElementHandle::find_by_accessible_label(&app, title)
+            .filter(|e| e.accessible_role() == Some(i_slint_backend_testing::AccessibleRole::Tab))
+            .map(|e| e.computed_opacity())
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..30 {
+        settle();
+    }
+    let first = titles(&app)[0].clone();
+    assert_eq!(seen(&first), [1.0], "the first tab stays visible");
+    app.invoke_chat_open_tab(3);
+    for _ in 0..30 {
+        settle();
+    }
+    for title in titles(&app) {
+        assert_eq!(seen(&title), [1.0], "{title}");
+    }
+}

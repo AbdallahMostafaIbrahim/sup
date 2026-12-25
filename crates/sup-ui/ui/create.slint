@@ -196,13 +196,15 @@ export component PollDialog inherits Dialog {
 
 export component ContactsDialog inherits Dialog {
     private property <length> find-h: Density.px(40px) + 8px;
-    private property <int> shown: clamp(floor((root.body-room - root.find-h) / Rows.pick), 1, max(1, min(Create.people.length, 6)));
+    private property <int> shown: clamp(floor((root.body-room - root.find-h) / Rows.pick), 1, max(1, root.most));
+    // The list keeps the height it opened with while a search narrows it.
+    private property <int> most;
     title: "Share contacts"; subtitle: Create.chat; error: Create.error;
     primary: Create.picked > 1 ? "Share " + Create.picked : "Share"; primary-enabled: Create.picked > 0;
     note: Create.picked == 0 ? "Pick up to " + Create.max-people + " contacts" : Create.picked-names;
     body-height: root.find-h + root.shown * Rows.pick;
     fired => { Create.send(); }
-    init => { find.focus(); }
+    init => { root.most = min(Create.people.length, 6); find.focus(); }
     function step(d: int) {
         if Create.people.length == 0 { return; }
         Create.people-index = clamp(Create.people-index + d, 0, Create.people.length - 1);

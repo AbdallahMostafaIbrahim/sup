@@ -1,3 +1,41 @@
+# Sup 0.1.6
+
+Released December 25, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. Macs with Apple silicon and macOS 13 or later.
+
+Everything below is **tested** against the mock server with synthetic data and **unverified live**.
+
+## What's new
+
+- **One look.** Buttons, menus, dialogs, fields and switches now share one set of sizes, colors and corners, in light and dark, at every text size.
+- **Calmer motion.** Menus grow from where you clicked. Dialogs and menus fade out as well as in. Tabs glide into place. The theme changes at once. Reduced motion covers all of it.
+- **Settings has nine sections** and follows your text size. Search in the command menu opens any page. Changing or removing the passcode asks for the current one.
+- **The chat menu is shorter.** Mute, folders and "Open in" have their own second level. Right-click Archived to mark it as read.
+- **Select messages, then press a key.** F forwards, C copies, S saves and Delete deletes the whole selection. Delete asks first.
+- **Undo is clearer.** A notice names the chat it changed, and Ctrl+Z undoes it once no typing is left to undo. Only the newest change offers Undo. Deleting a quick reply and "Reset all" for shortcuts can be undone too.
+- **Search keeps your word** when you switch between Chats and Messages. Search in a chat marks each match and steps through them.
+- **Narrow windows open the full chat list** over the conversation.
+- **Home** shows unread chats and your most active chats first.
+- **Emoji.** Search puts the exact name first. Chat windows have the emoji picker too.
+- **Photos** open with a preview, a progress ring and Retry. A failed file has one clear Retry button.
+- **Tabs** have a right-click menu: close, close the others, split view or a new window. Split tabs are wider, to show both names.
+- **Menus** run an entry when you press the letter it shows.
+- **Deleted messages** look deleted: a sign and gray italic text, with no sent mark.
+- **Linking** has Back and Try again.
+- **Fixes.** A search result in another chat now lands on its message. The arrow keys no longer crash Sup when the chat list is empty. The unread count is right. Esc closes the details panel from inside it. Clicks on Home no longer reach the chat behind it.
+
+## Memory
+
+On a Mac, closing the window gives its graphics memory back. **Measured** on an M5 Max with 200,000 synthetic messages: 466 MB before, 174 MB now. With the window open, Sup still uses about 440 MB, the same as 0.1.5. An animated sticker on screen now takes about a sixth of the processor time it did. Windows was not measured.
+
+## Update on a Mac
+
+Sup does not update itself on a Mac.
+
+1. Quit Sup from its menu bar icon.
+2. Unzip `Sup-0.1.6-live-macos-arm64.zip` and replace Sup.app in Applications. Your chats and settings stay.
+3. Open it. macOS blocks it because it is not notarized. Open System Settings, Privacy & Security, and choose **Open Anyway**.
+4. macOS may ask for your login password, because each version has a new signature. Choose **Always Allow**.
+
 # Sup 0.1.5
 
 Released December 24, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. Macs with Apple silicon and macOS 13 or later.

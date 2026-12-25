@@ -489,3 +489,39 @@ fn esc_closes_the_details_panel_from_inside_it() {
     wait(400);
     assert!(!app.get_info(), "Esc reaches the window");
 }
+
+#[test]
+fn chat_rows_slide_when_one_moves_up() {
+    let (app, state) = demo();
+    app.global::<Motion>().set_reduce(false);
+    let order = |app: &App| {
+        rows(app.get_chats())
+            .iter()
+            .map(|c| c.id)
+            .collect::<Vec<_>>()
+    };
+    let before = order(&app);
+    let last = before[3] as usize;
+    state
+        .borrow_mut()
+        .change_chats(&app, vec![last], sup_protocol::ChatChange::Pin(true));
+    let chats = rows(app.get_chats());
+    assert_eq!(chats[0].id as usize, last);
+    assert!(chats[0].fresh);
+    assert_eq!(
+        (chats[1].moved, chats[3].moved, chats[4].moved),
+        (-1, -1, 0)
+    );
+    assert!(app.get_list_t() < 1.0, "the slide has begun");
+    wait(300);
+    assert_eq!(app.get_list_t(), 1.0);
+
+    // Another chip shows another list, which does not slide.
+    app.set_chip("unread".into());
+    state.borrow().render(&app);
+    assert!(
+        rows(app.get_chats())
+            .iter()
+            .all(|c| c.moved == 0 && !c.fresh)
+    );
+}

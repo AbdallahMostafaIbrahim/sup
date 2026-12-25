@@ -230,12 +230,18 @@ pub fn search(query: &str) -> Vec<&'static str> {
             .filter(|_| e.words.iter().any(|w| terms.contains(&w.as_str())))
             .unwrap_or(SEED.len())
     };
+    // ":smi" means :smile: before anything that only mentions a smile.
+    let typed = terms.join("_");
+    let starts = |e: &Entry| {
+        emojis::get(e.emoji).is_some_and(|e| e.shortcodes().any(|c| c.starts_with(&typed)))
+    };
     let mut found: Vec<&Entry> = catalog().iter().filter(matches).collect();
     // Stable: equal ranks keep the catalog's order.
     found.sort_by_cached_key(|e| {
         (
             Some(e.emoji) != exact,
             common(e),
+            !starts(e),
             !e.words.first().is_some_and(|w| w.starts_with(terms[0])),
         )
     });
@@ -573,6 +579,10 @@ mod tests {
         assert_eq!(search("قلب").first(), Some(&"❤️"));
         assert_eq!(search("fire").first(), Some(&"🔥"));
         assert_eq!(code("😄", "smi"), Some("smile"));
+        for e in &search("smi")[..3] {
+            let named = emojis::get(e).unwrap().shortcodes();
+            assert!(named.into_iter().any(|c| c.starts_with("smi")), "{e}");
+        }
         assert_eq!(code("😊", "blu"), Some("blush"));
         assert!(search("red heart").contains(&"❤️"));
         assert!(search("zzzz-nothing").is_empty());

@@ -133,7 +133,7 @@ export component Field inherits Rectangle {
         y: parent.height - self.height; height: Density.px(40px); border-radius: Radius.md;
         background: input.has-focus ? Theme.field-focus : Theme.field;
         border-width: 1px;
-        border-color: input.has-focus || root.lit ? Theme.mint.transparentize(30%) : Theme.edge;
+        border-color: input.has-focus || root.lit ? Theme.mint.transparentize(30%) : Theme.control-edge;
         animate border-color, background { duration: Motion.base; easing: ease-out; }
         over := TouchArea {
             if root.icon.width > 0: Image { x: 12px; width: 16px; height: 16px; source: root.icon; colorize: input.has-focus ? Theme.mint : Theme.muted; }

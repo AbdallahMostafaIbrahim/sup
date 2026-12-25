@@ -76,6 +76,9 @@ export global Theme {
     in-out property <color> ink-out: #d7fff1;
     in-out property <color> ink-out-rest: #7fcfb8;
     in-out property <color> ink-rest: #8a99a2;
+    // The edge of a field and the track of a switch that is off: 3:1 on
+    // every surface they sit on.
+    out property <color> control-edge: root.light ? #85918d : #6b7880;
     in-out property <color> link: #7fd8ff;
     in-out property <color> selection: #3a7d6b;
     // A row that a quote jump lands on, before it fades.
@@ -144,6 +147,16 @@ export global Type {
     out property <length> display: Density.px(22px);
     // One large line on an otherwise empty screen.
     out property <length> hero: Density.px(26px);
+}
+
+// Names and initials in a person's color. On light surfaces each hue darkens
+// only as far as it must to read at 4.5:1, so yellow and violet both do.
+export global People {
+    public pure function ink(c: color) -> color {
+        if !Theme.light { return c; }
+        let y = 0.2126 * pow(c.red / 255, 2.2) + 0.7152 * pow(c.green / 255, 2.2) + 0.0722 * pow(c.blue / 255, 2.2);
+        return y <= 0.155 ? c : c.darker(pow(y / 0.155, 0.4545) - 1);
+    }
 }
 
 // Corner radii. A shape inside another takes the outer radius less the
@@ -227,7 +240,7 @@ export global Motion {
     out property <duration> quick: reduce || recolor ? 0ms : 120ms;
     out property <duration> side: reduce ? 0ms : 160ms;
     // The composer's focus ring and growth.
-    out property <duration> base: reduce ? 0ms : 160ms;
+    out property <duration> base: reduce || recolor ? 0ms : 160ms;
     out property <duration> photo: reduce ? 0ms : 180ms;
     // Bars and popups that slide in, such as the reply preview.
     out property <duration> slide: reduce ? 0ms : 200ms;
@@ -386,7 +399,7 @@ export component Avatar inherits Rectangle {
     clip: true;
     background: photo.width > 0 ? transparent : Theme.light ? tint.transparentize(78%) : tint.darker(55%);
     if photo.width > 0: Image { width: parent.width; height: parent.height; source: root.photo; image-fit: cover; }
-    if photo.width == 0: Label { text: root.initials; color: Theme.light ? root.tint.darker(50%) : root.tint; font-weight: 700; font-size: root.height * 0.36; horizontal-alignment: center; }
+    if photo.width == 0: Label { text: root.initials; color: People.ink(root.tint); font-weight: 700; font-size: root.height * 0.36; horizontal-alignment: center; }
 }
 
 // Keep pointer focus in the editor. Only Tab enters this scope.
@@ -546,7 +559,7 @@ export component Switch inherits Rectangle {
     in property <bool> enabled: true;
     width: 38px; height: 22px; border-radius: self.height / 2;
     opacity: root.enabled ? 1 : 0.4;
-    background: root.on ? Theme.mint : Theme.track;
+    background: root.on ? Theme.mint : Theme.control-edge;
     animate background { duration: Motion.quick; }
     accessible-role: none;
     Rectangle {

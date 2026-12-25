@@ -456,7 +456,10 @@ impl History {
             id: m.id.ui(),
             kind: kind.into(),
             body: m.text.as_str().into(),
+            gone: m.deleted,
+            tall: m.text.contains('\n') && crate::compose::rtl(&m.text),
             styled: match &*self.found.borrow() {
+                _ if m.deleted => styled(&format!("_{}_", m.text)),
                 f if f.words.is_empty() => styled(&m.text),
                 f => crate::compose::marking(&f.words, || styled(&m.text)),
             },

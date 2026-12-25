@@ -131,6 +131,25 @@ pub fn caps(keys: &str) -> ModelRc<Cap> {
     list(caps)
 }
 
+/// How an action matches the shortcut guide's search: 0 by its name or
+/// keys, 1 by its hidden words, where each typed word starts one of them.
+fn guide_match(query: &str, action: &crate::commands::Action, keys: &str) -> Option<u8> {
+    let query = query.trim().to_lowercase();
+    let named = |t: &str| fuzzy(&query, t).is_some_and(|s| s > 0);
+    if query.is_empty() || named(action.label) || named(keys) {
+        return Some(0);
+    }
+    query
+        .split_whitespace()
+        .all(|q| {
+            action
+                .alias
+                .split_whitespace()
+                .any(|w| w.to_lowercase().starts_with(q))
+        })
+        .then_some(1)
+}
+
 impl Inbox {
     /// What actions can see for a target message.
     pub(super) fn ctx(&self, target: Option<MessageId>) -> Ctx {
@@ -500,6 +519,10 @@ impl Inbox {
         app.set_palette_query("".into());
         app.set_palette_index(0);
         self.palette_changed(app);
+        // The open chat leads the list. Enter goes to the one before it.
+        let back = matches!(self.overlay.items[..], [(Item::Chat(c), _), (Item::Chat(_), _), ..]
+            if c == self.current && !self.home());
+        app.set_palette_index(i32::from(back));
         self.open_modal(app, "palette");
     }
 
@@ -510,6 +533,7 @@ impl Inbox {
         self.overlay.pick = Some(pick);
         app.set_palette_hint(pick.hint().into());
         self.palette_changed(app);
+        app.set_palette_index(0);
     }
 
     /// Rank chats and commands for the query. Each has a section, and the
@@ -704,16 +728,14 @@ impl Inbox {
         let query = app.get_guide_query().to_string();
         let mut rows = vec![];
         for group in Group::ORDER {
-            let matching: Vec<_> = ACTIONS
+            let mut matching: Vec<_> = ACTIONS
                 .iter()
                 .filter(|a| a.group == group)
-                .filter(|a| {
-                    let keys = self.keymap.keys(a.id);
-                    [a.label, a.alias, keys]
-                        .iter()
-                        .any(|t| fuzzy(&query, t).is_some_and(|s| query.is_empty() || s > 0))
-                })
+                .filter_map(|a| Some((guide_match(&query, a, self.keymap.keys(a.id))?, a)))
                 .collect();
+            // Stable: what the name says goes before the hidden words.
+            matching.sort_by_key(|m| m.0);
+            let matching: Vec<_> = matching.into_iter().map(|m| m.1).collect();
             if matching.is_empty() {
                 continue;
             }

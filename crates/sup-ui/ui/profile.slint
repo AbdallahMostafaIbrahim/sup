@@ -234,7 +234,7 @@ export component BusinessCard inherits Card {
     callback reveal(length, length);
     private property <bool> bare: root.view.biz-description == "" && root.view.biz-category == "" && root.view.biz-websites.length == 0
         && root.view.biz-email == "" && root.view.biz-address == "" && root.view.biz-hours.length == 0;
-    title: root.view.verified != "" ? root.view.verified : "Business";
+    title: root.view.verified != "" && root.view.verified != root.view.name ? root.view.verified : "Business";
     if root.view.biz-description != "": Para { text: root.view.biz-description; what: "Description"; }
     if root.view.biz-category != "": InfoLine { icon: @image-url("../../../assets/icons/briefcase.svg"); text: root.view.biz-category; what: "Category"; }
     if root.view.biz-address != "": InfoLine { icon: @image-url("../../../assets/icons/map-pin.svg"); text: root.view.biz-address; what: "Address"; }
@@ -480,7 +480,7 @@ export component ProfileSheet inherits Rectangle {
 
             Card {
                 InfoLine {
-                    icon: @image-url("../../../assets/icons/image.svg"); opens: true;
+                    icon: @image-url("../../../assets/icons/image.svg"); opens: root.view.media > 0;
                     text: root.view.media == 0 ? "No photos, videos or files yet" : root.view.media == 1 ? "1 photo, video or file" : root.view.media + " photos, videos and files";
                     focused: root.lit("media"); fired => { root.act("media", 0); } reveal(t, b) => { root.reveal(t, b); }
                 }

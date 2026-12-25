@@ -401,13 +401,13 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
     on!(on_composer_checkpoint, |s, app| s.record_undo(&app, true));
     let weak = app.as_weak();
     app.on_menu_letter(move |index, key| {
-        let entries = menu_labels(&weak.unwrap());
-        inbox::create::menu_letter(&entries, index, &key).0
+        let app = weak.unwrap();
+        inbox::create::menu_letter(&menu_labels(&app), index, &key, app.get_menu_letters()).0
     });
     let weak = app.as_weak();
     app.on_menu_letter_only(move |key| {
-        let entries = menu_labels(&weak.unwrap());
-        inbox::create::menu_letter(&entries, -1, &key).1
+        let app = weak.unwrap();
+        inbox::create::menu_letter(&menu_labels(&app), -1, &key, app.get_menu_letters()).1
     });
     let weak = app.as_weak();
     app.on_menu_step(move |index, delta| {
@@ -460,11 +460,11 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
 /// The microphone setting and the sticker tab talk to the inbox through
 /// their globals.
 /// The open menu's labels, and whether each is disabled.
-fn menu_labels(app: &App) -> Vec<(String, bool)> {
+fn menu_labels(app: &App) -> Vec<(String, String, bool)> {
     use slint::Model;
     app.get_menu_entries()
         .iter()
-        .map(|e| (e.label.to_string(), e.disabled))
+        .map(|e| (e.label.to_string(), e.hint.to_string(), e.disabled))
         .collect()
 }
 

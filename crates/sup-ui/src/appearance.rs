@@ -777,7 +777,7 @@ impl Palette {
             meta_out: readable(mix(a, rgb(0x55635f), 0.35), out, 4.5),
             ink_out: a,
             ink_out_rest: mix(a, out, 0.35),
-            ink_rest: rgb(0xb5bfc3),
+            ink_rest: rgb(0x8b979c),
             link: rgb(0x0a5fae),
             selection: mix(a, white, 0.26),
             flash: mix(a, white, 0.2),

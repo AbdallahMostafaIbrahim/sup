@@ -1,6 +1,6 @@
 // Settings: the panel, its section list and the pages that have no file of
 // their own. Rust owns the values. Controls report changes through Prefs.set.
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, AboutSlint, Palette as StdPalette } from "std-widgets.slint";
 import { Label, Theme, Motion, Ease, IconBtn, Tip, Density, Type, Radius, Elevation, Button, FocusAt } from "controls.slint";
 import { ToggleRow, Secret, Heading, Gap, Group, Note, Reveal, SwitchRow, SegmentRow, RadioRow, StepRow, MenuRow, RowMenu, RowMenuLayer, ActionRow, LinkRow, InfoRow } from "rows.slint";
 import { AboutInfo } from "about.slint";
@@ -593,7 +593,7 @@ component PrivacyPage inherits VerticalLayout {
             toggled => { Prefs.set("appear-online", Prefs.appear-online ? "off" : "on"); }
         }
     }
-    Note { text: "Read receipts also change on WhatsApp for your whole account. WhatsApp still sends them in groups. With this off, Sup sends none in any chat."; }
+    Note { text: "This changes your whole account. When off, Sup sends no read receipts. Your phone still sends them in groups."; }
     WhatsAppPrivacy {}
     Heading { text: "What I see"; }
     Group {
@@ -663,7 +663,10 @@ component ChatsPage inherits VerticalLayout {
 }
 
 component AboutPage inherits VerticalLayout {
-    callback about();
+    // The mark follows Sup's theme, not the system's.
+    private property <bool> light: Theme.light;
+    changed light => { StdPalette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; }
+    init => { StdPalette.color-scheme = self.light ? ColorScheme.light : ColorScheme.dark; }
     callback shortcuts();
     callback diagnostics();
     alignment: start;
@@ -677,7 +680,6 @@ component AboutPage inherits VerticalLayout {
                 Text { text: AboutInfo.flavor; font-size: Type.small; color: Theme.muted; }
             }
         }
-        LinkRow { label: "About Sup"; open => { root.about(); } }
         LinkRow { label: "Third-party notices"; note: "Opens in your browser"; out: true; open => { AboutInfo.notices(); } }
     }
     Heading { text: "Updates"; }
@@ -713,6 +715,10 @@ component AboutPage inherits VerticalLayout {
         LinkRow { label: "Keyboard shortcuts"; value: "Ctrl+/"; open => { root.shortcuts(); } }
         LinkRow { label: "Diagnostics"; note: "Numbers and the log, for a bug report"; open => { root.diagnostics(); } }
     }
+    Note { text: "Sup is an independent WhatsApp client. It is not made by or affiliated with WhatsApp or Meta."; }
+    // Slint's royalty-free license asks for this mark.
+    Rectangle { height: 16px; }
+    AboutSlint { height: 104px; }
 }
 
 // One entry in the section list on the left.
@@ -909,7 +915,6 @@ export component SettingsPanel inherits Rectangle {
                 if root.section == 3 && Storage.page == "": StoragePane { downloads => { root.opens("downloads"); } }
                 if root.section == 3 && Storage.page != "": ReviewPane {}
                 if root.section == 6 || root.section == 4: AboutPage {
-                    about => { root.opens("about"); }
                     shortcuts => { root.opens("shortcuts"); }
                     diagnostics => { root.section = 5; keys.focus(); }
                 }

@@ -63,7 +63,7 @@ component Field inherits Rectangle {
     forward-focus: input;
     height: Density.px(36px); border-radius: Radius.md; background: Theme.light ? Theme.dialog : Theme.field;
     border-width: input.has-focus ? 2px : 1px;
-    border-color: input.has-focus ? Theme.mint : Theme.edge-soft;
+    border-color: input.has-focus ? Theme.mint : Theme.control-edge;
     pre := Label { x: 12px; width: root.prefix == "" ? 0px : self.preferred-width; text: root.prefix; color: Theme.mint; font-weight: 700; }
     if input.empty: Label { x: pre.x + pre.width + 2px; width: parent.width - self.x - 12px; text: root.hint; color: Theme.muted; }
     input := SingleLine {
@@ -82,7 +82,7 @@ component MessageField inherits Rectangle {
     height: max(Density.px(84px), input.preferred-height + 20px);
     border-radius: Radius.md; background: Theme.light ? Theme.dialog : Theme.field;
     border-width: input.has-focus ? 2px : 1px;
-    border-color: input.has-focus ? Theme.mint : Theme.edge-soft;
+    border-color: input.has-focus ? Theme.mint : Theme.control-edge;
     if input.text == "": Label { x: 12px; y: 10px; height: Density.px(18px); width: parent.width - 24px; text: root.hint; color: Theme.muted; }
     input := TextInput {
         x: 12px; y: 10px; width: parent.width - 24px; height: parent.height - 20px;
@@ -120,7 +120,12 @@ component QuickRow inherits FocusScope {
     area := TouchArea { mouse-cursor: pointer; clicked => { root.edit(); } }
     VerticalLayout {
         x: 12px; width: parent.width - 108px; alignment: center; spacing: 2px;
-        Text { text: "/" + root.item.shortcut; font-size: Type.message; font-weight: 600; color: Theme.mint; overflow: elide; }
+        // The slash stays on the left of an Arabic shortcut too.
+        HorizontalLayout {
+            alignment: start;
+            Text { text: "/"; font-size: Type.message; font-weight: 600; color: Theme.mint; }
+            Text { text: root.item.shortcut; font-size: Type.message; font-weight: 600; color: Theme.mint; overflow: elide; }
+        }
         Text {
             text: root.item.waiting ? "Waiting to sync · " + root.item.message : root.item.message;
             font-size: Type.small; color: Theme.muted; overflow: elide; max-height: Density.px(16px);
@@ -141,7 +146,10 @@ component QuickRow inherits FocusScope {
 // Settings → Chats → Quick replies.
 export component QuickRepliesPage inherits VerticalLayout {
     alignment: start;
-    function done() { QuickReplies.editing = ""; QuickReplies.error = ""; add.focus(); }
+    function done() { QuickReplies.editing = ""; QuickReplies.error = ""; }
+    // Saving and leaving the form both end at the button.
+    property <string> editing: QuickReplies.editing;
+    changed editing => { if self.editing == "" { add.focus(); } }
     function keys(e: KeyEvent) -> EventResult {
         if e.text == Key.Escape { root.done(); return accept; }
         if e.text == Key.Return && e.modifiers.control { QuickReplies.save(); return accept; }

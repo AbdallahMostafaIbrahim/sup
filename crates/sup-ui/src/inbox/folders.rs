@@ -195,7 +195,7 @@ impl Inbox {
         self.show_menu(app, entries, x, y);
     }
 
-    fn show_menu(&mut self, app: &App, entries: Vec<crate::MenuEntry>, x: f32, y: f32) {
+    pub(super) fn show_menu(&mut self, app: &App, entries: Vec<crate::MenuEntry>, x: f32, y: f32) {
         app.set_menu_reaction("".into());
         app.set_menu_strip(false);
         app.set_menu_entries(list(entries));

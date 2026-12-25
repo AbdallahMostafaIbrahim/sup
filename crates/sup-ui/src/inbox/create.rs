@@ -85,27 +85,34 @@ pub(crate) fn attach_entries(synced: bool) -> Vec<crate::MenuEntry> {
 }
 
 /// The menu entry a typed letter moves to after entry `from`, or -1, and
-/// whether the letter starts only one entry. A letter matches the first
-/// character of a label, in any case. Disabled entries never match.
-pub(crate) fn menu_letter(entries: &[(String, bool)], from: i32, key: &str) -> (i32, bool) {
+/// whether the letter also runs it. `entries` are labels, hints and
+/// whether they are disabled; disabled entries never match.
+///
+/// A letter that an entry shows as its key, such as R beside Reply, runs
+/// that entry. Any other letter moves to the next label that starts with
+/// it. With `run_only`, as in the + menu, it also runs the entry when no
+/// other label starts with that letter.
+pub(crate) fn menu_letter(
+    entries: &[(String, String, bool)],
+    from: i32,
+    key: &str,
+    run_only: bool,
+) -> (i32, bool) {
+    let lower = |c: char| c.to_lowercase().collect::<String>();
     let Some(typed) = key
         .chars()
         .next()
         .filter(|c| c.is_alphanumeric())
-        .map(|c| c.to_lowercase().collect::<String>())
+        .map(lower)
     else {
         return (-1, false);
     };
-    let hits: Vec<usize> = entries
-        .iter()
-        .enumerate()
-        .filter(|(_, (label, disabled))| {
-            !disabled
-                && label
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.to_lowercase().collect::<String>() == typed)
-        })
+    let on = || entries.iter().enumerate().filter(|(_, e)| !e.2);
+    if let Some((i, _)) = on().find(|(_, e)| e.1.to_lowercase() == typed) {
+        return (i as i32, true);
+    }
+    let hits: Vec<usize> = on()
+        .filter(|(_, e)| e.0.chars().next().is_some_and(|c| lower(c) == typed))
         .map(|(i, _)| i)
         .collect();
     let next = hits
@@ -113,7 +120,7 @@ pub(crate) fn menu_letter(entries: &[(String, bool)], from: i32, key: &str) -> (
         .copied()
         .find(|&i| i as i32 > from)
         .or(hits.first().copied());
-    (next.map_or(-1, |i| i as i32), hits.len() == 1)
+    (next.map_or(-1, |i| i as i32), run_only && hits.len() == 1)
 }
 
 /// What a location lookup found, or why it failed.
@@ -192,6 +199,7 @@ impl Inbox {
             .add_filter("All files", &["*"])
             .pick_files()
         else {
+            app.invoke_type_here();
             return;
         };
         for path in paths {
@@ -1052,30 +1060,48 @@ mod tests {
 
     #[test]
     fn a_typed_letter_moves_to_and_runs_menu_entries() {
-        let entries: Vec<(String, bool)> = attach_entries(true)
+        let entries: Vec<(String, String, bool)> = attach_entries(true)
             .iter()
-            .map(|e| (e.label.to_string(), e.disabled))
+            .map(|e| (e.label.to_string(), e.hint.to_string(), e.disabled))
             .collect();
         // P starts two entries: it moves between them and runs neither.
-        assert_eq!(menu_letter(&entries, -1, "p"), (0, false));
-        assert_eq!(menu_letter(&entries, 0, "P"), (4, false));
-        assert_eq!(menu_letter(&entries, 4, "p"), (0, false), "it wraps");
+        assert_eq!(menu_letter(&entries, -1, "p", true), (0, false));
+        assert_eq!(menu_letter(&entries, 0, "P", true), (4, false));
+        assert_eq!(menu_letter(&entries, 4, "p", true), (0, false), "it wraps");
         // D, C, L, E and S start one entry each and run it.
-        assert_eq!(menu_letter(&entries, 0, "d"), (1, true));
-        assert_eq!(menu_letter(&entries, 0, "c"), (2, true));
-        assert_eq!(menu_letter(&entries, 0, "l"), (3, true));
-        assert_eq!(menu_letter(&entries, 0, "E"), (5, true));
-        assert_eq!(menu_letter(&entries, 0, "s"), (6, true));
-        assert_eq!(menu_letter(&entries, 0, "x"), (-1, false));
-        assert_eq!(menu_letter(&entries, 0, " "), (-1, false));
+        assert_eq!(menu_letter(&entries, 0, "d", true), (1, true));
+        assert_eq!(menu_letter(&entries, 0, "c", true), (2, true));
+        assert_eq!(menu_letter(&entries, 0, "l", true), (3, true));
+        assert_eq!(menu_letter(&entries, 0, "E", true), (5, true));
+        assert_eq!(menu_letter(&entries, 0, "s", true), (6, true));
+        assert_eq!(menu_letter(&entries, 0, "x", true), (-1, false));
+        assert_eq!(menu_letter(&entries, 0, " ", true), (-1, false));
         // A disabled entry never matches.
-        let demo: Vec<(String, bool)> = attach_entries(false)
+        let demo: Vec<(String, String, bool)> = attach_entries(false)
             .iter()
-            .map(|e| (e.label.to_string(), e.disabled))
+            .map(|e| (e.label.to_string(), e.hint.to_string(), e.disabled))
             .collect();
-        assert_eq!(menu_letter(&demo, 0, "d"), (-1, false));
+        assert_eq!(menu_letter(&demo, 0, "d", true), (-1, false));
+        // Other menus only move to a label. The key an entry shows runs it.
+        let menu: Vec<(String, String, bool)> = [
+            ("Reply", "R", false),
+            ("Copy text", "Ctrl+C", false),
+            ("Star", "S", true),
+            ("Select", "", false),
+        ]
+        .map(|(l, h, off)| (l.to_string(), h.to_string(), off))
+        .to_vec();
+        assert_eq!(menu_letter(&menu, -1, "r", false), (0, true));
+        assert_eq!(menu_letter(&menu, -1, "c", false), (1, false));
+        assert_eq!(
+            menu_letter(&menu, -1, "s", false),
+            (3, false),
+            "Star is off"
+        );
         // Arabic labels match their first letter too.
-        let arabic = vec![("صورة".to_string(), false), ("ملف".to_string(), false)];
-        assert_eq!(menu_letter(&arabic, -1, "م"), (1, true));
+        let arabic = ["صورة", "ملف"]
+            .map(|l| (l.to_string(), String::new(), false))
+            .to_vec();
+        assert_eq!(menu_letter(&arabic, -1, "م", true), (1, true));
     }
 }

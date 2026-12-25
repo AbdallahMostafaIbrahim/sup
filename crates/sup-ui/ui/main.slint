@@ -199,6 +199,11 @@ export component App inherits Window {
         root.restore-focus();
     }
     // The panel is wider than its place in the layout while it slides over.
+    // Chat rows slide to their new places. src/inbox/glide.rs turns this off
+    // and on again to start.
+    in property <bool> list-settled: true;
+    out property <float> list-t: root.list-settled ? 1 : 0;
+    animate list-t { duration: root.list-settled ? Motion.slide : 0ms; easing: Ease.settle; }
     private property <length> panel-w: root.peeking ? 280px : root.side;
     private property <length> panel-x: root.peeking ? (root.peek-t - 1) * (280px - 76px) : 0px;
     // The filter chip above the chat list: "all", "unread", "favorites",
@@ -420,6 +425,8 @@ export component App inherits Window {
     in-out property <bool> history-focus;
     in-out property <int> flash-id: -1;
     in-out property <int> top-id: -1;
+    // The message under the bottom edge, or -1 before one reported.
+    in-out property <int> bottom-id: -1;
     out property <length> top-y;
     in-out property <length> history-y <=> history.content-y;
     out property <length> history-height <=> history.content-height;
@@ -615,7 +622,16 @@ export component App inherits Window {
     private property <length> place-offset;
     private property <bool> place-smooth;
     private property <bool> place-seen;
-    private property <length> place-y;
+    private property <length> place-left;
+    // The tick the row last reported, ticks since the list last changed
+    // height, and its height and message count then.
+    private property <int> place-heard;
+    // Where the row was on screen before the last move.
+    private property <bool> place-moved;
+    private property <length> place-was;
+    private property <int> place-still;
+    private property <length> place-height;
+    private property <int> place-count;
     private property <int> place-ticks;
     private property <bool> place-changed;
     private property <int> menu-request;
@@ -806,6 +822,10 @@ export component App inherits Window {
         place-id = id; place-row = row; place-offset = offset;
         place-smooth = smooth && !Motion.reduce; place-changed = changed;
         place-seen = false; place-ticks = 0; place-lazy = false; place-request += 1;
+        place-heard = 0; place-still = 0; place-moved = false; place-height = 0px; place-count = messages.length;
+        // The reader is no longer at the newest message, whatever the list
+        // does while it lays out.
+        pinned = false;
     }
     // Glide to message `id`, at `row`, unless it is well on screen already.
     public function seek(id: int, row: int, offset: length) {
@@ -817,21 +837,31 @@ export component App inherits Window {
         let over = bottom + history.content-y - (history.visible-height - root.tuck - 8px);
         if root.history-focus && over > 0px && top + history.content-y - over >= 0px { history.content-y -= over; }
     }
-    function place-target() -> length {
-        return clamp(place-offset - place-y, min(0px, history.visible-height - history.content-height), 0px);
+    // How far the list may still move to bring the message into place.
+    function place-step() -> length {
+        return clamp(history.content-y + place-left, min(0px, history.visible-height - history.content-height), 0px) - history.content-y;
     }
     function placed(y: length) {
         // Before the next layout a changed list reports old positions.
         if place-changed && place-ticks < 2 { return; }
-        place-y = y; place-seen = true;
+        place-seen = true; place-heard = place-ticks;
         if place-lazy {
             place-lazy = false;
             let at = y + history.content-y;
-            if at >= 8px && at < history.visible-height - 110px { place-id = -1; return; }
+            if at >= 8px && at < history.visible-height - 110px { place-id = -1; pinned = at-bottom; return; }
         }
+        // The rows follow content-y until the list lays out again, so right
+        // after a move the row still reports the place it had on screen.
+        // Counting that report would move the list twice.
+        let seen-at = y + history.content-y;
+        if place-moved && abs(seen-at - place-was) < 0.1px { return; }
+        place-was = seen-at; place-left = place-offset - seen-at;
         // Within half a pixel it is in place. Leaving content-y alone then
         // lets the list settle instead of laying out again.
-        if !place-smooth && abs(place-target() - history.content-y) >= 0.5px { history.content-y = place-target(); }
+        if !place-smooth {
+            let step = place-step();
+            if abs(step) >= 0.5px { place-moved = true; history.content-y += step; }
+        }
     }
     // Where the top message's bubble sits below the history's top edge.
     public function anchor-offset() -> length { return top-y + history.content-y; }
@@ -1026,6 +1056,7 @@ export component App inherits Window {
             if e.modifiers.shift && e.text.to-lowercase() == "h" { Prefs.set("privacy", Prefs.privacy ? "off" : "on"); return accept; }
             // Ctrl++ on keyboards where + needs Shift, and the number pad.
             if e.text == "+" { root.action("zoom-in", -1); return accept; }
+            if e.text == "z" && !e.modifiers.shift { root.action("undo-last", -1); return accept; }
         }
         // Command+W closes the window on a Mac once no tab is open.
         if Os.mac && root.tabs.length == 0 && e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && e.text == "w" { root.window-frame("close", 0, 0); return accept; }
@@ -1188,8 +1219,8 @@ export component App inherits Window {
             }
             for c in root.chats: ChatRow {
                 width: chat-list.visible-width - (slim ? 8px : 14px);
-                c: c; current: !root.home && (c.id == root.person.id || (root.split-open && c.id == root.split-person.id));
-                compact: slim;
+                c: c; current: !root.home && c.id == root.person.id; beside: !root.home && root.split-open && c.id == root.split-person.id;
+                compact: slim; settled: root.list-t;
                 focus-ring: c.focused && chat-keys.ring;
                 menu-target: root.modal == "menu" && root.menu-chat == c.id;
                 click(toggle, shift) => { chat-keys.by-key = false; let picking = root.bulk.count > 0; root.chat-click(c.id, toggle, shift); if !toggle && !shift && !picking { root.peek = false; } }
@@ -1506,6 +1537,8 @@ export component App inherits Window {
                 open-photo(x, y, w, h) => { root.open-photo(row.id, x, y, w, h); }
                 drag-over => { root.drag-over(row.id, false); }
                 top(y) => { root.top-id = row.id; root.top-y = y; }
+                under: root.tuck;
+                bottom => { root.bottom-id = row.id; }
                 key(e) => { return root.keys(e); }
                 // The row under the press starts the drag.
                 property <int> drag-origin: root.drag-origin-request;
@@ -1537,15 +1570,32 @@ export component App inherits Window {
                     history.ensure-row-visible(root.place-row, ScrollBehavior.instant);
                 }
                 if root.place-seen && root.place-smooth {
-                    let target = root.place-target();
-                    if abs(target - history.content-y) < 1px {
-                        history.content-y = target;
-                        root.place-smooth = false;
-                    } else {
-                        history.content-y += (target - history.content-y) * 0.2;
+                    // Counted here, not read back from the row: a frame the
+                    // window skips must not make the list run on.
+                    let rest = root.place-step();
+                    let step = abs(rest) < 1px ? rest : rest * 0.2;
+                    root.place-smooth = abs(rest) >= 1px;
+                    root.place-moved = true;
+                    root.place-left -= step;
+                    history.content-y += step;
+                }
+                // Rows above the message may get their real height after the
+                // jump. Ask its row again and again, and bring it back when
+                // it slipped out of view, until the list has been still.
+                if !root.place-smooth && root.place-seen {
+                    if mod(root.place-ticks, 4) == 0 { root.place-request += 1; }
+                    if root.place-ticks - root.place-heard > 12 && root.messages.length == root.place-count
+                        && root.place-row >= 0 && root.place-row < root.messages.length {
+                        root.place-heard = root.place-ticks;
+                        history.ensure-row-visible(root.place-row, ScrollBehavior.instant);
                     }
                 }
-                if root.place-ticks >= 90 { root.place-id = -1; }
+                if history.content-height != root.place-height { root.place-height = history.content-height; root.place-still = 0; }
+                root.place-still += 1;
+                if (root.place-ticks >= 90 && root.place-still >= 45) || root.place-ticks >= 400 {
+                    root.place-id = -1;
+                    root.pinned = root.at-bottom;
+                }
             }
         }
         if root.messages.length == 0: EmptyState {
@@ -1641,7 +1691,7 @@ export component App inherits Window {
 
         // Beside the jump button, so it covers no message.
         Rectangle {
-            property <bool> live: root.jumped && root.counts.total == 0;
+            property <bool> live: root.jumped && root.counts.total == 0 && !root.at-bottom;
             visible: self.opacity > 0.01;
             x: parent.width - root.gap - self.width - (down-btn.live ? 52px : 0px); y: compose-box.y - self.height - 18px;
             animate x { duration: Motion.slide; easing: Ease.settle; }
@@ -2084,6 +2134,9 @@ export component App inherits Window {
         }
         TouchArea {
             clicked => {
+                // A stray click never drops a poll or an event being written.
+                if root.modal == "poll" && (Create.question != "" || (Create.options.length > 0 && Create.options[0].text != "")) { return; }
+                if root.modal == "event" && (Create.event-name != "" || Create.event-description != "" || Create.event-place != "") { return; }
                 let asked = root.modal == "confirm";
                 root.dismiss();
                 if asked { root.action("confirm-cancel", 0); }
@@ -2107,7 +2160,6 @@ export component App inherits Window {
             origin-y: (self.bar ? root.ay() + root.ah() / 2 : root.menu-y) - self.y;
             open: root.menu-open;
             keep-focus: root.menu-keeps-focus;
-            letters: root.menu-letters;
             letter(index, key) => { return root.menu-letter(index, key); }
             letter-only(key) => { return root.menu-letter-only(key); }
             entries: root.menu-entries; strip: root.menu-strip; current-reaction: root.menu-reaction;
@@ -2356,7 +2408,7 @@ export component App inherits Window {
     titlebar := TitleBar {
         x: 0; y: 0; width: root.width;
         chat-x: root.chat-dragging && root.chat-y >= 0px && root.chat-y < root.bar-h ? root.chat-x : -1px;
-        tabs: root.tabs; active: root.tab-active;
+        tabs: root.tabs; active: root.tab-active; any-split: root.split-open;
         can-back: root.can-back; can-forward: root.can-forward;
         controls: root.custom-frame; fullscreen: root.win-fullscreen;
         maximized: root.win-maximized; max-hover: root.max-hover; max-pressed: root.max-pressed;
@@ -2372,6 +2424,7 @@ export component App inherits Window {
         close-tab(i) => { root.bar("tab-close", i); }
         move-tab(from, to) => { root.bar("tab-move:" + to, from); }
         split-tab(i) => { root.bar("tab-split", i); }
+        tab-menu(i, x, y) => { root.menu-x = x; root.menu-y = y; root.bar("tab-menu", i); }
         press(x, y) => { root.window-frame("press", x, y); }
         menu(x, y) => { root.window-frame("menu", x, y); }
         minimize => { root.window-frame("minimize", 0, 0); }

@@ -1020,7 +1020,7 @@ fn profiles_open_from_senders_members_and_the_header() {
     // Group details: your role, members marked, and an invite link on request.
     app.invoke_toggle_info();
     app.invoke_details_search();
-    assert!(app.get_details_line().contains("You're an admin"));
+    assert!(app.get_details_line().contains("You're\u{a0}an\u{a0}admin"));
     assert!(app.get_details_admin());
     let members = app.get_details_members();
     let rows: Vec<_> = (0..members.row_count())
@@ -1094,7 +1094,7 @@ fn profiles_open_from_senders_members_and_the_header() {
     assert_eq!(view.username, "@karim.h");
     assert_eq!(view.about, "Hey there");
     assert_eq!(view.push, "", "the push name is already the display name");
-    assert_eq!(view.status, "Updated today");
+    assert_eq!(view.status, "Checked today");
     assert_eq!(app.get_profile_groups().row_count(), 1);
 
     // Keyboard: Tab moves through the controls, from the back button.
@@ -1911,6 +1911,22 @@ fn back_returns_to_the_exact_place_after_a_jump() {
         (after.1 - before.1).abs() < 1.0,
         "at the same spot: {before:?} then {after:?}"
     );
+}
+
+#[test]
+fn a_jump_lands_once_when_no_frame_comes_between() {
+    // Timers run while the window draws nothing, as when it is covered.
+    // The glide and the hold after it must not run past the message.
+    let (app, state, frames) = long_chat(240);
+    let target = MessageId::from_ui(row(&app, 120).id).unwrap();
+    state.borrow_mut().jump(&app, target);
+    frames(1);
+    for _ in 0..90 {
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(8));
+    }
+    frames(60);
+    let top = MessageId::from_ui(app.get_top_id()).and_then(|id| state.borrow().history.row_of(id));
+    assert!(matches!(top, Some(115..=120)), "just above it: {top:?}");
 }
 
 #[test]

@@ -114,7 +114,7 @@ export component Palette inherits Rectangle {
                 }
                 detail := Label {
                     x: parent.width - self.preferred-width - tail;
-                    text: item.detail; font-size: Type.small; color: Theme.muted;
+                    text: item.detail; font-size: Type.small; color: root.index == i ? Theme.text-soft : Theme.muted;
                 }
                 hint := KeyCombo { x: parent.width - self.width - 12px; visible: item.hint != ""; caps: item.caps; size: 22px; dim: !item.enabled; }
                 hot := TouchArea { mouse-cursor: pointer; clicked => { root.index = i; root.run(i); } }

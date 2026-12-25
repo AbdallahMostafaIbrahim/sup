@@ -14,6 +14,9 @@ export struct Entry {
     // "typing…" or "Nadia is typing…" replaces the preview while it lasts.
     // `veiled` hides the preview behind soft bars in privacy mode.
     typing:string, veiled:bool,
+    // The list changed: rows this chat moved by, down or up, and whether it
+    // is new in its place. See src/inbox/glide.rs.
+    moved:int, fresh:bool,
 }
 
 // Asks src/gesture.rs whether a press on a chat row that moved by (dx, dy)
@@ -25,6 +28,8 @@ export global RowPress {
 export component ChatRow inherits Rectangle {
     in property <Entry> c;
     in property <bool> current;
+    // The other chat of a split view.
+    in property <bool> beside;
     in property <bool> focus-ring;
     // The open menu acts on this chat.
     in property <bool> menu-target;
@@ -48,6 +53,9 @@ export component ChatRow inherits Rectangle {
     in property <bool> lifted;
     // A copy that takes no input, for the floating row.
     in property <bool> inert;
+    // 0 to 1 while the list settles after a change. Rows slide from their
+    // old place, and a chat that is new in its place fades in.
+    in property <float> settled: 1;
     private property <bool> moved-away;
     private property <int> source;
     // The press, in window coordinates. The row shrinks while pressed, so
@@ -69,15 +77,16 @@ export component ChatRow inherits Rectangle {
     private property <length> av: Density.avatar;
     height: Density.row;
     Rectangle {
+        y: c.moved * Density.row * (1 - root.settled);
         width: parent.width; height: inner; border-radius: Density.level == 2 ? 9px : 12px;
-        background: c.selected ? Theme.row-selected : root.current ? Theme.row-current : hot.pressed ? Theme.row-press : hot.has-hover || root.menu-target ? Theme.row-hover : transparent;
+        background: c.selected ? Theme.row-selected : root.current ? Theme.row-current : hot.pressed ? Theme.row-press : hot.has-hover || root.menu-target ? Theme.row-hover : root.beside ? Theme.row-current.transparentize(50%) : transparent;
         border-width: root.focus-ring || root.menu-target ? 2px : 0px; border-color: Theme.mint;
         animate background { duration: Motion.quick; }
         transform-scale: hot.pressed ? Motion.press : 1;
         transform-origin: { x: self.width / 2, y: self.height / 2 };
         animate transform-scale { duration: hot.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
-        opacity: root.lifted ? 0.35 : 1;
-        animate opacity { duration: Motion.quick; }
+        opacity: root.lifted ? 0.35 : c.fresh ? root.settled : 1;
+        animate opacity { duration: c.fresh ? 0ms : Motion.quick; }
         accessible-role: list-item;
         accessible-label: c.name + (c.selected ? ", selected" : "") + (c.pinned ? ", pinned" : "") + (c.muted ? ", muted" : "")
             + (c.unread > 0 ? ", " + c.unread + " unread" : c.marked ? ", marked unread" : "");

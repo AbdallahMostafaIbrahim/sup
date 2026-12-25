@@ -441,6 +441,7 @@ fn deleted_media_leaves_the_row() {
     let row = s.row_of(9);
     assert_eq!(row.kind, "text");
     assert_eq!(row.body, "This message was deleted");
+    assert!(row.gone, "it shows as a sign, not as text someone wrote");
     assert!(s.state.borrow().media.info(9).is_none());
 }
 

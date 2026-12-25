@@ -53,7 +53,7 @@ component Snippet inherits Rectangle {
 
 component FilterButton inherits Rectangle {
     in property <FilterChip> chip;
-    private property <length> pad: 12px;
+    private property <length> pad: Density.px(10px);
     callback toggled();
     height: Density.px(28px);
     width: name.preferred-width + pad * 2 + (chip.removable ? 16px : 0px);

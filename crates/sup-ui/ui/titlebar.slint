@@ -120,7 +120,12 @@ component TabChip inherits Rectangle {
 
 export component TitleBar inherits Rectangle {
     in property <[TabItem]> tabs;
+    // The tabs already on the bar. Only later ones fade in.
+    private property <bool> settled;
+    private property <int> known-tabs;
     in property <int> active;
+    // A split tab shows two names, so the tabs get wider.
+    in property <bool> any-split;
     in property <bool> can-back;
     in property <bool> can-forward;
     // Window buttons. False keeps the native frame.
@@ -147,6 +152,8 @@ export component TitleBar inherits Rectangle {
     callback close-tab(int);
     callback move-tab(int, int);
     callback split-tab(int);
+    // A right-click on a tab, in window coordinates.
+    callback tab-menu(int, length, length);
     callback press(length, length);
     callback menu(length, length);
     callback minimize();
@@ -174,7 +181,7 @@ export component TitleBar inherits Rectangle {
     changed n => { Tips.clear(); }
     private property <length> even-w: root.n == 0 ? 0px : (root.strip-room - (root.n - 1) * 2px) / root.n;
     private property <bool> tight: root.n > 1 && root.even-w < 120px && root.active >= 0 && root.active < root.n;
-    private property <length> tab-w: root.n == 0 ? 0px : root.tight ? clamp((root.strip-room - 120px - (root.n - 1) * 2px) / (root.n - 1), 40px, 120px) : min(root.even-w, 200px);
+    private property <length> tab-w: root.n == 0 ? 0px : root.tight ? clamp((root.strip-room - 120px - (root.n - 1) * 2px) / (root.n - 1), 40px, 120px) : min(root.even-w, root.any-split ? 300px : 200px);
     private property <length> active-w: root.tight ? 120px : root.tab-w;
     private property <length> extra: root.active-w - root.tab-w;
     private property <length> strip-w: root.n * (root.tab-w + 2px) + root.extra;
@@ -272,6 +279,13 @@ export component TitleBar inherits Rectangle {
             // Tabs step aside for a dragged chat with a small bounce.
             animate x { duration: me ? 0ms : root.insert-at >= 0 ? Motion.pop : Motion.side; easing: root.insert-at >= 0 ? Ease.glide : Ease.settle; }
             z: me ? 2 : 0;
+            // A new tab fades in where it belongs.
+            property <bool> shown: !root.settled;
+            opacity: self.shown ? 1 : 0;
+            animate opacity { duration: Motion.quick; easing: ease-out; }
+            // Read the opacity first, so it has a start to animate from. The
+            // assignment also ends the binding to `settled`.
+            init => { if self.opacity <= 1 { self.shown = true; } }
             width: i == root.active ? root.active-w : root.tab-w;
             tab: tab; active: i == root.active; closable: true;
             lifted: me;
@@ -294,6 +308,9 @@ export component TitleBar inherits Rectangle {
                 z: -1;
                 pointer-event(e) => {
                     if e.button == PointerEventButton.middle && e.kind == PointerEventKind.up { root.close-tab(i); }
+                    if e.button == PointerEventButton.right && e.kind == PointerEventKind.up {
+                        root.tab-menu(i, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                    }
                     if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
                         root.drag-from = i; root.dragged = false; root.drag-dx = 0;
                     }
@@ -320,9 +337,14 @@ export component TitleBar inherits Rectangle {
             }
         }
     }
+    Timer {
+        interval: 60ms; running: !root.settled || root.known-tabs != root.tabs.length;
+        triggered => { root.settled = true; root.known-tabs = root.tabs.length; }
+    }
     if !root.bare: NavBtn {
         x: root.strip-x + strip.width + 2px;
-        animate x { duration: root.insert-at >= 0 ? Motion.pop : Motion.side; easing: root.insert-at >= 0 ? Ease.glide : Ease.settle; }
+        // It makes room for a new tab at once, or it would cross it.
+        animate x { duration: root.tabs.length > root.known-tabs ? 0ms : root.insert-at >= 0 ? Motion.pop : Motion.side; easing: root.insert-at >= 0 ? Ease.glide : Ease.settle; }
         icon: @image-url("../../../assets/icons/plus.svg"); label: "New tab (Ctrl+T)";
         fired => { root.new-tab(); }
     }

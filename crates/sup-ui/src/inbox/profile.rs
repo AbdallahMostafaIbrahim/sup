@@ -68,18 +68,18 @@ pub fn long_date(ms: i64) -> String {
         .unwrap_or_default()
 }
 
-/// When the card was last checked, such as "Updated today".
+/// When the card was last checked, such as "Checked today".
 fn checked_line(checked: i64, now: i64) -> String {
     let day = |ms: i64| {
         chrono::DateTime::from_timestamp_millis(ms)
             .map(|t| t.with_timezone(&chrono::Local).date_naive())
     };
     match (day(checked), day(now)) {
-        (Some(c), Some(n)) if c == n => "Updated today".into(),
+        (Some(c), Some(n)) if c == n => "Checked today".into(),
         (Some(c), Some(n)) if n.signed_duration_since(c).num_days() == 1 => {
-            "Updated yesterday".into()
+            "Checked yesterday".into()
         }
-        _ => format!("Updated on {}", long_date(checked)),
+        _ => format!("Checked on {}", long_date(checked)),
     }
 }
 
@@ -415,7 +415,9 @@ impl Inbox {
                 targets.push("email".into());
             }
         }
-        targets.push("media".into());
+        if view.media > 0 {
+            targets.push("media".into());
+        }
         if !in_group.is_empty() {
             targets.push("sender".into());
         }
@@ -776,11 +778,11 @@ mod tests {
     #[test]
     fn checked_lines_name_the_day() {
         let now = chrono::Local::now().timestamp_millis();
-        assert_eq!(checked_line(now, now), "Updated today");
+        assert_eq!(checked_line(now, now), "Checked today");
         assert_eq!(
             checked_line(now - 24 * 60 * 60 * 1000, now),
-            "Updated yesterday"
+            "Checked yesterday"
         );
-        assert!(checked_line(now - 9 * 24 * 60 * 60 * 1000, now).starts_with("Updated on "));
+        assert!(checked_line(now - 9 * 24 * 60 * 60 * 1000, now).starts_with("Checked on "));
     }
 }

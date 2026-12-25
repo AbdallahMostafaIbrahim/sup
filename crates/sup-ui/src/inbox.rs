@@ -11,7 +11,7 @@ use crate::{
 };
 use slint::{ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeSet, HashMap},
     path::Path,
     rc::Rc,
@@ -179,6 +179,7 @@ pub struct Inbox {
     /// Chats selected in the list with Ctrl or Shift, and where a Shift
     /// range starts.
     chat_selection: BTreeSet<usize>,
+    glide: RefCell<glide::Glide>,
     chat_anchor: Option<usize>,
     /// The keyboard position in the side list. See [`chats::ARCHIVED_ROW`].
     chat_focus: Option<usize>,
@@ -299,6 +300,7 @@ mod editor;
 mod find;
 mod folders;
 mod forward;
+mod glide;
 mod gone;
 mod home;
 mod hooks;
@@ -512,6 +514,7 @@ impl Inbox {
             asked_phone: false,
             older_timer: Timer::default(),
             chat_selection: BTreeSet::new(),
+            glide: RefCell::default(),
             chat_anchor: None,
             chat_focus: None,
             chat_menu: vec![],
@@ -1613,7 +1616,7 @@ impl Inbox {
                     if crate::privacy::on() {
                         return crate::privacy::HIDDEN_PREVIEW.to_string();
                     }
-                    if chat.is_group() && !m.mine {
+                    if chat.is_group() && !m.mine && !m.sender.is_empty() {
                         format!(
                             "{}: {}",
                             chats::first_name(&m.sender),
@@ -1645,13 +1648,15 @@ impl Inbox {
             focused: self.chat_focus == Some(id),
             typing: self.row_typing(id),
             veiled: crate::privacy::on() && last.is_some(),
+            moved: 0,
+            fresh: false,
             draft: if crate::privacy::on() {
                 SharedString::default()
             } else {
                 crate::history::plain(&chat.draft.trim().replace('\n', " ")).into()
             },
             delivery: match last {
-                Some(m) if m.mine => match m.delivery {
+                Some(m) if m.mine && !m.deleted => match m.delivery {
                     Delivery::Pending => "pending",
                     Delivery::Delivered => "delivered",
                     Delivery::Read => "read",
@@ -1666,12 +1671,7 @@ impl Inbox {
 
     /// Refresh everything except the history rows, which update on their own.
     pub fn render(&self, app: &App) {
-        let entries = self
-            .listed(app)
-            .into_iter()
-            .map(|i| self.entry(i))
-            .collect();
-        app.set_chats(list(entries));
+        self.render_chats(app);
         self.render_side(app);
         self.render_chips(app);
         self.render_bulk(app);
@@ -1825,6 +1825,18 @@ impl Inbox {
         })
     }
 
+    /// Whether the reader already sees message `id` of the open chat.
+    pub(crate) fn on_screen(&self, app: &App, id: MessageId) -> bool {
+        let row = |id| self.history.row_of(id);
+        let edge = |raw| MessageId::from_ui(raw).and_then(row);
+        let (Some(at), Some(top), Some(bottom)) =
+            (row(id), edge(app.get_top_id()), edge(app.get_bottom_id()))
+        else {
+            return false;
+        };
+        top < at && at < bottom
+    }
+
     /// Scroll so the anchored message sits where it was. `smooth` glides
     /// there within the same list. Without it the list was just rebuilt,
     /// so the row is brought into view and set in place at once.
@@ -1838,6 +1850,8 @@ impl Inbox {
         let Some(row) = self.history.row_of(id) else {
             return;
         };
+        // A chat that just opened may be on its way to the newest message.
+        SCROLL.set(SCROLL.get() + 1);
         if !smooth {
             // A rebuilt list has no rows yet, so this lands at once.
             app.invoke_reveal(row as i32);
@@ -2101,6 +2115,7 @@ impl Inbox {
         app.set_query("".into());
         app.set_is_search(false);
         app.set_top_id(-1);
+        app.set_bottom_id(-1);
         self.history.show(self.chats[id].clone());
         self.history.set_unread_from(first_unread);
         self.voice_switched(app);
@@ -2715,17 +2730,18 @@ impl Inbox {
             self.notify(app, "The original message is not loaded");
             return;
         }
-        self.remember(app, true);
-        self.reveal(app, id, true);
+        self.remember(app, !self.on_screen(app, id));
+        self.reveal(app, id, true, false);
     }
 
     /// Scroll to a message in the open chat and highlight it. A chat filter
     /// that hides it is cleared.
-    fn reveal(&mut self, app: &App, id: MessageId, refocus: bool) {
-        let rebuilt = self.history.row_of(id).is_none();
-        if rebuilt {
+    fn reveal(&mut self, app: &App, id: MessageId, refocus: bool, switched: bool) {
+        let hidden = self.history.row_of(id).is_none();
+        if hidden {
             self.clear_filter(app);
         }
+        let rebuilt = hidden || switched;
         // The list glides to the message, unless it was just rebuilt.
         self.put(app, id, JUMP_OFFSET, !rebuilt);
         self.land(app, id, refocus);
@@ -3342,6 +3358,7 @@ impl Inbox {
                     )
                     .pick_files()
                 else {
+                    app.invoke_type_here();
                     return;
                 };
                 for path in paths {
@@ -3357,6 +3374,7 @@ impl Inbox {
                     .add_filter("Images", &["jpg", "jpeg", "png"])
                     .pick_file()
                 else {
+                    app.invoke_type_here();
                     return;
                 };
                 self.attach_file(app, &path);
@@ -3696,15 +3714,24 @@ fn first_unread(chat: &Chat, unread: usize) -> Option<MessageId> {
         .map(|m| m.id)
 }
 
+thread_local! {
+    /// Counts scrolls to the newest message and jumps, so a late step of an
+    /// older one can tell it lost.
+    static SCROLL: Cell<u64> = const { Cell::new(0) };
+}
+
 pub fn scroll_bottom(app: &App) {
     // Rows settle their height over the first frames, as cards and photos
     // lay out, so the first scroll may stop short. Repeat it briefly, but
     // only while the reader stays at the bottom: a scroll up in the
     // meantime keeps its place.
+    // A jump to a message meanwhile wins: it takes the next number.
+    let run = SCROLL.get() + 1;
+    SCROLL.set(run);
     for ms in [0u64, 60, 180, 420] {
         let weak = app.as_weak();
         Timer::single_shot(Duration::from_millis(ms), move || {
-            if let Some(app) = weak.upgrade() {
+            if let Some(app) = weak.upgrade().filter(|_| SCROLL.get() == run) {
                 if ms == 0 {
                     app.invoke_bottom();
                 } else {

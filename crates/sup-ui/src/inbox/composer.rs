@@ -334,13 +334,35 @@ impl Inbox {
     pub fn composer_history(&mut self, app: &App, redo: bool) {
         let step = {
             let mut undo = self.power.undo.borrow_mut();
-            let u = undo.entry(self.current).or_default();
-            if redo { u.redo() } else { u.undo() }
+            // No history yet means nothing was typed. Do not start one here:
+            // it would miss the text the composer opened with.
+            undo.get_mut(&self.current)
+                .and_then(|u| if redo { u.redo() } else { u.undo() })
         };
-        let Some(s) = step else { return };
+        let Some(s) = step else {
+            // Nothing typed is left to undo: the last change is next.
+            if !redo {
+                self.undo_last(app);
+            }
+            return;
+        };
         app.set_draft(s.text.as_str().into());
         app.invoke_composer_select(s.anchor as i32, s.cursor as i32);
         self.composer_edited(app);
+    }
+
+    /// Ctrl+Z outside the composer: run the Undo the newest toast offers.
+    pub(super) fn undo_last(&mut self, app: &App) {
+        let offer = self
+            .toasts
+            .toasts()
+            .newest()
+            .and_then(|t| Some((t.id, t.action.clone()?)))
+            .filter(|(_, action)| action.run.starts_with("undo-"));
+        if let Some((id, action)) = offer {
+            self.toasts.dismiss(id);
+            self.act(app, action.run, 0);
+        }
     }
 
     /// Replace the selection with `text` and record one undo step.
@@ -671,6 +693,7 @@ impl Inbox {
                 }
                 app.invoke_type_here();
             }
+            "undo-last" => self.undo_last(app),
             "composer-undo" | "composer-redo" => {
                 app.invoke_type_here();
                 self.composer_history(app, action == "composer-redo");

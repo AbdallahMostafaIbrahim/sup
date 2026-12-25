@@ -198,8 +198,8 @@ impl Inbox {
             .iter()
             .find(|m| !self.account.is_empty() && m.jid == self.account);
         let role = match me {
-            Some(m) if m.admin => "  ·  You're an admin",
-            Some(_) => "  ·  You're a member",
+            Some(m) if m.admin => "  ·  You're\u{a0}an\u{a0}admin",
+            Some(_) => "  ·  You're\u{a0}a\u{a0}member",
             None => "",
         };
         let admin = me.is_some_and(|m| m.admin) && self.backend.is_some();

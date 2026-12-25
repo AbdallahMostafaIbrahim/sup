@@ -1,4 +1,4 @@
-import {Theme, Label, Motion, Ease, Tip, Density, Type, Radius} from "controls.slint";
+import {Theme, People, Label, Motion, Ease, Tip, Density, Type, Radius} from "controls.slint";
 import {MediaBadge, UploadBar} from "media.slint";
 import {CardLine, Tile, Shimmer, ProgressRing, LocationCard, ContactsCard, PollCard, LinkCard, InfoCard, AlbumGrid} from "cards.slint";
 export {CardLine, Tile}
@@ -69,6 +69,8 @@ export struct Row {
     // The body with WhatsApp formatting applied, and whether it starts in a
     // right-to-left script. See src/compose.rs.
     styled:styled-text, rtl:bool,
+    // A deleted message, and right-to-left text of several lines.
+    gone:bool, tall:bool,
     // The result the in-chat search is at. Its words are marked in `styled`.
     found:bool,
     // One to three emoji and nothing else show large, without a bubble.
@@ -87,6 +89,8 @@ export component Bubble inherits Rectangle {
     // The history's visible height. Animated stickers play only inside it;
     // zero stops them, as when the viewer covers the history.
     in property <length> view-height: 100000px;
+    // How much of the bottom the composer covers.
+    in property <length> under;
     in property <bool> dragging;
     in property <int> flash-id: -1;
     in property <int> align-id: -1;
@@ -173,6 +177,8 @@ export component Bubble inherits Rectangle {
     // bottom in window coordinates.
     callback probed(int, string, bool, length, length);
     callback top(length);
+    // This row now lies under the bottom edge.
+    callback bottom();
     callback align-to(length);
     callback key(KeyEvent) -> EventResult;
 
@@ -219,12 +225,16 @@ export component Bubble inherits Rectangle {
     private property <length> gap: (msg.grouped ? Density.run : Density.gap) + header;
     private property <length> max-w: min(root.width * 0.84 - lead, 535px);
     private property <length> stamp-w: stamp.preferred-width;
+    // The sign before "This message was deleted".
+    private property <length> mark: msg.gone ? Density.px(20px) : 0px;
     // The time sits on the last line when the text leaves room for it.
-    private property <bool> inline: msg.body != "" && !bare && body-text.preferred-width + stamp-w + Density.pad-x * 2 + 10px <= max-w;
+    private property <bool> inline: msg.body != "" && !bare && !msg.tall && body-text.preferred-width + mark + stamp-w + Density.pad-x * 2 + 10px <= max-w;
     private property <length> band-top: root.y + root.viewport-y;
     private property <bool> in-band: root.pointer-y >= 0 && root.pointer-y >= band-top && root.pointer-y < band-top + root.height;
     private property <bool> hot: zone.has-hover || react-area.has-hover || (in-band && !root.dragging);
     private property <bool> is-top: band-top <= 0 && band-top + root.height > 0;
+    private property <length> edge: root.view-height - root.under - 1px;
+    private property <bool> is-bottom: band-top <= edge && band-top + root.height > edge;
     // Animated stickers play while on screen in a shown window. Reduced
     // motion keeps the first frame.
     private property <bool> playing-sticker: sticker && msg.frames.length > 0 && !Motion.reduce && !Motion.hidden
@@ -260,6 +270,7 @@ export component Bubble inherits Rectangle {
         triggered => {
             root.laid-out = true;
             if root.is-top { root.top(root.lead-y); }
+            if root.is-bottom { root.bottom(); }
             if root.msg.id == root.place-id { root.placed(root.lead-y); }
             if root.is-focused { root.focus-at(root.y, root.y + root.height - root.foot); }
         }
@@ -267,6 +278,7 @@ export component Bubble inherits Rectangle {
     private property <bool> is-focused: msg.focused;
     changed is-focused => { if self.is-focused { root.focus-at(root.y, root.y + root.height - root.foot); } }
     changed in-band => { if self.in-band && root.dragging { root.drag-over(); } }
+    changed is-bottom => { if self.is-bottom { root.bottom(); } }
     changed is-top => { if self.is-top { root.top(root.lead-y); } }
     changed lead-y => {
         if self.is-top { root.top(root.lead-y); }
@@ -520,7 +532,7 @@ export component Bubble inherits Rectangle {
             msg.header-title != "" ? 245px : 0px,
             msg.kind == "document" ? 300px : 0px,
             msg.kind == "voice" || msg.kind == "audio" ? 330px : 0px,
-            root.inline ? body-text.preferred-width + root.stamp-w + Density.pad-x * 2 + 10px : body-text.preferred-width + Density.pad-x * 2,
+            root.mark + (root.inline ? body-text.preferred-width + root.stamp-w + Density.pad-x * 2 + 10px : body-text.preferred-width + Density.pad-x * 2),
             msg.show-sender ? name.preferred-width + 28px : 0px,
             quoted ? 245px : 0px));
         height: root.inline ? body.y + body.height + 5px
@@ -575,7 +587,7 @@ export component Bubble inherits Rectangle {
             x: Density.pad-x; y: 5px; height: msg.show-sender ? Density.px(18px) : 0px;
             width: min(self.preferred-width, parent.width - Density.pad-x * 2);
             visible: msg.show-sender;
-            text: msg.sender; font-size: Density.px(13px); font-weight: 600; color: Theme.light ? msg.sender-color.darker(50%) : msg.sender-color;
+            text: msg.sender; font-size: Density.px(13px); font-weight: 600; color: People.ink(msg.sender-color);
             accessible-role: button; accessible-label: "Open profile of " + msg.sender;
             accessible-action-default => { root.action("avatar"); }
             TouchArea { mouse-cursor: pointer; clicked => { root.action("avatar"); } }
@@ -1039,12 +1051,17 @@ export component Bubble inherits Rectangle {
             }
         }
 
+        if msg.gone: Image {
+            x: Density.pad-x; y: body.y + (body.height - self.height) / 2;
+            width: Density.px(14px); height: self.width;
+            source: @image-url("../../../assets/icons/ban.svg"); colorize: stamp.ink;
+        }
         // The text, with WhatsApp formatting. It keeps text selection and
         // copy. Keys it does not use reach the window's shortcuts.
         body := FocusScope {
-            x: root.bare ? 8px : Density.pad-x;
+            x: root.bare ? 8px : Density.pad-x + root.mark;
             y: media.y + media.height + (media.height > 0 ? 6px : quoted ? 4px : msg.show-sender ? 0px : 1px);
-            width: root.inline ? body-text.preferred-width : parent.width - self.x * 2;
+            width: root.inline ? body-text.preferred-width : parent.width - self.x * 2 + root.mark;
             height: root.msg.body == "" ? 0px : body-text.preferred-height;
             visible: root.msg.body != "";
             // A triple-click selects for the text and focuses this scope,
@@ -1058,7 +1075,7 @@ export component Bubble inherits Rectangle {
                 width: parent.width; height: parent.height;
                 text: root.msg.styled;
                 default-font-size: Density.px(msg.emoji == 1 ? 46px : msg.emoji == 2 ? 40px : msg.emoji == 3 ? 34px : 15px);
-                default-color: Theme.text;
+                default-color: msg.gone ? stamp.ink : Theme.text;
                 link-color: Theme.link;
                 horizontal-alignment: root.msg.rtl ? TextHorizontalAlignment.right : TextHorizontalAlignment.left;
                 // While selecting, a click on the text toggles the message.
@@ -1106,7 +1123,7 @@ export component Bubble inherits Rectangle {
             // Delivery: clock while pending, one grey check when the server
             // has it, two grey checks when delivered, two blue checks when
             // read and a red alert that retries on click.
-            if root.msg.mine: Rectangle {
+            if root.msg.mine && !msg.gone: Rectangle {
                 width: 15px;
                 accessible-role: image;
                 accessible-label: msg.delivery == "failed" ? "Not sent. Retry" : msg.delivery == "sent" ? "Sent" : msg.delivery == "delivered" ? "Delivered" : msg.delivery == "read" ? "Read" : "Sending";
@@ -1148,7 +1165,7 @@ export component Bubble inherits Rectangle {
         background: msg.has-avatar ? transparent : Theme.light ? msg.sender-color.transparentize(78%) : msg.sender-color.darker(55%);
         accessible-role: button; accessible-label: "Open profile of " + msg.sender;
         if msg.has-avatar: Image { width: parent.width; height: parent.height; source: msg.avatar; image-fit: cover; }
-        if !msg.has-avatar: Label { text: msg.initials; font-size: Type.small; font-weight: 700; color: Theme.light ? msg.sender-color.darker(50%) : msg.sender-color; horizontal-alignment: center; }
+        if !msg.has-avatar: Label { text: msg.initials; font-size: Type.small; font-weight: 700; color: People.ink(msg.sender-color); horizontal-alignment: center; }
         TouchArea { mouse-cursor: pointer; clicked => { root.action("avatar"); } }
     }
 
