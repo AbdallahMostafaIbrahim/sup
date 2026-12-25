@@ -30,6 +30,9 @@ impl background::System for Still {
     fn autostart(&self) -> bool {
         false
     }
+    fn check_autostart(&self, done: Box<dyn FnOnce(bool) + Send>) {
+        done(false)
+    }
     fn set_autostart(&self, _on: bool) -> bool {
         true
     }

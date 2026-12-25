@@ -206,6 +206,8 @@ Caveats:
 
 Measured again on December 25, 2026, 0.1.5 against 0.1.6, same Mac and archive, window visible: with the window closed 466 MB became 174 MB, and with it open again 615 MB became 440 MB. Memory with the window open stayed at 440 MB. These runs draw to the screen, so they use more than the table's snapshot runs.
 
+Switching to Sup, measured on December 26, 2026 on 0.1.7 with a test bundle, the mock server and another window covering Sup: about 140 ms from the switch to the first drawn frame before, 20 to 35 ms now. Sup asked macOS whether it opens at login each time it came to the front, and drew nothing until the answer came. It now asks on another thread.
+
 Most of the footprint is graphics memory: 225 of 337 MB in one sample, plus 39 MB of window buffers. The likely cause is Skia's GPU cache, which may grow to 256 MB by default. Slint 1.19.1 has no setting for it. `SUP_RENDERER=skia-software` cuts the footprint to 127 MB, but animated stickers then use a full core, so the GPU stays the default.
 
 Proposal: ask Slint for a cache limit, or for a way to free GPU memory when the window closes. Its Skia renderer already has a function that frees it, but Slint does not expose it to apps.

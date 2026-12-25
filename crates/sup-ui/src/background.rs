@@ -43,6 +43,9 @@ pub trait System {
     /// Time since the last keyboard or mouse input.
     fn idle(&self) -> Duration;
     fn autostart(&self) -> bool;
+    /// Calls `done` on the UI thread with whether Sup opens at login. macOS
+    /// takes about 100 ms to answer, so this must not hold up the window.
+    fn check_autostart(&self, done: Box<dyn FnOnce(bool) + Send>);
     /// Returns false when Windows refused the change.
     fn set_autostart(&self, on: bool) -> bool;
     /// Calls `done` on the UI thread with Windows Hello's availability.
@@ -126,6 +129,10 @@ pub struct Background {
     lock: RefCell<Lock>,
     visible: Cell<bool>,
     hello_available: Cell<bool>,
+    /// Whether Sup opens at login, as last read.
+    autostart: Cell<bool>,
+    /// Counts the reads above, so a slow one cannot undo a newer one.
+    autostart_reads: Cell<u64>,
     /// A chat a notification asked for while locked.
     open_after_unlock: RefCell<Option<String>>,
     /// When the connection last came up, in Unix milliseconds.
@@ -186,7 +193,10 @@ pub fn focused() {
         }
         // The user may be back from System Settings.
         #[cfg(target_os = "macos")]
-        bg.sync_ui();
+        {
+            bg.check_autostart();
+            bg.sync_ui();
+        }
     });
 }
 
@@ -353,6 +363,8 @@ pub fn install(
         lock: RefCell::new(Lock::default()),
         visible: Cell::new(visible),
         hello_available: Cell::new(false),
+        autostart: Cell::new(false),
+        autostart_reads: Cell::new(0),
         open_after_unlock: RefCell::new(None),
         connected_at: Cell::new(0),
         dnd_step: Cell::new(None),
@@ -389,6 +401,7 @@ pub fn install(
             bg.sync_ui();
         })
     }));
+    bg.check_autostart();
     bg.sync_ui();
     bg
 }
@@ -1071,6 +1084,8 @@ impl Background {
                 if !self.system.set_autostart(on(value)) {
                     self.notify_user("Windows did not allow the change");
                 }
+                self.next_autostart_read();
+                self.autostart.set(self.system.autostart());
                 return self.sync_ui();
             }
             "open-data" => {
@@ -1266,6 +1281,25 @@ impl Background {
         }
     }
 
+    /// Number a new read. Answers to earlier ones no longer count.
+    fn next_autostart_read(&self) -> u64 {
+        let read = self.autostart_reads.get() + 1;
+        self.autostart_reads.set(read);
+        read
+    }
+
+    /// Read whether Sup opens at login without waiting for the answer.
+    fn check_autostart(&self) {
+        let read = self.next_autostart_read();
+        self.system.check_autostart(Box::new(move |on| {
+            with(|bg| {
+                if bg.autostart_reads.get() == read && bg.autostart.replace(on) != on {
+                    bg.sync_ui();
+                }
+            })
+        }));
+    }
+
     fn sync_ui(&self) {
         let Some(app) = self.app() else { return };
         let s = self.settings.borrow();
@@ -1323,7 +1357,7 @@ impl Background {
         a.set_on(s.mcp);
         a.set_level(s.mcp_level as i32);
         p.set_close_to_tray(s.close_to_tray);
-        p.set_autostart(self.system.autostart());
+        p.set_autostart(self.autostart.get());
         #[cfg(target_os = "macos")]
         {
             p.set_can_autostart(sup_platform::startup::available());
@@ -1527,6 +1561,12 @@ impl System for Desktop {
     }
     fn autostart(&self) -> bool {
         sup_platform::startup::autostart()
+    }
+    fn check_autostart(&self, done: Box<dyn FnOnce(bool) + Send>) {
+        std::thread::spawn(move || {
+            let on = sup_platform::startup::autostart();
+            let _ = slint::invoke_from_event_loop(move || done(on));
+        });
     }
     fn set_autostart(&self, on: bool) -> bool {
         use sup_platform::startup::{launch_command, set_autostart};

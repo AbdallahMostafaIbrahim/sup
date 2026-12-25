@@ -18,7 +18,13 @@ struct Fake {
     now: Rc<Cell<i64>>,
     idle: Rc<Cell<u64>>,
     autostart: Rc<Cell<bool>>,
+    /// How often the UI thread waited for the login item.
+    waits: Rc<Cell<usize>>,
+    checks: Checks,
 }
+
+/// Login item reads that have not been answered yet.
+type Checks = Rc<RefCell<Vec<Box<dyn FnOnce(bool) + Send>>>>;
 
 impl System for Fake {
     fn now_ms(&self) -> i64 {
@@ -31,7 +37,11 @@ impl System for Fake {
         Duration::from_secs(self.idle.get())
     }
     fn autostart(&self) -> bool {
+        self.waits.set(self.waits.get() + 1);
         self.autostart.get()
+    }
+    fn check_autostart(&self, done: Box<dyn FnOnce(bool) + Send>) {
+        self.checks.borrow_mut().push(done);
     }
     fn set_autostart(&self, on: bool) -> bool {
         self.autostart.set(on);
@@ -84,6 +94,8 @@ struct Rig {
     toasts: Log<String>,
     now: Rc<Cell<i64>>,
     idle: Rc<Cell<u64>>,
+    waits: Rc<Cell<usize>>,
+    checks: Checks,
 }
 
 fn rig() -> Rig {
@@ -99,10 +111,14 @@ fn rig() -> Rig {
     let toasts: Log<String> = Default::default();
     let now = Rc::new(Cell::new(NOW));
     let idle = Rc::new(Cell::new(0));
+    let waits = Rc::new(Cell::new(0));
+    let checks = Checks::default();
     let fake = Fake {
         now: now.clone(),
         idle: idle.clone(),
         autostart: Default::default(),
+        waits: waits.clone(),
+        checks: checks.clone(),
     };
     let bg = install(
         &app,
@@ -119,6 +135,8 @@ fn rig() -> Rig {
         toasts,
         now,
         idle,
+        waits,
+        checks,
     };
     deliver(&rig, Update::State(vec![]));
     rig
@@ -587,6 +605,31 @@ fn settings_open_from_the_keyboard_and_save_with_the_prefix() {
         saved(&r).last().unwrap(),
         &("settings.passcode".to_string(), None)
     );
+}
+
+#[test]
+fn coming_to_the_front_does_not_wait_for_the_login_item() {
+    let r = rig();
+    let prefs = r.app.global::<Prefs>();
+    r.checks.borrow_mut().clear();
+    focused();
+    r.bg.check_autostart();
+    assert_eq!(r.waits.get(), 0, "macOS takes about 100 ms to answer");
+    let last = r.checks.borrow_mut().pop().unwrap();
+    last(true);
+    assert!(prefs.get_autostart(), "the answer still reaches Settings");
+}
+
+#[test]
+fn a_late_login_item_answer_does_not_undo_a_change() {
+    let r = rig();
+    let prefs = r.app.global::<Prefs>();
+    r.bg.check_autostart();
+    prefs.invoke_set("autostart".into(), "on".into());
+    for done in r.checks.take() {
+        done(false);
+    }
+    assert!(prefs.get_autostart());
 }
 
 #[test]
