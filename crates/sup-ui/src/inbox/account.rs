@@ -75,9 +75,7 @@ pub(crate) fn choices(key: PrivacyKey, value: Option<&PrivacyValue>) -> (Vec<Str
 /// What the read receipts switch says about WhatsApp's setting and Sup's.
 pub(crate) fn receipts_note(whatsapp: Option<&PrivacyValue>, sup_on: bool) -> &'static str {
     match (whatsapp, sup_on) {
-        (Some(PrivacyValue::Nobody), _) => {
-            "Off for your account. Groups still get them from WhatsApp"
-        }
+        (Some(PrivacyValue::Nobody), _) => "Off for your account, on every device",
         (Some(PrivacyValue::Everyone), true) => "On for your account, on every device",
         (Some(PrivacyValue::Everyone), false) => {
             "Off in Sup only. Your phone and other devices still send them"
@@ -411,6 +409,9 @@ mod tests {
             receipts_note(Some(&PrivacyValue::Everyone), false),
             "Off in Sup only. Your phone and other devices still send them"
         );
-        assert!(receipts_note(Some(&PrivacyValue::Nobody), false).contains("Groups"));
+        assert_eq!(
+            receipts_note(Some(&PrivacyValue::Nobody), false),
+            "Off for your account, on every device"
+        );
     }
 }

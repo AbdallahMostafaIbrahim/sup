@@ -727,7 +727,12 @@ impl Inbox {
     fn collect_local_stars(&mut self) {
         let mut rows = vec![];
         for (chat, thread) in self.chats.iter().enumerate() {
-            for m in thread.borrow().messages().iter().filter(|m| m.starred) {
+            for m in thread
+                .borrow()
+                .messages()
+                .iter()
+                .filter(|m| m.starred && !m.deleted)
+            {
                 rows.push(Starred {
                     chat,
                     store_id: m.store_id,

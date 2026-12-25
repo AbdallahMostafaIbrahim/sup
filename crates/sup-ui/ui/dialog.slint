@@ -105,6 +105,11 @@ export component FieldLabel inherits Label {
     font-size: Type.small; font-weight: 600; color: Theme.text-soft;
 }
 
+// Where text starts: right for Arabic and Hebrew. See src/compose.rs.
+export global TextSide {
+    pure callback rtl(string) -> bool;
+}
+
 // A one-line field with its label above it: 18 px label, 6 px gap, 40 px
 // box. Stack fields 14 px apart.
 export component Field inherits Rectangle {
@@ -141,6 +146,7 @@ export component Field inherits Rectangle {
             input := SingleLine {
                 x: root.lead; width: parent.width - self.x - (root.opener.width > 0 ? 38px : 12px); height: parent.height;
                 font-size: Type.message; ink: Theme.text;
+                align: TextSide.rtl(self.text) ? right : left;
                 label: root.label != "" ? root.label : root.hint;
                 changed has-focus => { if self.has-focus && root.opener.width > 0 { if over.has-hover { root.opened(); } else { self.select-all(); } } }
                 accepted => { root.accepted(); }

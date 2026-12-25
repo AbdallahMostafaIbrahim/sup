@@ -285,6 +285,28 @@ export component ChatGhost inherits Rectangle {
 // this PC.
 export struct ListChip { key:string, label:string, count:int, custom:bool, synced:bool, tint:color }
 
+// The arrow over a cut edge of the chip row. The keyboard reaches every
+// chip by itself, so the arrow takes no Tab stop.
+component ChipMore inherits Rectangle {
+    in property <bool> back;
+    callback fired();
+    width: 40px;
+    background: root.back
+        ? @linear-gradient(90deg, Theme.panel 0%, Theme.panel 60%, Theme.panel.transparentize(100%) 100%)
+        : @linear-gradient(90deg, Theme.panel.transparentize(100%) 0%, Theme.panel 40%, Theme.panel 100%);
+    Rectangle {
+        x: root.back ? 0px : parent.width - self.width; width: 24px; height: 24px; border-radius: self.height / 2;
+        background: area.has-hover ? Theme.hover : transparent;
+        animate background { duration: Motion.quick; }
+        Image {
+            width: 14px; height: 14px; colorize: Theme.icon;
+            source: root.back ? @image-url("../../../assets/icons/chevron-left.svg") : @image-url("../../../assets/icons/chevron-right.svg");
+        }
+        area := TouchArea { mouse-cursor: pointer; clicked => { root.fired(); } }
+        Tip { active: area.has-hover && !area.pressed; text: root.back ? "Earlier filters" : "More filters"; }
+    }
+}
+
 // The chips in one row. A row wider than the panel scrolls sideways.
 // Drag a chip to reorder it; right-click for more.
 export component ChipBar inherits Rectangle {
@@ -304,6 +326,9 @@ export component ChipBar inherits Rectangle {
         if strip.width < w { return; }
         if x < -strip.content-x { strip.content-x = -x + 1px; }
         else if x + w > strip.width - strip.content-x { strip.content-x = min(0px, strip.width - x - w - 8px); }
+    }
+    function scroll(way: int) {
+        strip.content-x = clamp(strip.content-x + way * strip.width * 0.7, min(0px, strip.width - row.preferred-width - 2px), 0px);
     }
     accessible-role: tab-list;
     accessible-label: "Chat filters";
@@ -371,13 +396,14 @@ export component ChipBar inherits Rectangle {
             }
         }
     }
-    if row.preferred-width + strip.content-x > strip.width + 2px: Rectangle {
-        x: strip.width - self.width; width: 28px;
-        background: @linear-gradient(90deg, Theme.panel.transparentize(100%) 0%, Theme.panel 100%);
+    // More chips wait past an edge. The arrow brings them in.
+    if row.preferred-width + strip.content-x > strip.width + 2px: ChipMore {
+        x: strip.width - self.width;
+        fired => { root.scroll(-1); }
     }
-    if strip.content-x < -1px: Rectangle {
-        x: 0; width: 20px;
-        background: @linear-gradient(90deg, Theme.panel 0%, Theme.panel.transparentize(100%) 100%);
+    if strip.content-x < -2px: ChipMore {
+        x: 0; back: true;
+        fired => { root.scroll(1); }
     }
     // Outside the scrolling row, so it is always in reach.
     add-chip := Rectangle {

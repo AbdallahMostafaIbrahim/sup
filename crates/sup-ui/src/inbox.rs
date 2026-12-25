@@ -2237,7 +2237,7 @@ impl Inbox {
         }
         app.set_menu_keeps_focus(text_selected);
         app.set_menu_reaction(m.reaction_of(YOU).unwrap_or_default().into());
-        app.set_menu_strip(!multi);
+        app.set_menu_strip(!multi && !m.deleted);
         app.set_menu_entries(list(entries));
         app.set_menu_x(x);
         app.set_menu_y(y);
@@ -3323,6 +3323,9 @@ impl Inbox {
             }
             "reply" => {
                 let Some(id) = id else { return };
+                if self.chat().get(id).is_some_and(|m| m.deleted) {
+                    return;
+                }
                 {
                     let mut chat = self.chat();
                     if chat.editing.take().is_some() {

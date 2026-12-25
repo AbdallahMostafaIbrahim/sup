@@ -55,7 +55,7 @@ component ChatView inherits Rectangle {
     callback jump-pin();
     // What a click on a message asks for, and its right-click menu.
     callback act(string, int);
-    callback menu(int, length, length);
+    callback menu(int, bool, length, length);
     in property <length> gap: max(clamp(self.width * 0.046, 20px, 55px), (self.width - 920px) / 2);
     // The composer's height and the space under it. Messages run a little
     // way behind the composer, as in the main window.
@@ -112,7 +112,7 @@ component ChatView inherits Rectangle {
             can-react: false;
             action(a) => { root.act(a, row.id); }
             open-photo(x, y, w, h) => { root.act("open", row.id); }
-            menu(x, y) => { root.menu(row.id, x, y); }
+            menu(x, y) => { root.menu(row.id, row.body != "" && !row.gone, x, y); }
             top(y) => { root.top-id = row.id; root.top-y = y; }
             align-to(v) => { list.content-y = clamp(v, min(0px, list.visible-height - list.content-height), 0px); }
         }
@@ -241,13 +241,15 @@ export component ChatWindow inherits Window {
         bottom-room: compose.height + 16px;
         wall: root.wall;
         act(a, id) => { root.act(a, id); }
-        menu(id, x, y) => { root.menu-id = id; message-menu.show({ x: x, y: y }); }
+        menu(id, text, x, y) => { root.menu-id = id; root.menu-text = text; message-menu.show({ x: x, y: y }); }
     }
     private property <int> menu-id: -1;
+    // The message has text to copy.
+    private property <bool> menu-text;
     message-menu := ContextMenuArea {
         enabled: false;
         Menu {
-            MenuItem { title: "Copy"; activated => { root.act("copy", root.menu-id); } }
+            MenuItem { title: "Copy"; enabled: root.menu-text; activated => { root.act("copy", root.menu-id); } }
             MenuItem { title: "Show in the main window"; activated => { root.act("show", root.menu-id); } }
         }
     }

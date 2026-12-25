@@ -295,8 +295,13 @@ fn revoke_expiry_and_view_once_leave_no_text() {
     once.view_once = true;
     a.insert(&once).unwrap();
 
+    let id = a.messages("c1", None, 10).unwrap()[0].id;
+    a.star(id, true).unwrap();
+    assert_eq!(a.starred(10).unwrap().len(), 1);
+
     let revoked = a.revoke("c1", "gone").unwrap().unwrap();
     assert!(revoked.deleted && revoked.text.is_empty());
+    assert!(!revoked.starred && a.starred(10).unwrap().is_empty());
     assert!(
         a.revoke("c1", "gone").unwrap().is_none(),
         "revoking twice changes nothing"

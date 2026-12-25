@@ -1443,6 +1443,17 @@ fn synced_history_merges_in_time_and_queue_actions_work() {
     deleted.deleted = true;
     apply(Update::Changed(deleted));
     assert_eq!(row(&app, 1).body, "This message was deleted");
+    app.invoke_open_menu(row(&app, 1).id, 0.0, 0.0, false);
+    assert!(!app.get_menu_strip(), "no reactions on a deleted message");
+    let offered: Vec<_> = app
+        .get_menu_entries()
+        .iter()
+        .map(|e| e.action.to_string())
+        .collect();
+    for action in ["reply", "copy", "forward-message", "star", "unstar"] {
+        assert!(!offered.iter().any(|a| a == action), "{action} is offered");
+    }
+    app.invoke_dismiss();
     apply(Update::Removed {
         chat: MIRA.into(),
         id: 1,

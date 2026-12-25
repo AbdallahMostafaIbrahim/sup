@@ -488,10 +488,15 @@ component PasscodeForm inherits VerticalLayout {
         else if root.mode == "change" { Prefs.change-passcode(root.current, root.first, root.again); }
         else { Prefs.set-passcode(root.first, root.again); }
         if Prefs.passcode-error == "" { root.done(); }
+        // Start the wrong field over, so new typing does not add to it.
+        else if root.mode != "remove" && root.first != root.again { root.again = ""; root.next(2); }
+        else if root.mode == "remove" || (root.mode == "change" && root.first.character-count >= 4) { root.current = ""; root.next(0); }
     }
     padding: 12px; spacing: 8px;
     if root.mode != "new": Secret {
         hint: "Current passcode"; text <=> root.current;
+        property <int> turn: root.turn;
+        changed turn => { if root.to == 0 { self.focus(); } }
         init => { self.focus(); }
         accepted => { if root.mode == "remove" { root.send(); } else { root.next(1); } }
         escape => { root.done(); }
@@ -593,7 +598,7 @@ component PrivacyPage inherits VerticalLayout {
             toggled => { Prefs.set("appear-online", Prefs.appear-online ? "off" : "on"); }
         }
     }
-    Note { text: "Read receipts change your whole account. When off, Sup sends none. Your phone still sends them in groups."; }
+    Note { text: "Read receipts apply to your whole account. When they are off, you do not see other people's receipts either. Groups always send them."; }
     WhatsAppPrivacy {}
     Heading { text: "What I see"; }
     Group {

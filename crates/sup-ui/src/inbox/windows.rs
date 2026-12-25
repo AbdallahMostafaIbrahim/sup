@@ -245,7 +245,7 @@ impl Inbox {
         }
         match (action, file) {
             // Selecting needs the toolbar of the main window.
-            ("select" | "range" | "hold" | "context" | "reply", _) => {}
+            ("select" | "range" | "hold" | "context", _) => {}
             ("play", Some(sid)) => {
                 self.media.toggle_play(sid);
             }

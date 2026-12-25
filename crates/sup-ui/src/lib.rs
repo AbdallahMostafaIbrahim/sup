@@ -383,6 +383,7 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
         text::emoji_cluster_start(&text, cursor.max(0) as usize).map_or(-1, |s| s as i32)
     });
     app.on_text_rtl(|text| compose::rtl(&text));
+    app.global::<TextSide>().on_rtl(|text| compose::rtl(&text));
     app.global::<QuickReplies>()
         .on_rtl(|text| compose::rtl(&text));
     on!(on_composer_format, |s, app, marker| s

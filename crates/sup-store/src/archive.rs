@@ -3107,7 +3107,7 @@ impl Archive {
                  media_seconds = NULL, media_width = NULL, media_height = NULL,
                  media_thumb = NULL, media_handle = NULL, rich = NULL, rich_thumb = NULL,
                  header = NULL, flags = 0, media_pages = NULL, pinned_at = 0, played = 0,
-                 media_sound = NULL
+                 media_sound = NULL, starred = 0
              WHERE chat = ?1 AND remote_id = ?2 AND deleted = 0",
             params![chat, remote_id],
         )?;
@@ -3398,7 +3398,7 @@ impl Archive {
     pub fn starred(&self, limit: usize) -> Result<Vec<StoredMessage>> {
         let mut rows: Vec<StoredMessage> = self.read(|c| {
             c.prepare_cached(&format!(
-                "SELECT {COLUMNS} FROM messages WHERE starred = 1 ORDER BY ts DESC, id DESC LIMIT ?1"
+                "SELECT {COLUMNS} FROM messages WHERE starred = 1 AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT ?1"
             ))?
             .query_map([limit as i64], message)?
             .collect()

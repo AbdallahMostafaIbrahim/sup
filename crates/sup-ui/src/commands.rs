@@ -105,6 +105,8 @@ pub fn message_group(id: &str) -> u8 {
 pub struct Ctx {
     /// A message is the target: the focused row or the one under the menu.
     pub message: bool,
+    /// Only the placeholder of that message is left.
+    pub deleted: bool,
     pub mine: bool,
     pub has_text: bool,
     pub file: bool,
@@ -916,7 +918,7 @@ pub static ACTIONS: &[Action] = &[
             Group::Messages,
             "R",
             Scope::History,
-            |c| c.message,
+            |c| c.message && !c.deleted,
         ),
         Menu::Message,
         "reply",

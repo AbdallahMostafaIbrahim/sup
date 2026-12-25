@@ -525,3 +525,69 @@ fn chat_rows_slide_when_one_moves_up() {
             .all(|c| c.moved == 0 && !c.fresh)
     );
 }
+
+#[test]
+fn a_click_on_the_edge_of_the_list_keeps_its_width() {
+    let (app, _) = demo();
+    size(&app, 1280.0);
+    wait(400);
+    // Just inside the list, which is 350 wide in a window of 1280.
+    let edge = 349.0;
+    let send = |event| app.window().dispatch_event(event);
+    let at = |x: f32| slint::LogicalPosition::new(x, 400.0);
+    let button = slint::platform::PointerEventButton::Left;
+    let press = |x: f32| {
+        send(WindowEvent::PointerMoved { position: at(x) });
+        send(WindowEvent::PointerPressed {
+            position: at(x),
+            button,
+        });
+    };
+    let release = |x: f32| {
+        send(WindowEvent::PointerReleased {
+            position: at(x),
+            button,
+        })
+    };
+    press(edge);
+    send(WindowEvent::PointerMoved {
+        position: at(edge + 2.0),
+    });
+    release(edge + 2.0);
+    assert_eq!(app.get_side_pref(), 0.0, "a click is not a drag");
+    wait(800);
+    press(edge);
+    for x in [20.0, 40.0, 60.0] {
+        send(WindowEvent::PointerMoved {
+            position: at(edge + x),
+        });
+    }
+    release(edge + 60.0);
+    let width = app.get_side_pref();
+    assert!((width - edge - 60.0).abs() < 2.0, "dragged to {width}");
+}
+
+#[test]
+fn closing_the_slide_over_list_clears_selected_chats() {
+    let (app, _) = demo();
+    size(&app, 740.0);
+    app.invoke_chat_click(1, true, false);
+    app.invoke_chat_click(2, true, false);
+    wait(400);
+    assert!(app.get_peek(), "selecting opens the list with its toolbar");
+    app.invoke_dismiss();
+    wait(400);
+    assert!(!app.get_peek());
+    assert_eq!(app.get_bulk().count, 0);
+}
+
+#[test]
+fn the_guide_starts_on_a_shortcut_that_can_change() {
+    let (app, state) = demo();
+    state.borrow_mut().open_guide(&app);
+    let row = app
+        .get_guide_rows()
+        .row_data(app.get_guide_index() as usize)
+        .unwrap();
+    assert!(!row.fixed && !row.header);
+}

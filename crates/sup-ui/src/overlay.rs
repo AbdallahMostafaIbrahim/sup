@@ -7,7 +7,7 @@ use crate::{
     App, Cap, GuideRow, PaletteItem,
     commands::{self, ACTIONS, Ctx, Group, Menu, Part, Refusal, Scope, action, display, fuzzy},
 };
-use slint::{ComponentHandle, ModelRc};
+use slint::{ComponentHandle, Model, ModelRc};
 use sup_core::{Delivery, Media, MessageId};
 use sup_engine::Request;
 
@@ -194,7 +194,7 @@ impl Inbox {
                 ctx.poll = matches!(m.extra.rich, Some(sup_core::Rich::Poll(_)));
                 ctx.event = matches!(&m.extra.rich, Some(sup_core::Rich::Card(c)) if c.is_event());
             }
-            ctx.has_text = m.has_text();
+            ctx.has_text = m.has_text() && !m.deleted;
             ctx.file = m.media.as_ref().is_some_and(Media::is_file);
             ctx.photo = m.photo().is_some();
             // Synced media: what the cache and the engine can do with it.
@@ -217,7 +217,7 @@ impl Inbox {
                 ctx.gif = self.media.info(sid).is_some_and(|i| i.gif)
                     && !matches!(self.media.state(sid), Some(State::Gone(_)));
             }
-            ctx.forwardable = m.forwardable;
+            ctx.forwardable = m.forwardable && !m.deleted;
             ctx.album = chat
                 .position(m.id)
                 .is_some_and(|p| match crate::rich::album(&chat, p) {
@@ -234,8 +234,9 @@ impl Inbox {
                 && !m.deleted
                 && sup_protocol::now_ms() - m.ts <= sup_engine::REVOKE_WINDOW_MS;
             ctx.selected = chat.selected.contains(&m.id);
-            ctx.starred = m.starred;
-            ctx.starrable = m.store_id.is_some() || !synced;
+            ctx.deleted = m.deleted;
+            ctx.starred = m.starred && !m.deleted;
+            ctx.starrable = !m.deleted && (m.store_id.is_some() || !synced);
             if let Some(favorite) = self.sticker_favorite(m) {
                 ctx.sticker = true;
                 ctx.sticker_favorite = favorite;
@@ -720,8 +721,13 @@ impl Inbox {
         app.set_guide_query("".into());
         app.set_guide_note("".into());
         app.set_guide_capturing(false);
-        app.set_guide_index(1);
         self.guide_changed(app);
+        // Start on a shortcut that can change.
+        let rows = app.get_guide_rows();
+        let first = (0..rows.row_count())
+            .find(|&i| rows.row_data(i).is_some_and(|r| !r.header && !r.fixed))
+            .unwrap_or(1);
+        app.set_guide_index(first as i32);
         self.open_modal(app, "shortcuts");
     }
 

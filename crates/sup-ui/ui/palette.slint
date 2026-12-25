@@ -211,7 +211,7 @@ export component Guide inherits Rectangle {
                     clicked => { root.index = i; field.focus(); }
                     double-clicked => { if !row.fixed { root.capture(row.id); } }
                 }
-                Label { x: 12px; width: parent.width - cap.width - 36px; text: row.label; }
+                Label { x: 12px; width: parent.width - cap.width - 36px; text: row.label; color: row.fixed ? Theme.muted : Theme.text; }
                 cap := Rectangle {
                     x: parent.width - self.width - 8px; y: (parent.height - self.height) / 2;
                     width: combo.width + 8px; height: 26px; border-radius: Radius.sm;
