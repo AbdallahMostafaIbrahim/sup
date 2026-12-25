@@ -1,5 +1,10 @@
 name: Windows
-on: [push, pull_request]
+# Tags are left out: release.yml checks the tagged commit, and the push to its
+# branch already ran this workflow.
+on:
+  push:
+    branches: ['**']
+  pull_request:
 
 permissions:
   contents: read
