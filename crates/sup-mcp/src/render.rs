@@ -172,6 +172,117 @@ fn rich(names: &Names, m: &StoredMessage, account: &str, out: &mut Map<String, V
     out.insert(key.into(), value);
 }
 
+/// Whether an `@` mention's digits stand for this account. They are its
+/// number, or its hidden ID in groups that hide numbers.
+fn is_me(names: &Names, digits: &str, account: &str) -> bool {
+    let number = sup_protocol::user_part(account);
+    !number.is_empty()
+        && (digits == number
+            || names
+                .pn(&format!("{digits}@lid"))
+                .is_some_and(|pn| sup_protocol::user_part(pn) == number))
+}
+
+/// Whether a message mentions this account or answers one of its messages.
+pub fn for_me(view: &View, names: &Names, m: &StoredMessage) -> bool {
+    // Not `m.mentions`: those are people with a known name, and Sup may
+    // hold none for the account itself.
+    !m.deleted
+        && sup_protocol::mention_tokens(&m.text)
+            .into_iter()
+            .any(|digits| is_me(names, digits, &view.account))
+        || m.quote.as_ref().is_some_and(|q| {
+            view.archive
+                .find(&m.chat, q)
+                .ok()
+                .flatten()
+                .is_some_and(|q| q.from_me)
+        })
+}
+
+/// A message object as one line: `#12 2026-12-24T14:05 Mira: text`. Newlines
+/// inside the text become ` / `, so a line is always one message.
+pub fn line(m: &Value) -> String {
+    use std::fmt::Write;
+    let text = |v: &Value| v.as_str().unwrap_or_default().replace('\n', " / ");
+    let time = m["time"].as_str().unwrap_or_default();
+    let mut out = format!(
+        "#{} {} {}:",
+        m["id"],
+        time.get(..16).unwrap_or(time),
+        text(&m["from"]["name"])
+    );
+    let mut add = |s: String| {
+        let _ = write!(out, " {s}");
+    };
+    if m["reply_to"]["id"].is_i64() {
+        add(format!("(reply to #{})", m["reply_to"]["id"]));
+    }
+    for key in ["deleted", "view_once", "expired", "forwarded", "edited"] {
+        if m[key] == true {
+            add(format!("({})", key.replace('_', " ")));
+        }
+    }
+    let media = &m["media"];
+    if let Some(kind) = media["kind"].as_str() {
+        let mut about = kind.to_owned();
+        if let Some(name) = media["file_name"].as_str() {
+            let _ = write!(about, " {name}");
+        }
+        if let Some(s) = media["seconds"].as_i64() {
+            let _ = write!(about, " {}:{:02}", s / 60, s % 60);
+        }
+        add(format!("[{about}]"));
+        let said = text(&media["untrusted_transcript"]);
+        if !said.is_empty() {
+            add(format!("(transcript) {said}"));
+        }
+    }
+    // Polls, events, places, contacts, notices and the like stay whole.
+    for key in [
+        "location",
+        "contacts",
+        "poll",
+        "event",
+        "card",
+        "notice",
+        "call",
+        "unsupported",
+    ] {
+        match &m[key] {
+            Value::Null => {}
+            Value::String(s) => add(format!("[{key}: {}]", s.replace('\n', " / "))),
+            v => add(format!("[{key}: {v}]")),
+        }
+    }
+    let said = text(&m["untrusted_text"]);
+    if !said.is_empty() {
+        add(said);
+    }
+    if m["text_truncated"] == true || m["media"]["transcript_truncated"] == true {
+        add("(cut, see get_message)".into());
+    }
+    let reactions: Vec<&str> = m["reactions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| r["emoji"].as_str())
+        .collect();
+    if !reactions.is_empty() {
+        add(format!("{{{}}}", reactions.join("")));
+    }
+    out
+}
+
+/// Put `messages` into `out`, as objects or as lines.
+pub fn put(out: &mut Value, messages: Vec<Value>, brief: bool) {
+    if brief {
+        out["untrusted_lines"] = messages.iter().map(line).collect();
+    } else {
+        out["messages"] = messages.into();
+    }
+}
+
 pub struct Shown<'a> {
     pub view: &'a View<'a>,
     pub names: &'a Names,
@@ -233,6 +344,10 @@ impl Shown<'_> {
         put("disappears", m.expires_at.map_or(Value::Null, time));
         if let Some(i) = &m.media {
             let cached = view.media.contains(&m.chat, &m.remote_id).unwrap_or(false);
+            // What it says, once transcribe wrote that down.
+            let said = view.archive.transcript(m.id).ok().flatten();
+            let silent = said.as_deref() == Some("");
+            let (said, more) = cut(&clean(&said.unwrap_or_default()), self.text);
             put(
                 "media",
                 json!({
@@ -243,6 +358,9 @@ impl Shown<'_> {
                     "height": (i.height > 0).then_some(i.height),
                     "pages": (i.pages > 0).then_some(i.pages),
                     "on_this_pc": cached,
+                    "untrusted_transcript": said,
+                    "transcript_truncated": more.then_some(true),
+                    "no_speech": silent.then_some(true),
                 }),
             );
         }
@@ -282,6 +400,9 @@ impl Shown<'_> {
                 })
                 .collect(),
         );
+        if !m.from_me && sup_protocol::is_group(&m.chat) && for_me(view, names, m) {
+            out.insert("for_me".into(), true.into());
+        }
         rich(names, m, &view.account, &mut out);
         slim(Value::Object(out))
     }
@@ -314,6 +435,27 @@ impl Shown<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_holds_one_message() {
+        let m = json!({"id": 7, "time": "2026-12-24T14:05:09+02:00", "from": {"name": "Mira"},
+            "reply_to": {"id": 3}, "media": {"kind": "voice", "seconds": 65},
+            "untrusted_text": "one\ntwo", "reactions": [{"emoji": "👍"}, {"emoji": "❤"}]});
+        assert_eq!(
+            line(&m),
+            "#7 2026-12-24T14:05 Mira: (reply to #3) [voice 1:05] one / two {👍❤}"
+        );
+        let mut heard = json!({"id": 9, "from": {"name": "me"}});
+        heard["media"] = json!({"kind": "voice", "seconds": 40, "untrusted_transcript": "[0:00] أهلا\n[0:35] ok"});
+        assert_eq!(
+            line(&heard),
+            "#9  me: [voice 0:40] (transcript) [0:00] أهلا / [0:35] ok"
+        );
+        assert_eq!(
+            line(&json!({"id": 8, "from": {"name": "me"}, "deleted": true})),
+            "#8  me: (deleted)"
+        );
+    }
 
     #[test]
     fn hidden_characters_drop_and_arabic_stays() {

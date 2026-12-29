@@ -12,7 +12,10 @@ import {ProfileView, CommonGroup, Card, Para, InfoLine, ActionTile, Badges, Abou
 
 // `saved` is false for people outside the address book. `detail` is the
 // name they chose or their number.
-export struct Member { name:string, role:string, initials:string, tint:color, photo:image, you:bool, saved:bool, detail:string, picked:bool }
+// `head` is a heading over the row, for the first of a kind.
+export struct Member { head:string, name:string, role:string, initials:string, tint:color, photo:image, you:bool, saved:bool, detail:string, picked:bool }
+// A filter over the member list and how many it fits.
+export struct MemberChip { key:string, label:string, count:int, on:bool }
 // A shared photo, video, file or link. `id` is its archive ID, -1 when
 // not synced; `msg` is the loaded message, -1 when not loaded. `state` is
 // "" when the file is on this PC, else "remote", "loading", "expired",
@@ -117,6 +120,75 @@ component PickMark inherits Rectangle {
     }
 }
 
+// The filters over the member list, in one row that scrolls sideways. The
+// wheel scrolls it too. Arrows over a cut edge bring in the rest.
+component MemberChips inherits Rectangle {
+    in property <[MemberChip]> chips;
+    callback pick(string);
+    height: 30px;
+    clip: true;
+    private property <length> most: max(0px, line.preferred-width - root.width);
+    private property <length> at;
+    private property <length> x-now: min(root.at, root.most);
+    animate x-now { duration: Motion.slide; easing: Ease.glide; }
+    function reveal(x: length, w: length) {
+        if x < root.at { root.at = max(0px, x - 28px); }
+        else if x + w > root.at + root.width { root.at = min(root.most, x + w - root.width + 28px); }
+    }
+    accessible-role: groupbox;
+    accessible-label: "Filter members";
+    TouchArea {
+        scroll-event(e) => {
+            if root.most <= 0px || (e.delta-x == 0px && !e.modifiers.shift) { return reject; }
+            root.at = clamp(root.at - (e.delta-x != 0px ? e.delta-x : e.delta-y), 0px, root.most);
+            return accept;
+        }
+    }
+    line := HorizontalLayout {
+        x: -root.x-now; width: self.preferred-width; spacing: 6px;
+        for chip in root.chips: Rectangle {
+            width: name.preferred-width + count.preferred-width + 30px; height: 28px; y: 1px;
+            border-radius: self.height / 2; border-width: 1px;
+            border-color: chip.on ? Theme.mint.transparentize(70%) : transparent;
+            background: chip.on ? Theme.mint-deep : hit.has-hover ? Theme.hover : Theme.surface;
+            animate background { duration: Motion.quick; }
+            transform-scale: hit.pressed ? Motion.press-small : 1;
+            transform-origin: { x: self.width / 2, y: self.height / 2 };
+            animate transform-scale { duration: hit.pressed ? Motion.press-in : Motion.press-out; easing: Ease.soft; }
+            accessible-role: button; accessible-checkable: true; accessible-checked: chip.on;
+            accessible-label: chip.label + ", " + chip.count;
+            accessible-action-default => { root.pick(chip.key); }
+            name := Text { x: 12px; text: chip.label; font-size: Type.body; font-weight: 600; color: chip.on ? Theme.mint : Theme.text-soft; vertical-alignment: center; }
+            count := Text { x: name.x + name.preferred-width + 6px; text: chip.count; font-size: Type.small; color: chip.on ? Theme.mint : Theme.muted; vertical-alignment: center; }
+            KeyButton {
+                radius: 14px; activate => { root.pick(chip.key); }
+                changed has-focus => { if self.has-focus { root.reveal(parent.x, parent.width); } }
+            }
+            hit := TouchArea { mouse-cursor: pointer; clicked => { root.pick(chip.key); } }
+        }
+    }
+    for back in [true, false]: edge := Rectangle {
+        property <bool> open: back ? root.x-now > 2px : root.x-now < root.most - 2px;
+        visible: self.open; width: 40px; height: parent.height;
+        x: back ? 0px : parent.width - self.width;
+        background: back
+            ? @linear-gradient(90deg, Theme.panel 0%, Theme.panel 55%, Theme.panel.transparentize(100%) 100%)
+            : @linear-gradient(90deg, Theme.panel.transparentize(100%) 0%, Theme.panel 45%, Theme.panel 100%);
+        Rectangle {
+            x: back ? 0px : parent.width - self.width; width: 24px; height: 24px; border-radius: self.height / 2;
+            background: more.has-hover ? Theme.hover : transparent;
+            Image {
+                width: 14px; height: 14px; colorize: Theme.icon;
+                source: back ? @image-url("../../../assets/icons/chevron-left.svg") : @image-url("../../../assets/icons/chevron-right.svg");
+            }
+            more := TouchArea {
+                enabled: edge.open; mouse-cursor: pointer;
+                clicked => { root.at = clamp(root.at + (back ? -0.7 : 0.7) * root.width, 0px, root.most); }
+            }
+        }
+    }
+}
+
 // What a file that is not on this PC shows: a spinner while it downloads,
 // else an icon for getting it. Expired files come from the phone.
 component FileState inherits Rectangle {
@@ -171,6 +243,7 @@ export component Details inherits Rectangle {
     in property <string> key;
     in property <[Member]> members;
     in property <int> member-count;
+    in property <[MemberChip]> member-chips;
     in property <[Shared]> media;
     in property <[Shared]> files;
     in property <[Shared]> links;
@@ -270,10 +343,18 @@ export component Details inherits Rectangle {
                 changed content-y => { root.scroll-y = self.content-y; }
                 property <int> epoch: root.epoch;
                 changed epoch => { self.content-y = 0; }
+                // Photos load for the rows in view.
+                property <int> seen: max(0, floor((-self.content-y - root.pad) / (Density.px(52px) * 8)) * 8);
+                changed seen => { root.act("members-seen", self.seen); }
                 for m[i] in root.members: Rectangle {
-                    height: Density.px(52px) + (i == 0 ? root.pad : 0px); width: member-list.visible-width - 12px;
+                    property <length> above: (i == 0 ? root.pad : 0px) + (m.head != "" ? Density.px(32px) : 0px);
+                    height: Density.px(52px) + self.above; width: member-list.visible-width - 12px;
+                    if m.head != "": Label {
+                        x: 8px; y: parent.above - Density.px(26px); height: Density.px(22px); width: parent.width - 16px;
+                        text: m.head; font-size: Type.small; font-weight: 600; color: Theme.muted;
+                    }
                     Rectangle {
-                        y: i == 0 ? root.pad : 0px; height: Density.px(52px);
+                        y: parent.above; height: Density.px(52px);
                         accessible-role: button;
                         property <bool> shift;
                         property <bool> ctrl;
@@ -519,10 +600,10 @@ export component Details inherits Rectangle {
                     : root.shown == "media" ? @image-url("../../../assets/icons/image.svg")
                     : root.shown == "files" ? @image-url("../../../assets/icons/file-text.svg")
                     : @image-url("../../../assets/icons/link.svg");
-                title: root.shown == "members" ? (root.query != "" ? "No matching members" : "No members yet")
+                title: root.shown == "members" ? (root.member-count > 0 ? "No matching members" : "No members yet")
                     : root.shown == "media" ? "No photos or videos yet"
                     : root.shown == "files" ? "No files yet" : "No links yet";
-                note: root.shown == "members" ? (root.query != "" ? "Try another name." : "They show once WhatsApp sends them.")
+                note: root.shown == "members" ? (root.member-count > 0 ? "Try another name or filter." : "They show once WhatsApp sends them.")
                     : root.shown == "media" ? "Photos and videos from this chat show here."
                     : root.shown == "files" ? "Documents from this chat show here." : "Links from the loaded messages show here.";
             }
@@ -704,7 +785,7 @@ export component Details inherits Rectangle {
                         x: parent.width - self.preferred-width - 3px; y: (parent.height - self.height) / 2; height: 30px; spacing: 0px;
                         IconBtn {
                             width: 30px; height: 30px; glyph: 16px;
-                            icon: @image-url("../../../assets/icons/check-check.svg"); label: "Select all members";
+                            icon: @image-url("../../../assets/icons/check-check.svg"); label: "Select all " + root.members.length + " shown";
                             fired => { root.act("members-all", -1); }
                         }
                         IconBtn {
@@ -727,6 +808,10 @@ export component Details inherits Rectangle {
                     query <=> root.query;
                     changed-query => { root.search-members(); }
                     close => { self.query = ""; root.search-members(); }
+                }
+                if root.shown == "members" && root.member-picks == 0 && root.member-chips.length > 1: MemberChips {
+                    chips: root.member-chips;
+                    pick(key) => { root.act("members-filter:" + key, -1); }
                 }
                 // The count and Select above shared items, or the selection bar.
                 if root.sharing > 0 || (root.sharing == 0 && root.choosing && root.shown != "members" && root.shown != "info"): PickRow {

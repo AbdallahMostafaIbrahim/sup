@@ -3,3 +3,7 @@
 # to LSMinimumSystemVersion in scripts/package-macos.sh.
 [env]
 MACOSX_DEPLOYMENT_TARGET = "13.0"
+# The speech engine must not tune itself to the PC that builds it, or a
+# release could use instructions the user's processor lacks. ggml then
+# targets AVX2, which sup-speech checks for before it loads a model.
+TRANSCRIBE_CMAKE_ARGS = "-DGGML_NATIVE=OFF"

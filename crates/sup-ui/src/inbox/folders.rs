@@ -219,6 +219,72 @@ impl Inbox {
         }
     }
 
+    /// A folder change an assistant asked for. Answers with every folder.
+    pub fn change_folder(
+        &mut self,
+        app: &App,
+        change: sup_mcp::FolderChange,
+    ) -> Result<serde_json::Value, String> {
+        use crate::folders::clean_name;
+        use sup_mcp::FolderChange as To;
+        let old = self.folders.clone();
+        let named = |name: &str, except: &str| {
+            let name = clean_name(name);
+            if name.is_empty() {
+                return Err("Give the folder a name".to_string());
+            }
+            if old.name_taken(&name, except) {
+                return Err(format!("A folder or list named {name} exists already"));
+            }
+            Ok(name)
+        };
+        let known = |id: u32| {
+            old.get(id)
+                .cloned()
+                .ok_or_else(|| "There is no folder with this ID".to_string())
+        };
+        match change {
+            To::Create { name, chats } => {
+                let name = named(&name, "")?;
+                self.folders.create(&name, chats);
+            }
+            To::Rename { id, name } => {
+                let folder = known(id)?;
+                let name = named(&name, &folder.key())?;
+                self.folders.update(id, &name, folder.chats);
+            }
+            To::Chats { id, chats, on } => {
+                let mut folder = known(id)?;
+                folder.chats.retain(|c| !chats.contains(c));
+                if on {
+                    folder.chats.extend(chats);
+                }
+                self.folders.update(id, &folder.name, folder.chats);
+            }
+            To::Move { id, to } => {
+                let folder = known(id)?;
+                self.folders.place_chip(&folder.key(), to);
+            }
+            To::Delete(id) => {
+                known(id)?;
+                self.folders.delete(id);
+            }
+        }
+        self.save_folders(&old);
+        self.render(app);
+        Ok(self
+            .folders
+            .list
+            .iter()
+            .map(|f| {
+                serde_json::json!({
+                    "folder_id": f.id, "name": f.name, "chats": f.chats,
+                    "position": self.folders.order.iter().position(|k| *k == f.key()),
+                })
+            })
+            .collect())
+    }
+
     /// Chip, folder, favorite, selection and sender actions. Returns false
     /// for other actions.
     pub(super) fn folders_action(&mut self, app: &App, action: &str) -> bool {

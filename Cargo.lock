@@ -6048,7 +6048,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "sup"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "ico",
  "resvg",
@@ -6062,13 +6062,14 @@ dependencies = [
 
 [[package]]
 name = "sup-bench"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "criterion",
  "egui",
  "libc",
  "sup-core",
  "sup-embed",
+ "sup-speech",
  "sup-store",
  "tempfile",
  "windows-sys 0.61.2",
@@ -6076,11 +6077,11 @@ dependencies = [
 
 [[package]]
 name = "sup-core"
-version = "0.1.8"
+version = "0.1.9"
 
 [[package]]
 name = "sup-embed"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "rayon",
  "rten",
@@ -6094,7 +6095,7 @@ dependencies = [
 
 [[package]]
 name = "sup-engine"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "image",
  "rustls",
@@ -6111,7 +6112,7 @@ dependencies = [
 
 [[package]]
 name = "sup-mcp"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -6130,7 +6131,7 @@ dependencies = [
 
 [[package]]
 name = "sup-platform"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "aes-gcm",
  "block2 0.6.2",
@@ -6155,7 +6156,7 @@ dependencies = [
 
 [[package]]
 name = "sup-protocol"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "getrandom 0.4.4",
  "hex",
@@ -6164,8 +6165,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "sup-speech"
+version = "0.1.9"
+dependencies = [
+ "sup-platform",
+ "sup-update",
+ "tempfile",
+ "transcribe-cpp",
+]
+
+[[package]]
 name = "sup-store"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "getrandom 0.4.4",
  "hex",
@@ -6179,7 +6190,7 @@ dependencies = [
 
 [[package]]
 name = "sup-ui"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "arboard",
  "argon2",
@@ -6220,6 +6231,7 @@ dependencies = [
  "sup-mcp",
  "sup-platform",
  "sup-protocol",
+ "sup-speech",
  "sup-store",
  "sup-update",
  "sup-wa",
@@ -6233,7 +6245,7 @@ dependencies = [
 
 [[package]]
 name = "sup-update"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "hex",
  "libc",
@@ -6248,7 +6260,7 @@ dependencies = [
 
 [[package]]
 name = "sup-wa"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "diesel",
  "sup-protocol",
@@ -6836,6 +6848,34 @@ name = "tracing-core"
 version = "0.1.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
+
+[[package]]
+name = "transcribe-cpp"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed958c9cb5e615db6d234747d45c02d20dafd7f61a67a89fde9c4cba4523ebba"
+dependencies = [
+ "log",
+ "thiserror 2.0.21",
+ "transcribe-cpp-sys",
+ "transcribe-cpp-types",
+]
+
+[[package]]
+name = "transcribe-cpp-sys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f20aca77f01e07a7080ee850286b03518e65514b7478348287d2c7a7c69473e"
+dependencies = [
+ "cmake",
+ "serde_json",
+]
+
+[[package]]
+name = "transcribe-cpp-types"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e7f97482b15eaef61f3233de7ddbf6b0fcef437e87df2f714408c4b79112d91"
 
 [[package]]
 name = "ttf-parser"

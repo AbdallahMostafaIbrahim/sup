@@ -393,6 +393,61 @@ fn shared_views_update_when_the_open_chat_sends() {
 }
 
 #[test]
+fn a_reaction_shows_who_reacted_and_changes_nothing() {
+    use crate::Reactors;
+    let (app, _) = demo();
+    app.invoke_open_chat(1);
+    let messages = app.get_messages();
+    let (index, row) = (0..messages.row_count())
+        .map(|i| (i, messages.row_data(i).unwrap()))
+        .find(|(_, m)| m.reactions.row_count() > 0)
+        .expect("a message with reactions");
+    let chips = |app: &App| -> Vec<(String, i32, bool)> {
+        let r = app.get_messages().row_data(index).unwrap().reactions;
+        (0..r.row_count())
+            .map(|i| r.row_data(i).unwrap())
+            .map(|c| (c.emoji.to_string(), c.count, c.mine))
+            .collect()
+    };
+    let before = chips(&app);
+    let emoji = before[0].0.clone();
+    app.invoke_action(format!("reactions:{emoji}").into(), row.id);
+    assert_eq!(app.get_modal(), "reactions");
+    let view = app.global::<Reactors>();
+    assert_eq!(view.get_people().row_count() as i32, before[0].1);
+    assert!(view.get_people().iter().all(|p| p.emoji == emoji));
+    assert_eq!(chips(&app), before, "looking changes no reaction");
+    // The All tab lists everyone.
+    view.invoke_act("tab".into(), 0);
+    let all: i32 = before.iter().map(|c| c.1).sum();
+    assert_eq!(view.get_people().row_count() as i32, all);
+}
+
+#[test]
+fn member_filters_narrow_the_list_and_combine() {
+    let (app, _) = demo();
+    app.invoke_open_chat(4);
+    app.invoke_toggle_info();
+    settle();
+    let names = |app: &App| -> Vec<String> {
+        app.get_details_members()
+            .iter()
+            .map(|m| m.name.to_string())
+            .collect()
+    };
+    let all = names(&app);
+    let chips: Vec<_> = app.get_details_member_chips().iter().collect();
+    assert!(!chips.is_empty());
+    for chip in &chips {
+        app.invoke_action(format!("details-members-filter:{}", chip.key).into(), -1);
+        assert_eq!(names(&app).len() as i32, chip.count, "{}", chip.label);
+        assert!(names(&app).iter().all(|n| all.contains(n)));
+        app.invoke_action(format!("details-members-filter:{}", chip.key).into(), -1);
+        assert_eq!(names(&app), all, "{} off again", chip.label);
+    }
+}
+
+#[test]
 fn details_show_members_and_toggle_chat_state() {
     let (app, _) = demo();
     app.invoke_open_chat(4);
@@ -859,6 +914,56 @@ fn a_blocked_chat_offers_to_unblock_and_sends_nothing() {
     assert!(!app.get_chat_blocked() && !window.get_blocked());
     app.invoke_send();
     assert!(sent(&log));
+}
+
+#[test]
+fn a_clicked_message_in_a_chat_window_leaves_the_shortcuts_working() {
+    use slint::platform::{Key, PointerEventButton, WindowEvent};
+    let (app, state) = demo();
+    app.invoke_open_chat(0);
+    state.borrow_mut().open_window(&app, 2);
+    settle();
+    let window = state.borrow().windows_for_test()[0].clone_strong();
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(520.0, 720.0));
+    settle();
+    let send = |e| window.window().dispatch_event(e);
+    let ctrl = |text: &str| {
+        for text in [Key::Control.into(), slint::SharedString::from(text)] {
+            send(WindowEvent::KeyPressed { text });
+        }
+        for text in [slint::SharedString::from(text), Key::Control.into()] {
+            send(WindowEvent::KeyReleased { text });
+        }
+    };
+    // Click over the messages until one takes the focus from the composer,
+    // which shows as a letter that types nothing.
+    let click = |x: f32, y: f32| {
+        let position = slint::LogicalPosition::new(x, y);
+        let button = PointerEventButton::Left;
+        send(WindowEvent::PointerMoved { position });
+        send(WindowEvent::PointerPressed { position, button });
+        send(WindowEvent::PointerReleased { position, button });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(700));
+        window.set_draft("".into());
+        let text = slint::SharedString::from("x");
+        send(WindowEvent::KeyPressed { text: text.clone() });
+        send(WindowEvent::KeyReleased { text });
+        window.get_draft().is_empty()
+    };
+    let hit = (80..640)
+        .step_by(8)
+        .any(|y| [60.0, 90.0, 400.0].iter().any(|&x| click(x, y as f32)));
+    assert!(hit, "no message took the click");
+    window.set_draft("draft".into());
+    window.invoke_select(0, 0);
+    ctrl("a");
+    assert_eq!((window.get_anchor() - window.get_cursor()).abs(), 5);
+    ctrl("c");
+    ctrl("v");
+    ctrl("v");
+    assert_eq!(window.get_draft(), "draftdraft");
 }
 
 #[test]

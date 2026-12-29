@@ -1,7 +1,7 @@
 import {ListView} from "std-widgets.slint";
 import {KeyButton, Label, Avatar, Theme, Motion, Ease, IconBtn, SearchBox, MenuItem, Tip, Tips, TipLayer, EmptyState, Density, Wall, Wallpaper, Clip, Type, Radius, Elevation, Segmented, Button} from "controls.slint";
 import {Bubble, Row, Chip} from "bubble.slint";
-import {ContextMenu, EmojiPicker, MenuEntry, EmojiPane, StickerPane, StickerCell, StickerRow, Quick} from "menu.slint";
+import {ContextMenu, AttachMenu, EmojiPicker, MenuEntry, EmojiPane, StickerPane, StickerCell, StickerRow, Quick} from "menu.slint";
 import {NowPlayingBar, NowPlaying, Recording} from "voice.slint";
 import {AboutPanel, AboutInfo} from "about.slint";
 import {Viewer, Shown, Player, Thumb} from "viewer.slint";
@@ -10,6 +10,7 @@ import {Storage, ChatUse, KindUse, DiagLine} from "storage.slint";
 import {Account, PrivacyRow, BlockedRow} from "account.slint";
 import {Assistants, ClientRow, ActivityRow} from "mcp.slint";
 import {Meaning} from "meaning.slint";
+import {Speech} from "speech.slint";
 import {Entry, ChatRow, ChatGhost, RowPress, ArchivedRow, ListHeader, ConfirmDialog, ChipBar, ListChip, BulkBar, Bulk} from "chats.slint";
 import {FolderEditor, FolderPick} from "folders.slint";
 import {SearchPanel, SearchHit, FilterChip} from "search.slint";
@@ -23,7 +24,7 @@ import {Cap} from "keys.slint";
 import {Os} from "os.slint";
 import {PinBar, SplitPane, ChatWindow, BlockedBar} from "pane.slint";
 import {Onboarding} from "onboarding.slint";
-import {Details, Member, Shared, PickBar} from "details.slint";
+import {Details, Member, MemberChip, Shared, PickBar} from "details.slint";
 import {Editor, EditorView, EditOverlay, EditItem} from "editor.slint";
 import {ProfileSheet, ProfileView, CommonGroup, OpenHours} from "profile.slint";
 import {MessageInfo, InfoSection, InfoPerson} from "info.slint";
@@ -36,20 +37,21 @@ import {Updater, UpdateCard} from "update.slint";
 import {HomePage, HomeStats, HomeTally, HomeTop, HomeBar, HomeRow} from "home.slint";
 import {StickerInfo, StickerSheet} from "sticker.slint";
 import { TextSide } from "dialog.slint";
+import {ReactionList, ReactionTab, Reactor, Reactors} from "reactions.slint";
 import {QuickReplies, QuickItem, QuickHint, QuickReplyPopup} from "quick.slint";
 import {ContactEdit, ContactDialog} from "contact.slint";
 export { Row, Chip, MenuEntry, Shown, Motion, Attachment, Entry, SearchHit, FilterChip, PaletteItem, GuideRow, Prefs, Locker, EmojiPane, AboutInfo }
-export { TabItem, Cap, Member, Shared, ChatWindow, Mention, Context }
+export { TabItem, Cap, Member, MemberChip, Shared, ChatWindow, Mention, Context }
 export { EditorView, EditOverlay, EditItem }
 export { Create, PollRow, Person, CalDay, TimeChoice }
 export { Theme, Density, Wall, ListChip, Bulk, FolderPick, Looks, Swatch, Clip }
 export { Player, ToastItem, HomeStats, HomeTally, HomeTop, HomeBar, HomeRow }
 export { Recording, NowPlaying, StickerPane, StickerCell, StickerRow, Quick, VoicePrefs }
 export { Thumb, Transfers, TransferRow, Storage, ChatUse, KindUse, DiagLine, Updater }
-export { Account, PrivacyRow, BlockedRow, Meaning }
+export { Account, PrivacyRow, BlockedRow, Meaning, Speech }
 export { Assistants, ClientRow, ActivityRow }
 export { RowPress }
-export { StickerSheet, OpenHours }
+export { StickerSheet, OpenHours, ReactionTab, Reactor, Reactors }
 export { TextSide, QuickReplies, QuickItem, QuickHint, ContactEdit }
 export struct Counts { total:int, files:int, text:int, forward:int }
 
@@ -102,6 +104,7 @@ export component App inherits Window {
     out property <length> details-list-top;
     in property <[Member]> details-members;
     in property <int> details-member-count;
+    in property <[MemberChip]> details-member-chips;
     in property <[Shared]> details-media;
     in property <[Shared]> details-files;
     in property <[Shared]> details-links;
@@ -618,9 +621,9 @@ export component App inherits Window {
         }
         if done { root.chat-dragging = false; root.chat-cancelled = false; }
     }
-    // Side margins. A wide window keeps the messages in a 920 px column, so
-    // both sides of a conversation stay in one glance.
-    private property <length> gap: max(clamp(main.width * 0.046, 28px, 55px), (main.width - 920px) / 2);
+    // Side margins. Messages use the full width of the chat: theirs at the
+    // left edge, yours at the right.
+    private property <length> gap: clamp(main.width * 0.046, 28px, 55px);
     // A place in the history to hold: the bubble of `place-id` at
     // `place-offset` from the top edge. Rows that arrive or grow above it
     // do not move it. A smooth place glides there first. The reader's own
@@ -1062,6 +1065,14 @@ export component App inherits Window {
         if root.modal != "" { return accept; }
         return root.dispatch-shortcut(e, false);
     }
+    // With no text field focused, Ctrl+V and Ctrl+A go to the composer. Text
+    // fields see their keys through keys() first, so this stays apart.
+    function to-composer(e: KeyEvent) -> EventResult {
+        if !e.modifiers.control || e.modifiers.alt || root.modal != "" || root.home || root.chat-blocked || root.counts.total > 0 { return reject; }
+        if e.text.to-lowercase() == "v" { field.focus-input(); field.clipboard(e.modifiers.shift ? "paste-plain" : "paste"); return accept; }
+        if e.text == "a" && !e.modifiers.shift && field.text != "" { field.focus-input(); field.clipboard("select-all"); return accept; }
+        return reject;
+    }
     function dispatch-shortcut(e: KeyEvent, history-focused: bool) -> EventResult {
         // Background shortcuts: settings, lock and privacy mode.
         if e.modifiers.control && !e.modifiers.alt {
@@ -1276,7 +1287,7 @@ export component App inherits Window {
             capture-key-pressed(e) => { self.by-key = true; return reject; }
             key-pressed(e) => {
                 if e.text == Key.Escape { if !root.chat-key("escape") { root.dismiss(); } return accept; }
-                if root.keys(e) == EventResult.accept { return accept; }
+                if root.keys(e) == EventResult.accept || root.to-composer(e) == EventResult.accept { return accept; }
                 if (e.text == Key.F10 && e.modifiers.shift) || e.text == Key.Menu { root.chat-menu-request += 1; return accept; }
                 if e.text == Key.UpArrow { return root.chat-key(e.modifiers.shift ? "shift-up" : "up") ? accept : reject; }
                 if e.text == Key.DownArrow { return root.chat-key(e.modifiers.shift ? "shift-down" : "down") ? accept : reject; }
@@ -1550,13 +1561,16 @@ export component App inherits Window {
                     root.anchor-at(mx, my, mw, mh, row.mine);
                     root.open-menu(row.id, mx + mw / 2, my + mh / 2, true);
                 }
-                react(emoji) => { root.react(row.id, emoji); }
+                show-reactions(emoji, cx, cy, cw, ch) => {
+                    root.anchor-at(cx, cy, cw, ch, row.mine);
+                    root.action("reactions:" + emoji, row.id);
+                }
                 open-photo(x, y, w, h) => { root.open-photo(row.id, x, y, w, h); }
                 drag-over => { root.drag-over(row.id, false); }
                 top(y) => { root.top-id = row.id; root.top-y = y; }
                 under: root.tuck;
                 bottom => { root.bottom-id = row.id; }
-                key(e) => { return root.keys(e); }
+                key(e) => { return root.keys(e) == EventResult.accept ? accept : root.to-composer(e); }
                 // The row under the press starts the drag.
                 property <int> drag-origin: root.drag-origin-request;
                 changed drag-origin => {
@@ -1702,7 +1716,8 @@ export component App inherits Window {
                     if e.text == Key.DownArrow { return root.history-key(e.modifiers.shift ? "shift-down" : "down") ? accept : reject; }
                 }
                 // Letters such as R and E work here, and every global shortcut.
-                return root.dispatch-shortcut(e, true);
+                if root.dispatch-shortcut(e, true) == EventResult.accept { return accept; }
+                return root.to-composer(e);
             }
         }
 
@@ -1737,7 +1752,7 @@ export component App inherits Window {
             property <length> below: history.content-height + history.content-y - history.visible-height;
             property <bool> live: !root.at-bottom && root.messages.length > 0 && (root.new-count > 0 || self.below > history.visible-height / 2);
             visible: self.opacity > 0.01;
-            x: root.gap >= 62px ? parent.width - root.gap + 10px : parent.width - root.gap - 42px; y: compose-box.y - 56px; width: 42px; height: 42px; border-radius: self.height / 2;
+            x: parent.width - root.gap - 42px; y: compose-box.y - 56px; width: 42px; height: 42px; border-radius: self.height / 2;
             background: down-area.has-hover ? Theme.pill-hover : Theme.pill;
             animate background { duration: Motion.quick; }
             border-width: 1px; border-color: Theme.edge-soft;
@@ -1861,6 +1876,7 @@ export component App inherits Window {
             y: parent.height - self.height - 16px;
             height: field.height + ctx.room + link.room + (root.attachments.length > 0 ? 72px : 0px);
             focused: field.focused && root.counts.total == 0;
+            pressed => { root.type-here(); }
             ctx := ContextBar {
                 x: 0; y: 0; width: parent.width;
                 context: root.context;
@@ -2052,7 +2068,7 @@ export component App inherits Window {
             info-first: root.details-info-first;
             key: root.details-key;
             list-moved(y) => { root.details-list-top = root.bar-h + y; }
-            members: root.details-members; member-count: root.details-member-count;
+            members: root.details-members; member-count: root.details-member-count; member-chips: root.details-member-chips;
             media: root.details-media; files: root.details-files; links: root.details-links;
             muted: root.details-muted; pinned: root.details-pinned; archived: root.details-archived;
             description: root.details-description; created: root.details-created; timer: root.details-timer;
@@ -2147,7 +2163,7 @@ export component App inherits Window {
     // Dialogs dim the window. Menus and the emoji picker float over it. The
     // dim outlives the dialog, so it can fade out.
     Rectangle {
-        property <bool> on: root.modal != "" && root.modal != "menu" && root.modal != "emoji"
+        property <bool> on: root.modal != "" && root.modal != "menu" && root.modal != "emoji" && root.modal != "reactions"
             && root.modal != "viewer" && root.modal != "editor" && !Locker.locked;
         visible: self.opacity > 0;
         background: Theme.scrim;
@@ -2172,7 +2188,28 @@ export component App inherits Window {
                 if asked { root.action("confirm-cancel", 0); }
             }
         }
-        if root.layer == "menu": ContextMenu {
+        // The + menu grows up out of the button's center.
+        if root.layer == "menu" && root.above-now: AttachMenu {
+            x: clamp(root.menu-x - 8px, 8px, root.width - self.width - 8px);
+            y: clamp(root.menu-y - self.height - 10px, root.bar-h + 4px, root.height - self.height - 8px);
+            origin-x: root.menu-x + 18px - self.x;
+            origin-y: root.menu-y - self.y;
+            open: root.menu-open;
+            entries: root.menu-entries;
+            letter(index, key) => { return root.menu-letter(index, key); }
+            letter-only(key) => { return root.menu-letter-only(key); }
+            run(a) => { root.action(a, -2); }
+            close => { root.dismiss(); }
+        }
+        if root.layer == "reactions": ReactionList {
+            x: root.pop-x(self.width, root.anchor-end);
+            y: root.pop-y(self.height, true);
+            origin-x: root.ax() + root.aw() / 2 - self.x;
+            origin-y: root.ay() + root.ah() / 2 - self.y;
+            open: root.menu-open;
+            close => { root.dismiss(); }
+        }
+        if root.layer == "menu" && !root.above-now: ContextMenu {
             // The reaction bar alone opens above the button that opened it,
             // away from the bubble, and flips near the window's edges.
             property <bool> bar: root.menu-strip && root.menu-entries.length == 0 && !root.edit-now;
@@ -2184,9 +2221,8 @@ export component App inherits Window {
             step(index, delta) => { return root.menu-step(index, delta); }
             x: self.bar ? root.pop-x(self.width, root.anchor-end) : clamp(root.menu-x, 8px, root.width - self.width - 8px);
             y: self.bar ? root.pop-y(self.height, true)
-                : clamp(root.edit-now || root.above-now ? root.menu-y - self.height - 8px : root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
-            // The + menu grows up out of the button's center.
-            origin-x: (self.bar ? root.ax() + root.aw() / 2 : root.menu-x + (root.above-now ? 18px : 0px)) - self.x;
+                : clamp(root.edit-now ? root.menu-y - self.height - 8px : root.menu-y, root.bar-h + 4px, root.height - self.height - 8px);
+            origin-x: (self.bar ? root.ax() + root.aw() / 2 : root.menu-x) - self.x;
             origin-y: (self.bar ? root.ay() + root.ah() / 2 : root.menu-y) - self.y;
             open: root.menu-open;
             keep-focus: root.menu-keeps-focus;
@@ -2406,7 +2442,7 @@ export component App inherits Window {
     // Over a dialog they stand at the window's bottom edge, clear of the
     // dialog's title and close button.
     ToastStack {
-        property <bool> over: root.modal != "" && root.modal != "menu" && root.modal != "emoji"
+        property <bool> over: root.modal != "" && root.modal != "menu" && root.modal != "emoji" && root.modal != "reactions"
             && root.modal != "viewer" && root.modal != "editor";
         property <bool> low: root.home || self.over;
         x: self.over ? 16px : root.side + 16px; width: self.over ? root.width - 32px : root.content-w - 32px;

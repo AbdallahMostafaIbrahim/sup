@@ -2196,6 +2196,53 @@ fn twin_chats_merge_into_the_phone_number_chat() {
 }
 
 #[test]
+fn transcripts_leave_with_their_message() {
+    let root = tempfile::tempdir().unwrap();
+    let voice = sup_core::MediaInfo {
+        kind: sup_core::MediaKind::Voice,
+        mime: "audio/ogg".into(),
+        size: 4096,
+        ..Default::default()
+    };
+    let s = AccountStore::open(root.path(), "alpha", &Unprotected).unwrap();
+    let a = &s.archive;
+    a.upsert_chat("c1", "Synthetic chat", false).unwrap();
+    let new = |m: NewMessage| match a.insert(&m).unwrap() {
+        Inserted::New(m) => m.id,
+        Inserted::Duplicate(id) => id,
+    };
+    let said = |remote: &'static str| NewMessage {
+        media: Some(&voice),
+        ..note("c1", remote, "")
+    };
+    let (one, two) = (new(said("v1")), new(said("v2")));
+    let brief = new(NewMessage {
+        expires_at: Some(5),
+        ..said("v3")
+    });
+    let text = new(note("c1", "t1", "hello"));
+    let once = new(NewMessage {
+        view_once: true,
+        ..said("v4")
+    });
+    for id in [one, two, brief] {
+        assert_eq!(a.transcript(id).unwrap(), None);
+        assert!(a.set_transcript(id, "first", "m1").unwrap());
+        assert!(a.set_transcript(id, "صباح الخير", "m2").unwrap());
+        assert_eq!(a.transcript(id).unwrap().as_deref(), Some("صباح الخير"));
+    }
+    for id in [text, once, 9999] {
+        assert!(!a.set_transcript(id, "no", "m1").unwrap());
+    }
+    a.revoke("c1", "v1").unwrap();
+    a.expire(10).unwrap();
+    assert_eq!(a.transcript(one).unwrap(), None);
+    assert_eq!(a.transcript(brief).unwrap(), None);
+    assert!(!a.set_transcript(one, "late", "m1").unwrap());
+    assert!(a.transcript(two).unwrap().is_some());
+}
+
+#[test]
 fn stills_survive_restarts_and_leave_with_their_message() {
     let root = tempfile::tempdir().unwrap();
     let video = sup_core::MediaInfo {

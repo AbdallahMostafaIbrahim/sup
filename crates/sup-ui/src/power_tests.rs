@@ -136,6 +136,29 @@ fn search_selects_copies_and_pastes_via_the_test_clipboard() {
 }
 
 #[test]
+fn paste_and_select_all_reach_the_composer_from_the_messages() {
+    let (app, _) = window();
+    app.on_paste_image(|| false);
+    key(&app, "مرحبا hello");
+    with(&app, &[Key::Control], "a");
+    with(&app, &[Key::Control], "c");
+    // Focus on the messages, as after a click on one.
+    key(&app, Key::Escape);
+    assert!(!app.get_composer_focused());
+    with(&app, &[Key::Control], "a");
+    assert!(app.get_composer_focused());
+    assert_eq!(selection(&app), "مرحبا hello");
+    key(&app, Key::Escape);
+    with(&app, &[Key::Control], "v");
+    assert!(app.get_composer_focused());
+    assert_eq!(
+        app.get_draft(),
+        "مرحبا hello",
+        "the paste replaced the text"
+    );
+}
+
+#[test]
 fn keyboard_selection_and_clipboard_use_the_native_editor() {
     let (app, _) = window();
     // Keep both clipboard directions on Slint's in-memory test backend.

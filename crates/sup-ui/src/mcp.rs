@@ -318,20 +318,76 @@ impl Setup {
     }
 }
 
-/// Run as the bridge an assistant starts, when `--mcp` asks for it. Without
-/// a mode it reaches the kind of Sup this build runs.
+/// What `--mcp` and `--mcp-watch` were asked for.
+#[derive(Debug, Default, PartialEq)]
+struct Ask {
+    filter: sup_mcp::bridge::Filter,
+    push: bool,
+    once: bool,
+    /// How long a watch runs.
+    seconds: u64,
+}
+
+/// The longest a watch runs, in seconds.
+const WATCH_MAX: u64 = 24 * 3600;
+
+/// Read the options after `--mcp` or `--mcp-watch`. Other arguments belong
+/// to the rest of Sup.
+fn options(args: &[String]) -> Result<Ask, String> {
+    let mut ask = Ask {
+        seconds: 3600,
+        ..Default::default()
+    };
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--push" => ask.push = true,
+            "--once" => ask.once = true,
+            "--skip-muted" => ask.filter.skip_muted = true,
+            "--chat" => ask.filter.chats.push(value()?.clone()),
+            "--kind" => {
+                let kind = value()?;
+                if !["all", "direct", "groups", "mentions"].contains(&kind.as_str()) {
+                    return Err("--kind takes all, direct, groups or mentions".into());
+                }
+                ask.filter.kind = Some(kind.clone());
+            }
+            "--for" => {
+                ask.seconds = value()?
+                    .parse()
+                    .ok()
+                    .filter(|s| (1..=WATCH_MAX).contains(s))
+                    .ok_or(format!("--for takes 1 to {WATCH_MAX} seconds"))?;
+            }
+            _ => {}
+        }
+    }
+    Ok(ask)
+}
+
+/// Run as the bridge an assistant starts, when `--mcp` asks for it, or
+/// print new messages for `--mcp-watch`. Without a mode it reaches the kind
+/// of Sup this build runs.
 pub fn bridge() -> Option<std::io::Result<()>> {
-    let has = |flag: &str| std::env::args().any(|a| a == flag);
-    if !has("--mcp") {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let has = |flag: &str| args.iter().any(|a| a == flag);
+    let watch = has("--mcp-watch");
+    if !watch && !has("--mcp") {
         return None;
     }
     let live = has("--live") || (cfg!(feature = "live") && !has("--mock"));
     let mode = if live { "live" } else { "mock" };
-    Some(sup_mcp::bridge::run(
-        mode,
-        &sup_platform::data_dir(),
-        &format!("Sup.Desktop.{mode}"),
-    ))
+    let (data, instance) = (sup_platform::data_dir(), format!("Sup.Desktop.{mode}"));
+    let ask = match options(&args) {
+        Ok(ask) => ask,
+        Err(e) => return Some(Err(std::io::Error::other(e))),
+    };
+    Some(if watch {
+        sup_mcp::bridge::watch(mode, &data, &instance, &ask.filter, ask.once, ask.seconds)
+    } else {
+        sup_mcp::bridge::run(mode, &data, &instance, ask.push.then_some(ask.filter))
+    })
 }
 
 /// The app behind the host.
@@ -344,6 +400,32 @@ impl sup_mcp::App for Desktop {
 
     fn prepare(&self, path: &Path, how: SendAs, hd: bool) -> Result<Prepared, String> {
         prepare(path, how, hd)
+    }
+
+    fn look(
+        &self,
+        media: &MediaInfo,
+        bytes: &[u8],
+        look: &sup_mcp::Look,
+    ) -> Result<sup_mcp::Looked, String> {
+        crate::look::look(media, bytes, look)
+    }
+
+    fn wav(&self, bytes: &[u8]) -> Result<Vec<u8>, String> {
+        crate::look::wav(bytes)
+    }
+
+    fn speech(&self) -> sup_mcp::Speech {
+        crate::speech::state()
+    }
+
+    fn transcribe(
+        &self,
+        bytes: &[u8],
+        language: Option<&str>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<sup_mcp::Transcript, String> {
+        crate::speech::transcribe(bytes, language, stop)
     }
 
     fn save(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
@@ -422,6 +504,25 @@ fn prepare(path: &Path, how: SendAs, hd: bool) -> Result<Prepared, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn watch_options_parse_and_wrong_ones_say_so() {
+        let read = |line: &str| {
+            let args: Vec<String> = line.split(' ').map(str::to_owned).collect();
+            options(&args)
+        };
+        let ask = read("--mcp-watch --live --chat a --chat b --kind mentions --once --for 60");
+        let ask = ask.unwrap();
+        assert_eq!(ask.filter.chats, ["a", "b"]);
+        assert_eq!(ask.filter.kind.as_deref(), Some("mentions"));
+        assert!(ask.once && !ask.push && !ask.filter.skip_muted);
+        assert_eq!(ask.seconds, 60);
+        assert_eq!(read("--mcp --live").unwrap().seconds, 3600);
+        assert!(read("--mcp --push --skip-muted").unwrap().push);
+        for bad in ["--chat", "--kind all-of-them", "--for soon", "--for 0"] {
+            assert!(read(bad).is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn setup_text_escapes_paths_and_names_the_mode() {

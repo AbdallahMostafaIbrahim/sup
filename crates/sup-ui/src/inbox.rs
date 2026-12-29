@@ -116,6 +116,8 @@ pub struct Inbox {
     profile: Option<profile::ProfileState>,
     /// Message info over the details panel. See inbox/info.rs.
     info: Option<info::InfoState>,
+    /// The open list of who reacted to a message.
+    reactions: Option<reactions::ReactionsOpen>,
     /// Voice notes the user played while the window was away or locked.
     /// Their played receipts wait until the user is back.
     played_pending: Vec<i64>,
@@ -314,6 +316,7 @@ mod place;
 mod presence;
 mod profile;
 mod quick;
+mod reactions;
 mod rich;
 pub mod stickers;
 mod tabbar;
@@ -483,6 +486,7 @@ impl Inbox {
             account_card: None,
             profile: None,
             info: None,
+            reactions: None,
             played_pending: vec![],
             group_info: HashMap::new(),
             invites: HashMap::new(),
@@ -1207,6 +1211,7 @@ impl Inbox {
                 }
                 self.mirror(i, |h| h.changed(id));
                 self.info_follow(app, m.id, m.deleted);
+                self.render_reactions(app);
             }
             Update::Removed {
                 chat,
@@ -1338,6 +1343,7 @@ impl Inbox {
             } => self.store_failed(app, &reason, &advice, folder),
             Update::Erased => {
                 self.media.forget_all();
+                crate::speech::forget();
                 app.set_connection(format!("{} · history deleted", self.network).into());
                 self.notify(
                     app,
@@ -1468,6 +1474,7 @@ impl Inbox {
                 if self.info.is_some() {
                     self.render_message_info(app);
                 }
+                self.render_reactions(app);
             }
             Update::AskedPhone { chat } => self.asked_phone(app, &chat),
             Update::OlderFailed { chat } => {
@@ -2889,6 +2896,18 @@ impl Inbox {
             "message-info" => {
                 if let Some(id) = id {
                     self.open_message_info(app, id);
+                }
+                return;
+            }
+            "view-reactions" => {
+                if let Some(id) = id {
+                    self.open_reactions(app, id, "");
+                }
+                return;
+            }
+            _ if action.starts_with("reactions:") => {
+                if let Some(id) = id {
+                    self.open_reactions(app, id, &action["reactions:".len()..]);
                 }
                 return;
             }

@@ -4,7 +4,7 @@
 use crate::{
     Fail, Outcome,
     catalog::Args,
-    host::{Ctx, Done, SendAs, Signal, Ui},
+    host::{Ctx, Done, FolderChange, SendAs, Signal, Ui},
     read::{self, archive, content, message, moment},
     render,
     resolve::{self, Target},
@@ -118,6 +118,7 @@ pub(crate) async fn run(ctx: &Ctx, name: &str, a: &Args) -> Outcome<Done> {
             ctx.run(request).await?;
             done()
         }
+        "mark_read" => mark_read(ctx, chats(ctx, a).await?).await,
         "update_chats" => update_chats(ctx, a).await,
         "star_message" => {
             let id = readable(ctx, a).await?;
@@ -126,6 +127,7 @@ pub(crate) async fn run(ctx: &Ctx, name: &str, a: &Args) -> Outcome<Done> {
             done()
         }
         "manage_list" => manage_list(ctx, a).await,
+        "manage_folder" => manage_folder(ctx, a).await,
         "manage_quick_reply" => manage_quick_reply(ctx, a).await,
         "manage_sticker" => manage_sticker(ctx, a).await,
         "set_draft" => {
@@ -180,7 +182,14 @@ pub(crate) async fn run(ctx: &Ctx, name: &str, a: &Args) -> Outcome<Done> {
         "save_media" => {
             let id = a.int("message_id").unwrap_or_default();
             let (m, info, bytes) = read::file(ctx, id, SAVE_MAX).await?;
-            let name = info.save_name(&format!("sup-{}", m.id));
+            let mut name = info.save_name(&format!("sup-{}", m.id));
+            let bytes = if a.str("as") == Some("wav") {
+                let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s);
+                name = format!("{stem}.wav");
+                ctx.blocking(move |app| app.wav(&bytes)).await?
+            } else {
+                bytes
+            };
             let size = bytes.len();
             let path = ctx.blocking(move |app| app.save(&name, &bytes)).await?;
             Ok(json!({"done": true, "path": path.display().to_string(), "bytes": size}).into())
@@ -613,30 +622,7 @@ async fn update_chats(ctx: &Ctx, a: &Args) -> Outcome<Done> {
         }),
         "unmute" => ChatChange::Mute(0),
         "mark_unread" => ChatChange::Read(false),
-        "mark_read" => {
-            for c in &chats {
-                ctx.run(Request::MarkRead(c.clone())).await?;
-            }
-            // Sup gathers receipts for a moment before it marks the chat, so
-            // the answer waits for that instead of claiming it early.
-            let until = Instant::now() + Duration::from_secs(5);
-            let mut done = false;
-            while !done && Instant::now() < until {
-                tokio::time::sleep(Duration::from_millis(50)).await;
-                let ask = chats.clone();
-                done = ctx
-                    .read(move |v| {
-                        for c in &ask {
-                            if archive(v.archive.chat(c))?.is_some_and(|c| c.unread > 0) {
-                                return Ok(false);
-                            }
-                        }
-                        Ok(true)
-                    })
-                    .await?;
-            }
-            return Ok(json!({"done": done, "chat_ids": chats}).into());
-        }
+        "mark_read" => return mark_read(ctx, chats).await,
         other => {
             let on = other == "favorite";
             ctx.run(Request::Favorite {
@@ -653,6 +639,77 @@ async fn update_chats(ctx: &Ctx, a: &Args) -> Outcome<Done> {
     })
     .await?;
     Ok(json!({"done": true, "chat_ids": chats}).into())
+}
+
+async fn mark_read(ctx: &Ctx, chats: Vec<String>) -> Outcome<Done> {
+    for c in &chats {
+        ctx.run(Request::MarkRead(c.clone())).await?;
+    }
+    // Sup gathers receipts for a moment before it marks the chat, so the
+    // answer waits for that instead of claiming it early.
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let ask = chats.clone();
+        let left = ctx
+            .read(move |v| {
+                let mut left = vec![];
+                for c in ask {
+                    if let Some(chat) = archive(v.archive.chat(&c))?
+                        && (chat.unread > 0 || chat.marked_unread)
+                    {
+                        left.push(json!({"id": c, "unread": chat.unread}));
+                    }
+                }
+                Ok(left)
+            })
+            .await?;
+        if left.is_empty() || Instant::now() >= until {
+            let mut out = json!({"done": left.is_empty(), "chat_ids": chats});
+            if !left.is_empty() {
+                out["still_unread"] = left.into();
+            }
+            return Ok(out.into());
+        }
+    }
+}
+
+async fn manage_folder(ctx: &Ctx, a: &Args) -> Outcome<Done> {
+    let chats = chats(ctx, a).await?;
+    let name = || {
+        a.word("name")
+            .map(str::to_owned)
+            .ok_or_else(|| invalid("Give the folder a `name`."))
+    };
+    let id = || {
+        a.int("folder_id")
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| invalid("Give `folder_id`. See list_saved."))
+    };
+    let action = a.str("action").unwrap_or_default();
+    let change = match action {
+        "create" => FolderChange::Create {
+            name: name()?,
+            chats,
+        },
+        "rename" => FolderChange::Rename {
+            id: id()?,
+            name: name()?,
+        },
+        "move" => FolderChange::Move {
+            id: id()?,
+            to: a.size("position", 0),
+        },
+        "delete" => FolderChange::Delete(id()?),
+        _ if chats.is_empty() => return Err(invalid("Give `chats`.")),
+        _ => FolderChange::Chats {
+            id: id()?,
+            chats,
+            on: action == "add_chats",
+        },
+    };
+    let folders = ctx.ui(Ui::Folder(change)).await?;
+    Ok(json!({"done": true, "folders": folders}).into())
 }
 
 async fn manage_list(ctx: &Ctx, a: &Args) -> Outcome<Done> {

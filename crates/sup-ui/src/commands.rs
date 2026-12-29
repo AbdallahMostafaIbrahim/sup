@@ -145,6 +145,8 @@ pub struct Ctx {
     /// The target is a poll, or an event that takes answers.
     pub poll: bool,
     pub event: bool,
+    /// Someone reacted to the target.
+    pub reacted: bool,
     /// The chat syncs through the engine.
     pub synced: bool,
     pub selection: usize,
@@ -894,6 +896,21 @@ pub static ACTIONS: &[Action] = &[
         ),
         Menu::Message,
         "info",
+    ),
+    menu(
+        alias(
+            act(
+                "view-reactions",
+                "View reactions",
+                Group::Messages,
+                "",
+                Scope::History,
+                |c| c.message && c.reacted,
+            ),
+            "who reacted emoji people",
+        ),
+        Menu::Message,
+        "smile",
     ),
     // Who voted in a poll, or answered an event, by name.
     menu(

@@ -3,8 +3,11 @@
 //! arrive reach every window. Closing one leaves Sup running.
 
 use super::{Inbox, scroll_bottom};
-use crate::{App, ChatWindow, EmojiPane, Motion, history::History, media::After};
-use slint::{ComponentHandle, ModelRc};
+use crate::{App, ChatWindow, EmojiPane, Motion, gesture, history::History, media::After};
+use slint::{
+    ComponentHandle, ModelRc,
+    winit_030::{EventResult, WinitWindowAccessor},
+};
 use std::{cell::RefCell, rc::Rc};
 use sup_core::{Delivery, Message, MessageId, YOU};
 use sup_engine::Request;
@@ -104,6 +107,15 @@ impl Inbox {
                 win.window()
                     .dispatch_event(slint::platform::WindowEvent::CloseRequested);
             }
+        });
+        let weak = window.as_weak();
+        window.window().on_winit_window_event(move |window, event| {
+            if gesture::key_down(event)
+                && let Some(win) = weak.upgrade()
+            {
+                gesture::keep_focus(window, || win.invoke_type_here());
+            }
+            EventResult::Propagate
         });
         window.on_text_rtl(|text| crate::compose::rtl(&text));
         window.on_emoji_backspace(|text, cursor| {

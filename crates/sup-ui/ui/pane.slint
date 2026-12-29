@@ -56,7 +56,9 @@ component ChatView inherits Rectangle {
     // What a click on a message asks for, and its right-click menu.
     callback act(string, int);
     callback menu(int, bool, length, length);
-    in property <length> gap: max(clamp(self.width * 0.046, 20px, 55px), (self.width - 920px) / 2);
+    // A key that a clicked message does not use.
+    callback key(KeyEvent) -> EventResult;
+    in property <length> gap: clamp(self.width * 0.046, 20px, 55px);
     // The composer's height and the space under it. Messages run a little
     // way behind the composer, as in the main window.
     in property <length> bottom-room: 64px;
@@ -110,6 +112,7 @@ component ChatView inherits Rectangle {
             viewport-y: list.content-y; view-height: list.visible-height;
             align-id: root.align-id; align-request: root.align-request; align-offset: root.align-offset;
             can-react: false;
+            key(e) => { return root.key(e); }
             action(a) => { root.act(a, row.id); }
             open-photo(x, y, w, h) => { root.act("open", row.id); }
             menu(x, y) => { root.menu(row.id, row.body != "" && !row.gone, x, y); }
@@ -232,6 +235,19 @@ export component ChatWindow inherits Window {
     public function bottom() { view.bottom(); }
     public function reveal(row: int) { view.reveal(row); }
     public function type-here() { input.focus-input(); }
+    function keys(e: KeyEvent) -> EventResult {
+        if Os.mac && e.modifiers.control && e.text == "w" { root.close-window(); return accept; }
+        if e.modifiers.control && !e.modifiers.shift && !e.modifiers.alt && e.text == "." { input.emoji(); return accept; }
+        return reject;
+    }
+    // Ctrl+V and Ctrl+A on a clicked message go to the composer, as in the
+    // main window.
+    function to-composer(e: KeyEvent) -> EventResult {
+        if !e.modifiers.control || e.modifiers.alt || root.blocked { return reject; }
+        if e.text.to-lowercase() == "v" { input.focus-input(); input.clipboard(e.modifiers.shift ? "paste-plain" : "paste"); return accept; }
+        if e.text == "a" && !e.modifiers.shift && input.text != "" { input.focus-input(); input.clipboard("select-all"); return accept; }
+        return reject;
+    }
 
     view := ChatView {
         visible: !root.locked;
@@ -242,6 +258,7 @@ export component ChatWindow inherits Window {
         wall: root.wall;
         act(a, id) => { root.act(a, id); }
         menu(id, text, x, y) => { root.menu-id = id; root.menu-text = text; message-menu.show({ x: x, y: y }); }
+        key(e) => { return root.keys(e) == EventResult.accept ? accept : root.to-composer(e); }
     }
     private property <int> menu-id: -1;
     // The message has text to copy.
@@ -269,6 +286,7 @@ export component ChatWindow inherits Window {
         height: input.height;
         y: parent.height - self.height - 16px;
         focused: input.focused;
+        pressed => { input.focus-input(); }
         input := ComposerField {
             width: parent.width;
             // Files, photos and voice messages go from the main window.
@@ -280,11 +298,7 @@ export component ChatWindow inherits Window {
             format(m) => { root.format(m); }
             paste-image => { return false; }
             emoji-backspace(t, i) => { return root.emoji-backspace(t, i); }
-            key(e) => {
-                if Os.mac && e.modifiers.control && e.text == "w" { root.close-window(); return accept; }
-                if e.modifiers.control && !e.modifiers.shift && !e.modifiers.alt && e.text == "." { self.emoji(); return accept; }
-                return reject;
-            }
+            key(e) => { return root.keys(e); }
         }
     }
     if root.picking && !root.locked: TouchArea {

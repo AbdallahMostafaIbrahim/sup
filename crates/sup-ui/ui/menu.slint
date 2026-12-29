@@ -393,6 +393,122 @@ export component ContextMenu inherits Rectangle {
     }
 }
 
+// What the + button can attach, as a grid of colored tiles. Arrow keys move
+// in both directions, a letter picks a tile, Enter runs it, and Esc closes.
+// Rust fills the entries; see src/inbox/create.rs.
+export component AttachMenu inherits Rectangle {
+    in property <[MenuEntry]> entries;
+    callback run(string);
+    callback close();
+    in property <length> origin-x;
+    in property <length> origin-y;
+    // False while opening, then true a frame later. See App.menu-open.
+    in property <bool> open: true;
+    pure callback letter(int, string) -> int;
+    pure callback letter-only(string) -> bool;
+    // The current tile, or -1 until a key or the pointer picks one.
+    private property <int> index: -1;
+    private property <int> cols: 4;
+    private property <length> pad: 12px;
+    private property <length> cell-w: Density.px(104px);
+    private property <length> cell-h: Density.px(112px);
+    private property <length> tile: Density.px(60px);
+    width: root.pad * 2 + root.cols * root.cell-w;
+    height: root.pad * 2 + ceil(root.entries.length / root.cols) * root.cell-h;
+    border-radius: Radius.xl; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
+    drop-shadow-blur: Elevation.mid-blur; drop-shadow-offset-y: Elevation.mid-y; drop-shadow-color: Elevation.mid;
+    opacity: root.open ? 1 : 0;
+    transform-scale: root.open || Motion.reduce ? 1 : 0.86;
+    transform-origin: { x: clamp(root.origin-x, 0px, root.width), y: clamp(root.origin-y, 0px, root.height) };
+    animate opacity { duration: Motion.menu; easing: ease-out; }
+    animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
+    accessible-role: list;
+    accessible-label: "Attach";
+    forward-focus: keys;
+    init => { keys.focus(); }
+
+    // One color per kind. Each holds a white icon at 3:1 or better.
+    pure function ink(action: string) -> color {
+        return action == "attach" ? #1a7ff0
+            : action == "attach-document" ? #7a5cf0
+            : action == "share-contact" ? #0d8fb8
+            : action == "share-location" ? #1c9a55
+            : action == "new-poll" ? #cf7a0a
+            : action == "new-event" ? #e0356f
+            : #0f9488;
+    }
+    function fire(i: int) {
+        if i >= 0 && i < root.entries.length && !root.entries[i].disabled { root.run(root.entries[i].action); }
+    }
+    // Steps past disabled tiles and stays inside the grid.
+    function move(by: int) {
+        if root.index < 0 { root.index = 0; }
+        else if root.index + by >= 0 && root.index + by < root.entries.length { root.index += by; }
+        // Down from a column the last row lacks goes to the last tile.
+        else if by == root.cols && floor(root.index / root.cols) < floor((root.entries.length - 1) / root.cols) { root.index = root.entries.length - 1; }
+    }
+    TouchArea {}
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.close(); return accept; }
+            if e.text == Key.RightArrow { root.move(1); return accept; }
+            if e.text == Key.LeftArrow { root.move(-1); return accept; }
+            if e.text == Key.DownArrow { root.move(root.cols); return accept; }
+            if e.text == Key.UpArrow { root.move(-root.cols); return accept; }
+            if e.text == Key.Home { root.index = 0; return accept; }
+            if e.text == Key.End { root.index = root.entries.length - 1; return accept; }
+            if e.text == Key.Tab || e.text == Key.Backtab {
+                let back = e.text == Key.Backtab || e.modifiers.shift;
+                root.index = mod(max(root.index, back ? 0 : -1) + (back ? root.entries.length - 1 : 1), root.entries.length);
+                return accept;
+            }
+            if e.text == Key.Return || e.text == " " { root.fire(root.index); return accept; }
+            if !e.modifiers.control && !e.modifiers.alt && e.text != "" {
+                let next = root.letter(root.index, e.text);
+                if next >= 0 {
+                    root.index = next;
+                    if root.letter-only(e.text) { root.fire(next); }
+                }
+            }
+            return accept;
+        }
+    }
+    for entry[i] in root.entries: cell := Rectangle {
+        property <bool> lit: root.index == i;
+        x: root.pad + mod(i, root.cols) * root.cell-w; y: root.pad + floor(i / root.cols) * root.cell-h;
+        width: root.cell-w; height: root.cell-h; border-radius: Radius.lg;
+        background: self.lit ? Theme.menu-hover : transparent;
+        animate background { duration: Motion.hover; }
+        opacity: entry.disabled ? 0.45 : 1;
+        accessible-role: button;
+        accessible-enabled: !entry.disabled;
+        accessible-label: entry.label + (entry.hint != "" ? ", " + entry.hint : "");
+        accessible-action-default => { root.fire(i); }
+        Rectangle {
+            property <color> tint: root.ink(entry.action);
+            x: (parent.width - self.width) / 2; y: Density.px(10px); width: root.tile; height: root.tile;
+            border-radius: self.width * 0.3;
+            background: @linear-gradient(160deg, self.tint.brighter(18%) 0%, self.tint 70%);
+            transform-scale: hit.pressed && !entry.disabled ? Motion.press-small : cell.lit && !entry.disabled && !Motion.reduce ? 1.06 : 1;
+            transform-origin: { x: self.width / 2, y: self.height / 2 };
+            animate transform-scale { duration: hit.pressed ? Motion.press-in : Motion.hover; easing: Ease.settle; }
+            Image { width: Density.px(28px); height: self.width; source: entry.icon; colorize: #ffffff; }
+        }
+        Text {
+            x: 4px; y: Density.px(10px) + root.tile + Density.px(6px); width: parent.width - 8px; height: parent.height - self.y - 2px;
+            text: entry.disabled && entry.hint != "" ? entry.hint : entry.label;
+            font-size: Type.small; font-weight: 600; color: cell.lit ? Theme.text : Theme.text-soft;
+            wrap: word-wrap; overflow: elide; horizontal-alignment: center;
+            accessible-role: none;
+        }
+        hit := TouchArea {
+            mouse-cursor: entry.disabled ? default : pointer;
+            clicked => { root.fire(i); }
+            changed has-hover => { if self.has-hover { root.index = i; } }
+        }
+    }
+}
+
 // Searchable emoji grid for reactions and the composer. Type to search,
 // arrows move, Enter picks, Tab and Shift+Tab change category, Esc clears
 // the search and then closes. Right-click or Shift+Enter opens an emoji's

@@ -409,8 +409,8 @@ pub(crate) mod process {
 /// `create-contacts`, `create-location`, `create-event` and, with `--mock`,
 /// `created`, `created-answers` and `missed-call`. Search by meaning, with
 /// `--mock`: `settings-search`, `meaning-on` and `search-meaning`, which
-/// types `SUP_STAGE_QUERY`. `a+b` runs b two
-/// seconds after a.
+/// types `SUP_STAGE_QUERY`. `wide` makes the window 1800 px wide and
+/// `reactions` lists who reacted. `a+b` runs b two seconds after a.
 /// `SUP_STAGE_DELAY` (ms) waits for mock history first.
 /// Appearance overrides from the environment, for screenshots.
 pub fn look_from_env(
@@ -470,6 +470,10 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
         s.emoji_changed(app);
     };
     let mut s = state.borrow_mut();
+    // A hidden desktop draws no animation frames, so dialogs stay clear.
+    if std::env::var("SUP_MOTION").is_ok_and(|v| v == "off") {
+        app.global::<crate::Motion>().set_reduce(true);
+    }
     // `SUP_THEME`, `SUP_ACCENT`, `SUP_DENSITY`, `SUP_SCALE` and `SUP_WALL`
     // restyle any stage, for screenshots of the light theme and layouts.
     if let Some(look) = look_from_env(&s.look).filter(|l| *l != s.look) {
@@ -1030,6 +1034,20 @@ pub fn stage(app: &App, state: &Rc<RefCell<Inbox>>, name: &str) {
             app.set_settings_section(11);
             app.set_modal("settings".into());
         }
+        // Speech to text in Settings → Assistants, in a made-up state.
+        "speech-missing" | "speech-paused" | "speech-downloading" | "speech-ready"
+        | "speech-failed" => {
+            drop(s);
+            app.set_settings_section(10);
+            app.set_modal("settings".into());
+            let (app, name) = (app.as_weak(), name.to_owned());
+            // The page asks for the real state when it opens.
+            Timer::single_shot(Duration::from_millis(300), move || {
+                if let Some(app) = app.upgrade() {
+                    crate::speech::pretend(&app, &name[7..]);
+                }
+            });
+        }
         "search-meaning" => {
             app.set_modal("".into());
             s.open_search(app);
@@ -1556,6 +1574,23 @@ fn power_stage(app: &App, s: &mut Inbox, name: &str) -> bool {
         "spell-text" => {
             app.invoke_type_here();
             app.set_draft("Lets meet tomorow by the lake — نلتقي غدا".into());
+        }
+        // A large screen: messages use the full width of the chat.
+        "wide" => app
+            .window()
+            .set_size(slint::LogicalSize::new(1800.0, 960.0)),
+        // Who reacted to the first message with reactions, in the demo group.
+        "reactions" => {
+            s.open(app, 1);
+            let row = app
+                .get_messages()
+                .iter()
+                .find(|m| m.reactions.row_count() > 0);
+            if let Some(row) = row {
+                app.set_menu_x(430.0);
+                app.set_menu_y(190.0);
+                s.act(app, "reactions:", row.id);
+            }
         }
         // `:sun` offers matching emoji above the composer.
         "emoji-hint" => {

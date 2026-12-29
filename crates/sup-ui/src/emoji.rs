@@ -1,6 +1,7 @@
 //! The emoji picker: every emoji the Windows font draws, in category tabs
 //! with a Recent tab first, and search by English names, GitHub shortcodes
-//! and common Arabic words.
+//! and related words in English and Arabic. `assets/emoji/keywords.tsv`
+//! lists the related words. Search also finds parts of words and typos.
 //!
 //! Skin tones: a default tone for every emoji that takes one, and a tone
 //! per emoji chosen from the tone strip, as WhatsApp does. Recent keeps
@@ -129,11 +130,90 @@ const ARABIC: &[(&str, &str)] = &[
     ("🚩", "علم"),
 ];
 
+/// Related words: the emoji, English words and Arabic words, split by tabs.
+const KEYWORDS: &str = include_str!("../../../assets/emoji/keywords.tsv");
+/// Fewer matches than this bring in names that match some of the words,
+/// then likely typos.
+const FEW: usize = 8;
+
 struct Entry {
     emoji: &'static str,
     tab: usize,
-    /// Normalized words: the name, shortcodes and Arabic words.
+    /// Normalized words: the name, shortcodes and Sup's Arabic words.
     words: Vec<String>,
+    /// Normalized words for what it stands for, such as "happy" for 🎉.
+    related: Vec<String>,
+}
+
+/// How well one typed word fits an emoji. Lower is better.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Fit {
+    Name,
+    Related,
+    NameStart,
+    RelatedStart,
+    Part,
+}
+
+impl Entry {
+    fn fit(&self, term: &str) -> Option<Fit> {
+        if self.emoji == term {
+            return Some(Fit::Name);
+        }
+        let mut best = None;
+        for (list, whole, start) in [
+            (&self.words, Fit::Name, Fit::NameStart),
+            (&self.related, Fit::Related, Fit::RelatedStart),
+        ] {
+            for w in list {
+                let fit = if w == term {
+                    whole
+                } else if w.starts_with(term) {
+                    start
+                } else if term.chars().count() > 2 && w.contains(term) {
+                    Fit::Part
+                } else {
+                    continue;
+                };
+                best = Some(best.map_or(fit, |b: Fit| b.min(fit)));
+            }
+        }
+        best
+    }
+
+    /// Whether a word is one typo away from `term`, or two for long words.
+    /// A word still being typed counts by its first letters.
+    fn near(&self, term: &[char]) -> bool {
+        let allowed = match term.len() {
+            0..=3 => return false,
+            4..=6 => 1,
+            _ => 2,
+        };
+        self.words.iter().chain(&self.related).any(|w| {
+            let w: Vec<char> = w.chars().take(term.len() + allowed).collect();
+            w.len() + allowed >= term.len()
+                && (typos(term, &w) <= allowed
+                    || typos(term, &w[..w.len().min(term.len())]) <= allowed)
+        })
+    }
+}
+
+/// Letters to add, drop, change or swap with a neighbor to turn `a` into `b`.
+fn typos(a: &[char], b: &[char]) -> usize {
+    let mut two = vec![0; b.len() + 1];
+    let mut one: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut row = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            row[j] = (one[j] + 1).min(row[j - 1] + 1).min(one[j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                row[j] = row[j].min(two[j - 2] + 1);
+            }
+        }
+        two = std::mem::replace(&mut one, row);
+    }
+    one[b.len()]
 }
 
 fn tab_of(group: emojis::Group) -> usize {
@@ -185,9 +265,22 @@ fn catalog() -> &'static [Entry] {
                     emoji: e.as_str(),
                     tab: tab_of(e.group()),
                     words,
+                    related: vec![],
                 }
             })
             .collect();
+        let places: HashMap<&str, usize> =
+            list.iter().enumerate().map(|(i, e)| (e.emoji, i)).collect();
+        for line in KEYWORDS.lines().filter(|l| !l.starts_with('#')) {
+            let mut parts = line.split('\t');
+            let place = parts
+                .next()
+                .and_then(emojis::get)
+                .and_then(|e| places.get(e.as_str()));
+            let Some(&i) = place else { continue };
+            let words = parts.flat_map(str::split_whitespace).map(normalize);
+            list[i].related.extend(words);
+        }
         for (emoji, arabic) in ARABIC {
             let Some(canonical) = emojis::get(emoji).map(|e| e.as_str()) else {
                 continue;
@@ -209,56 +302,91 @@ pub fn tab(tab: usize) -> Vec<&'static str> {
         .collect()
 }
 
-/// Emoji whose words start with every word of `query`. The emoji with
-/// that exact shortcode comes first, so "heart" gives ❤️. Then come the ones
-/// people use most, then names that start with the first word.
+/// Emoji for `query`, best first. The emoji with that exact shortcode
+/// leads, so "heart" gives ❤️. Then come the ones people use most, whole
+/// words, words that start with the query, and parts of words. With few
+/// of those, emoji that match some of the words follow, then likely typos.
 pub fn search(query: &str) -> Vec<&'static str> {
     let query = normalize(query);
-    let terms: Vec<&str> = query.split_whitespace().collect();
+    // ":heart_eyes" is two words. "+1" and ":-)" stay whole.
+    let named = query.chars().filter(|c| c.is_alphabetic()).count() > 1;
+    let terms: Vec<&str> = query
+        .split(|c: char| c.is_whitespace() || (named && matches!(c, '_' | '-')))
+        .filter(|t| !t.is_empty())
+        .collect();
     if terms.is_empty() {
         return vec![];
     }
-    let matches = |e: &&Entry| {
-        terms
-            .iter()
-            .all(|t| e.words.iter().any(|w| w.starts_with(t)) || e.emoji == *t)
-    };
-    let exact = emojis::get_by_shortcode(&terms.join("_")).map(|e| e.as_str());
+    let typed = terms.join("_");
+    let exact = emojis::get_by_shortcode(&typed).map(|e| e.as_str());
     let common = |e: &Entry| {
         SEED.iter()
             .position(|s| emojis::get(s).is_some_and(|s| s.as_str() == e.emoji))
-            .filter(|_| e.words.iter().any(|w| terms.contains(&w.as_str())))
+            .filter(|_| {
+                let whole = |w: &String| terms.contains(&w.as_str());
+                e.words.iter().any(whole) || e.related.iter().any(whole)
+            })
             .unwrap_or(SEED.len())
     };
     // ":smi" means :smile: before anything that only mentions a smile.
-    let typed = terms.join("_");
     let starts = |e: &Entry| {
         emojis::get(e.emoji).is_some_and(|e| e.shortcodes().any(|c| c.starts_with(&typed)))
     };
-    let mut found: Vec<&Entry> = catalog().iter().filter(matches).collect();
-    // Stable: equal ranks keep the catalog's order.
-    found.sort_by_cached_key(|e| {
-        (
+    let mut full = vec![];
+    let mut some = vec![];
+    for (place, e) in catalog().iter().enumerate() {
+        let fits: Vec<Fit> = terms.iter().filter_map(|t| e.fit(t)).collect();
+        let Some(&worst) = fits.iter().max() else {
+            // An exact shortcode counts even when no word matches.
+            if Some(e.emoji) == exact {
+                full.push(((false, 0, Fit::Name, false, false, place), e.emoji));
+            }
+            continue;
+        };
+        let first = e.words.first().is_some_and(|w| w.starts_with(terms[0]));
+        let rank = (
             Some(e.emoji) != exact,
             common(e),
+            worst,
             !starts(e),
-            !e.words.first().is_some_and(|w| w.starts_with(terms[0])),
-        )
-    });
-    found.into_iter().map(|e| e.emoji).collect()
+            !first,
+            place,
+        );
+        if fits.len() == terms.len() {
+            full.push((rank, e.emoji));
+        } else {
+            some.push((terms.len() - fits.len(), rank, e.emoji));
+        }
+    }
+    full.sort_unstable();
+    let mut found: Vec<&'static str> = full.into_iter().map(|(_, e)| e).collect();
+    if found.len() < FEW {
+        some.sort_unstable();
+        found.extend(some.into_iter().map(|(_, _, e)| e));
+    }
+    if found.len() < FEW {
+        let terms: Vec<Vec<char>> = terms.iter().map(|t| t.chars().collect()).collect();
+        for e in catalog() {
+            if !found.contains(&e.emoji) && terms.iter().any(|t| e.near(t)) {
+                found.push(e.emoji);
+            }
+        }
+    }
+    found
 }
 
 /// The shortcode of `emoji` that `query` found, or its main one.
 pub fn code(emoji: &str, query: &str) -> Option<&'static str> {
     let query = normalize(query);
+    let query = query.trim();
     let found = emojis::get(emoji)?;
     found
         .shortcodes()
-        .find(|c| c.starts_with(&query))
+        .find(|c| c.starts_with(query))
         .or_else(|| {
             found
                 .shortcodes()
-                .find(|c| c.split(['_', '-']).any(|w| w.starts_with(&query)))
+                .find(|c| c.split(['_', '-']).any(|w| w.starts_with(query)))
         })
         .or_else(|| found.shortcode())
 }
@@ -287,7 +415,7 @@ pub fn toned(emoji: &str, tone: u8) -> String {
 }
 
 /// A readable name for screen readers: "Thumbs up".
-fn label(emoji: &str) -> String {
+pub fn label(emoji: &str) -> String {
     let name = emojis::get(emoji).map_or(emoji, |e| e.name());
     let mut chars = name.chars();
     chars.next().map_or_else(String::new, |c| {
@@ -585,9 +713,45 @@ mod tests {
         }
         assert_eq!(code("😊", "blu"), Some("blush"));
         assert!(search("red heart").contains(&"❤️"));
-        assert!(search("zzzz-nothing").is_empty());
+        assert!(search("qxjvkwpq").is_empty());
         assert!(search("   ").is_empty());
         assert_eq!(normalize("مَرْحَباً"), "مرحبا");
+    }
+
+    #[test]
+    fn search_finds_related_words_parts_and_typos() {
+        let found = |query: &str, emoji: &str| {
+            let list = search(query);
+            assert!(list.contains(&emoji), "{query} finds {emoji}: {list:?}");
+        };
+        // What an emoji stands for, not only its name.
+        for (query, emoji) in [
+            ("happy", "😊"),
+            ("happy", "🥳"),
+            ("sad", "😢"),
+            ("love", "🥰"),
+            ("lol", "😂"),
+            ("party", "🎉"),
+            ("congrats", "🎉"),
+            ("money", "💸"),
+            ("مبروك", "🎉"),
+            ("عشق", "❤️‍🔥"),
+        ] {
+            found(query, emoji);
+        }
+        // Part of a word, a shortcode with underscores and typos.
+        found("mobile", "🚗");
+        found("heart_eyes", "😍");
+        assert_eq!(search("heart_eyes").first(), Some(&"😍"));
+        found("hapyp", "🥳");
+        found("birtday", "🎂");
+        found("elefant", "🐘");
+        // Words that no emoji has together still find each one.
+        found("elephant pizza", "🐘");
+        found("elephant pizza", "🍕");
+        // Good matches keep typos out.
+        assert!(!search("cat").contains(&"🎩"));
+        assert_eq!(typos(&['a', 'b', 'c'], &['a', 'c', 'b']), 1);
     }
 
     #[test]

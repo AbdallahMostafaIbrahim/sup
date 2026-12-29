@@ -3247,7 +3247,7 @@ fn emoji_picker_searches_pages_and_remembers() {
 
     assert!(search_emoji(&app, "heart").contains(&"❤️".to_string()));
     assert!(search_emoji(&app, "قلب").contains(&"❤️".to_string()));
-    assert!(search_emoji(&app, "zzzz").is_empty());
+    assert!(search_emoji(&app, "qxjvkwpq").is_empty());
     assert_eq!(p.get_count(), 0);
     search_emoji(&app, "");
     p.set_tab(9);
@@ -3785,6 +3785,112 @@ fn right_click_on_text_opens_the_message_menu_and_keeps_the_selection() {
     flush();
     assert_eq!(app.get_modal(), "");
     assert_eq!(pasted(&app), sup_core::demo::MIXED);
+}
+
+/// A left click on a message's text, seen by the gestures and by Slint.
+fn click_text(app: &App, g: &Rc<gesture::Gestures>, x: f32, y: f32) {
+    use slint::platform::PointerEventButton::Left;
+    // Wait out the last click, so both start a new count.
+    std::thread::sleep(Duration::from_millis(600));
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(600));
+    g.press(gesture::Button::Left, x, y);
+    pointer(app, x, y, Left, true);
+    g.release(gesture::Button::Left);
+    pointer(app, x, y, Left, false);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+}
+
+/// The selected part of the draft.
+fn chosen(app: &App) -> String {
+    let (a, b) = (app.get_composer_anchor(), app.get_composer_cursor());
+    app.get_draft()[a.min(b) as usize..a.max(b) as usize].to_string()
+}
+
+#[test]
+fn select_all_and_paste_reach_the_composer_after_a_click_on_message_text() {
+    let (app, _, g) = sized_window();
+    app.on_paste_image(|| false);
+    app.invoke_open_chat(2);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+    let (x, y) = select_last_incoming(&app, &g);
+    app.set_filter_query("".into());
+    app.invoke_type_here();
+    key(&app, "مرحبا hello");
+    with(&app, Key::Control, "a");
+    with(&app, Key::Control, "c");
+
+    click_text(&app, &g, x, y);
+    assert!(!app.get_composer_focused(), "the text took the click");
+    with(&app, Key::Control, "a");
+    assert!(app.get_composer_focused());
+    assert_eq!(chosen(&app), "مرحبا hello");
+
+    click_text(&app, &g, x, y);
+    with(&app, Key::Control, "v");
+    assert!(app.get_composer_focused());
+    assert_eq!(
+        app.get_draft().matches("hello").count(),
+        2,
+        "the paste came in"
+    );
+}
+
+#[test]
+fn select_all_stays_in_message_text_that_has_a_selection() {
+    let (app, _, g) = sized_window();
+    app.invoke_open_chat(2);
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+    let (x, y) = select_last_incoming(&app, &g);
+    app.set_filter_query("".into());
+    app.invoke_type_here();
+    key(&app, "a draft");
+    // Slint counts its own clicks, so the second press selects a word.
+    click_text(&app, &g, x, y);
+    pointer(&app, x, y, slint::platform::PointerEventButton::Left, true);
+    pointer(&app, x, y, slint::platform::PointerEventButton::Left, false);
+    with(&app, Key::Control, "c");
+    let word = pasted(&app);
+    assert!(!word.is_empty() && word != sup_core::demo::MIXED, "{word}");
+    app.set_filter_query("".into());
+    click_text(&app, &g, x, y);
+    pointer(&app, x, y, slint::platform::PointerEventButton::Left, true);
+    pointer(&app, x, y, slint::platform::PointerEventButton::Left, false);
+    with(&app, Key::Control, "a");
+    assert!(!app.get_composer_focused());
+    with(&app, Key::Control, "c");
+    assert_eq!(pasted(&app), sup_core::demo::MIXED);
+}
+
+#[test]
+fn keys_work_after_a_clicked_message_scrolls_away() {
+    let (app, _) = window(true);
+    app.window()
+        .set_size(slint::LogicalSize::new(1120.0, 760.0));
+    let flush = || i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(16));
+    flush();
+    let g = gesture::Gestures::new(&app);
+    app.invoke_type_here();
+    key(&app, "draft");
+    let on_text = (420..680).rev().step_by(5).any(|y| {
+        click_text(&app, &g, 392.0, y as f32);
+        !app.get_composer_focused() && app.get_modal().is_empty()
+    });
+    assert!(on_text, "no message took the click");
+    // The list drops rows that are far out of view, and the focus with them.
+    app.invoke_scroll_by(-6000.0);
+    for _ in 0..5 {
+        flush();
+    }
+    with(&app, Key::Control, "a");
+    assert_eq!(chosen(&app), "", "Slint drops the key");
+    gesture::keep_app_focus(&app);
+    with(&app, Key::Control, "a");
+    assert_eq!(chosen(&app), "draft");
+    // An open dialog keeps the focus it has.
+    app.set_modal("about".into());
+    gesture::keep_app_focus(&app);
+    app.invoke_dismiss();
+    assert!(app.get_composer_focused());
 }
 
 /// The top left corner of the first photo tile in the details panel. The

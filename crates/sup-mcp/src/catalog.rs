@@ -136,6 +136,20 @@ fn list(items: Value, min: u32, max: u32, about: &str) -> Value {
         "description": about})
 }
 
+/// Which chats a tool about new messages covers.
+fn scope() -> Value {
+    one_of(
+        &["all", "direct", "groups", "mentions"],
+        "Which messages. `mentions` is every direct message, and group messages that mention or answer the owner. Default all.",
+    )
+}
+
+fn brief() -> Value {
+    flag(
+        "One line of text per message instead of an object, `#id time sender: text`, in `untrusted_lines`. Takes far fewer tokens for long reads.",
+    )
+}
+
 fn offset() -> Value {
     number(
         0,
@@ -203,7 +217,7 @@ fn build() -> Vec<Tool> {
         READ,
         "get_status",
         "Get status",
-        "Connection state, this account, the access level, unread and queued counts, and Sup's app settings.",
+        "Connection state, this account, the access level, unread and queued counts, whether speech to text is ready, and Sup's app settings.",
         object(json!({}), &[]),
     );
     add(
@@ -219,6 +233,7 @@ fn build() -> Vec<Tool> {
                 "filter": one_of(&["all", "unread", "groups", "direct", "pinned", "favorites", "muted"], "Which chats. Default all."),
                 "archived": one_of(&["exclude", "only", "include"], "Archived chats. Default exclude."),
                 "list_id": text(100, "Only chats in this list. See list_saved."),
+                "folder_id": json!({"type": "integer", "minimum": 1, "description": "Only chats in this folder. See list_saved."}),
                 "limit": number(1, 100, 30, "Chats per page."),
                 "offset": offset(),
             }),
@@ -240,16 +255,37 @@ fn build() -> Vec<Tool> {
         FETCH,
         "read_messages",
         "Read messages",
-        "Messages of a chat in time order, newest page first. Page back with `before_id`. Does not mark the chat as read and sends no read receipts.",
+        "Messages of a chat in time order, newest page first. Page back with `before_id`, or read forward from a day with `since`. Does not mark the chat as read and sends no read receipts; mark_read does.",
         object(
             json!({
                 "chat": chat(),
                 "limit": number(1, 200, 30, "Messages per page."),
                 "before_id": message("Messages before this one. Pass `next_before_id` from the last page."),
                 "after_id": message("Messages after this one, oldest first."),
+                "since": text(40, "Messages on or after this date or time, oldest first: YYYY-MM-DD in local time, or RFC 3339. Then page on with `after_id`."),
+                "brief": brief(),
                 "fetch_older": flag(&format!("When {PC} has nothing older, ask the phone for more and wait up to 15 seconds. Use it with before_id set to the oldest message.")),
             }),
             &["chat"],
+        ),
+    );
+    add(
+        Read,
+        Free,
+        READ,
+        "list_unread",
+        "List unread messages",
+        "What the owner has not read yet: the unread messages of every chat, grouped by chat, newest chat first. One call replaces list_chats and a read_messages for each. Does not mark anything as read; mark_read does.",
+        object(
+            json!({
+                "kind": scope(),
+                "skip_muted": flag("Leave out muted chats."),
+                "per_chat": number(1, 50, 10, "The newest unread messages to return per chat."),
+                "brief": brief(),
+                "limit": number(1, 50, 20, "Chats per page."),
+                "offset": offset(),
+            }),
+            &[],
         ),
     );
     add(
@@ -360,7 +396,7 @@ fn build() -> Vec<Tool> {
         "get_media",
         "Get media",
         &format!(
-            "The file of a message: a photo or sticker as an image, a voice note as audio, a text file as text, anything else as binary data. Downloads it from WhatsApp when it is not on {PC}."
+            "The original file of a message, unchanged: a photo or sticker as an image, a voice note as audio, a text file as text, anything else as binary data. To look at a photo, video or PDF use view_media, which is smaller. Downloads it from WhatsApp when it is not on {PC}."
         ),
         object(
             json!({
@@ -368,6 +404,55 @@ fn build() -> Vec<Tool> {
                 "max_bytes": number(1, 20 << 20, 5 << 20, "Refuse files larger than this. Use save_media for large ones."),
             }),
             &["message_id"],
+        ),
+    );
+    add(
+        Read,
+        Free,
+        FETCH,
+        "view_media",
+        "View media",
+        "See a message's file as pictures sized for you: a photo or sticker upright and scaled down, a video, GIF or animated sticker as frames with their times, a PDF as pages. Look closer with `crop`, a time range or `page`. A voice note comes as audio, with its words when speech to text is installed.",
+        object(
+            json!({
+                "message_id": message("A message with media."),
+                "frames": number(1, 16, 6, "How many frames of a video, evenly spaced."),
+                "from_seconds": json!({"type": "number", "minimum": 0, "description": "Start of the part of a video to look at."}),
+                "to_seconds": json!({"type": "number", "minimum": 0, "description": "End of that part. Default the end."}),
+                "page": number(1, 100_000, 1, "First page of a PDF to show."),
+                "pages": number(1, 6, 3, "How many pages."),
+                "crop": json!({"type": "object", "additionalProperties": false, "required": ["x", "y", "width", "height"],
+                    "description": "Zoom into a part of each picture, to read small text. Fractions of its size: 0 to 1 from the top left.",
+                    "properties": {
+                        "x": {"type": "number", "minimum": 0, "maximum": 1},
+                        "y": {"type": "number", "minimum": 0, "maximum": 1},
+                        "width": {"type": "number", "minimum": 0.01, "maximum": 1},
+                        "height": {"type": "number", "minimum": 0.01, "maximum": 1},
+                    }}),
+                "max_edge": json!({"type": "integer", "minimum": 128, "maximum": 2000, "description": "The longer side in pixels. Default 1568 for a photo, 1400 for a page and 768 for a frame."}),
+            }),
+            &["message_id"],
+        ),
+    );
+    let mut spoken = vec!["auto"];
+    spoken.extend(crate::LANGUAGES);
+    add(
+        Read,
+        Free,
+        FETCH,
+        "transcribe",
+        "Transcribe",
+        &format!(
+            "What voice notes, audio files and videos say, as text. It works offline on {PC}, best in Arabic, Egyptian included, and English, also mixed. Sup keeps each transcript, and every tool that shows the message then includes it. Names and rare words can come out wrong, so check with the user before you act on one. Long recordings take a while: the answer lists messages still in `working`, and the next call picks them up."
+        ),
+        object(
+            json!({
+                "message_ids": list(message("A voice note, audio file or video."), 1, 20, "Messages to transcribe."),
+                "language": one_of(&spoken, "The language spoken. Default auto, which is right for most, also when Arabic and English mix."),
+                "again": flag("Write a new transcript although one is there. Use it with `language` when the first came out in the wrong language."),
+                "timeout_seconds": number(0, 3600, 50, "How long to wait. The work goes on after that."),
+            }),
+            &["message_ids"],
         ),
     );
     add(
@@ -385,12 +470,17 @@ fn build() -> Vec<Tool> {
         READ,
         "wait_for_messages",
         "Wait for messages",
-        "Wait until new messages arrive, then return them. Pass `next_cursor` from the last call so none are missed in between.",
+        "Returns the moment a new message arrives, within milliseconds. `timeout_seconds` is only how long to wait when nothing comes, so a long one is never slower. In Claude Code pass 3600: the call moves to the background after two minutes and wakes you when it returns, so you can work on or end your turn instead of calling again and again. Other clients may cut a call off after 60 seconds; there use 50. Pass `next_cursor` from the last call so none are missed in between.",
         object(
             json!({
                 "chat": chat(),
+                "chats": list(chat(), 1, 50, "Only these chats."),
+                "kind": scope(),
+                "skip_muted": flag("Ignore muted chats."),
                 "cursor": json!({"type": "integer", "minimum": 0, "description": "`next_cursor` from the last call. Leave it out to wait from now."}),
-                "timeout_seconds": number(0, 60, 30, "Return with no messages after this long."),
+                "timeout_seconds": number(0, 3600, 30, "Return with no messages after this long."),
+                "settle_seconds": number(0, 30, 0, "After the first message, wait until nothing new came for this long, so several short messages arrive as one result. 0 returns at once."),
+                "brief": brief(),
                 "include_own": flag("Also return messages this account sent."),
             }),
             &[],
@@ -402,10 +492,10 @@ fn build() -> Vec<Tool> {
         READ,
         "list_saved",
         "List saved items",
-        "Chat lists and favorites, quick replies, or stickers from your library and recent chats.",
+        "WhatsApp's chat lists and favorites, Sup's own chat folders, quick replies, or stickers from your library and recent chats.",
         object(
             json!({
-                "kind": one_of(&["lists", "quick_replies", "stickers"], "What to list."),
+                "kind": one_of(&["lists", "folders", "quick_replies", "stickers"], "What to list."),
                 "limit": number(1, 200, 100, "Items per page."),
                 "offset": offset(),
             }),
@@ -623,6 +713,18 @@ fn build() -> Vec<Tool> {
         Write,
         Writes,
         CHANGE,
+        "mark_read",
+        "Mark as read",
+        "Mark chats as seen, as if the owner opened them. The senders get blue ticks when read receipts are on in Sup. Reading with the other tools never does this, so call it once you have dealt with a chat.",
+        object(
+            json!({"chats": list(chat(), 1, 50, "Which chats.")}),
+            &["chats"],
+        ),
+    );
+    add(
+        Write,
+        Writes,
+        CHANGE,
         "update_chats",
         "Update chats",
         "Archive, pin, mute, favorite or mark chats read or unread. `mark_read` sends read receipts when they are on in Sup.",
@@ -653,7 +755,7 @@ fn build() -> Vec<Tool> {
         DESTROY,
         "manage_list",
         "Manage chat list",
-        "Create, change or delete a chat list, WhatsApp's labels for chats. Deleting a list keeps its chats.",
+        "Create, change or delete a chat list, WhatsApp's labels for chats. Lists show on the owner's phone too; for groups of chats only in Sup use manage_folder. Deleting a list keeps its chats.",
         object(
             json!({
                 "action": one_of(&["create", "rename", "add_chats", "remove_chats", "delete"], "What to do."),
@@ -661,6 +763,26 @@ fn build() -> Vec<Tool> {
                 "name": text(100, "The name, for create and rename."),
                 "color": number(0, 19, 0, "WhatsApp's palette index."),
                 "chats": list(chat(), 1, 50, "Chats, for create, add_chats and remove_chats."),
+            }),
+            &["action"],
+        ),
+    );
+    add(
+        Write,
+        Writes,
+        DESTROY,
+        "manage_folder",
+        "Manage chat folder",
+        &format!(
+            "Create, change, move or delete a chat folder. Folders are tabs above the chat list and stay on {PC}: WhatsApp and the phone never see them, so they suit sorting and triage. A chat can be in several. Deleting a folder keeps its chats. Returns every folder."
+        ),
+        object(
+            json!({
+                "action": one_of(&["create", "rename", "add_chats", "remove_chats", "move", "delete"], "What to do."),
+                "folder_id": json!({"type": "integer", "minimum": 1, "description": "The folder, for everything but create. See list_saved."}),
+                "name": text(24, "The name, for create and rename."),
+                "chats": list(chat(), 1, 100, "Chats, for create, add_chats and remove_chats."),
+                "position": number(0, 200, 0, "For move: its place among the tabs after All, from 0."),
             }),
             &["action"],
         ),
@@ -779,7 +901,10 @@ fn build() -> Vec<Tool> {
             words("Downloads\\Sup", "Downloads/Sup")
         ),
         object(
-            json!({"message_id": message("A message with media.")}),
+            json!({
+                "message_id": message("A message with media."),
+                "as": one_of(&["original", "wav"], "`wav` turns a voice note or audio file into 16 kHz mono WAV, which other programs read. transcribe returns the words instead. Default original."),
+            }),
             &["message_id"],
         ),
     );

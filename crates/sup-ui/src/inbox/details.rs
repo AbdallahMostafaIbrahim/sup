@@ -9,7 +9,7 @@
 //! card once. The engine serves the archive at once and looks the person
 //! up only when its copy is a day old, paced with the picture lookups.
 
-use super::{Inbox, list, plural, profile};
+use super::{Inbox, list, members, plural, profile};
 use crate::{App, Member, Shared, history::sender_color, media::After};
 use slint::Model;
 use sup_core::{Media, MediaKind, MessageId, YOU, duration, file_size, search_key};
@@ -35,7 +35,7 @@ const SCAN: usize = 3000;
 const SHARED: usize = 300;
 /// Members whose pictures are asked for when the panel opens, about one
 /// screen.
-const MEMBER_PICTURES: usize = 12;
+pub(super) const MEMBER_PICTURES: usize = 12;
 
 /// The first link in a message, without trailing punctuation.
 pub fn first_link(text: &str) -> Option<&str> {
@@ -45,6 +45,13 @@ pub fn first_link(text: &str) -> Option<&str> {
 }
 
 use profile::initials;
+
+/// Whether `query` is part of the member's phone number.
+fn phone_matches(jid: &str, query: &str) -> bool {
+    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+    let typed = digits(query);
+    typed.len() > 2 && sup_store::names::phone(jid).is_some_and(|p| digits(&p).contains(&typed))
+}
 
 /// A file's download state changed: its tile or row in the details panel
 /// follows without a full redraw.
@@ -250,35 +257,93 @@ impl Inbox {
         app.set_details_muted(chat.muted(now));
         app.set_details_pinned(chat.pinned_at > 0);
         app.set_details_archived(chat.archived);
-        // Members: you, then admins, then saved people, then by name,
-        // filtered by the search box.
+        // Members: you, then your contacts, then everyone else, narrowed by
+        // the search box and the chips. See members.rs.
         let query = search_key(&app.get_details_query());
-        let you = |m: &sup_core::ChatMember| {
-            m.name == YOU || (!self.account.is_empty() && m.jid == self.account)
+        let photo_key = |m: &sup_core::ChatMember| {
+            if m.jid.is_empty() {
+                let first = m.name.split(' ').next().unwrap_or_default();
+                first.to_lowercase()
+            } else {
+                sup_core::picture_key(&m.jid)
+            }
         };
-        let mut members: Vec<&sup_core::ChatMember> = chat.members.iter().collect();
-        members.sort_by_key(|m| (!you(m), !m.admin, !m.saved, search_key(&m.name)));
+        let wrote: std::collections::HashSet<&str> = chat
+            .messages()
+            .iter()
+            .filter(|m| !m.mine && !m.is_system())
+            .map(|m| match m.sender_jid.as_str() {
+                "" => m.sender.as_str(),
+                jid => jid,
+            })
+            .collect();
+        let mut members: Vec<(&sup_core::ChatMember, members::Traits)> = chat
+            .members
+            .iter()
+            .map(|m| {
+                let you = m.name == YOU || (!self.account.is_empty() && m.jid == self.account);
+                let traits = members::Traits {
+                    you,
+                    contact: m.saved || you,
+                    admin: m.admin,
+                    photo: self.photos.contains(&photo_key(m)),
+                    chat: !you && self.index_of(&m.jid).is_some(),
+                    wrote: wrote.contains(if m.jid.is_empty() {
+                        m.name.as_str()
+                    } else {
+                        m.jid.as_str()
+                    }),
+                };
+                (m, traits)
+            })
+            .collect();
+        members.sort_by_cached_key(|(m, t)| members::order(m, t));
         app.set_details_member_count(members.len() as i32);
-        let shown: Vec<&sup_core::ChatMember> = members
+        let filters = {
+            let mut picks = self.member_pick.borrow_mut();
+            picks.follow(&chat.jid);
+            picks.filters.clone()
+        };
+        let traits: Vec<members::Traits> = members.iter().map(|(_, t)| *t).collect();
+        app.set_details_member_chips(list(members::chips(&traits, &filters)));
+        let shown: Vec<(&sup_core::ChatMember, members::Traits)> = members
             .into_iter()
-            .filter(|m| query.is_empty() || search_key(&m.name).contains(&query))
+            .filter(|(m, t)| {
+                t.passes_all(&filters)
+                    && (query.is_empty()
+                        || search_key(&m.name).contains(&query)
+                        || phone_matches(&m.jid, &query))
+            })
             .collect();
         *self.member_rows.borrow_mut() = shown
             .iter()
-            .map(|m| (m.jid.clone(), m.name.clone()))
+            .map(|(m, _)| (m.jid.clone(), m.name.clone()))
             .collect();
         let picked = {
             let mut picks = self.member_pick.borrow_mut();
-            picks.follow(&chat.jid);
             let order: Vec<String> = chat.members.iter().map(|m| m.jid.clone()).collect();
             picks.retain(&order);
             app.set_details_member_picks(picks.jids.len() as i32);
             picks.jids.clone()
         };
+        // Headings only help when the list has both kinds of people.
+        let known = shown.iter().filter(|(_, t)| t.contact && !t.you).count();
+        let unknown = shown.iter().filter(|(_, t)| !t.contact).count();
+        let mut part = None;
         let rows: Vec<Member> = shown
             .into_iter()
-            .map(|m| {
-                let is_you = you(m);
+            .map(|(m, t)| {
+                let is_you = t.you;
+                let head = if known == 0 || unknown == 0 || is_you || part == Some(t.contact) {
+                    String::new()
+                } else if t.contact {
+                    format!("Your contacts · {known}")
+                } else {
+                    format!("Not in your contacts · {unknown}")
+                };
+                if !is_you {
+                    part = Some(t.contact);
+                }
                 let name = if is_you { YOU } else { m.name.as_str() };
                 // A name the person chose comes with their number.
                 let detail = if m.name.starts_with('~') {
@@ -287,18 +352,14 @@ impl Inbox {
                     String::new()
                 };
                 Member {
+                    head: head.into(),
                     name: name.into(),
                     role: if m.admin { "Admin" } else { "" }.into(),
                     initials: initials(name).into(),
                     tint: sender_color(name),
-                    photo: if m.jid.is_empty() {
-                        self.photos
-                            .get(&name.split(' ').next().unwrap_or_default().to_lowercase())
-                    } else {
-                        self.photos.get(&sup_core::picture_key(&m.jid))
-                    },
+                    photo: self.photos.get(&photo_key(m)),
                     you: is_you,
-                    saved: m.saved || is_you,
+                    saved: t.contact,
                     detail: detail.into(),
                     picked: !is_you && picked.contains(&m.jid),
                 }
@@ -532,21 +593,10 @@ impl Inbox {
     /// The panel opened or the member search changed. Members on screen
     /// get their pictures.
     pub fn details_search(&mut self, app: &App) {
-        let jids: Vec<String> = {
-            let chat = self.chats[self.current].borrow();
-            if !chat.is_group() {
-                vec![]
-            } else {
-                chat.members
-                    .iter()
-                    .filter(|m| !m.jid.is_empty() && m.jid != self.account)
-                    .take(MEMBER_PICTURES)
-                    .map(|m| m.jid.clone())
-                    .collect()
-            }
-        };
-        self.want_pictures(jids);
         self.render_details(app);
+        if app.get_details_group() {
+            self.want_member_pictures(0, MEMBER_PICTURES);
+        }
     }
 
     /// Mute, pin and archive the open chat, or open a shared item.

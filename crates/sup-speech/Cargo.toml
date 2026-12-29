@@ -1,0 +1,22 @@
+[package]
+name = "sup-speech"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Below-normal thread priority for the model, and free disk space.
+sup-platform.workspace = true
+# The resumable, hash-checked download.
+sup-update.workspace = true
+# Runs the speech model: transcribe.cpp on ggml, MIT, built from source and
+# linked into sup.exe. Metal on a Mac, the processor on Windows. See
+# .cargo/config.toml for the processor it targets.
+transcribe-cpp = { version = "=0.6.0", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+transcribe-cpp = { version = "=0.6.0", default-features = false, features = ["metal"] }
+
+[dev-dependencies]
+tempfile = "3.27"

@@ -231,8 +231,24 @@ impl Reader {
                     Kind::Video => "This video codec is not supported on this PC".to_string(),
                     Kind::Audio => "This video's sound could not be decoded".to_string(),
                 })?;
-            Ok(Some(Reader { reader, kind }))
+            let reader = Reader { reader, kind };
+            if kind == Kind::Audio {
+                reader.settle();
+            }
+            Ok(Some(reader))
         }
+    }
+
+    /// Decode the first sound and go back. The decoder only then knows the
+    /// real format: AAC at a low rate can come out at twice the rate and
+    /// with two channels.
+    fn settle(&self) {
+        for _ in 0..16 {
+            if !matches!(self.next(), Ok(Next::Changed)) {
+                break;
+            }
+        }
+        let _ = self.seek(Duration::ZERO);
     }
 
     /// The file's length.

@@ -56,23 +56,26 @@ Sup does not ask before each action. The level is the permission. Many assistant
 
 ## Tools
 
-47 tools. Each level includes the ones above it.
+52 tools. Each level includes the ones above it.
 
-**Read only (15)**
+**Read only (18)**
 
 | Tool | Does |
 | --- | --- |
-| `get_status` | Connection, account, access level, unread and queued counts, app settings |
+| `get_status` | Connection, account, access level, unread and queued counts, speech to text, app settings |
 | `list_chats`, `get_chat` | Find chats; one chat with its members, draft, lists and pins |
-| `read_messages`, `get_message` | Page through history; one message with receipts, votes, answers and context |
+| `list_unread` | Everything not read yet, by chat, in one call |
+| `read_messages`, `get_message` | Page through history, back or from a date; one message with receipts, votes, answers and context |
 | `search_messages` | Search in every chat, with filters. Keyword by default; `mode: "meaning"` uses [search by meaning](semantic-search.md) when the user turned it on |
 | `list_contacts`, `get_profile` | People, their numbers, groups in common and business details |
-| `list_starred`, `list_media`, `get_media` | Starred messages, a chat's files, and a file itself |
-| `list_saved` | Chat lists, quick replies and stickers |
+| `list_starred`, `list_media` | Starred messages; a chat's files |
+| `view_media`, `get_media` | [See a file](#files) as pictures; the original file |
+| `transcribe` | [What voice messages say](#voice-messages), as text |
+| `list_saved` | Chat lists, folders, quick replies and stickers |
 | `get_statistics`, `get_account` | Counts and storage; own profile, privacy and blocked people |
-| `wait_for_messages` | Wait for new messages |
+| `wait_for_messages` | [Hear of new messages](#new-messages-without-polling) as they arrive |
 
-**Read and write (24 more)**
+**Read and write (26 more)**
 
 | Tool | Does |
 | --- | --- |
@@ -80,10 +83,12 @@ Sup does not ask before each action. The level is the permission. Many assistant
 | `forward_messages` | Forward to up to 5 chats |
 | `react`, `vote_poll`, `respond_event` | Answer a message |
 | `edit_message`, `delete_message`, `star_message` | Change your message, delete one from your own devices, star one |
-| `update_chats` | Archive, pin, mute, favorite, mark read or unread. Marking read sends receipts if they are on. |
-| `manage_list`, `manage_quick_reply`, `manage_sticker`, `save_contact` | Lists, quick replies, stickers, contacts |
+| `mark_read` | Mark chats as seen. Sends receipts if they are on |
+| `update_chats` | Archive, pin, mute, favorite, mark read or unread |
+| `manage_folder`, `manage_list` | [Sort chats](#sorting-chats) into folders or WhatsApp lists |
+| `manage_quick_reply`, `manage_sticker`, `save_contact` | Quick replies, stickers, contacts |
 | `set_draft`, `set_typing`, `manage_send` | Leave a draft, show typing, retry or cancel a send |
-| `open_in_sup`, `save_media` | Show a chat or message in the window, save a file to the Sup save folder |
+| `open_in_sup`, `save_media` | Show a chat or message in the window; save a file to the Sup save folder, or its sound as WAV |
 
 **Full (8 more)**
 
@@ -94,11 +99,90 @@ Sup does not ask before each action. The level is the permission. Many assistant
 | `update_profile`, `set_privacy` | Name, about, photo; WhatsApp privacy |
 | `set_app_setting`, `clean_storage` | Sup's own settings; remove downloaded files |
 
-Resources: `sup://status`, `sup://chats` and `sup://chat/{chat_id}`. A client that subscribes hears when a chat changes. The notice names the chat, not the content. `wait_for_messages` does the same for clients without subscriptions.
+Resources: `sup://status`, `sup://chats` and `sup://chat/{chat_id}`. A client that subscribes hears when a chat changes. The notice names the chat, not the content.
 
 A name picks a chat only when exactly one saved contact or chat has that full name. Otherwise Sup returns the candidates with their IDs and sends nothing. A name that a stranger chose for themselves never picks a chat by itself.
 
-Sends answer `sent`, `queued`, `paused` or `failed`. Results come in pages with a size limit.
+Sends answer `sent`, `queued`, `paused` or `failed`. Results come in pages with a size limit. `brief` on `list_unread`, `read_messages` and `wait_for_messages` returns one line of text per message instead of an object, which takes far fewer tokens.
+
+A group message that mentions the owner or answers one of their messages carries `for_me`.
+
+### New messages without polling
+
+An assistant has four ways to hear of a message. None of them polls.
+
+| Way | How it works | Use it when |
+| --- | --- | --- |
+| `wait_for_messages` | The call returns the moment a message arrives. `timeout_seconds`, up to 3600, is only how long it waits when nothing comes | Any client. The usual choice |
+| `sup --mcp-watch` | A program that prints one line of JSON per new message | The assistant can run programs in the background |
+| `sup --mcp --push` | Sup sends a notice into the conversation, as a Claude Code channel | Claude Code should react on its own |
+| Resource subscriptions | A notice that a chat changed | The client supports them |
+
+**The long wait in Claude Code.** Claude Code moves a tool call to the background after two minutes and wakes the assistant when the call ends. So one call with `timeout_seconds` 3600 works like a notification: the assistant goes on working, and hears of the message when it arrives. Sup reports progress every 20 seconds so the client knows the call is alive. Calls from subagents stay in the foreground. Some other clients cut every call off after 60 seconds; there use 50.
+
+`chats`, `kind` (`direct`, `groups` or `mentions`) and `skip_muted` choose what counts. `settle_seconds` waits until a burst of short messages is over and returns them together. `next_cursor` goes into the next call, so nothing is lost in between. `list_unread` returns one too.
+
+**The watch.** `sup --mcp-watch --live` prints each message as `wait_for_messages` returns it, one per line. It needs the server on, as the tools do.
+
+| Option | Does |
+| --- | --- |
+| `--chat <ID or name>` | Only this chat. Repeat it for more |
+| `--kind direct`, `groups` or `mentions` | Only these messages |
+| `--skip-muted` | No muted chats |
+| `--once` | End after the first messages |
+| `--for <seconds>` | End after this long. Default 3600, at most 86,400 |
+
+In Claude Code, the Monitor tool turns each line into an event. A background command with `--once` ends when a message arrives.
+
+**Push.** Add `--push` after `--mcp` in the setup text. `--chat`, `--kind` and `--skip-muted` work here too. Channels are a research preview in Claude Code, so this may stop working. Start it with the server's name:
+
+```
+claude --dangerously-load-development-channels server:sup
+```
+
+Claude Code must use the older MCP handshake for channels. Set `MCP_PROTOCOL_NEGOTIATION=legacy` if the notices do not come.
+
+A notice holds the chat ID, the message ID, whether it is a group and the kind of file. It never holds text or names, so a stranger cannot put words into the conversation by writing to you. The assistant reads the message with a tool, which marks it as untrusted.
+
+### Files
+
+`view_media` returns pictures an assistant can take in, drawn by the code the window uses:
+
+| File | Result |
+| --- | --- |
+| Photo, sticker | Upright JPEG, at most 1568 px |
+| Video, GIF, animated sticker | 6 frames by default and up to 16, evenly spaced, each with its time. `from_seconds` and `to_seconds` pick a part |
+| PDF | 3 pages by default and up to 6 from `page` on |
+| Voice note, audio | The audio itself, its length and what it says |
+| Text file | Its text |
+
+`crop` cuts out a part of each picture at full detail, for small print on a receipt or a page. `get_media` returns the original file.
+
+Polls, events, places, contact cards, calls and notices come as fields of the message, with votes and answers by person. View-once messages stay closed.
+
+### Voice messages
+
+Most assistants cannot hear audio. `transcribe` returns what voice notes, audio files and videos say. The user downloads a model for it once in Settings → Assistants. It runs on the user's computer, so the recording stays there. Without the model the call answers `no_speech_model` and says where to get it. See [speech to text](speech.md) for the model, its accuracy and its speed.
+
+- One call takes up to 20 messages. Those that take longer than `timeout_seconds`, 50 by default, come back in `working`. Sup goes on with them, and the next call returns them.
+- Sup keeps each transcript with its message. Then `read_messages`, `list_unread` and every other tool show it as `untrusted_transcript`, and a `brief` line shows it after `(transcript)`. Deleting the message deletes it.
+- Recordings over 35 seconds have a line for each part, with its time.
+- `language` is found on its own. If a transcript came out in the wrong language, call again with `language` and `again`.
+- Transcripts have mistakes. An assistant should check names, numbers and places with the user before it acts on them.
+
+`save_media` with `as` set to `wav` still writes the sound as 16 kHz mono WAV, for other programs.
+
+Search does not look inside transcripts yet.
+
+### Sorting chats
+
+| | Folders, `manage_folder` | Lists, `manage_list` |
+| --- | --- | --- |
+| Where | Only in Sup on this computer | On the phone too |
+| Good for | Triage and an assistant's own sorting | Labels the owner uses everywhere |
+| Shown as | A tab above the chat list | A tab with a color |
+
+A chat can be in several of either. `list_chats` takes `folder_id` or `list_id`, and `get_chat` names both.
 
 ### Left out
 
@@ -134,6 +218,8 @@ The running Sup owns the encrypted archive and the WhatsApp connection. A second
 | Pipe access and process checks on Windows | [ipc.rs](../crates/sup-platform/src/ipc.rs) |
 | Socket and file path checks on macOS | [socket.rs](../crates/sup-platform/src/mac/socket.rs), [files.rs](../crates/sup-platform/src/mac/files.rs) |
 | Settings, lock, files, window | [mcp.rs](../crates/sup-ui/src/mcp.rs) |
+| Frames, pages and WAV | [look.rs](../crates/sup-ui/src/look.rs) |
+| Transcripts | [hear.rs](../crates/sup-mcp/src/hear.rs), [sup-speech](../crates/sup-speech/src/lib.rs) |
 
 Decisions:
 
@@ -159,7 +245,11 @@ While off there is no pipe or socket, thread or runtime. An engine update costs 
 | Calls at once, per program | 32 |
 | Text of one message | 65,536 characters |
 | File returned by `get_media` | 5 MB, up to 20 MB on request |
-| Wait for new messages | 60 seconds |
+| File opened by `view_media` and `transcribe` | 256 MB, or 2 hours of sound |
+| Messages per `transcribe` call | 20 |
+| Pictures from `view_media` | 16 frames or 6 pages |
+| Wait for new messages | 1 hour |
+| `sup --mcp-watch` | 1 hour, up to a day on request |
 
 The send and change limits cover all programs together, and a new connection does not reset them. Restarting Sup does.
 

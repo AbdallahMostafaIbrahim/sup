@@ -129,7 +129,12 @@ fn decode_opus(packets: &[Vec<u8>]) -> Result<Pcm, String> {
 
 fn decode_other(bytes: &[u8]) -> Result<Pcm, String> {
     use rodio::Source;
-    let decoder = rodio::Decoder::try_from(std::io::Cursor::new(bytes.to_vec()))
+    // With the length it also reads files whose index is at the end.
+    let decoder = rodio::Decoder::builder()
+        .with_data(std::io::Cursor::new(bytes.to_vec()))
+        .with_byte_len(bytes.len() as u64)
+        .with_seekable(true)
+        .build()
         .map_err(|_| "This audio format is not supported yet".to_string())?;
     let channels = decoder.channels().get();
     let rate = decoder.sample_rate().get();

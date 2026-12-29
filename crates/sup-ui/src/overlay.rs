@@ -74,7 +74,12 @@ const PAGES: [(i32, &str, &str, &str); 11] = [
         "storage",
         "disk space media downloads clean cache backup",
     ),
-    (10, "Assistants", "sparkle", "mcp claude ai agent access"),
+    (
+        10,
+        "Assistants",
+        "sparkle",
+        "mcp claude ai agent access speech to text voice transcribe",
+    ),
     (5, "Diagnostics", "pulse", "log report troubleshoot"),
 ];
 
@@ -194,6 +199,7 @@ impl Inbox {
                 ctx.poll = matches!(m.extra.rich, Some(sup_core::Rich::Poll(_)));
                 ctx.event = matches!(&m.extra.rich, Some(sup_core::Rich::Card(c)) if c.is_event());
             }
+            ctx.reacted = !m.reactions.is_empty();
             ctx.has_text = m.has_text() && !m.deleted;
             ctx.file = m.media.as_ref().is_some_and(Media::is_file);
             ctx.photo = m.photo().is_some();
@@ -396,6 +402,9 @@ impl Inbox {
             return false;
         };
         let Some(a) = self.keymap.lookup(&combo, in_history) else {
+            if combo == "Ctrl+C" {
+                return self.copy_messages(app, in_history);
+            }
             return self.tab_number(app, &combo) || self.chat_number(app, &combo);
         };
         // With messages selected, a key acts on all of them, as the bar and
@@ -432,6 +441,27 @@ impl Inbox {
             self.history.focus(target);
         }
         self.run_action(app, a.id, target);
+        true
+    }
+
+    /// Ctrl+C with no text selected: copy the selected messages, or the one
+    /// with keyboard focus. False when there is nothing to copy.
+    fn copy_messages(&mut self, app: &App, in_history: bool) -> bool {
+        let counts = self.chat().counts();
+        if counts.total > 0 {
+            if counts.text > 0 {
+                self.run_action(app, "copy-selection", None);
+            }
+            return counts.text > 0;
+        }
+        let Some(id) = self.history.focused().filter(|_| in_history) else {
+            return false;
+        };
+        let Some(copy) = commands::action("copy").filter(|a| a.available(&self.ctx(Some(id))))
+        else {
+            return false;
+        };
+        self.run_action(app, copy.id, Some(id));
         true
     }
 

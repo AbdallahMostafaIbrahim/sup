@@ -26,6 +26,7 @@ mod history;
 mod idle;
 mod inbox;
 mod lock;
+mod look;
 #[cfg(target_os = "macos")]
 mod mac;
 #[cfg(target_os = "macos")]
@@ -41,6 +42,7 @@ mod place;
 mod privacy;
 mod rich;
 mod settings;
+mod speech;
 mod sticker;
 mod storage;
 mod tabs;
@@ -339,6 +341,14 @@ fn bind(app: &App, inbox: Inbox) -> Rc<RefCell<Inbox>> {
             };
             s.copy_text(&app, &what, &text);
         });
+        {
+            let (weak, data) = (weak.clone(), data.clone());
+            app.global::<Reactors>().on_act(move |what, index| {
+                if let (Some(app), Ok(mut s)) = (weak.upgrade(), data.try_borrow_mut()) {
+                    s.reactions_act(&app, &what, index);
+                }
+            });
+        }
         app.global::<Looks>().on_set(move |key, value| {
             let (Some(app), Ok(mut s)) = (weak.upgrade(), data.try_borrow_mut()) else {
                 return;
@@ -876,6 +886,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     perf::prepare(&app);
     // The platform exists now. Text lays out at the first render.
     fonts::install();
+    app.global::<Looks>().set_own_emoji(fonts::own());
     perf::mark("fonts");
     let state = if live {
         // The owner's real account. Nothing connects until they accept the
@@ -913,6 +924,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
+    speech::install(&app, mode);
     mcp::install(&app, state.clone(), mode);
     background::start(&app, state.clone(), resident, &instance, mode, hidden);
     perf::mark("background");

@@ -171,7 +171,9 @@ export component Bubble inherits Rectangle {
     // The reaction button was clicked: its place and size, in window
     // coordinates. The reaction bar opens beside it.
     callback react-menu(length, length, length, length);
-    callback react(string);
+    // A click on a reaction chip: its emoji, and its place in window
+    // coordinates.
+    callback show-reactions(string, length, length, length, length);
     callback open-photo(length, length, length, length);
     callback drag-over();
     // The answer to `probe-request`: the request, the spot (row, bubble,
@@ -1072,6 +1074,13 @@ export component Bubble inherits Rectangle {
             // A triple-click selects for the text and focuses this scope,
             // so the selection goes with this focus, as the text's own does.
             changed has-focus => { if !self.has-focus { body-text.clear-selection(); } }
+            // The text takes Ctrl+A before anyone else. After a plain click it
+            // shows no selection, so the key is not for it.
+            capture-key-pressed(e) => {
+                if !e.modifiers.control || e.modifiers.alt || e.modifiers.shift || e.text.to-lowercase() != "a" { return reject; }
+                if body-text.has-selection { body-text.select-all(); return accept; }
+                return root.key(e);
+            }
             key-pressed(e) => {
                 if e.modifiers.control && !e.modifiers.alt && !e.modifiers.shift && e.text.to-lowercase() == "c" && body-text.has-selection { body-text.copy(); return accept; }
                 return root.key(e);
@@ -1207,7 +1216,10 @@ export component Bubble inherits Rectangle {
                     if chip.count > 1: Label { text: chip.count; font-size: Type.small; color: chip.mine ? Theme.mint : Theme.muted; }
                 }
             }
-            chip-area := TouchArea { mouse-cursor: pointer; clicked => { if !chip.leaving { root.react(chip.emoji); } } }
+            // Who reacted. Reacting is up to the smiley beside the bubble.
+            function show-people() { if !chip.leaving { root.show-reactions(chip.emoji, self.absolute-position.x, self.absolute-position.y, self.width, self.height); } }
+            accessible-action-default => { self.show-people(); }
+            chip-area := TouchArea { mouse-cursor: pointer; clicked => { parent.show-people(); } }
             Tip { active: chip-area.has-hover && !chip-area.pressed; above: true; text: chip.who; }
         }
     }

@@ -609,7 +609,7 @@ impl Gestures {
                 // under it opens its own menu at once. The menu's
                 // full-window backdrop never sees it.
                 let modal = app.get_modal();
-                if modal == "menu" || modal == "emoji" {
+                if matches!(modal.as_str(), "menu" | "emoji" | "reactions") {
                     app.invoke_dismiss();
                 }
                 // Over the history, the message under the pointer opens its
@@ -1035,6 +1035,34 @@ impl Gestures {
     }
 }
 
+/// Whether a winit event is a key going down.
+pub fn key_down(event: &slint::winit_030::winit::event::WindowEvent) -> bool {
+    use slint::winit_030::winit::event::{ElementState, WindowEvent};
+    matches!(event, WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed)
+}
+
+/// Slint drops every key while nothing has the focus. That happens when the
+/// item with the focus goes away, such as a clicked message that scrolls out
+/// of the list. `restore` then finds it a new place. Call before each key.
+pub fn keep_focus(window: &slint::Window, restore: impl FnOnce()) {
+    use slint::private_unstable_api::re_exports::WindowInner;
+    let focused = WindowInner::from_pub(window).focus_item.borrow().upgrade();
+    if focused.is_none() {
+        restore();
+    }
+}
+
+/// [`keep_focus`] for the main window. Dialogs and the lock screen keep
+/// their own focus.
+pub fn keep_app_focus(app: &App) {
+    let free = app.get_modal().is_empty()
+        && app.get_onboarding().is_empty()
+        && !app.global::<crate::Locker>().get_locked();
+    if free {
+        keep_focus(app.window(), || app.invoke_restore_focus());
+    }
+}
+
 /// Feed the window's raw pointer events to `gestures`. Events that start or
 /// stop autoscroll do not reach Slint. Everything else passes through.
 ///
@@ -1047,7 +1075,13 @@ pub fn install(app: &App, gestures: Rc<Gestures>, on_focus: impl Fn(bool) + 'sta
             keyboard::{Key, NamedKey},
         },
     };
+    let weak = app.as_weak();
     app.window().on_winit_window_event(move |window, event| {
+        if key_down(event)
+            && let Some(app) = weak.upgrade()
+        {
+            keep_app_focus(&app);
+        }
         #[cfg(target_os = "macos")]
         if crate::mac_window::translate(window, event) {
             return EventResult::PreventDefault;

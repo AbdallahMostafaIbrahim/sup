@@ -1,3 +1,30 @@
+# Sup 0.1.9
+
+Released December 29, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. Macs with Apple silicon and macOS 13 or later, where 0.1.7 and later update themselves.
+
+Everything below is **tested** with synthetic data and **unverified live**.
+
+## What's new
+
+- **Assistants can read voice messages.** Settings, Assistants, Voice messages downloads a 1.3 GB model once. Claude and other assistants then get what a voice note, an audio file or a video says, in Arabic, English or both mixed. It runs on your computer, so recordings stay there. Expect some wrong words, most of all in fast or noisy speech. See [speech to text](speech.md).
+- **See who reacted.** A click on a reaction opens the list of people. It no longer adds or removes yours. Use the reaction button for that.
+- **Your messages use the whole window.** On a wide screen they no longer sit in a column in the middle.
+- **Better emoji search.** `:party` or `:حب` finds every related emoji, in English and Arabic, and forgives a wrong letter.
+- **Attachments open as a grid** of large, colored tiles.
+- **Group members in order.** Your contacts come first, then everyone else. Filter by contact, photo, admin, chat or who wrote here.
+- **Your own emoji font.** Settings, Appearance, Emoji takes a color emoji font file.
+- **Assistants** get 5 new tools: read voice messages, list what is unread, mark as read, look at videos and PDFs as pictures, and sort chats into folders. They hear of a new message the moment it arrives, without asking again and again. See [the MCP guide](mcp.md#new-messages-without-polling).
+
+## Fixed
+
+- A link with a comma or an equals sign could open File Explorer instead of the browser on Windows.
+- Ctrl+A, C, V, X and Z did nothing while the keyboard was set to Arabic, on Windows and Mac.
+- Ctrl+C with whole messages selected, or a message focused, did nothing. It copies them now.
+- Ctrl+A and Ctrl+V did nothing until you clicked the text in the composer. They now work after a click on a message too, also in separate chat windows.
+- Every key stopped working after you clicked a message and scrolled it far out of view.
+- Shortcuts with Shift, such as Ctrl+Shift+Z, did nothing in Arabic.
+- Some M4A recordings did not play. Some videos played their sound at the wrong speed on Windows.
+
 # Sup 0.1.8
 
 Released December 26, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. Macs with Apple silicon and macOS 13 or later, where 0.1.7 updates itself.

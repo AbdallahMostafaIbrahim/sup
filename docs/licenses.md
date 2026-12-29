@@ -49,8 +49,13 @@ Regenerated on December 24, 2026 for search by meaning. The notices gain 16 crat
 | ring | Apache-2.0 AND ISC | Keep both | In the notices. |
 | Video and PDF | Windows Media Foundation and `Windows.Data.Pdf` | None for Sup | Part of Windows. Sup ships no FFmpeg, no PDF library and no video codec. |
 | rten 0.28, for search by meaning | MIT or Apache-2.0 | Keep the notice | In the notices, with the crates it adds. Pure Rust, no DLL. |
+| transcribe.cpp 0.6, for speech to text | MIT | Keep the notice | In the notices, with ggml, miniz and Silero VAD, which it holds. Linked into Sup, no DLL. |
+| Cohere Transcribe 2, the speech model | Apache-2.0 | Keep the license when sharing copies | Sup does not ship it. The user's PC downloads it after the user presses Download. See [speech to text](speech.md#model-and-runtime). |
 | bekko-embedding-v1-a25m, the search model | MIT | Keep the notice when sharing copies | Sup does not ship it. The user's PC downloads it from its publisher after the user turns the feature on. See [search by meaning](semantic-search.md#model-and-runtime). |
 | Noto Color Emoji 2.051 | SIL OFL 1.1 | Ship the license with the font; do not sell the font alone | Embedded unmodified, with the OFL text in the notices and in [assets/fonts](../assets/fonts/OFL.txt). |
+| Search words for emoji: emojilib | MIT | Keep the notice | In the notices. English words in [keywords.tsv](../assets/emoji/keywords.tsv). |
+| Search words for emoji: Unicode CLDR | Unicode-3.0 | Keep the notice | In the notices. English and Arabic words in the same file. |
+| WhatsApp's emoji art | Meta's own | Do not ship it | Not in the repository or a release. A user can point Sup at an emoji font file they have. |
 | Phosphor icons 2.1.1 | MIT | Keep the notice | In the notices and [assets/icons/LICENSE](../assets/icons/LICENSE). |
 | Demo photos | Unsplash License | Nothing; attribution is optional | Listed in the notices and [the demo README](../assets/demo/README.md). |
 | Logo, wallpaper doodles, demo sticker | Original work for Sup | Nothing | No notice needed. |

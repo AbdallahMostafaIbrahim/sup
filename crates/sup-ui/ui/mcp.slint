@@ -1,6 +1,7 @@
 // Settings → Assistants: the switch, the access level, setup text, connected programs and what they did.
 // Rust owns the values. See src/mcp.rs and docs/mcp.md.
 import { Theme, Density, Type, Radius, Button } from "controls.slint";
+import { SpeechGroup } from "speech.slint";
 import { Heading, Group, Note, SwitchRow, SegmentRow, RadioRow, ActionRow, InfoRow, EmptyRow, Reveal } from "rows.slint";
 
 export struct ClientRow { name: string, detail: string }
@@ -100,6 +101,8 @@ export component AssistantsPage inherits VerticalLayout {
     }
     if Assistants.available && !Assistants.on: Note { text: "Turn on “Let assistants use Sup” to choose what they may do."; }
     if !root.asking && Assistants.level > 0: Note { text: "Sup does not ask before each action."; }
+    Heading { text: "Voice messages"; }
+    SpeechGroup { available: Assistants.available; }
     if Assistants.on: Heading { text: "Set up"; }
     if Assistants.on && Assistants.temporary: Group { EmptyRow { text: "macOS runs this copy of Sup from a temporary folder, so assistants would soon lose it. Quit Sup, move it to Applications and open it from there. Then come back here."; } }
     if Assistants.on && !Assistants.temporary: Group {

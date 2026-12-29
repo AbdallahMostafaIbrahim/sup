@@ -1,4 +1,5 @@
-//! A PDF's first page as a picture, for the document bubble. Windows draws
+//! A PDF's pages as pictures: the first one for the document bubble, any of
+//! them for an assistant. Windows draws
 //! it through `Windows.Data.Pdf`, part of Windows 10 and later, and macOS
 //! through Core Graphics, so no PDF library ships with Sup. It runs on the media worker, never on the UI
 //! thread.
@@ -19,15 +20,24 @@ pub fn looks_like_pdf(bytes: &[u8]) -> bool {
 /// The first page, `width` pixels wide and at most twice as tall. None
 /// when the file is not a PDF, is damaged, or Windows cannot draw it.
 pub fn first_page(bytes: &[u8], width: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
+    page(bytes, 0, width).map(|(picture, _)| picture)
+}
+
+/// Page `at`, counted from 0, drawn like [`first_page`], and how many pages
+/// there are.
+pub fn page(bytes: &[u8], at: u32, width: u32) -> Option<(SharedPixelBuffer<Rgba8Pixel>, u32)> {
     if bytes.len() > MAX_PDF || !looks_like_pdf(bytes) {
         return None;
     }
-    let png = render(bytes, width).ok()??;
-    crate::media::pixels(&png, width * 2)
+    let (png, count) = render(bytes, at, width).ok()??;
+    Some((crate::media::pixels(&png, width * 2)?, count))
 }
 
+/// A page as PNG, and the page count.
+type Drawn = Option<(Vec<u8>, u32)>;
+
 #[cfg(windows)]
-fn render(bytes: &[u8], width: u32) -> windows::core::Result<Option<Vec<u8>>> {
+fn render(bytes: &[u8], at: u32, width: u32) -> windows::core::Result<Drawn> {
     use windows::{
         Data::Pdf::{PdfDocument, PdfPageRenderOptions},
         Graphics::Imaging::BitmapEncoder,
@@ -45,10 +55,11 @@ fn render(bytes: &[u8], width: u32) -> windows::core::Result<Option<Vec<u8>>> {
     writer.DetachStream()?;
     input.Seek(0)?;
     let document = PdfDocument::LoadFromStreamAsync(&input)?.join()?;
-    if document.PageCount()? == 0 {
+    let count = document.PageCount()?;
+    if at >= count {
         return Ok(None);
     }
-    let page = document.GetPage(0)?;
+    let page = document.GetPage(at)?;
     let size = page.Size()?;
     if !(size.Width >= 1.0 && size.Height >= 1.0) {
         return Ok(None);
@@ -76,13 +87,13 @@ fn render(bytes: &[u8], width: u32) -> windows::core::Result<Option<Vec<u8>>> {
     reader.LoadAsync(len as u32)?.join()?;
     let mut png = vec![0; len as usize];
     reader.ReadBytes(&mut png)?;
-    Ok(Some(png))
+    Ok(Some((png, count)))
 }
 
 /// Core Graphics draws the page into a bitmap that is then stored as PNG,
 /// which the shared path reads back.
 #[cfg(target_os = "macos")]
-fn render(bytes: &[u8], width: u32) -> Result<Option<Vec<u8>>, image::ImageError> {
+fn render(bytes: &[u8], at: u32, width: u32) -> Result<Drawn, image::ImageError> {
     use objc2_core_foundation::{CFData, CGPoint, CGRect, CGSize};
     use objc2_core_graphics::{
         CGBitmapContextCreate, CGColorSpace, CGContext, CGDataProvider, CGImageAlphaInfo, CGPDFBox,
@@ -93,7 +104,8 @@ fn render(bytes: &[u8], width: u32) -> Result<Option<Vec<u8>>, image::ImageError
     let Some(document) = CGPDFDocument::with_provider(provider.as_deref()) else {
         return Ok(None);
     };
-    let Some(page) = CGPDFDocument::page(Some(&document), 1) else {
+    let count = CGPDFDocument::number_of_pages(Some(&document)) as u32;
+    let Some(page) = CGPDFDocument::page(Some(&document), at as usize + 1) else {
         return Ok(None);
     };
     let area = CGPDFPage::box_rect(Some(&page), CGPDFBox::CropBox);
@@ -142,11 +154,11 @@ fn render(bytes: &[u8], width: u32) -> Result<Option<Vec<u8>>, image::ImageError
     };
     let mut png = std::io::Cursor::new(vec![]);
     image.write_to(&mut png, image::ImageFormat::Png)?;
-    Ok(Some(png.into_inner()))
+    Ok(Some((png.into_inner(), count)))
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]
-fn render(_: &[u8], _: u32) -> Result<Option<Vec<u8>>, ()> {
+fn render(_: &[u8], _: u32, _: u32) -> Result<Drawn, ()> {
     Ok(None)
 }
 

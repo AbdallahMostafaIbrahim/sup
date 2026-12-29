@@ -15,6 +15,7 @@ sup-engine.workspace = true
 sup-mcp.workspace = true
 sup-platform.workspace = true
 sup-protocol.workspace = true
+sup-speech.workspace = true
 sup-store.workspace = true
 sup-update.workspace = true
 slint.workspace = true

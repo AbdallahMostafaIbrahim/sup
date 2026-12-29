@@ -11,8 +11,10 @@
 
 pub mod bridge;
 pub mod catalog;
+mod hear;
 pub mod host;
 mod limits;
+pub mod look;
 mod read;
 mod render;
 mod resolve;
@@ -22,8 +24,10 @@ pub mod wire;
 mod write;
 
 pub use catalog::Level;
-pub use host::{App, Client, Entry, Host, Info, Prepared, SendAs, Ui};
+pub use hear::{LANGUAGES, Speech, Transcript};
+pub use host::{App, Client, Entry, FolderChange, Host, Info, Prepared, SendAs, Ui};
 pub use limits::Rates;
+pub use look::{Look, Looked, Picture};
 
 /// What a call returns when it does not succeed.
 #[derive(Clone, Debug, PartialEq)]

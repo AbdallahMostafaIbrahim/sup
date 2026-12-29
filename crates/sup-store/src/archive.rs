@@ -375,6 +375,13 @@ pub const STEPS: &[&str] = &[
      ) STRICT;
      CREATE TABLE unrecent_stickers (hash TEXT PRIMARY KEY, until INTEGER NOT NULL) STRICT;
      CREATE TABLE sync_flags (key TEXT PRIMARY KEY, value INTEGER NOT NULL) STRICT;",
+    // What a voice message, audio file or video says, written down on this
+    // PC by the speech model `model`. It leaves with its message.
+    "CREATE TABLE transcripts (
+        message INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        model TEXT NOT NULL
+     ) STRICT;",
 ];
 
 /// The archive version that refolds rows and rebuilds the search index.
@@ -3125,6 +3132,11 @@ impl Archive {
             params![chat, remote_id],
         )?;
         conn.execute(
+            "DELETE FROM transcripts WHERE message IN
+                 (SELECT id FROM messages WHERE chat = ?1 AND remote_id = ?2)",
+            params![chat, remote_id],
+        )?;
+        conn.execute(
             "DELETE FROM poll_keys WHERE message IN
                  (SELECT id FROM messages WHERE chat = ?1 AND remote_id = ?2)",
             params![chat, remote_id],
@@ -3160,6 +3172,29 @@ impl Archive {
                  SELECT id, ?2 FROM messages WHERE id = ?1 AND deleted = 0 AND media_kind IS NOT NULL
              ON CONFLICT(message) DO UPDATE SET jpeg = excluded.jpeg",
             params![id, jpeg],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// What message `id` says, if it was written down. Empty when nobody
+    /// speaks in it.
+    pub fn transcript(&self, id: i64) -> Result<Option<String>> {
+        self.read(|c| {
+            c.prepare_cached("SELECT text FROM transcripts WHERE message = ?1")?
+                .query_row([id], |r| r.get(0))
+                .optional()
+        })
+    }
+
+    /// Keep what message `id` says, as `model` heard it. Returns false when
+    /// the message is gone, has no file or can only be viewed once.
+    pub fn set_transcript(&self, id: i64, text: &str, model: &str) -> Result<bool> {
+        let changed = self.write().execute(
+            "INSERT INTO transcripts (message, text, model)
+                 SELECT id, ?2, ?3 FROM messages
+                 WHERE id = ?1 AND deleted = 0 AND view_once = 0 AND media_kind IS NOT NULL
+             ON CONFLICT(message) DO UPDATE SET text = excluded.text, model = excluded.model",
+            params![id, text, model],
         )?;
         Ok(changed > 0)
     }
@@ -3425,6 +3460,18 @@ impl Archive {
         })?;
         self.name_rows(&mut rows)?;
         Ok(rows)
+    }
+
+    /// The first message of a chat at or after `ts`, in Unix milliseconds.
+    pub fn first_since(&self, chat: &str, ts: i64) -> Result<Option<i64>> {
+        self.read(|c| {
+            c.prepare_cached(
+                "SELECT id FROM messages WHERE chat = ?1 AND ts >= ?2
+                 ORDER BY ts, id LIMIT 1",
+            )?
+            .query_row(params![chat, ts], |r| r.get(0))
+            .optional()
+        })
     }
 
     /// Messages from `from` up to, but not including, `before`, in time

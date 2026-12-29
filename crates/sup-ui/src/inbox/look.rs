@@ -370,9 +370,35 @@ impl Inbox {
                 }
                 return;
             }
+            "emoji-font" => {
+                let Some(path) = rfd::FileDialog::new()
+                    .set_title("Choose an emoji font")
+                    .add_filter("Font", &["ttf", "otf"])
+                    .pick_file()
+                else {
+                    return;
+                };
+                match crate::fonts::set_own(&path) {
+                    Ok(()) => self.emoji_font_changed(app),
+                    Err(e) => self.notify(app, e),
+                }
+                return;
+            }
+            "emoji-reset" => {
+                if crate::fonts::clear_own() {
+                    self.emoji_font_changed(app);
+                }
+                return;
+            }
             _ => return,
         }
         self.commit_look(app, old);
+    }
+
+    fn emoji_font_changed(&self, app: &App) {
+        let looks = app.global::<crate::Looks>();
+        looks.set_own_emoji(crate::fonts::own());
+        looks.set_emoji_restart(true);
     }
 
     /// The wallpaper the settings act on: the open chat's or the default.

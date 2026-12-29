@@ -4,7 +4,7 @@ members = ["apps/desktop", "crates/*"]
 default-members = ["apps/desktop"]
 
 [workspace.package]
-version = "0.1.8"
+version = "0.1.9"
 license = "AGPL-3.0-or-later"
 edition = "2024"
 publish = false
@@ -16,6 +16,7 @@ sup-platform = { path = "crates/sup-platform" }
 sup-store = { path = "crates/sup-store" }
 sup-protocol = { path = "crates/sup-protocol" }
 sup-embed = { path = "crates/sup-embed" }
+sup-speech = { path = "crates/sup-speech" }
 sup-engine = { path = "crates/sup-engine" }
 sup-mcp = { path = "crates/sup-mcp" }
 sup-update = { path = "crates/sup-update" }

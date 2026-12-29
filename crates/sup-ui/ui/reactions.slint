@@ -1,0 +1,119 @@
+// Who reacted to a message. A click on a reaction chip opens it beside the
+// chip, on that emoji's tab. Left and Right change the tab, Up and Down
+// move, Enter opens the person's profile or removes your own reaction, and
+// Esc closes. Rust fills it; see src/inbox/reactions.rs.
+import {ListView} from "std-widgets.slint";
+import {KeyButton, Label, Avatar, Theme, Motion, Ease, Density, Type, Radius, Elevation} from "controls.slint";
+
+// One tab: an emoji and how many chose it. The first has no emoji and
+// counts everyone.
+export struct ReactionTab { emoji:string, count:int }
+export struct Reactor { name:string, detail:string, emoji:string, initials:string, tint:color, photo:image, you:bool }
+
+export global Reactors {
+    in property <[ReactionTab]> tabs;
+    in property <[Reactor]> people;
+    in-out property <int> tab;
+    in-out property <int> index;
+    // "tab" with an index, "person" with a row.
+    callback act(string, int);
+}
+
+export component ReactionList inherits Rectangle {
+    callback close();
+    // Where the list grows from, relative to itself.
+    in property <length> origin-x;
+    in property <length> origin-y;
+    // False while opening, then true a frame later. See App.menu-open.
+    in property <bool> open: true;
+    private property <length> pad: 6px;
+    private property <length> line: Density.px(52px);
+    private property <length> tabs-h: 36px;
+    // The arrows moved last, so the current row shows a ring.
+    private property <bool> by-key;
+    width: Density.px(296px);
+    // The height follows the largest tab, so changing tabs never moves it.
+    height: root.pad * 2 + root.tabs-h + 6px + min(Reactors.tabs.length > 0 ? Reactors.tabs[0].count : 1, 5) * root.line;
+    border-radius: Radius.lg; background: Theme.raised; border-width: 1px; border-color: Theme.edge;
+    drop-shadow-blur: Elevation.mid-blur; drop-shadow-offset-y: Elevation.mid-y; drop-shadow-color: Elevation.mid;
+    opacity: root.open ? 1 : 0;
+    transform-scale: root.open || Motion.reduce ? 1 : 0.94;
+    transform-origin: { x: clamp(root.origin-x, 0px, root.width), y: clamp(root.origin-y, 0px, root.height) };
+    animate opacity { duration: Motion.menu; easing: ease-out; }
+    animate transform-scale { duration: Motion.pop; easing: Ease.settle; }
+    accessible-role: groupbox;
+    accessible-label: "Reactions";
+    forward-focus: keys;
+    init => { keys.focus(); }
+
+    function move(to: int) {
+        if Reactors.people.length == 0 { return; }
+        root.by-key = true;
+        Reactors.index = clamp(to, 0, Reactors.people.length - 1);
+        list.ensure-row-visible(Reactors.index, ScrollBehavior.instant);
+    }
+    function turn(way: int) {
+        if Reactors.tabs.length > 0 { Reactors.act("tab", mod(Reactors.tab + way + Reactors.tabs.length, Reactors.tabs.length)); }
+    }
+    TouchArea {}
+    keys := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.close(); }
+            else if e.text == Key.LeftArrow || e.text == Key.Backtab { root.turn(-1); }
+            else if e.text == Key.RightArrow || e.text == Key.Tab { root.turn(1); }
+            else if e.text == Key.UpArrow { root.move(Reactors.index - 1); }
+            else if e.text == Key.DownArrow { root.move(Reactors.index + (root.by-key ? 1 : 0)); }
+            else if e.text == Key.Home { root.move(0); }
+            else if e.text == Key.End { root.move(Reactors.people.length - 1); }
+            else if (e.text == Key.Return || e.text == " ") && root.by-key { Reactors.act("person", Reactors.index); }
+            return accept;
+        }
+    }
+
+    strip := Flickable {
+        x: root.pad; y: root.pad; width: parent.width - root.pad * 2; height: root.tabs-h;
+        content-width: max(self.width, tabs.preferred-width);
+        tabs := HorizontalLayout {
+            spacing: 2px; alignment: start;
+            for t[i] in Reactors.tabs: Rectangle {
+                property <bool> on: i == Reactors.tab;
+                width: tag.preferred-width + (t.emoji != "" ? 46px : 24px); height: root.tabs-h;
+                border-radius: Radius.md;
+                background: self.on ? Theme.mint-deep : hit.has-hover ? Theme.menu-hover : transparent;
+                animate background { duration: Motion.hover; }
+                changed on => {
+                    if self.on {
+                        strip.content-x = clamp(strip.content-x, min(0px, strip.width - self.x - self.width), -self.x);
+                    }
+                }
+                accessible-role: tab; accessible-checked: self.on;
+                accessible-label: (t.emoji != "" ? t.emoji : "All") + ", " + t.count;
+                accessible-action-default => { Reactors.act("tab", i); }
+                if t.emoji != "": Text { x: 10px; width: 22px; text: t.emoji; font-size: 16px; vertical-alignment: center; horizontal-alignment: center; }
+                tag := Text {
+                    x: t.emoji != "" ? 36px : 12px; text: t.emoji != "" ? t.count : "All " + t.count;
+                    font-size: Type.body; font-weight: 600; color: parent.on ? Theme.mint : Theme.text-soft; vertical-alignment: center;
+                }
+                hit := TouchArea { mouse-cursor: pointer; clicked => { Reactors.act("tab", i); } }
+            }
+        }
+    }
+    list := ListView {
+        x: root.pad; y: root.pad + root.tabs-h + 6px; width: parent.width - root.pad * 2; height: parent.height - self.y - root.pad;
+        horizontal-scrollbar-policy: always-off;
+        for p[i] in Reactors.people: Rectangle {
+            height: root.line; border-radius: Radius.md;
+            background: press.has-hover || (root.by-key && i == Reactors.index) ? Theme.menu-hover : transparent;
+            animate background { duration: Motion.hover; }
+            accessible-role: list-item;
+            accessible-label: p.name + ", " + p.emoji + (p.detail != "" ? ". " + p.detail : "");
+            accessible-action-default => { Reactors.act("person", i); }
+            Avatar { x: 8px; width: Density.px(36px); height: self.width; photo: p.photo; initials: p.initials; tint: p.tint; }
+            property <length> text-x: Density.px(36px) + 20px;
+            Label { x: parent.text-x; y: p.detail != "" ? Density.px(7px) : 0px; height: p.detail != "" ? Density.px(20px) : parent.height; width: parent.width - self.x - 48px; text: p.name; font-size: Type.message; }
+            if p.detail != "": Label { x: parent.text-x; y: Density.px(27px); height: Density.px(17px); width: parent.width - self.x - 48px; text: p.detail; font-size: Type.small; color: Theme.muted; }
+            Text { x: parent.width - 42px; width: 30px; text: p.emoji; font-size: 20px; vertical-alignment: center; horizontal-alignment: center; }
+            press := TouchArea { mouse-cursor: pointer; clicked => { Reactors.act("person", i); } }
+        }
+    }
+}

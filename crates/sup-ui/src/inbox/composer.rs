@@ -71,8 +71,7 @@ impl Inbox {
         }
         if let Some(url) = action.strip_prefix("link:") {
             // Only web links open. Anything else in a message stays text.
-            let web = url.starts_with("https://") || url.starts_with("http://");
-            if !web || crate::media::open_path(std::path::Path::new(url)).is_err() {
+            if crate::media::open_url(url).is_err() {
                 self.notify(app, "Could not open the link");
             }
             return true;
@@ -194,8 +193,8 @@ use sup_engine::Request;
 
 /// Received messages, newest first, that may ask for link previews.
 const RECEIVED_SCAN: usize = 40;
-/// `:emoji` suggestions shown at once.
-const EMOJI_HINTS: usize = 6;
+/// The most `:emoji` suggestions. Seven show at once and the rest scroll.
+const EMOJI_HINTS: usize = 60;
 /// A link preview waits for a longer pause, so half-typed links never load.
 const PREVIEW_PAUSE: Duration = Duration::from_millis(700);
 // Check formats without copying or decoding a clipboard image on right-click.
@@ -417,7 +416,7 @@ impl Inbox {
             .map(|e| EmojiHint {
                 emoji: e.as_str().into(),
                 code: crate::emoji::code(&crate::emoji::base(e), &typed)
-                    .map_or_else(|| e.to_string(), |c| format!(":{c}:"))
+                    .map_or_else(|| crate::emoji::label(e), |c| format!(":{c}:"))
                     .into(),
             })
             .collect();

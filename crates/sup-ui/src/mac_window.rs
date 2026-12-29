@@ -496,8 +496,10 @@ fn choose(id: &str) {
                 .map(|w| w.clone_strong())
         });
         if let Some(chat) = chat {
+            crate::gesture::keep_focus(chat.window(), || chat.invoke_type_here());
             return press(chat.window(), key, shift);
         }
+        crate::gesture::keep_app_focus(&app);
         return press(app.window(), key, shift);
     }
     if !app.window().is_visible() || app.window().is_minimized() {

@@ -412,6 +412,70 @@ pub fn poster(_: &[u8], _: &str, _: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>
     None
 }
 
+/// Pictures from a video, each with its time.
+pub type Stills = Vec<(Duration, SharedPixelBuffer<Rgba8Pixel>)>;
+
+/// Frames of a video at the times in `at`, which must ascend, each with
+/// its real time, and the video's length. Times past the end give nothing.
+#[cfg(any(windows, target_os = "macos"))]
+pub fn stills(
+    bytes: &[u8],
+    mime: &str,
+    at: impl FnOnce(Duration) -> Vec<Duration>,
+    edge: u32,
+) -> Result<(Stills, Duration), String> {
+    let reader = mf::Reader::open(bytes, mime, mf::Kind::Video)?
+        .ok_or("This video has no picture to show")?;
+    let mut format = reader.video_format()?;
+    let length = reader.duration();
+    let mut out: Vec<(Duration, SharedPixelBuffer<Rgba8Pixel>)> = vec![];
+    for want in at(length) {
+        reader.seek(want)?;
+        let mut best = None;
+        // A seek lands on the keyframe before the time. Keyframes can be
+        // ten seconds apart.
+        for _ in 0..900 {
+            match reader.next()? {
+                mf::Next::End => break,
+                mf::Next::Changed => format = reader.video_format()?,
+                mf::Next::Sample(sample) => {
+                    let end = sample.at + sample.length.max(Duration::from_millis(1));
+                    let reached = end > want;
+                    let near = end + Duration::from_millis(500) > want;
+                    // Converting a frame costs more than decoding it, so
+                    // only the ones close to the time are kept.
+                    if reached || near {
+                        best = sample
+                            .plane(&format, |p| to_rgba(p, format.crop, format.rotation))
+                            .ok()
+                            .map(|p| (sample.at, p));
+                    }
+                    if reached {
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((time, picture)) = best
+            && out.last().is_none_or(|(last, _)| *last != time)
+        {
+            out.push((time, fit(picture, edge)));
+        }
+    }
+    Ok((out, length))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+#[allow(clippy::type_complexity)]
+pub fn stills(
+    _: &[u8],
+    _: &str,
+    _: impl FnOnce(Duration) -> Vec<Duration>,
+    _: u32,
+) -> Result<(Stills, Duration), String> {
+    Err("Videos need Windows or macOS".into())
+}
+
 /// A GIF decoded for its bubble: frames with their start times, the
 /// clip's length, and its sound when the file has a sound track.
 pub struct GifLoop {
@@ -463,16 +527,16 @@ pub fn gif_loop(bytes: &[u8], mime: &str, edge: u32, max: usize) -> Option<GifLo
     Some(GifLoop {
         frames,
         length: if length.is_zero() { end } else { length },
-        sound: loop_sound(bytes, mime),
+        sound: sound(bytes, mime, LOOP_SOUND_MAX),
     })
 }
 
-/// The whole sound track of a short file, or None when it has none.
+/// The sound track of a file up to `max`, or None when it has none.
 #[cfg(any(windows, target_os = "macos"))]
-fn loop_sound(bytes: &[u8], mime: &str) -> Option<crate::audio::Pcm> {
+pub fn sound(bytes: &[u8], mime: &str, max: Duration) -> Option<crate::audio::Pcm> {
     let reader = mf::Reader::open(bytes, mime, mf::Kind::Audio).ok()??;
     let (channels, rate) = reader.audio_format().ok()?;
-    let cap = channels as usize * rate as usize * LOOP_SOUND_MAX.as_secs() as usize;
+    let cap = channels as usize * rate as usize * max.as_secs() as usize;
     let mut samples = vec![];
     while samples.len() < cap {
         match reader.next() {
@@ -491,6 +555,11 @@ fn loop_sound(bytes: &[u8], mime: &str) -> Option<crate::audio::Pcm> {
         channels,
         rate,
     })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn sound(_: &[u8], _: &str, _: Duration) -> Option<crate::audio::Pcm> {
+    None
 }
 
 #[cfg(not(any(windows, target_os = "macos")))]

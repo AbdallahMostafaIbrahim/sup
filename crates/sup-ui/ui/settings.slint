@@ -127,6 +127,10 @@ export global Looks {
     in-out property <bool> custom-colors;
     // Pane widths differ from the defaults.
     in-out property <bool> custom-panes;
+    // The user's own emoji font is set, and whether the choice changed
+    // since Sup started.
+    in-out property <bool> own-emoji;
+    in-out property <bool> emoji-restart;
     // "mode" with "dark", "accent" with an index, "wall" with an ID and
     // so on. See Inbox::appearance_set.
     callback set(string, string);
@@ -407,6 +411,15 @@ component AppearancePage inherits VerticalLayout {
         }
     }
     Note { text: "Drag the line beside the chat list or the details panel to resize it. Double-click the line to reset it."; }
+    Heading { text: "Emoji"; }
+    Group {
+        ActionRow {
+            label: Looks.own-emoji ? "Your own emoji font" : "Built-in emoji";
+            note: Looks.emoji-restart ? "Restart Sup to see the change" : "Any color emoji font file works";
+            if Looks.own-emoji: Button { label: "Use built-in"; accessible-label: "Use the built-in emoji"; fired => { Looks.set("emoji-reset", ""); } }
+            Button { label: "Choose font…"; fired => { Looks.set("emoji-font", ""); } }
+        }
+    }
     Heading { text: "Theme file"; }
     Group {
         ActionRow {

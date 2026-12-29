@@ -8,7 +8,9 @@
 use crate::{
     Fail, Outcome,
     catalog::{self, Args, Cost, Level},
+    hear::{self, Speech, Transcript},
     limits::{Limits, Rates},
+    look::{Look, Looked},
     read, render, schema,
     wire::{self, Answer, Broken, Down, Up},
     write,
@@ -80,6 +82,8 @@ pub enum Ui {
         chat: String,
         text: String,
     },
+    /// Change the chat folders. Answers with every folder.
+    Folder(FolderChange),
     /// The app settings of [`catalog::APP_SETTINGS`], as an object.
     Settings,
     Set {
@@ -88,12 +92,51 @@ pub enum Ui {
     },
 }
 
+/// A change to the chat folders, which the window keeps.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FolderChange {
+    Create {
+        name: String,
+        chats: Vec<String>,
+    },
+    Rename {
+        id: u32,
+        name: String,
+    },
+    Chats {
+        id: u32,
+        chats: Vec<String>,
+        /// Add them, or take them out.
+        on: bool,
+    },
+    /// To this place among the tabs after "All".
+    Move {
+        id: u32,
+        to: usize,
+    },
+    Delete(u32),
+}
+
 /// What the host needs from the app.
 pub trait App: Send + Sync + 'static {
     /// The running engine. `None` before it starts.
     fn remote(&self) -> Option<Remote>;
     /// Read and convert a file. Runs on a blocking thread.
     fn prepare(&self, path: &Path, how: SendAs, hd: bool) -> Result<Prepared, String>;
+    /// Draw a message's file. Blocking.
+    fn look(&self, media: &MediaInfo, bytes: &[u8], look: &Look) -> Result<Looked, String>;
+    /// An audio file as 16 kHz mono WAV. Blocking.
+    fn wav(&self, bytes: &[u8]) -> Result<Vec<u8>, String>;
+    /// Whether [`App::transcribe`] can work now.
+    fn speech(&self) -> Speech;
+    /// What a voice note, an audio file or a video says. `language` is one
+    /// of [`crate::LANGUAGES`]. Setting `stop` ends it early. Blocking.
+    fn transcribe(
+        &self,
+        bytes: &[u8],
+        language: Option<&str>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Transcript, String>;
     /// Write a file to the save folder without replacing one. Blocking.
     fn save(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String>;
     /// Do `action` on the UI thread and answer through `done`.
@@ -191,9 +234,12 @@ pub(crate) struct Shared {
     log: Mutex<VecDeque<Entry>>,
     on: AtomicBool,
     problem: Mutex<Option<String>>,
+    /// Recordings being transcribed. See [`hear`].
+    pub jobs: hear::Jobs,
+    pub turns: Semaphore,
 }
 
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -260,6 +306,7 @@ impl Shared {
 }
 
 /// One running call.
+#[derive(Clone)]
 pub(crate) struct Ctx {
     pub shared: Arc<Shared>,
     need: Level,
@@ -481,6 +528,8 @@ impl Host {
                 log: Mutex::default(),
                 on: AtomicBool::new(false),
                 problem: Mutex::default(),
+                jobs: Mutex::default(),
+                turns: Semaphore::new(hear::TURNS),
             }),
             running: Mutex::new(None),
         }
@@ -539,6 +588,7 @@ impl Host {
         }
         lock(&self.shared.clients).clear();
         lock(&self.shared.ring).1.clear();
+        lock(&self.shared.jobs).clear();
         *lock(&self.shared.problem) = None;
         self.shared.app.changed();
     }

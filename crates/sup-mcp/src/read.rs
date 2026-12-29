@@ -4,7 +4,9 @@
 use crate::{
     Fail, Outcome,
     catalog::Args,
+    hear::{self, Speech},
     host::{Ctx, Done, Signal, Ui},
+    look::Look,
     render::{self, NOTICE, Shown, TEXT_SHOWN},
     resolve, wait,
     wire::Part,
@@ -82,6 +84,7 @@ pub(crate) async fn run(ctx: &Ctx, name: &str, a: &Args) -> Outcome<Done> {
         "list_chats" => list_chats(ctx, a).await,
         "get_chat" => get_chat(ctx, a).await,
         "read_messages" => read_messages(ctx, a).await,
+        "list_unread" => list_unread(ctx, a).await,
         "get_message" => get_message(ctx, a).await,
         "search_messages" => search(ctx, a).await,
         "list_contacts" => contacts(ctx, a).await,
@@ -89,6 +92,8 @@ pub(crate) async fn run(ctx: &Ctx, name: &str, a: &Args) -> Outcome<Done> {
         "list_starred" => starred(ctx, a).await,
         "list_media" => list_media(ctx, a).await,
         "get_media" => get_media(ctx, a).await,
+        "view_media" => view_media(ctx, a).await,
+        "transcribe" => hear::transcribe(ctx, a).await,
         "get_statistics" => statistics(ctx).await,
         "wait_for_messages" => wait_for(ctx, a).await,
         "list_saved" => saved(ctx, a).await,
@@ -121,6 +126,12 @@ async fn status(ctx: &Ctx) -> Outcome<Done> {
             }))
         })
         .await?;
+    out["speech_to_text"] = match ctx.shared.app.speech() {
+        Speech::Ready => "ready".into(),
+        Speech::Missing => "not installed".into(),
+        Speech::Downloading(percent) => format!("downloading, {percent}%").into(),
+        Speech::Broken(why) => why.into(),
+    };
     // The window owns these. Status still answers without them.
     if let Ok(settings) = ctx.ui(Ui::Settings).await {
         out["app_settings"] = settings;
@@ -144,15 +155,44 @@ fn chat_json(v: &View, c: &ChatRecord) -> Value {
     })
 }
 
+/// One of Sup's own chat folders, as the window saves it.
+#[derive(serde::Deserialize)]
+struct Folder {
+    id: i64,
+    name: String,
+    #[serde(default)]
+    chats: Vec<String>,
+}
+
+/// The window owns the folders and saves them as UI state.
+fn folders(v: &View) -> Outcome<Vec<Folder>> {
+    let states = archive(v.archive.states())?;
+    let saved = states.iter().find(|(k, _)| k == "folders.list");
+    Ok(saved
+        .and_then(|(_, s)| serde_json::from_str(s).ok())
+        .unwrap_or_default())
+}
+
 async fn list_chats(ctx: &Ctx, a: &Args) -> Outcome<Done> {
     let query = a.word("query").map(|q| search_key(q).trim().to_owned());
     let filter = a.str("filter").unwrap_or("all").to_owned();
     let archived = a.str("archived").unwrap_or("exclude").to_owned();
     let list = a.word("list_id").map(str::to_owned);
+    let folder = a.int("folder_id");
     let (limit, offset) = (a.size("limit", 30), a.size("offset", 0));
     ctx.read(move |v| {
         let mut chats = archive(v.archive.chats())?;
         let favorites = archive(v.archive.favorites())?;
+        let inside = match folder {
+            Some(id) => Some(
+                folders(v)?
+                    .into_iter()
+                    .find(|f| f.id == id)
+                    .ok_or_else(|| Fail::not_found("folder with this ID"))?
+                    .chats,
+            ),
+            None => None,
+        };
         let members = match &list {
             Some(id) => Some(
                 archive(v.archive.lists())?
@@ -181,6 +221,7 @@ async fn list_chats(ctx: &Ctx, a: &Args) -> Outcome<Done> {
             state
                 && place
                 && members.as_ref().is_none_or(|m| m.contains(&c.jid))
+                && inside.as_ref().is_none_or(|m| m.contains(&c.jid))
                 && query
                     .as_ref()
                     .is_none_or(|q| search_key(&c.name).contains(q))
@@ -246,6 +287,11 @@ async fn get_chat(ctx: &Ctx, a: &Args) -> Outcome<Done> {
             .map(|l| json!({"id": l.id, "name": render::name(&l.name)}))
             .collect();
         out["lists"] = lists.into();
+        out["folders"] = folders(v)?
+            .iter()
+            .filter(|f| f.chats.contains(&t.id))
+            .map(|f| json!({"folder_id": f.id, "name": render::name(&f.name)}))
+            .collect();
         out["favorite"] = archive(v.archive.favorites())?.contains(&t.id).into();
         let key = format!("draft:{}", t.id);
         let draft = archive(v.archive.states())?
@@ -294,12 +340,20 @@ async fn read_messages(ctx: &Ctx, a: &Args) -> Outcome<Done> {
     let chat = a.str("chat").unwrap_or_default().to_owned();
     let limit = a.size("limit", 30);
     let (before, after) = (a.int("before_id"), a.int("after_id"));
-    if before.is_some() && after.is_some() {
+    let since = a.word("since").map(moment).transpose()?;
+    if [before.is_some(), after.is_some(), since.is_some()]
+        .iter()
+        .filter(|given| **given)
+        .count()
+        > 1
+    {
         return Err(Fail::new(
             "invalid_arguments",
-            "Give before_id or after_id, not both.",
+            "Give only one of before_id, after_id and since.",
         ));
     }
+    let forward = after.is_some() || since.is_some();
+    let brief = a.on("brief");
     let page = move |v: &View, chat: &str| -> Outcome<(Value, bool)> {
         let t = resolve::chat(v, chat)?;
         for id in [before, after].into_iter().flatten() {
@@ -311,7 +365,15 @@ async fn read_messages(ctx: &Ctx, a: &Args) -> Outcome<Done> {
             }
         }
         // One extra row tells whether there is more.
+        let start = match since {
+            Some(ts) => archive(v.archive.first_since(&t.id, ts))?,
+            None => None,
+        };
         let mut rows = match after {
+            None if since.is_some() => match start {
+                Some(id) => archive(v.archive.messages_range(&t.id, id, None, 0, limit + 1))?,
+                None => vec![],
+            },
             Some(from) => {
                 let mut rows = archive(v.archive.messages_range(&t.id, from, None, 0, limit + 2))?;
                 rows.retain(|m| m.id != from);
@@ -320,7 +382,7 @@ async fn read_messages(ctx: &Ctx, a: &Args) -> Outcome<Done> {
             None => archive(v.archive.messages(&t.id, before, limit + 1))?,
         };
         let mut more = rows.len() > limit;
-        if after.is_some() {
+        if forward {
             rows.truncate(limit);
         } else if more {
             rows.drain(..rows.len() - limit);
@@ -331,17 +393,18 @@ async fn read_messages(ctx: &Ctx, a: &Args) -> Outcome<Done> {
             names: &names,
             text: TEXT_SHOWN,
         };
-        let (list, taken) = shown.page(&rows, after.is_none());
+        let (list, taken) = shown.page(&rows, !forward);
         more |= taken < rows.len();
-        let edge = if after.is_some() {
+        let edge = if forward {
             rows.get(taken.wrapping_sub(1))
         } else {
             rows.get(rows.len() - taken)
         };
         let empty = list.is_empty();
-        let mut out = json!({"notice": NOTICE, "chat": t.json(), "messages": list});
+        let mut out = json!({"notice": NOTICE, "chat": t.json()});
+        render::put(&mut out, list, brief);
         if let Some(m) = edge.filter(|_| more) {
-            let key = if after.is_some() {
+            let key = if forward {
                 "next_after_id"
             } else {
                 "next_before_id"
@@ -891,31 +954,130 @@ async fn statistics(ctx: &Ctx) -> Outcome<Done> {
     .await
 }
 
+/// Which new or unread messages a call wants.
+struct Want {
+    /// Only these chats. Empty means any.
+    chats: Vec<String>,
+    kind: String,
+    skip_muted: bool,
+    own: bool,
+}
+
+impl Want {
+    fn new(a: &Args, chats: Vec<String>) -> Self {
+        Self {
+            chats,
+            kind: a.str("kind").unwrap_or("all").to_owned(),
+            skip_muted: a.on("skip_muted"),
+            own: a.on("include_own"),
+        }
+    }
+
+    /// What needs no look into the archive.
+    fn early(&self, chat: &str, from_me: bool) -> bool {
+        let group = sup_protocol::is_group(chat);
+        (self.own || !from_me)
+            && (self.chats.is_empty() || self.chats.iter().any(|c| c == chat))
+            && match self.kind.as_str() {
+                "direct" => !group,
+                "groups" => group,
+                _ => true,
+            }
+    }
+
+    /// Whether [`Want::early`] settles it.
+    fn simple(&self) -> bool {
+        !self.skip_muted && self.kind != "mentions"
+    }
+
+    fn fits(&self, v: &View, names: &sup_store::names::Names, m: &StoredMessage) -> Outcome<bool> {
+        if self.skip_muted && archive(v.archive.chat(&m.chat))?.is_some_and(|c| c.muted(v.now)) {
+            return Ok(false);
+        }
+        Ok(self.kind != "mentions"
+            || !sup_protocol::is_group(&m.chat)
+            || render::for_me(v, names, m))
+    }
+}
+
+/// The longest a burst of messages holds back an answer, in settle times.
+const SETTLES: u32 = 6;
+
 async fn wait_for(ctx: &Ctx, a: &Args) -> Outcome<Done> {
     let mut rx = ctx.shared.signals.subscribe();
-    let from = match a.int("cursor") {
+    let start = match a.int("cursor") {
         Some(c) => c.max(0) as u64,
         None => ctx.shared.cursor(),
     };
-    let chat = match a.word("chat") {
-        Some(c) => {
-            let c = c.to_owned();
-            Some(ctx.read(move |v| resolve::chat(v, &c)).await?.id)
-        }
-        None => None,
+    let mut named = a.strs("chats");
+    named.extend(a.word("chat").map(str::to_owned));
+    let chats = if named.is_empty() {
+        vec![]
+    } else {
+        ctx.read(move |v| {
+            named
+                .iter()
+                .map(|n| Ok(resolve::chat(v, n)?.id))
+                .collect::<Outcome<Vec<_>>>()
+        })
+        .await?
     };
-    let own = a.on("include_own");
-    let until = Instant::now() + Duration::from_secs(a.size("timeout_seconds", 30) as u64);
+    let want = std::sync::Arc::new(Want::new(a, chats));
+    let brief = a.on("brief");
+    let settle = Duration::from_secs(a.size("settle_seconds", 0) as u64);
+    let mut until = Instant::now() + Duration::from_secs(a.size("timeout_seconds", 30) as u64);
+    let mut settled = settle.is_zero();
+    let mut from = start;
     let (list, missed, cursor) = loop {
         let (mut list, missed, cursor) = ctx.shared.since(from);
-        list.retain(|m| (own || !m.from_me) && chat.as_ref().is_none_or(|c| *c == m.chat));
-        if !list.is_empty() || missed || Instant::now() >= until {
+        list.retain(|m| want.early(&m.chat, m.from_me));
+        if !list.is_empty() && !want.simple() {
+            let (want, ids) = (want.clone(), list.iter().map(|m| m.id).collect::<Vec<_>>());
+            let keep = ctx
+                .read(move |v| {
+                    let names = archive(v.archive.names())?;
+                    let mut keep = vec![];
+                    for id in ids {
+                        if let Some(m) = archive(v.archive.get(id))?
+                            && want.fits(v, &names, &m)?
+                        {
+                            keep.push(id);
+                        }
+                    }
+                    Ok(keep)
+                })
+                .await?;
+            list.retain(|m| keep.contains(&m.id));
+        }
+        if missed || Instant::now() >= until || (!list.is_empty() && settled) {
             break (list, missed, cursor);
         }
-        while let Some(s) = wait::next(&mut rx, until).await {
-            if matches!(s, Signal::Message) {
-                break;
+        if list.is_empty() {
+            // Nothing here fits, so the next look starts after it.
+            from = cursor;
+            while let Some(s) = wait::next(&mut rx, until).await {
+                if matches!(s, Signal::Message) {
+                    break;
+                }
             }
+        } else {
+            // Let the rest of a burst arrive, but not forever.
+            let last = Instant::now() + settle * SETTLES;
+            loop {
+                let quiet = (Instant::now() + settle).min(last);
+                let mut more = false;
+                while let Some(s) = wait::next(&mut rx, quiet).await {
+                    if matches!(s, Signal::Message) {
+                        more = true;
+                        break;
+                    }
+                }
+                if !more || Instant::now() >= last {
+                    break;
+                }
+            }
+            settled = true;
+            until = until.max(Instant::now() + Duration::from_secs(1));
         }
     };
     let ids: Vec<(u64, i64)> = list.iter().take(100).map(|m| (m.seq, m.id)).collect();
@@ -942,14 +1104,183 @@ async fn wait_for(ctx: &Ctx, a: &Args) -> Outcome<Done> {
         } else {
             cursor
         };
-        let mut out = json!({"notice": NOTICE, "messages": list, "next_cursor": next});
+        let mut out = json!({"notice": NOTICE, "next_cursor": next});
+        if brief {
+            // A line does not name its chat, so they are grouped by it.
+            let mut chats: Vec<Value> = vec![];
+            for m in &list {
+                let line: Value = render::line(m).into();
+                match chats.iter_mut().find(|c| c["id"] == m["chat_id"]) {
+                    Some(c) => {
+                        if let Some(l) = c["untrusted_lines"].as_array_mut() {
+                            l.push(line);
+                        }
+                    }
+                    None => chats.push(json!({"id": m["chat_id"], "name": m["chat_name"],
+                        "untrusted_lines": [line]})),
+                }
+            }
+            out["chats"] = chats.into();
+        } else {
+            out["messages"] = list.into();
+        }
         if missed {
             out["missed"] = true.into();
-            out["note"] = "Sup restarted or too much arrived since that cursor. Use list_chats with filter unread to catch up.".into();
+            out["note"] =
+                "Sup restarted or too much arrived since that cursor. Use list_unread to catch up."
+                    .into();
         }
         Ok(out.into())
     })
     .await
+}
+
+async fn list_unread(ctx: &Ctx, a: &Args) -> Outcome<Done> {
+    let want = Want::new(a, vec![]);
+    let (each, brief) = (a.size("per_chat", 10), a.on("brief"));
+    let (limit, offset) = (a.size("limit", 20), a.size("offset", 0));
+    // Taken first, so wait_for_messages misses nothing that comes after.
+    let cursor = ctx.shared.cursor();
+    ctx.read(move |v| {
+        let names = archive(v.archive.names())?;
+        let shown = Shown {
+            view: v,
+            names: &names,
+            text: TEXT_SHOWN,
+        };
+        let mut chats = archive(v.archive.chats())?;
+        chats.retain(|c| {
+            (c.unread > 0 || c.marked_unread)
+                && !c.archived
+                && want.early(&c.jid, false)
+                && !(want.skip_muted && c.muted(v.now))
+        });
+        chats.sort_by_key(|c| std::cmp::Reverse(c.updated_at));
+        let (mut out, mut bytes, mut seen, mut unread) = (vec![], 0, offset, 0);
+        for c in chats.iter().skip(offset) {
+            if out.len() == limit || bytes > render::PAGE_BYTES / 2 {
+                break;
+            }
+            seen += 1;
+            let count = c.unread as usize;
+            // Mentions can sit anywhere among the unread ones.
+            let look = if want.simple() {
+                count.min(each)
+            } else {
+                count.min(500)
+            };
+            let mut rows = archive(v.archive.messages(&c.jid, None, look * 2 + 10))?;
+            rows.retain(|m| !m.from_me);
+            rows.drain(..rows.len().saturating_sub(look));
+            let mut fit = vec![];
+            for m in rows {
+                if want.fits(v, &names, &m)? {
+                    fit.push(m);
+                }
+            }
+            if fit.is_empty() && want.kind == "mentions" {
+                continue;
+            }
+            fit.drain(..fit.len().saturating_sub(each));
+            unread += count;
+            let (list, _) = shown.page(&fit, true);
+            let mut one = render::slim(chat_json(v, c));
+            if want.simple() && count > list.len() {
+                one["not_shown"] = (count - list.len()).into();
+            }
+            render::put(&mut one, list, brief);
+            bytes += one.to_string().len();
+            out.push(one);
+        }
+        let mut done = json!({"notice": NOTICE, "unread_messages": unread, "chats": out,
+            "next_cursor": cursor});
+        if seen < chats.len() {
+            done["next_offset"] = seen.into();
+        }
+        Ok(done.into())
+    })
+    .await
+}
+
+/// The largest file view_media and transcribe open, since it passes through memory.
+pub(crate) const VIEW_MAX: u64 = 256 << 20;
+
+async fn view_media(ctx: &Ctx, a: &Args) -> Outcome<Done> {
+    let id = a.int("message_id").unwrap_or_default();
+    let (_, info, bytes) = file(ctx, id, VIEW_MAX).await?;
+    let mime = info.mime.to_lowercase();
+    if matches!(info.kind, MediaKind::Voice | MediaKind::Audio) || mime.starts_with("text/") {
+        let mut done = get_media(ctx, a).await?;
+        if !mime.starts_with("text/") {
+            words(ctx, id, &mut done.json).await?;
+        }
+        return Ok(done);
+    }
+    let number = |k: &str| a.0.get(k).and_then(Value::as_f64);
+    let part = |k: &str| a.0.get("crop")?.get(k)?.as_f64();
+    let look = Look {
+        edge: a.int("max_edge").map(|n| n as u32),
+        frames: a.size("frames", 6),
+        from: number("from_seconds").unwrap_or(0.0),
+        to: number("to_seconds"),
+        page: a.size("page", 1),
+        pages: a.size("pages", 3),
+        crop: match (part("x"), part("y"), part("width"), part("height")) {
+            (Some(x), Some(y), Some(w), Some(h)) => Some([x, y, w, h]),
+            _ => None,
+        },
+    };
+    let media = info.clone();
+    let seen = ctx
+        .blocking(move |app| app.look(&media, &bytes, &look))
+        .await?;
+    let mut out = render::slim(json!({
+        "notice": NOTICE, "message_id": id,
+        "kind": if info.gif { "gif" } else { info.kind.as_str() },
+        "file_name": render::name(&info.file_name),
+        "seconds": seen.seconds.map(tenths), "pages": seen.pages,
+        // In the order of the images that follow.
+        "pictures": seen.pictures.iter().map(|p| json!({
+            "seconds": p.at.map(tenths), "page": p.page,
+            "width": p.width, "height": p.height,
+        })).collect::<Vec<_>>(),
+    }));
+    if info.kind == MediaKind::Video && !info.gif {
+        out["note"] = "Frames only. transcribe returns what is said.".into();
+    }
+    let parts = seen
+        .pictures
+        .into_iter()
+        .map(|p| Part::Image {
+            mime: "image/jpeg".into(),
+            data: base64::engine::general_purpose::STANDARD.encode(p.jpeg),
+        })
+        .collect();
+    Ok(Done { json: out, parts })
+}
+
+/// Add what a recording says to view_media's answer.
+async fn words(ctx: &Ctx, id: i64, out: &mut Value) -> Outcome<()> {
+    let left = hear::gather(ctx, &[id], None, false, hear::VIEW_WAIT).await?;
+    if let Some((_, why)) = left.failed.first() {
+        out["note"] = format!("There is no transcript. {}", why.message).into();
+    } else if !left.working.is_empty() {
+        out["note"] =
+            "Sup is still writing down what this says. Call transcribe in a moment.".into();
+    } else {
+        let text = ctx.read(move |v| archive(v.archive.transcript(id))).await?;
+        let text = render::clean(&text.unwrap_or_default());
+        if text.is_empty() {
+            out["no_speech"] = true.into();
+        } else {
+            out["untrusted_transcript"] = render::cut(&text, 100_000).0.into();
+        }
+    }
+    Ok(())
+}
+
+fn tenths(seconds: f64) -> f64 {
+    (seconds * 10.0).round() / 10.0
 }
 
 async fn saved(ctx: &Ctx, a: &Args) -> Outcome<Done> {
@@ -960,6 +1291,10 @@ async fn saved(ctx: &Ctx, a: &Args) -> Outcome<Done> {
             "lists" => archive(v.archive.lists())?
                 .iter()
                 .map(|l| json!({"list_id": l.id, "name": render::name(&l.name), "color": l.color, "chats": l.chats}))
+                .collect(),
+            "folders" => folders(v)?
+                .iter()
+                .map(|f| json!({"folder_id": f.id, "name": render::name(&f.name), "chats": f.chats}))
                 .collect(),
             "quick_replies" => archive(v.archive.quick_replies())?
                 .iter()

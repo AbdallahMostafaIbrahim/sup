@@ -64,7 +64,8 @@ pub(crate) struct Creating {
     locator: Option<slint::Timer>,
 }
 
-/// The + menu's entries, in WhatsApp's order. Documents need a synced
+/// The + menu's entries, in WhatsApp's order. It draws them as a grid of
+/// colored tiles; `AttachMenu` in menu.slint holds the colors. Documents need a synced
 /// chat: the offline demo sends photos only. There is no Camera entry:
 /// Sup has no webcam capture yet.
 pub(crate) fn attach_entries(synced: bool) -> Vec<crate::MenuEntry> {

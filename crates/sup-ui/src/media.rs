@@ -2742,7 +2742,7 @@ pub fn open_url(url: &str) -> std::io::Result<()> {
 
 #[cfg(not(test))]
 fn launch_url(url: &str) -> std::io::Result<()> {
-    open_path(std::path::Path::new(url))
+    launch(std::ffi::OsStr::new(url))
 }
 
 #[cfg(test)]
@@ -2825,13 +2825,46 @@ pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
 /// Open a file in its default app.
 #[cfg(not(test))]
 pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
-    #[cfg(windows)]
-    let opener = "explorer";
-    #[cfg(target_os = "macos")]
-    let opener = "/usr/bin/open";
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let opener = "xdg-open";
-    std::process::Command::new(opener).arg(path).spawn()?;
+    launch(path.as_os_str())
+}
+
+/// Hand a file or a web link to its default app. The shell opens it, not
+/// `explorer.exe`: Explorer splits its argument at commas and equals signs,
+/// so a link with either opened a folder window instead of the browser.
+#[cfg(all(windows, not(test)))]
+fn launch(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let wide: Vec<u16> = target.encode_wide().chain([0]).collect();
+    let verb: Vec<u16> = "open".encode_utf16().chain([0]).collect();
+    // SAFETY: both strings end in a zero and outlive the call. The other
+    // pointers may be null.
+    let code = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            wide.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    // Values up to 32 are errors.
+    if code > 32 {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!("Windows error {code}")))
+    }
+}
+
+#[cfg(all(not(windows), not(test)))]
+fn launch(target: &std::ffi::OsStr) -> std::io::Result<()> {
+    let opener = if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "xdg-open"
+    };
+    std::process::Command::new(opener).arg(target).spawn()?;
     Ok(())
 }
 

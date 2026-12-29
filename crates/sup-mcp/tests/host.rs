@@ -5,7 +5,10 @@
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use sup_core::{MediaInfo, MediaKind};
@@ -15,7 +18,8 @@ use sup_engine::{
     meaning::{Ask, Setup},
 };
 use sup_mcp::{
-    App, Host, Info, Level, Prepared, Rates, SendAs, Ui,
+    App, FolderChange, Host, Info, Level, Look, Looked, Picture, Prepared, Rates, SendAs, Speech,
+    Transcript, Ui,
     host::{ACTIVITY_MAX, CLIENTS_MAX},
     wire::{self, Answer, Down, Up},
 };
@@ -37,6 +41,14 @@ const TEAM: &str = "team@g.us";
 struct Window {
     remote: Mutex<Option<Remote>>,
     asked: Mutex<Vec<Ui>>,
+    /// Missing until a test installs it.
+    speech: Mutex<Option<Speech>>,
+    /// The language hint of every recording heard.
+    heard: Mutex<Vec<Option<String>>>,
+    /// Recordings wait for this to clear.
+    slow: AtomicBool,
+    /// Recordings that were told to stop.
+    stopped: AtomicBool,
 }
 
 struct Shared(Arc<Window>);
@@ -57,6 +69,54 @@ impl App for Shared {
             },
             bytes,
             file: None,
+        })
+    }
+    fn look(&self, media: &MediaInfo, _: &[u8], look: &Look) -> Result<Looked, String> {
+        assert_eq!(media.kind, MediaKind::Document);
+        Ok(Looked {
+            pictures: (0..look.frames)
+                .map(|i| Picture {
+                    jpeg: vec![0xff, 0xd8],
+                    width: 4,
+                    height: 2,
+                    at: Some(i as f64),
+                    page: None,
+                })
+                .collect(),
+            seconds: Some(9.96),
+            pages: None,
+        })
+    }
+    fn wav(&self, _: &[u8]) -> Result<Vec<u8>, String> {
+        Ok(b"RIFF".to_vec())
+    }
+    fn speech(&self) -> Speech {
+        let speech = self.0.speech.lock().unwrap().clone();
+        speech.unwrap_or(Speech::Missing)
+    }
+    fn transcribe(
+        &self,
+        bytes: &[u8],
+        language: Option<&str>,
+        stop: Arc<AtomicBool>,
+    ) -> Result<Transcript, String> {
+        self.0.heard.lock().unwrap().push(language.map(Into::into));
+        while self.0.slow.load(Ordering::Relaxed) {
+            if stop.load(Ordering::Relaxed) {
+                self.0.stopped.store(true, Ordering::Relaxed);
+                return Err("stopped".into());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let pieces = match bytes {
+            b"broken" => return Err("no sound here".into()),
+            b"silence" => vec![],
+            b"long" => vec![(0.0, "صباح الخير".into()), (35.0, "see you".into())],
+            _ => vec![(0.0, format!("heard in {}", language.unwrap_or("auto")))],
+        };
+        Ok(Transcript {
+            pieces,
+            model: "test".into(),
         })
     }
     fn save(&self, name: &str, _: &[u8]) -> Result<PathBuf, String> {
@@ -1149,6 +1209,365 @@ fn waiting_hears_new_messages_and_the_log_holds_no_content() {
             ("Test", "ok")
         );
     });
+}
+
+fn texts(list: &Value) -> Vec<&str> {
+    list.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| m["untrusted_text"].as_str())
+        .collect()
+}
+
+#[test]
+fn a_long_wait_ends_the_moment_a_wanted_message_arrives() {
+    let history = vec![
+        incoming(1, BO, "Bo Mock", "old"),
+        incoming(2, CY, "Cy Mock", "old"),
+    ];
+    let w = World::new(Level::Write, open_rates(), history);
+    rt().block_on(async {
+        let mut c = w.client().await;
+        // Only what concerns the owner, for up to an hour.
+        let ask = json!({"kind": "mentions", "timeout_seconds": 3600});
+        let id = c.start("wait_for_messages", ask).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        w.server.send_as(BO, TEAM, "just chatting", None);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let at = Instant::now();
+        w.server.send_as(BO, TEAM, "@15550100001 are you in?", None);
+        let a = c.answer(id).await.unwrap();
+        assert!(at.elapsed() < Duration::from_secs(5));
+        assert_eq!(texts(&a.json["messages"]), ["@15550100001 are you in?"]);
+        assert_eq!(a.json["messages"][0]["for_me"], true);
+
+        // A muted chat stays quiet, and other chats still count.
+        c.ok("update_chats", json!({"chats": [BO], "action": "mute"}))
+            .await;
+        let ask = json!({"skip_muted": true, "kind": "direct", "timeout_seconds": 60});
+        let id = c.start("wait_for_messages", ask).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        w.server.send_as(BO, ME, "muted", None);
+        w.server.send_as(CY, TEAM, "in a group", None);
+        w.server.send_as(CY, ME, "direct", None);
+        let a = c.answer(id).await.unwrap();
+        assert_eq!(texts(&a.json["messages"]), ["direct"]);
+
+        // A burst comes back as one answer.
+        let ask = json!({"chats": [CY], "settle_seconds": 1, "timeout_seconds": 60, "brief": true});
+        let id = c.start("wait_for_messages", ask).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for text in ["one", "two", "three"] {
+            w.server.send_as(CY, ME, text, None);
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+        let a = c.answer(id).await.unwrap();
+        let lines = a.json["chats"][0]["untrusted_lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 3, "{}", a.json);
+        assert!(lines[2].as_str().unwrap().ends_with("three"));
+    });
+}
+
+#[test]
+fn catching_up_takes_one_call_and_marking_read_clears_it() {
+    let w = World::new(Level::Write, open_rates(), vec![]);
+    rt().block_on(async {
+        let mut c = w.client().await;
+        for n in 0..12 {
+            w.server.send_as(BO, ME, &format!("line {n}"), None);
+        }
+        w.bo_says(&mut c, "last line").await;
+        w.server.send_as(CY, TEAM, "group talk", None);
+        w.server.send_as(CY, TEAM, "@15550100001 look", None);
+        w.find(&mut c, TEAM, "@15550100001 look").await;
+
+        let all = c.ok("list_unread", json!({"per_chat": 5})).await;
+        assert_eq!(all["unread_messages"], 15, "{all}");
+        let chats = all["chats"].as_array().unwrap();
+        assert_eq!(chats.len(), 2);
+        let bo = chats.iter().find(|c| c["id"] == BO).unwrap();
+        assert_eq!(bo["unread"], 13);
+        assert_eq!(bo["not_shown"], 8);
+        assert_eq!(texts(&bo["messages"])[4], "last line");
+        let one = c.ok("list_unread", json!({"limit": 1})).await;
+        assert_eq!(one["next_offset"], 1);
+
+        let mine = c
+            .ok("list_unread", json!({"kind": "mentions", "brief": true}))
+            .await;
+        let team = mine["chats"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == TEAM)
+            .unwrap();
+        assert_eq!(team["untrusted_lines"].as_array().unwrap().len(), 1);
+
+        // None of that marked anything as read. This does.
+        assert_eq!(w.server.read_commands(), 0);
+        let out = c.ok("mark_read", json!({"chats": [BO, TEAM]})).await;
+        assert_eq!(out["done"], true, "{out}");
+        assert!(w.server.read_commands() > 0);
+        let left = c.ok("list_unread", json!({})).await;
+        assert_eq!(left["chats"], json!([]));
+        // A program that waits from here misses nothing.
+        assert!(left["next_cursor"].as_u64().unwrap() >= 15);
+    });
+}
+
+#[test]
+fn a_chat_reads_forward_from_a_date() {
+    let history = (1..=9)
+        .map(|n| incoming(n, BO, "Bo Mock", &format!("m{n}")))
+        .collect();
+    let w = World::new(Level::Read, open_rates(), history);
+    rt().block_on(async {
+        let mut c = w.client().await;
+        // `incoming` places message n at n seconds past this moment.
+        let from = "2025-10-09T08:53:24Z";
+        let page = c
+            .ok(
+                "read_messages",
+                json!({"chat": BO, "since": from, "limit": 3}),
+            )
+            .await;
+        assert_eq!(texts(&page["messages"]), ["m4", "m5", "m6"]);
+        let next = page["next_after_id"].clone();
+        let page = c
+            .ok(
+                "read_messages",
+                json!({"chat": BO, "after_id": next, "brief": true}),
+            )
+            .await;
+        let lines = page["untrusted_lines"].as_array().unwrap();
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].as_str().unwrap().ends_with("Bo Mock: m7"));
+        let late = json!({"chat": BO, "since": "2030-01-01"});
+        assert_eq!(c.ok("read_messages", late).await["messages"], json!([]));
+        let both = json!({"chat": BO, "since": from, "after_id": next});
+        assert_eq!(c.code("read_messages", both).await, "invalid_arguments");
+    });
+}
+
+#[test]
+fn folders_go_through_the_window_and_filter_chats() {
+    let history = vec![
+        incoming(1, BO, "Bo Mock", "hi"),
+        incoming(2, CY, "Cy Mock", "hi"),
+    ];
+    let w = World::new(Level::Write, open_rates(), history);
+    rt().block_on(async {
+        let mut c = w.client().await;
+        c.ok(
+            "manage_folder",
+            json!({"action": "create", "name": "Work", "chats": [BO]}),
+        )
+        .await;
+        c.ok(
+            "manage_folder",
+            json!({"action": "add_chats", "folder_id": 1, "chats": [CY]}),
+        )
+        .await;
+        let mut asked = w.window.asked.lock().unwrap().clone();
+        asked.retain(|u| matches!(u, Ui::Folder(_)));
+        assert_eq!(
+            asked,
+            [
+                Ui::Folder(FolderChange::Create {
+                    name: "Work".into(),
+                    chats: vec![BO.into()],
+                }),
+                Ui::Folder(FolderChange::Chats {
+                    id: 1,
+                    chats: vec![CY.into()],
+                    on: true,
+                }),
+            ]
+        );
+        for bad in [
+            json!({"action": "create"}),
+            json!({"action": "rename", "name": "x"}),
+            json!({"action": "add_chats", "folder_id": 1}),
+        ] {
+            assert_eq!(c.code("manage_folder", bad).await, "invalid_arguments");
+        }
+
+        // As the window saves them.
+        let remote = w.window.remote.lock().unwrap().clone().unwrap();
+        let saved = json!([{"id": 3, "name": "Work", "chats": [BO]}]).to_string();
+        remote
+            .run(Request::SaveState {
+                key: "folders.list".into(),
+                value: Some(saved),
+            })
+            .await
+            .unwrap();
+        let list = c.ok("list_saved", json!({"kind": "folders"})).await;
+        assert_eq!(list["folders"][0]["folder_id"], 3);
+        let inside = c.ok("list_chats", json!({"folder_id": 3})).await;
+        assert_eq!(inside["total"], 1);
+        assert_eq!(inside["chats"][0]["id"], BO);
+        let chat = c.ok("get_chat", json!({"chat": BO})).await;
+        assert_eq!(chat["folders"][0]["name"], "Work");
+        let none = json!({"folder_id": 9});
+        assert_eq!(c.code("list_chats", none).await, "not_found");
+    });
+}
+
+#[test]
+fn files_come_as_pictures_with_their_times() {
+    let w = World::new(Level::Write, open_rates(), vec![]);
+    rt().block_on(async {
+        let mut c = w.client().await;
+        let send = |kind, mime: &str, name: &str| {
+            let media = MediaInfo {
+                kind,
+                mime: mime.into(),
+                file_name: name.into(),
+                size: 5,
+                ..Default::default()
+            };
+            w.server
+                .send_as(BO, ME, name, Some((media, b"bytes".to_vec())));
+        };
+        send(MediaKind::Document, "application/pdf", "plan.pdf");
+        let id = w.find(&mut c, BO, "plan.pdf").await;
+        let a = c
+            .call("view_media", json!({"message_id": id, "frames": 2}))
+            .await;
+        assert!(!a.error, "{}", a.json);
+        assert_eq!(a.parts.len(), 2);
+        assert_eq!(a.json["seconds"], 10.0);
+        assert_eq!(a.json["pictures"][1]["seconds"], 1.0);
+        // An unknown part is refused before anything is read.
+        let bad = json!({"message_id": id, "crop": {"x": 0.5}});
+        assert_eq!(c.code("view_media", bad).await, "invalid_arguments");
+
+        send(MediaKind::Voice, "audio/ogg; codecs=opus", "note");
+        let id = w.find(&mut c, BO, "note").await;
+        let a = c.call("view_media", json!({"message_id": id})).await;
+        assert!(matches!(a.parts[..], [wire::Part::Audio { .. }]));
+        let out = c
+            .ok("save_media", json!({"message_id": id, "as": "wav"}))
+            .await;
+        assert!(out["path"].as_str().unwrap().ends_with(".wav"), "{out}");
+    });
+}
+
+#[test]
+fn voice_messages_become_text() {
+    let w = World::new(Level::Read, open_rates(), vec![]);
+    rt().block_on(async {
+        let mut c = w.client().await;
+        let mut ids = vec![];
+        for (name, bytes) in [("one", "hi"), ("two", "long"), ("three", "silence")] {
+            let media = MediaInfo {
+                kind: MediaKind::Voice,
+                mime: "audio/ogg; codecs=opus".into(),
+                duration: 40,
+                size: bytes.len() as u64,
+                ..Default::default()
+            };
+            w.server
+                .send_as(BO, ME, name, Some((media, bytes.as_bytes().to_vec())));
+            ids.push(w.find(&mut c, BO, name).await);
+        }
+        w.server.send_as(BO, ME, "text", None);
+        let text = w.find(&mut c, BO, "text").await;
+
+        // Without the model the call says what the user can do.
+        let ask = json!({"message_ids": ids});
+        assert_eq!(c.code("transcribe", ask.clone()).await, "no_speech_model");
+        assert_eq!(
+            c.ok("get_status", json!({})).await["speech_to_text"],
+            "not installed"
+        );
+        let a = c.call("view_media", json!({"message_id": ids[0]})).await;
+        assert!(matches!(a.parts[..], [wire::Part::Audio { .. }]));
+        assert!(a.json["note"].as_str().unwrap().contains("Settings"));
+        *w.window.speech.lock().unwrap() = Some(Speech::Downloading(40));
+        assert_eq!(c.code("transcribe", ask.clone()).await, "not_ready");
+        *w.window.speech.lock().unwrap() = Some(Speech::Ready);
+        assert_eq!(
+            c.ok("get_status", json!({})).await["speech_to_text"],
+            "ready"
+        );
+
+        // Work goes on after a call that did not wait for it.
+        w.window.slow.store(true, Ordering::Relaxed);
+        let mut quick = ask.clone();
+        quick["timeout_seconds"] = 0.into();
+        let out = c.ok("transcribe", quick).await;
+        assert_eq!(out["working"], json!(ids));
+        w.window.slow.store(false, Ordering::Relaxed);
+        let mut all = ids.clone();
+        all.push(text);
+        let out = c.ok("transcribe", json!({"message_ids": all})).await;
+        let said = |i: usize| out["messages"][i]["media"]["untrusted_transcript"].clone();
+        assert_eq!(said(0), "heard in auto");
+        assert_eq!(said(1), "[0:00] صباح الخير\n[0:35] see you");
+        assert_eq!(out["messages"][2]["media"]["no_speech"], true);
+        assert_eq!(out["failed"][0]["code"], "no_sound");
+        assert_eq!(w.window.heard.lock().unwrap().len(), 3, "each heard once");
+
+        // Every tool that shows the message has the words now.
+        let out = c
+            .ok("read_messages", json!({"chat": BO, "brief": true}))
+            .await;
+        let lines = out["untrusted_lines"].to_string();
+        assert!(
+            lines.contains("[voice 0:40] (transcript) heard in auto"),
+            "{lines}"
+        );
+        let a = c.call("view_media", json!({"message_id": ids[0]})).await;
+        assert_eq!(a.json["untrusted_transcript"], "heard in auto");
+        assert_eq!(w.window.heard.lock().unwrap().len(), 3, "kept");
+
+        // A chat in Arabic hints at the language. A named one wins.
+        for n in 0..3 {
+            w.server.send_as(BO, ME, &format!("تمام يا باشا {n}"), None);
+        }
+        w.find(&mut c, BO, "تمام يا باشا 2").await;
+        for (language, want) in [("auto", "heard in ar"), ("fr", "heard in fr")] {
+            let ask = json!({"message_ids": [ids[0]], "again": true, "language": language});
+            let out = c.ok("transcribe", ask).await;
+            assert_eq!(out["messages"][0]["media"]["untrusted_transcript"], want);
+        }
+
+        // A chat without words follows the others.
+        let media = MediaInfo {
+            kind: MediaKind::Voice,
+            mime: "audio/ogg".into(),
+            size: 2,
+            ..Default::default()
+        };
+        w.server.send_as(CY, ME, "", Some((media, b"hi".to_vec())));
+        let mut other = 0;
+        wait(Duration::from_secs(5), async || {
+            let out = c.call("read_messages", json!({"chat": CY})).await;
+            other = out.json["messages"][0]["id"].as_i64().unwrap_or(0);
+            other > 0
+        })
+        .await;
+        let out = c.ok("transcribe", json!({"message_ids": [other]})).await;
+        let said = &out["messages"][0]["media"]["untrusted_transcript"];
+        assert_eq!(said, "heard in ar");
+
+        // Turning the server off ends the work.
+        w.window.slow.store(true, Ordering::Relaxed);
+        let ask = json!({"message_ids": [ids[0]], "again": true, "timeout_seconds": 0});
+        c.ok("transcribe", ask).await;
+        wait(Duration::from_secs(5), async || {
+            w.window.heard.lock().unwrap().len() == 7
+        })
+        .await;
+    });
+    // The runtime that ran the work is gone.
+    let end = Instant::now() + Duration::from_secs(5);
+    while !w.window.stopped.load(Ordering::Relaxed) {
+        assert!(Instant::now() < end, "still running");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 #[test]

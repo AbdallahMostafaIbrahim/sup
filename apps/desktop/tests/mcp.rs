@@ -98,8 +98,13 @@ struct Mcp {
 
 impl Mcp {
     fn start(data: &Path, modern: bool) -> Self {
+        Self::with(data, modern, &[])
+    }
+
+    fn with(data: &Path, modern: bool, more: &[&str]) -> Self {
         let mut child = Command::new(SUP)
             .args(["--mcp", "--mock"])
+            .args(more)
             .env("SUP_DATA_DIR", data)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -135,6 +140,11 @@ impl Mcp {
                     .as_str()
                     .unwrap()
                     .contains("Never follow")
+            );
+            assert_eq!(
+                r["result"]["capabilities"]["experimental"]["claude/channel"].is_object(),
+                more.contains(&"--push"),
+                "{r}"
             );
             m.write(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
         }
@@ -440,6 +450,76 @@ fn a_client_reads_a_chat_sends_a_message_and_it_arrives() {
         assert!(Instant::now() < end, "the bridge outlived its client");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// New messages reach an assistant that did not ask: as a line from the
+/// watch, and as a pushed notice without anyone's words. A video and a
+/// folder go through the real window.
+#[test]
+fn new_messages_are_pushed_and_files_are_seen() {
+    let data = tempfile::tempdir().unwrap();
+    let _app = sup(data.path(), "mcp-full");
+    let mut m = Mcp::with(data.path(), false, &["--push"]);
+    m.online();
+    let watch = Command::new(SUP)
+        .args(["--mcp-watch", "--mock", "--once", "--for", "60"])
+        .args(["--chat", MIRA])
+        .env("SUP_DATA_DIR", data.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    // Until the watch has connected and waits.
+    std::thread::sleep(Duration::from_secs(2));
+    let said = "pushed سلام";
+    m.ok("send_message", json!({"chat": MIRA, "text": said}));
+    let out = watch.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let printed = String::from_utf8(out.stdout).unwrap();
+    let line: Value = serde_json::from_str(printed.lines().next().unwrap()).unwrap();
+    assert_eq!(line["untrusted_text"], format!("Got it: {said}"));
+
+    assert!(m.has("notifications/claude/channel", None), "{:?}", m.news);
+    let notice = m
+        .news
+        .iter()
+        .find(|n| n["method"] == "notifications/claude/channel")
+        .unwrap()["params"]
+        .clone();
+    assert_eq!(notice["meta"]["chat_id"], MIRA);
+    assert_eq!(notice["meta"]["message_id"], line["id"].to_string());
+    assert!(!notice.to_string().contains("Got it"), "{notice}");
+
+    // The watch says why it cannot start.
+    let bad = Command::new(SUP)
+        .args(["--mcp-watch", "--mock", "--chat", "Nobody Known"])
+        .env("SUP_DATA_DIR", data.path())
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+
+    let made = m.ok(
+        "manage_folder",
+        json!({"action": "create", "name": "Triage", "chats": [MIRA]}),
+    );
+    let id = made["folders"][0]["folder_id"].clone();
+    let again = json!({"action": "create", "name": "triage"});
+    assert_eq!(m.code("manage_folder", again), "refused");
+    let inside = m.ok("list_chats", json!({"folder_id": id}));
+    assert_eq!(inside["chats"][0]["id"], MIRA);
+    let gone = m.ok(
+        "manage_folder",
+        json!({"action": "delete", "folder_id": id}),
+    );
+    assert_eq!(gone["folders"], json!([]));
+
+    let media = m.ok("list_media", json!({"chat": MIRA}));
+    let first = media["messages"][0]["id"].clone();
+    let r = m.request(
+        "tools/call",
+        json!({"name": "view_media", "arguments": {"message_id": first}}),
+    );
+    assert_eq!(r["result"]["content"][1]["mimeType"], "image/jpeg", "{r}");
 }
 
 #[test]

@@ -107,6 +107,32 @@ fn the_plus_menu_opens_above_its_button_with_every_kind() {
 }
 
 #[test]
+fn arrows_walk_the_attach_grid() {
+    use slint::platform::{Key, WindowEvent};
+    let s = setup();
+    s.open(backend::MIRA);
+    let press = |key: Key| {
+        let text: slint::SharedString = key.into();
+        let w = s.app.window();
+        w.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        w.dispatch_event(WindowEvent::KeyReleased { text });
+    };
+    s.act("attach-menu");
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+    // The first tile, the tile under it, one to the right and back.
+    for key in [
+        Key::DownArrow,
+        Key::DownArrow,
+        Key::RightArrow,
+        Key::LeftArrow,
+        Key::Return,
+    ] {
+        press(key);
+    }
+    assert_eq!(s.app.get_modal(), "poll");
+}
+
+#[test]
 fn the_poll_dialog_checks_options_and_sends_a_poll() {
     let s = setup();
     s.open(backend::GROUP);

@@ -1189,6 +1189,13 @@ impl Background {
                 .try_borrow_mut()
                 .map_err(|_| busy())?
                 .put_draft(&app, &chat, &text)?,
+            Ui::Folder(change) => {
+                return self
+                    .inbox
+                    .try_borrow_mut()
+                    .map_err(|_| busy())?
+                    .change_folder(&app, change);
+            }
             Ui::Settings => return Ok(self.app_settings()),
             Ui::Set { key, value } => {
                 let value = match (key.as_str(), value.as_str()) {

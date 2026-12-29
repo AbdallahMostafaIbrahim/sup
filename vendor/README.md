@@ -2,9 +2,10 @@
 
 ## i-slint-backend-winit 1.19.1
 
-Slint's window crate, copied from crates.io without its tests. It keeps its own licenses, in `i-slint-backend-winit/LICENSES`. Every change carries a comment that starts with `Sup:`. All of them apply to macOS only.
+Slint's window crate, copied from crates.io without its tests. It keeps its own licenses, in `i-slint-backend-winit/LICENSES`. Every change carries a comment that starts with `Sup:`.
 
-- `renderer/skia.rs`: a window that nobody sees frees its GPU memory. The next frame uploads it again.
-- `winitwindowadapter.rs` and `frame_throttle/apple_display_link.rs`: a covered window stops drawing until macOS says it shows again. Before, it tried again at the display's rate.
+- `winitwindowadapter.rs`, on every system: with a layout such as Arabic or Russian, Ctrl or Command shortcuts use the letter a US keyboard has on that key. Before, Ctrl+C arrived as the Arabic letter and nothing copied. With Shift, the letter the key types without it decides.
+- `renderer/skia.rs`, macOS only: a window that nobody sees frees its GPU memory. The next frame uploads it again.
+- `winitwindowadapter.rs` and `frame_throttle/apple_display_link.rs`, macOS only: a covered window stops drawing until macOS says it shows again. Before, it tried again at the display's rate.
 
 When Slint updates, copy the new version and apply the same changes, or drop this folder if Slint has them.

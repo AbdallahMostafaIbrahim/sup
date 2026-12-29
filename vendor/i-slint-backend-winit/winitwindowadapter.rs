@@ -60,6 +60,115 @@ use winit::window::{
     CustomCursor, CustomCursorSource, ResizeDirection, WindowAttributes, WindowButtons,
 };
 
+/// Sup: whether a key typed only letters or signs of a script such as Arabic, Greek, Cyrillic or
+/// Hebrew. The private use area holds named keys.
+fn is_foreign(typed: &str) -> bool {
+    !typed.is_empty()
+        && typed.chars().all(|c| c >= '\u{0370}' && !('\u{E000}'..='\u{F8FF}').contains(&c))
+}
+
+/// Sup: what a US keyboard types with this key, for shortcuts on layouts without Latin letters.
+fn latin_key(code: winit::keyboard::KeyCode) -> Option<&'static str> {
+    use winit::keyboard::KeyCode as K;
+    Some(match code {
+        K::KeyA => "a",
+        K::KeyB => "b",
+        K::KeyC => "c",
+        K::KeyD => "d",
+        K::KeyE => "e",
+        K::KeyF => "f",
+        K::KeyG => "g",
+        K::KeyH => "h",
+        K::KeyI => "i",
+        K::KeyJ => "j",
+        K::KeyK => "k",
+        K::KeyL => "l",
+        K::KeyM => "m",
+        K::KeyN => "n",
+        K::KeyO => "o",
+        K::KeyP => "p",
+        K::KeyQ => "q",
+        K::KeyR => "r",
+        K::KeyS => "s",
+        K::KeyT => "t",
+        K::KeyU => "u",
+        K::KeyV => "v",
+        K::KeyW => "w",
+        K::KeyX => "x",
+        K::KeyY => "y",
+        K::KeyZ => "z",
+        K::Digit0 => "0",
+        K::Digit1 => "1",
+        K::Digit2 => "2",
+        K::Digit3 => "3",
+        K::Digit4 => "4",
+        K::Digit5 => "5",
+        K::Digit6 => "6",
+        K::Digit7 => "7",
+        K::Digit8 => "8",
+        K::Digit9 => "9",
+        K::Comma => ",",
+        K::Period => ".",
+        K::Slash => "/",
+        K::Semicolon => ";",
+        K::Quote => "'",
+        K::BracketLeft => "[",
+        K::BracketRight => "]",
+        K::Backslash => "\\",
+        K::Backquote => "`",
+        K::Minus => "-",
+        K::Equal => "=",
+        _ => return None,
+    })
+}
+
+/// Sup: the letter a shortcut means when a key typed a foreign one, or `None` to keep what it typed.
+/// `alone` is what the key types without Shift. Arabic hides behind Shift: on a Mac it types `'`
+/// with Shift+Z and nothing with Shift+X, and on Windows `~` with Shift+Z. Signs keep what Shift made of them.
+fn shortcut_text(
+    typed: &Key,
+    alone: &Key,
+    code: winit::keyboard::KeyCode,
+) -> Option<&'static str> {
+    let foreign = |key: &Key| matches!(key, Key::Character(text) if is_foreign(text));
+    let latin = latin_key(code)?;
+    let letter = latin.starts_with(|c: char| c.is_ascii_lowercase());
+    (foreign(typed) || letter && foreign(alone)).then_some(latin)
+}
+
+#[cfg(test)]
+mod shortcut_keys {
+    use super::{is_foreign, latin_key, shortcut_text};
+    use winit::keyboard::KeyCode;
+
+    #[test]
+    fn foreign_letters_map_to_the_us_key() {
+        // Arabic C, Arabic B (two letters), Russian C and an Arabic digit.
+        for typed in ["\u{0624}", "\u{0644}\u{0627}", "\u{0441}", "\u{0661}"] {
+            assert!(is_foreign(typed), "{typed}");
+        }
+        // Latin letters keep their own place, accents too.
+        for typed in ["a", "q", "\u{00E9}", ",", "", "\u{F700}"] {
+            assert!(!is_foreign(typed), "{typed}");
+        }
+        assert_eq!(latin_key(KeyCode::KeyA), Some("a"));
+        assert_eq!(latin_key(KeyCode::Enter), None);
+    }
+
+    #[test]
+    fn shift_does_not_hide_a_foreign_letter() {
+        use winit::keyboard::Key;
+        let key = |text: &str| Key::Character(text.into());
+        // Shift+Z, Shift+X and Shift+A with Arabic on a Mac.
+        assert_eq!(shortcut_text(&key("'"), &key("\u{0638}"), KeyCode::KeyZ), Some("z"));
+        assert_eq!(shortcut_text(&Key::Dead(None), &key("\u{0637}"), KeyCode::KeyX), Some("x"));
+        assert_eq!(shortcut_text(&key("\u{00BB}"), &key("\u{0634}"), KeyCode::KeyA), Some("a"));
+        // Shift+comma types a sign of its own, and Latin layouts keep theirs.
+        assert_eq!(shortcut_text(&key(">"), &key("\u{060C}"), KeyCode::Comma), None);
+        assert_eq!(shortcut_text(&key("Q"), &key("q"), KeyCode::KeyA), None);
+    }
+}
+
 fn winit_touch_phase(phase: winit::event::TouchPhase) -> corelib::input::TouchPhase {
     match phase {
         winit::event::TouchPhase::Started => corelib::input::TouchPhase::Started,
@@ -579,6 +688,8 @@ pub struct WinitWindowAdapter {
 
     /// Last seen cursor position.
     cursor_pos: Cell<LogicalPoint>,
+    /// Sup: whether Ctrl, or Command on a Mac, is down without Alt. See `latin_key`.
+    shortcut_held: Cell<bool>,
     /// Whether a *mouse* button is currently pressed. Touch input is handled
     /// separately via `process_touch_input` and does not affect this flag.
     pressed: Cell<bool>,
@@ -638,6 +749,7 @@ impl WinitWindowAdapter {
             window_icon: Default::default(),
             custom_cursor_source: Cell::new(None),
             cursor_pos: Default::default(),
+            shortcut_held: Default::default(),
             pressed: Default::default(),
             current_resize_direction: Default::default(),
             touch_finger_ids: Default::default(),
@@ -1629,6 +1741,22 @@ impl WinitWindowAdapter {
                     text_without_modifiers
                 };
 
+                // Sup: with a layout such as Arabic or Russian, Ctrl+C arrives as the letter on the C
+                // key, and no shortcut knows it. Use the letter a US keyboard has there.
+                #[cfg(any(windows, target_os = "macos"))]
+                let alone = {
+                    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+                    event.key_without_modifiers()
+                };
+                #[cfg(not(any(windows, target_os = "macos")))]
+                let alone = key_code.clone();
+                if self.shortcut_held.get()
+                    && let winit::keyboard::PhysicalKey::Code(code) = event.physical_key
+                    && let Some(latin) = shortcut_text(&key_code, &alone, code)
+                {
+                    text = latin.into();
+                }
+
                 if text.is_empty() {
                     // Failed to translate the key event
                     return Ok(());
@@ -1676,6 +1804,8 @@ impl WinitWindowAdapter {
                 } else {
                     (state.control_key(), state.super_key())
                 };
+                // Sup: see `latin_key`. AltGr is Ctrl+Alt on Windows and types text.
+                self.shortcut_held.set(held.control && !held.alt);
                 WindowInner::from_pub(self.window()).release_modifiers_not_held(held);
             }
             WinitWindowEvent::Ime(winit::event::Ime::Preedit(string, preedit_selection)) => {

@@ -1,0 +1,50 @@
+// Settings → Assistants: speech to text. Rust fills the Speech global and
+// handles Speech.act. See src/speech.rs.
+import { Button } from "controls.slint";
+import { Group, Note, ActionRow, Progress } from "rows.slint";
+
+export global Speech {
+    // "missing", "downloading", "ready", "removing", "failed" or "unsupported".
+    in-out property <string> phase: "missing";
+    // What it does now, or what a download takes.
+    in-out property <string> status;
+    // How far the download got, from 0 to 1.
+    in-out property <float> progress;
+    // Part of the model is on disk, so a download goes on from there.
+    in-out property <bool> started;
+    // "status", "install", "pause" or "remove".
+    callback act(string);
+}
+
+export component SpeechGroup inherits VerticalLayout {
+    // Off in the offline demo, which has no voice messages.
+    in property <bool> available: true;
+    private property <bool> confirm;
+    private property <bool> busy: Speech.phase == "downloading" || Speech.phase == "removing";
+    alignment: start;
+    init => { Speech.act("status"); }
+    Timer { interval: 4s; running: root.confirm; triggered => { root.confirm = false; } }
+    Group {
+        ActionRow {
+            label: "Speech to text"; note: Speech.status; alert: Speech.phase == "failed";
+            // One button that changes, so the keyboard focus stays on it.
+            if Speech.phase != "ready" && Speech.phase != "removing" && Speech.phase != "unsupported": Button {
+                enabled: root.available;
+                label: Speech.phase == "downloading" ? "Pause" : Speech.phase == "failed" ? "Try again" : Speech.started ? "Continue" : "Download";
+                fired => { Speech.act(Speech.phase == "downloading" ? "pause" : "install"); }
+            }
+            if (Speech.phase == "ready" || Speech.started) && !root.busy: Button {
+                danger: true; solid: root.confirm;
+                label: root.confirm ? "Delete the model now" : "Delete";
+                fired => {
+                    if root.confirm { root.confirm = false; Speech.act("remove"); } else { root.confirm = true; }
+                }
+            }
+        }
+        if Speech.phase == "downloading": Rectangle {
+            height: 18px;
+            Progress { x: 12px; y: 0; width: parent.width - 24px; value: Speech.progress; label: Speech.status; }
+        }
+    }
+    Note { text: "Assistants can then read what voice messages, audio files and videos say, best in Arabic and English. The recording stays on this PC. Only its words go to the assistant. Some words can come out wrong. The model comes from huggingface.co, which sees your IP address."; }
+}
