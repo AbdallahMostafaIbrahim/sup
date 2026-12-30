@@ -34,6 +34,9 @@ png = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 # Lossy WebP with alpha for stickers. The same version image links.
 image-webp = "0.2"
+# Reduces the small copies of emoji pictures to 256 colors. MIT. The same
+# version image's GIF encoder links.
+color_quant = "1.1"
 # Voice notes and audio. rodio plays through WASAPI via cpal. WhatsApp voice
 # notes are Ogg Opus, decoded by libopus through the `opus` crate below.
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "mp3", "vorbis", "mp4"] }

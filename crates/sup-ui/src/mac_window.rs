@@ -233,8 +233,9 @@ pub fn notify_problem(running: bool) -> &'static str {
 }
 
 /// Mac input that Slint would misread. Returns true when it passed on a
-/// corrected event instead: a Control-click is a right click, and Option
-/// under Command must not change the letter of a shortcut.
+/// corrected event instead: a Control-click is a right click, Option under
+/// Command must not change the letter of a shortcut, and Control with an
+/// editing letter does what it does on Windows.
 pub fn translate(window: &slint::Window, event: &WindowEvent) -> bool {
     match event {
         WindowEvent::ModifiersChanged(m) => MODIFIERS.set(m.state()),
@@ -270,6 +271,15 @@ pub fn translate(window: &slint::Window, event: &WindowEvent) -> bool {
         }
         WindowEvent::KeyboardInput { event, .. } => {
             let held = MODIFIERS.get();
+            if held == keyboard::ModifiersState::CONTROL
+                && let keyboard::PhysicalKey::Code(code) = event.physical_key
+                && let Some(key) = editing(&event.key_without_modifiers(), code)
+            {
+                if event.state == ElementState::Pressed {
+                    press(window, key, false);
+                }
+                return true;
+            }
             if !(held.alt_key() && held.super_key()) {
                 return false;
             }
@@ -286,6 +296,33 @@ pub fn translate(window: &slint::Window, event: &WindowEvent) -> bool {
         _ => {}
     }
     false
+}
+
+/// The editing shortcut a letter stands for. The key's place decides when
+/// the keyboard types another script, such as Arabic.
+fn editing(typed: &keyboard::Key, code: keyboard::KeyCode) -> Option<&'static str> {
+    use keyboard::{Key, KeyCode};
+    let latin = match typed {
+        Key::Character(text) => text.as_str(),
+        _ => "",
+    };
+    let place = [
+        ("a", KeyCode::KeyA),
+        ("c", KeyCode::KeyC),
+        ("v", KeyCode::KeyV),
+        ("x", KeyCode::KeyX),
+        ("z", KeyCode::KeyZ),
+    ];
+    place
+        .into_iter()
+        .find(|(letter, key)| {
+            if latin.is_ascii() && !latin.is_empty() {
+                latin.eq_ignore_ascii_case(letter)
+            } else {
+                *key == code
+            }
+        })
+        .map(|(letter, _)| letter)
 }
 
 /// A registry shortcut as a menu key equivalent.
@@ -551,6 +588,19 @@ fn press(window: &slint::Window, key: &str, shift: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_edits_as_on_windows() {
+        use keyboard::{Key, KeyCode};
+        let key = |text: &str| Key::Character(text.into());
+        assert_eq!(editing(&key("a"), KeyCode::KeyA), Some("a"));
+        // A French keyboard has A where a US one has Q.
+        assert_eq!(editing(&key("a"), KeyCode::KeyQ), Some("a"));
+        assert_eq!(editing(&key("q"), KeyCode::KeyA), None);
+        // Arabic C.
+        assert_eq!(editing(&key("\u{0624}"), KeyCode::KeyC), Some("c"));
+        assert_eq!(editing(&key("k"), KeyCode::KeyK), None);
+    }
 
     #[test]
     fn shortcuts_become_key_equivalents() {

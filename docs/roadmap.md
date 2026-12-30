@@ -42,7 +42,7 @@ Release order remains open.
 ## Decided
 
 - Local MCP server: built, off by default. The owner replaced the earlier read-only idea with three access levels: read only, read and write, and full. See [the MCP server](mcp.md). It works on Windows and macOS.
-- Emoji: WhatsApp's artwork is proprietary. Sup bundles Noto Color Emoji (SIL OFL 1.1) as its emoji font and can use a font file the user adds. The repository and releases never hold WhatsApp's. See [interactions](interactions.md#layout-and-motion).
+- Emoji: WhatsApp's artwork is proprietary. Sup bundles Noto Color Emoji (SIL OFL 1.1) as its emoji font and can use a font file the user adds or download one of WhatsApp's from the project that makes it. The repository and releases never hold WhatsApp's. See [interactions](interactions.md#layout-and-motion).
 
 ## Open decisions
 

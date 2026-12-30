@@ -11,6 +11,7 @@ mod attach;
 mod audio;
 mod backend;
 mod background;
+mod bitmap_font;
 mod commands;
 mod compose;
 pub mod diagnostics;
@@ -885,8 +886,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     perf::mark("window");
     perf::prepare(&app);
     // The platform exists now. Text lays out at the first render.
-    fonts::install();
-    app.global::<Looks>().set_own_emoji(fonts::own());
+    fonts::install(&app);
     perf::mark("fonts");
     let state = if live {
         // The owner's real account. Nothing connects until they accept the

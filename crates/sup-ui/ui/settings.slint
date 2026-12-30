@@ -127,10 +127,12 @@ export global Looks {
     in-out property <bool> custom-colors;
     // Pane widths differ from the defaults.
     in-out property <bool> custom-panes;
-    // The user's own emoji font is set, and whether the choice changed
-    // since Sup started.
-    in-out property <bool> own-emoji;
-    in-out property <bool> emoji-restart;
+    // The emoji font: "" for the built-in one, "whatsapp" or "own".
+    in-out property <string> emoji-font;
+    // Sup is downloading or preparing a font.
+    in-out property <bool> emoji-busy;
+    // Progress, what went wrong, or that a restart is due.
+    in-out property <string> emoji-note;
     // "mode" with "dark", "accent" with an index, "wall" with an ID and
     // so on. See Inbox::appearance_set.
     callback set(string, string);
@@ -414,10 +416,15 @@ component AppearancePage inherits VerticalLayout {
     Heading { text: "Emoji"; }
     Group {
         ActionRow {
-            label: Looks.own-emoji ? "Your own emoji font" : "Built-in emoji";
-            note: Looks.emoji-restart ? "Restart Sup to see the change" : "Any color emoji font file works";
-            if Looks.own-emoji: Button { label: "Use built-in"; accessible-label: "Use the built-in emoji"; fired => { Looks.set("emoji-reset", ""); } }
-            Button { label: "Choose font…"; fired => { Looks.set("emoji-font", ""); } }
+            label: Looks.emoji-font == "whatsapp" ? "WhatsApp emoji" : Looks.emoji-font == "own" ? "Your own emoji font" : "Built-in emoji";
+            note: Looks.emoji-note != "" ? Looks.emoji-note : "Any color emoji font file works";
+            if Looks.emoji-busy: Button { label: "Stop"; accessible-label: "Stop preparing the emoji font"; fired => { Looks.set("emoji-stop", ""); } }
+            if !Looks.emoji-busy && Looks.emoji-font != "": Button { label: "Use built-in"; accessible-label: "Use the built-in emoji"; fired => { Looks.set("emoji-reset", ""); } }
+            if !Looks.emoji-busy: Button { label: "Choose font…"; fired => { Looks.set("emoji-font", ""); } }
+        }
+        if Looks.emoji-font != "whatsapp" && !Looks.emoji-busy: ActionRow {
+            label: "Get WhatsApp emoji"; note: "Downloads a 27 MB font from github.com. The artwork belongs to Meta";
+            Button { label: "Download"; accessible-label: "Download WhatsApp emoji"; fired => { Looks.set("emoji-whatsapp", ""); } }
         }
     }
     Heading { text: "Theme file"; }

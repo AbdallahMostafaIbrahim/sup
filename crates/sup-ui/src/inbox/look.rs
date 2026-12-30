@@ -378,27 +378,15 @@ impl Inbox {
                 else {
                     return;
                 };
-                match crate::fonts::set_own(&path) {
-                    Ok(()) => self.emoji_font_changed(app),
-                    Err(e) => self.notify(app, e),
-                }
+                crate::fonts::choose(path);
                 return;
             }
-            "emoji-reset" => {
-                if crate::fonts::clear_own() {
-                    self.emoji_font_changed(app);
-                }
-                return;
-            }
+            "emoji-whatsapp" => return crate::fonts::fetch(),
+            "emoji-stop" => return crate::fonts::stop(),
+            "emoji-reset" => return crate::fonts::clear_own(),
             _ => return,
         }
         self.commit_look(app, old);
-    }
-
-    fn emoji_font_changed(&self, app: &App) {
-        let looks = app.global::<crate::Looks>();
-        looks.set_own_emoji(crate::fonts::own());
-        looks.set_emoji_restart(true);
     }
 
     /// The wallpaper the settings act on: the open chat's or the default.

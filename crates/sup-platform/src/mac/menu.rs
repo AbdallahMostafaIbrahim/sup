@@ -136,8 +136,16 @@ fn selector(id: &str) -> Sel {
 /// Whether something other than Sup's window has the keyboard: a native
 /// panel, or nothing while the window is closed.
 fn native_panel(app: &NSApplication) -> bool {
-    app.keyWindow()
-        .is_none_or(|w| !w.class().name().to_string_lossy().starts_with("Winit"))
+    app.keyWindow().is_none_or(|w| !descends(&w, "WinitWindow"))
+}
+
+/// Whether `object` is of the class `name` or one made from it. winit
+/// observes its window, and an observed object changes to a class macOS
+/// makes on the spot, such as `NSKVONotifying_WinitWindow`. So the name of
+/// the object's own class says nothing.
+fn descends(object: &AnyObject, name: &str) -> bool {
+    std::iter::successors(Some(object.class()), |c| c.superclass())
+        .any(|c| c.name().to_bytes() == name.as_bytes())
 }
 
 /// Hide, Hide others, Minimize, Quit and full screen.
@@ -271,4 +279,51 @@ fn tag(item: &NSMenuItem, target: &Target, id: &str) {
     let mut ids = target.ivars().ids.borrow_mut();
     item.setTag(ids.len() as isize);
     ids.push(id.into());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use objc2::AnyThread;
+    use objc2_foundation::{NSKeyValueObservingOptions, NSObjectNSKeyValueObserverRegistration};
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing rules and there is no Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "SupTestWindow"]
+        struct Probe;
+
+        impl Probe {
+            #[unsafe(method(size))]
+            fn size(&self) -> isize {
+                1
+            }
+        }
+    );
+
+    #[test]
+    fn an_observed_window_is_still_sups() {
+        // SAFETY: plain init of a class without ivars.
+        let probe: Retained<Probe> = unsafe { msg_send![Probe::alloc(), init] };
+        let observer = NSObject::new();
+        let key = NSString::from_str("size");
+        assert!(descends(&probe, "SupTestWindow"));
+        // SAFETY: the observer outlives the observation, and nothing changes
+        // the value in between.
+        unsafe {
+            probe.addObserver_forKeyPath_options_context(
+                &observer,
+                &key,
+                NSKeyValueObservingOptions::New,
+                std::ptr::null_mut(),
+            );
+        }
+        let object: &AnyObject = &probe;
+        let name = object.class().name().to_string_lossy().into_owned();
+        assert_ne!(name, "SupTestWindow", "macOS changes the class");
+        assert!(descends(&probe, "SupTestWindow"), "{name}");
+        assert!(!descends(&observer, "SupTestWindow"));
+        // SAFETY: added above.
+        unsafe { probe.removeObserver_forKeyPath(&observer, &key) };
+    }
 }

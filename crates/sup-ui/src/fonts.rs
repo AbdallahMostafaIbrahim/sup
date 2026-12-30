@@ -4,16 +4,28 @@
 //! the composer, chat previews, reactions and the picker.
 //!
 //! WhatsApp's own emoji art belongs to Meta, so Sup does not ship it.
-//! Someone who has another emoji font can use it: Settings, Appearance,
-//! Emoji copies the file to `emoji.ttf` in the data folder, and Sup loads
-//! it at the next start. `SUP_SYSTEM_EMOJI=1` keeps the system's font.
+//! Settings, Appearance, Emoji downloads a font of it from the project that
+//! makes it, or takes a file the user has. Either becomes `emoji.ttf` in the
+//! data folder, and Sup loads it at the next start. `SUP_SYSTEM_EMOJI=1`
+//! keeps the system's font.
 //!
 //! A Mac draws emoji with Apple Color Emoji. Skia reads fonts through Core
 //! Text there, which leaves Noto's COLRv1 glyphs blank. The user's own font
 //! needs pictures in an `sbix` table there.
+//!
+//! A font of big pictures is rewritten first, so that they look smooth when
+//! small and a Mac can draw them. See [`crate::bitmap_font`]. It takes a few
+//! seconds, on a thread of its own.
 
-use slint::fontique_012::fontique;
-use std::path::{Path, PathBuf};
+use crate::{App, Looks, bitmap_font};
+use slint::{ComponentHandle, fontique_012::fontique};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
+use sup_core::file_size;
+use sup_update::{Error, fetch::Client, manifest::Installer};
 
 /// Noto Color Emoji 2.051 in COLRv1, 4.8 MiB. Skia draws its vector
 /// gradients at any size.
@@ -28,6 +40,27 @@ const MAX: u64 = 128 * 1024 * 1024;
 const COLOR: &[&[u8]] = &[b"CBDT", b"COLR", b"sbix"];
 #[cfg(target_os = "macos")]
 const COLOR: &[&[u8]] = &[b"sbix"];
+
+/// A font is being downloaded or prepared.
+static BUSY: AtomicBool = AtomicBool::new(false);
+/// The user wants that to end.
+static STOP: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static UI: RefCell<Option<slint::Weak<App>>> = const { RefCell::new(None) };
+}
+
+/// WhatsApp's emoji as a font, at a fixed version. The project draws them
+/// from WhatsApp for Android and hosts the file itself.
+fn whatsapp() -> Installer {
+    const RELEASES: &str = "https://github.com/dmlls/whatsapp-emoji-linux/releases/download";
+    Installer {
+        file: "WhatsAppEmoji.ttf".into(),
+        size: 28_770_116,
+        sha256: "3fe48f40e7418110b7e394a19556aa8b5512be027e896448df4b552b173acd73".into(),
+        url: format!("{RELEASES}/2.26.35.74-1/WhatsAppEmoji.ttf"),
+    }
+}
 
 /// Where the user's own emoji font sits.
 fn own_path() -> PathBuf {
@@ -50,37 +83,159 @@ fn read(path: &Path) -> Option<Vec<u8>> {
     if size > MAX {
         return None;
     }
-    std::fs::read(path).ok().filter(|b| usable(b))
+    std::fs::read(path).ok()
 }
 
-/// Whether the user set an emoji font of their own.
-pub fn own() -> bool {
-    own_path().is_file()
+/// Whether Sup should rewrite this font before it draws with it.
+fn unfinished(font: &[u8]) -> bool {
+    if cfg!(target_os = "macos") {
+        !usable(font) && bitmap_font::has(font, b"CBDT")
+    } else {
+        bitmap_font::rough(font)
+    }
 }
 
-/// Use the font at `path` from the next start. The error is for the user.
-pub fn set_own(path: &Path) -> Result<(), &'static str> {
-    let bytes = read(path).ok_or("Sup cannot draw emoji from this font")?;
+/// The font as this system draws it best, or `None` if it cannot.
+fn prepare(font: Vec<u8>) -> Option<Vec<u8>> {
+    let better = match unfinished(&font) {
+        true if cfg!(target_os = "macos") => bitmap_font::to_sbix(&font),
+        true => bitmap_font::sharpen(&font),
+        false => None,
+    };
+    Some(better.unwrap_or(font)).filter(|f| usable(f))
+}
+
+/// What Settings calls the font.
+fn kind(font: &[u8]) -> &'static str {
+    if bitmap_font::is_named(font, "WhatsAppEmoji") {
+        "whatsapp"
+    } else {
+        "own"
+    }
+}
+
+/// Prepare `font` and use it from the next start. The error is for the user.
+fn save(font: Vec<u8>) -> Result<&'static str, String> {
+    let font = prepare(font).ok_or("Sup cannot draw emoji from this font")?;
+    if STOP.load(Ordering::Relaxed) {
+        return Err(String::new());
+    }
     let to = own_path();
     let part = to.with_extension("part");
-    let saved = std::fs::create_dir_all(sup_platform::data_dir())
-        .and_then(|()| std::fs::write(&part, bytes))
-        .and_then(|()| std::fs::rename(&part, &to));
-    saved.map_err(|_| "Could not save the font")
+    std::fs::create_dir_all(sup_platform::data_dir())
+        .and_then(|()| std::fs::write(&part, &font))
+        .and_then(|()| std::fs::rename(&part, &to))
+        .map_err(|_| "Could not save the font")?;
+    Ok(kind(&font))
+}
+
+/// Tell Settings what happens. Works on any thread.
+fn show(busy: bool, note: String, font: Option<&'static str>) {
+    let _ = slint::invoke_from_event_loop(move || {
+        let app = UI.with(|u| u.borrow().as_ref().and_then(slint::Weak::upgrade));
+        let Some(app) = app else { return };
+        let looks = app.global::<Looks>();
+        looks.set_emoji_busy(busy);
+        looks.set_emoji_note(note.into());
+        if let Some(font) = font {
+            looks.set_emoji_font(font.into());
+        }
+    });
+}
+
+const RESTART: &str = "Restart Sup to see the change";
+
+/// Run `job` on a thread, unless one runs already. It returns the font now
+/// in place, or what to tell the user.
+fn start(job: impl FnOnce() -> Result<&'static str, String> + Send + 'static) {
+    if BUSY.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    STOP.store(false, Ordering::Relaxed);
+    show(true, "Preparing the font".into(), None);
+    std::thread::spawn(move || {
+        let done = job();
+        BUSY.store(false, Ordering::Release);
+        match done {
+            Ok(font) => show(false, RESTART.into(), Some(font)),
+            Err(why) => show(false, why, None),
+        }
+    });
+}
+
+/// Use the font at `path` from the next start.
+pub fn choose(path: PathBuf) {
+    start(move || save(read(&path).ok_or("Could not read the font")?));
+}
+
+/// Download WhatsApp's emoji and use them from the next start.
+pub fn fetch() {
+    start(|| {
+        let file = whatsapp();
+        let dir = download_dir();
+        let mut shown = u64::MAX;
+        let path = Client::plain()
+            .download_until(&file, &dir, &STOP, &mut |got, total| {
+                let percent = got * 100 / total.max(1);
+                if percent != shown {
+                    shown = percent;
+                    let (got, total) = (file_size(got), file_size(total));
+                    show(true, format!("Downloading: {got} of {total}"), None);
+                }
+            })
+            .map_err(|e| match e {
+                Error::Stopped => String::new(),
+                Error::Io(_) => "Could not save the font".into(),
+                e => e.to_string(),
+            })?;
+        show(true, "Preparing the font".into(), None);
+        let font = read(&path).ok_or("Could not read the font")?;
+        let done = save(font);
+        let _ = std::fs::remove_dir_all(dir);
+        done
+    });
+}
+
+fn download_dir() -> PathBuf {
+    sup_platform::data_dir().join("emoji-download")
+}
+
+/// End the work [`fetch`] or [`choose`] started. A download goes on from
+/// there the next time.
+pub fn stop() {
+    STOP.store(true, Ordering::Relaxed);
 }
 
 /// Go back to the emoji Sup comes with from the next start.
-pub fn clear_own() -> bool {
-    std::fs::remove_file(own_path()).is_ok()
+pub fn clear_own() {
+    if BUSY.load(Ordering::Acquire) {
+        return;
+    }
+    let _ = std::fs::remove_dir_all(download_dir());
+    match std::fs::remove_file(own_path()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            show(false, "Could not delete the font".into(), None);
+        }
+        _ => show(false, RESTART.into(), Some("")),
+    }
 }
 
 /// Register the font and put it first for emoji. Call once the platform
 /// runs, for example after creating the first window, and before it renders.
-pub fn install() {
+pub fn install(app: &App) {
+    UI.with(|u| *u.borrow_mut() = Some(app.as_weak()));
+    let own = read(&own_path());
+    if let Some(font) = &own {
+        app.global::<Looks>().set_emoji_font(kind(font).into());
+        // A font from before Sup rewrote them, or one put there by hand.
+        if unfinished(font) {
+            start(|| save(read(&own_path()).ok_or("Could not read the font")?));
+        }
+    }
     if std::env::var_os("SUP_SYSTEM_EMOJI").is_some() {
         return;
     }
-    let own = read(&own_path()).is_some_and(|font| {
+    let own = own.filter(|f| usable(f)).is_some_and(|font| {
         #[cfg(target_os = "macos")]
         let font = uncut(font);
         register(fontique::Blob::new(std::sync::Arc::new(font)))
@@ -229,6 +384,30 @@ mod tests {
         for len in 0..out.len() {
             uncut(out[..len].to_vec());
         }
+    }
+
+    #[test]
+    fn a_font_of_big_pictures_is_rewritten_once() {
+        let font = bitmap_font::tests::font();
+        assert!(unfinished(&font));
+        let ready = prepare(font).unwrap();
+        assert!(usable(&ready) && !unfinished(&ready));
+        assert_eq!(kind(&ready), "whatsapp");
+        assert_eq!(prepare(ready.clone()).unwrap(), ready);
+        // A Mac's box already sits where the picture goes.
+        let mac = bitmap_font::to_sbix(&bitmap_font::tests::font()).unwrap();
+        assert_eq!(uncut(mac.clone()), mac);
+        assert!(prepare(b"no font".to_vec()).is_none());
+    }
+
+    #[test]
+    fn the_download_is_pinned() {
+        let file = whatsapp();
+        assert!(file.url.starts_with("https://github.com/"));
+        assert!(file.url.ends_with(&file.file));
+        assert_eq!(file.sha256.len(), 64);
+        assert!(sup_update::manifest::safe_file_name(&file.file));
+        assert_eq!(file_size(file.size), "27.4 MB", "Settings says 27 MB");
     }
 
     #[test]

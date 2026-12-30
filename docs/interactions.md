@@ -36,7 +36,9 @@ Toasts hang 12 px under the conversation header, centered, so they never cover t
 
 Motion tokens live in the `Motion` and `Ease` globals in `controls.slint`. Hover fills take 120 ms, focus rings and composer growth 160 ms, and sliding bars 200 ms. A press shrinks a surface to 98% over 90 ms and comes back over 200 ms. Chat rows, bubbles, menu items and chips use 98%. Icon buttons and chips use 92%, so the change shows on a small target. Tooltips wait 450 ms under a still pointer, then fade in. Reduced motion sets every duration to zero and turns off every scale and slide.
 
-Icons come from Phosphor Bold: 20 px in buttons and 16 px in menus. Emoji everywhere use the bundled Noto Color Emoji font, not Segoe UI Emoji. WhatsApp's own emoji art belongs to Meta, so Sup does not ship it. Settings, Appearance, Emoji takes a font file of your own instead. Sup copies it to `emoji.ttf` in its data folder and uses it after a restart. Windows takes fonts with CBDT, sbix or COLR color glyphs, a Mac only sbix. A file that is not a color emoji font is refused.
+Icons come from Phosphor Bold: 20 px in buttons and 16 px in menus. Emoji everywhere use the bundled Noto Color Emoji font, not Segoe UI Emoji. WhatsApp's own emoji art belongs to Meta, so Sup does not ship it. Settings, Appearance, Emoji can download a font of it from the [project that makes it](https://github.com/dmlls/whatsapp-emoji-linux), or take a font file of your own. Sup saves either as `emoji.ttf` in its data folder and uses it after a restart. It takes fonts with CBDT, sbix or COLR color glyphs on Windows, and with sbix or CBDT on a Mac. A file that is not a color emoji font is refused.
+
+A CBDT font often holds one big picture per emoji, which turns jagged when the renderer shrinks it. Sup adds small, smooth copies at the sizes it draws, and on a Mac moves the pictures into an sbix table. This takes a few seconds, once. Sup also does it, for the next start, when it finds such a font already in place.
 
 ## Window, tabs and split view
 

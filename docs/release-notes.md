@@ -1,3 +1,20 @@
+# Sup 0.1.10
+
+Released December 31, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. Macs with Apple silicon and macOS 13 or later, where 0.1.7 and later update themselves.
+
+Everything below is **tested** with synthetic data and **unverified live**.
+
+## What's new
+
+- **WhatsApp emoji in one click.** Settings, Appearance, Emoji, Download gets the font and prepares it, on Windows and Mac. Restart Sup to see it. The artwork is Meta's, so Sup downloads it on request and does not include it.
+- **Smooth emoji from your own font.** Fonts that hold one big picture per emoji looked jagged. Sup now adds small copies that stay smooth. If you already use such a font, Sup improves it at the first start and shows it at the next.
+- **Macs take the same emoji fonts as Windows.** Sup converts them.
+- **Control+A, C, V, X and Z** work on a Mac too, next to Command.
+
+## Fixed
+
+- On a Mac, Command+A, C, V, X and Z did nothing in the composer, in messages and in every other text field. The Edit menu did nothing either.
+
 # Sup 0.1.9
 
 Released December 29, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. Macs with Apple silicon and macOS 13 or later, where 0.1.7 and later update themselves.
