@@ -732,7 +732,8 @@ export component EmojiPicker inherits Rectangle {
                     transform-scale: lit && !Motion.reduce ? 1.18 : 1;
                     transform-origin: { x: self.width / 2, y: self.height / 2 };
                     animate transform-scale { duration: Motion.hover; easing: Ease.settle; }
-                    Label { x: 0; width: parent.width; text: c.emoji; font-size: 22px; horizontal-alignment: center; overflow: clip; }
+                    // Some emoji are taller than their line, so the label fills the cell.
+                    Label { x: 0; width: parent.width; height: parent.height; text: c.emoji; font-size: 22px; horizontal-alignment: center; overflow: clip; }
                 }
                 TouchArea {
                     mouse-cursor: pointer;

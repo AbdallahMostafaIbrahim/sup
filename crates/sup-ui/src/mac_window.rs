@@ -5,6 +5,7 @@
 use crate::{App, Locker, Prefs, commands::Keymap, inbox::Inbox, os::mac_text};
 use block2::RcBlock;
 use objc2::{
+    ClassType,
     rc::Retained,
     runtime::{AnyObject, Bool, Imp, Sel},
     sel,
@@ -15,7 +16,7 @@ use objc2_app_kit::{
     NSWindowStyleMask,
 };
 use objc2_foundation::{
-    MainThreadMarker, NSNotificationCenter, NSPoint, NSUserDefaults, ns_string,
+    MainThreadMarker, NSNotificationCenter, NSPoint, NSRect, NSUserDefaults, ns_string,
 };
 use slint::{
     ComponentHandle, SharedString,
@@ -102,6 +103,30 @@ fn window(app: &App) -> Option<Retained<NSWindow>> {
 /// The window with the keyboard: Sup's main window or a chat window.
 fn key_window() -> Option<Retained<NSWindow>> {
     NSApplication::sharedApplication(MainThreadMarker::new()?).keyWindow()
+}
+
+/// Let windows open off the screen. AppKit moves a window with a title bar
+/// back onto a screen when it is created and when it shows. Call this
+/// before the first window exists. It holds for the whole process.
+pub fn allow_off_screen() {
+    extern "C-unwind" fn keep(
+        _: *const AnyObject,
+        _: Sel,
+        frame: NSRect,
+        _: *const AnyObject,
+    ) -> NSRect {
+        frame
+    }
+    type Constrain =
+        extern "C-unwind" fn(*const AnyObject, Sel, NSRect, *const AnyObject) -> NSRect;
+    let method = NSWindow::class().instance_method(sel!(constrainFrameRect:toScreen:));
+    if let Some(method) = method {
+        // SAFETY: `keep` takes and returns what this method does: a frame and
+        // a screen in, a frame out.
+        unsafe {
+            method.set_implementation(std::mem::transmute::<Constrain, Imp>(keep));
+        }
+    }
 }
 
 /// Prepare a new window. Runs again each time the window shows.
@@ -591,6 +616,18 @@ fn press(window: &slint::Window, key: &str, shift: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quiet_window_may_leave_the_screen() {
+        let method = || {
+            NSWindow::class()
+                .instance_method(sel!(constrainFrameRect:toScreen:))
+                .unwrap()
+        };
+        let before = method().implementation() as usize;
+        allow_off_screen();
+        assert_ne!(method().implementation() as usize, before);
+    }
 
     #[test]
     fn control_edits_as_on_windows() {

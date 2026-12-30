@@ -23,12 +23,6 @@ const MAC_SIZES: &[u8] = &[20, 32, 48];
 /// From this size on, a picture keeps 256 colors. That halves the file and
 /// does not show.
 const PALETTE: u8 = 32;
-/// Core Text can place a picture a little outside its glyph's box, and Skia
-/// cuts it off there. A Mac's boxes get this much clear space above and
-/// below, as a part of the em.
-const ROOM: f32 = 1.0 / 16.0;
-/// The family name of the fonts [`to_sbix`] makes.
-const NAME: &str = "Sup Picture Emoji";
 /// A font with a strike this small already draws well.
 const SMALL: u8 = 40;
 
@@ -404,16 +398,14 @@ pub fn to_sbix(font: &[u8]) -> Option<Vec<u8>> {
         sbix.extend(u32::try_from(at).ok()?.to_be_bytes());
         data.extend(u16::from(strike.ppem).to_be_bytes());
         data.extend(72u16.to_be_bytes());
-        // Lift the picture by the room its box has below it.
-        let lift = (ROOM * f32::from(strike.ppem)).round() as i16;
         let mut pictures = strike.pictures.iter().peekable();
         let mut body: Vec<u8> = vec![];
         let first = 4 + (glyphs + 1) * 4;
         for g in 0..glyphs {
             data.extend(((first + body.len()) as u32).to_be_bytes());
             if let Some(p) = pictures.next_if(|p| usize::from(p.glyph) == g) {
-                body.extend([0; 2]);
-                body.extend(lift.to_be_bytes());
+                // The glyph's box below already sits where the picture goes.
+                body.extend([0; 4]);
                 body.extend(b"png ");
                 body.extend(&p.png);
             }
@@ -437,9 +429,7 @@ pub fn to_sbix(font: &[u8]) -> Option<Vec<u8>> {
         let units = |v: i32| (v as f32 * unit).round() as i16;
         let (left, top) = (i32::from(p.left), i32::from(p.top));
         let (x0, x1) = (units(left), units(left + i32::from(p.width)));
-        let room = (ROOM * em).round() as i16;
-        let y0 = units(top - i32::from(p.height)).saturating_sub(room);
-        let y1 = units(top).saturating_add(room);
+        let (y0, y1) = (units(top - i32::from(p.height)), units(top));
         for v in [1, x0, y0, x1, y1, 1, 0] {
             glyf.extend(v.to_be_bytes());
         }
@@ -491,20 +481,9 @@ fn names(table: &[u8]) -> Option<Vec<([u8; 8], &[u8])>> {
         .collect()
 }
 
-/// Whether [`to_sbix`] made this font.
-#[cfg(any(target_os = "macos", test))]
-pub fn rebuilt(font: &[u8]) -> bool {
-    let family: Vec<u8> = NAME.encode_utf16().flat_map(u16::to_be_bytes).collect();
-    split(font)
-        .and_then(|t| {
-            let names = names(t.get(b"name")?)?;
-            Some(names.iter().any(|(_, text)| *text == family))
-        })
-        .unwrap_or(false)
-}
-
 /// The table with another family name and full name.
 fn rename(table: &[u8]) -> Option<Vec<u8>> {
+    const NAME: &str = "Sup Picture Emoji";
     let names = names(table)?;
     let mut out = vec![0, 0];
     out.extend((names.len() as u16).to_be_bytes());
@@ -673,11 +652,10 @@ pub(crate) mod tests {
             assert_eq!(draw(&font, size).placement.width, side);
         }
         // Glyph 5's box: 160 px wide from the origin, 126 px above the
-        // baseline and 34 px below, in 2048 units per 136 px, with 128
-        // units of room at both ends.
+        // baseline and 34 px below, in 2048 units per 136 px.
         let start = u32_at(&tables[b"loca"], 5 * 4).unwrap();
         let edge = |i: usize| u16_at(&tables[b"glyf"], start + i * 2).unwrap() as i16;
-        assert_eq!([edge(1), edge(2), edge(3), edge(4)], [0, -640, 2409, 2025]);
+        assert_eq!([edge(1), edge(2), edge(3), edge(4)], [0, -512, 2409, 1897]);
         assert_eq!(checksum(&font), 0xB1B0_AFBA, "the whole font adds up");
     }
 

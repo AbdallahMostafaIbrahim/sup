@@ -845,6 +845,7 @@ fn choose_renderer() {
                 },
             };
             let backend = if quiet {
+                mac_window::allow_off_screen();
                 let mut events = EventLoop::with_user_event();
                 events
                     .with_activation_policy(ActivationPolicy::Accessory)
