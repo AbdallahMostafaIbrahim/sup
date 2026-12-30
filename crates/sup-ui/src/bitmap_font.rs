@@ -492,6 +492,7 @@ fn names(table: &[u8]) -> Option<Vec<([u8; 8], &[u8])>> {
 }
 
 /// Whether [`to_sbix`] made this font.
+#[cfg(any(target_os = "macos", test))]
 pub fn rebuilt(font: &[u8]) -> bool {
     let family: Vec<u8> = NAME.encode_utf16().flat_map(u16::to_be_bytes).collect();
     split(font)
