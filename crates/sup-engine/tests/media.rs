@@ -63,7 +63,9 @@ impl Client {
     }
 
     fn wait<T>(&self, what: &str, mut pick: impl FnMut(&Update) -> Option<T>) -> T {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        // Only a hang takes this long. A busy CI machine can need over five
+        // seconds to start an engine.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             let left = deadline.saturating_duration_since(std::time::Instant::now());
             match self.updates.recv_timeout(left) {

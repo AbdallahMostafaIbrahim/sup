@@ -189,7 +189,9 @@ fn burst(s: &MockServer, a: &Client, round: usize, count: usize, cut: Option<usi
         }
         s.send_as(B, A, &format!("r{round} m{i:05}"), None);
     }
-    let got = a.collect(&format!("r{round} "), count, Duration::from_secs(60));
+    // Only a hang takes this long: a desktop needs about four seconds, a busy
+    // CI machine over a minute.
+    let got = a.collect(&format!("r{round} "), count, Duration::from_secs(240));
     let unique: HashSet<&String> = got.iter().collect();
     assert_eq!(unique.len(), count, "round {round}: every message arrived");
     assert_eq!(got.len(), count, "round {round}: none arrived twice");
