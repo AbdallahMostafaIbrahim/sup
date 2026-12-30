@@ -115,6 +115,10 @@ impl Inbox {
             {
                 gesture::keep_focus(window, || win.invoke_type_here());
             }
+            #[cfg(target_os = "macos")]
+            if crate::mac_window::translate(window, event) {
+                return EventResult::PreventDefault;
+            }
             EventResult::Propagate
         });
         window.on_text_rtl(|text| crate::compose::rtl(&text));

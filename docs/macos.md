@@ -109,7 +109,7 @@ Command+Tab, Option+digit and Command+H belong to macOS, so a few shortcuts diff
 | Next or previous chat | Option+Command+Down, Option+Command+Up |
 | Back and forward | Command+[ and Command+] |
 
-Control+A, C, V, X and Z do the same as with Command, for hands used to Windows.
+Control+A, C, V, X, Z and Shift+Z do the same as with Command, for hands used to Windows.
 
 ### Assistants
 

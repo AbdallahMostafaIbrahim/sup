@@ -800,6 +800,20 @@ fn editor_hooks(app: &App, state: &Rc<RefCell<Inbox>>) {
     hook!(on_paste, |s, app| s.editor_paste(&app));
 }
 
+/// Place a window off the screen, without focus or a taskbar button.
+fn out_of_sight(
+    w: slint::winit_030::winit::window::WindowAttributes,
+) -> slint::winit_030::winit::window::WindowAttributes {
+    use slint::winit_030::winit::dpi::PhysicalPosition;
+    #[cfg(windows)]
+    let w = {
+        use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+        w.with_skip_taskbar(true)
+    };
+    w.with_active(false)
+        .with_position(PhysicalPosition::new(-20_000, -20_000))
+}
+
 /// Render with Skia. It draws through the GPU when a surface is available
 /// and falls back to its own software rasterizer. `SUP_RENDERER=software`
 /// picks Slint's software renderer and `skia-software` forces Skia on the
@@ -813,13 +827,37 @@ fn choose_renderer() {
         let backend = slint::BackendSelector::new()
             .backend_name("winit".into())
             .renderer_name(name.into());
+        // A screenshot run must not take the focus from the person at the
+        // computer.
+        let quiet = std::env::var_os("SUP_SNAPSHOT").is_some();
+        #[cfg(not(target_os = "macos"))]
+        let backend = if quiet {
+            backend.with_winit_window_attributes_hook(out_of_sight)
+        } else {
+            backend
+        };
         #[cfg(target_os = "macos")]
         let backend = {
-            use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
+            use slint::winit_030::winit::{
+                event_loop::EventLoop,
+                platform::macos::{
+                    ActivationPolicy, EventLoopBuilderExtMacOS, WindowAttributesExtMacOS,
+                },
+            };
+            let backend = if quiet {
+                let mut events = EventLoop::with_user_event();
+                events
+                    .with_activation_policy(ActivationPolicy::Accessory)
+                    .with_activate_ignoring_other_apps(false);
+                backend.with_winit_event_loop_builder(events)
+            } else {
+                backend
+            };
             // Sup's bar runs under the traffic lights of the main window,
             // which comes first. Chat windows keep the native title bar.
             let first = std::cell::Cell::new(true);
             backend.with_winit_window_attributes_hook(move |w| {
+                let w = if quiet { out_of_sight(w) } else { w };
                 if !first.replace(false) {
                     return w;
                 }

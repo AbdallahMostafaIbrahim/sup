@@ -271,12 +271,15 @@ pub fn translate(window: &slint::Window, event: &WindowEvent) -> bool {
         }
         WindowEvent::KeyboardInput { event, .. } => {
             let held = MODIFIERS.get();
-            if held == keyboard::ModifiersState::CONTROL
+            let control = keyboard::ModifiersState::CONTROL;
+            let redo = held == control | keyboard::ModifiersState::SHIFT;
+            if (held == control || redo)
                 && let keyboard::PhysicalKey::Code(code) = event.physical_key
                 && let Some(key) = editing(&event.key_without_modifiers(), code)
+                && (key == "z" || !redo)
             {
                 if event.state == ElementState::Pressed {
-                    press(window, key, false);
+                    press(window, key, redo);
                 }
                 return true;
             }

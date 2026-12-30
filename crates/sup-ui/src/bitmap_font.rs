@@ -23,6 +23,12 @@ const MAC_SIZES: &[u8] = &[20, 32, 48];
 /// From this size on, a picture keeps 256 colors. That halves the file and
 /// does not show.
 const PALETTE: u8 = 32;
+/// Core Text can place a picture a little outside its glyph's box, and Skia
+/// cuts it off there. A Mac's boxes get this much clear space above and
+/// below, as a part of the em.
+const ROOM: f32 = 1.0 / 16.0;
+/// The family name of the fonts [`to_sbix`] makes.
+const NAME: &str = "Sup Picture Emoji";
 /// A font with a strike this small already draws well.
 const SMALL: u8 = 40;
 
@@ -220,13 +226,30 @@ fn encode(picture: &RgbaImage, palette: bool) -> Option<Vec<u8>> {
     png.set_compression(png::Compression::High);
     if palette {
         // The first number is how many pixels it learns from: all of them.
+        // It compares colors weighed by opacity. Otherwise a pixel that is
+        // almost clear could take a solid color and show as a stray dot.
         // Color 255 is ours: clear pixels must stay fully clear, and the
         // learned colors only get near.
-        let colors = color_quant::NeuQuant::new(1, 255, picture.as_raw());
+        let mut weighed = picture.clone();
+        for p in weighed.pixels_mut() {
+            let a = u16::from(p[3]);
+            for c in 0..3 {
+                p[c] = ((u16::from(p[c]) * a + 127) / 255) as u8;
+            }
+        }
+        let colors = color_quant::NeuQuant::new(1, 255, weighed.as_raw());
         let mut map = colors.color_map_rgba();
+        for p in map.chunks_mut(4) {
+            let a = u16::from(p[3]);
+            for c in &mut p[..3] {
+                *c = (u16::from(*c) * 255 + a / 2)
+                    .checked_div(a)
+                    .map_or(0, |v| v.min(255) as u8);
+            }
+        }
         map.resize(255 * 4, 0);
         map.extend([0; 4]);
-        let index: Vec<u8> = picture
+        let index: Vec<u8> = weighed
             .pixels()
             .map(|p| match p[3] {
                 0 => 255,
@@ -381,14 +404,16 @@ pub fn to_sbix(font: &[u8]) -> Option<Vec<u8>> {
         sbix.extend(u32::try_from(at).ok()?.to_be_bytes());
         data.extend(u16::from(strike.ppem).to_be_bytes());
         data.extend(72u16.to_be_bytes());
+        // Lift the picture by the room its box has below it.
+        let lift = (ROOM * f32::from(strike.ppem)).round() as i16;
         let mut pictures = strike.pictures.iter().peekable();
         let mut body: Vec<u8> = vec![];
         let first = 4 + (glyphs + 1) * 4;
         for g in 0..glyphs {
             data.extend(((first + body.len()) as u32).to_be_bytes());
             if let Some(p) = pictures.next_if(|p| usize::from(p.glyph) == g) {
-                // The glyph's box below already sits where the picture goes.
-                body.extend([0; 4]);
+                body.extend([0; 2]);
+                body.extend(lift.to_be_bytes());
                 body.extend(b"png ");
                 body.extend(&p.png);
             }
@@ -412,7 +437,9 @@ pub fn to_sbix(font: &[u8]) -> Option<Vec<u8>> {
         let units = |v: i32| (v as f32 * unit).round() as i16;
         let (left, top) = (i32::from(p.left), i32::from(p.top));
         let (x0, x1) = (units(left), units(left + i32::from(p.width)));
-        let (y0, y1) = (units(top - i32::from(p.height)), units(top));
+        let room = (ROOM * em).round() as i16;
+        let y0 = units(top - i32::from(p.height)).saturating_sub(room);
+        let y1 = units(top).saturating_add(room);
         for v in [1, x0, y0, x1, y1, 1, 0] {
             glyf.extend(v.to_be_bytes());
         }
@@ -464,9 +491,19 @@ fn names(table: &[u8]) -> Option<Vec<([u8; 8], &[u8])>> {
         .collect()
 }
 
+/// Whether [`to_sbix`] made this font.
+pub fn rebuilt(font: &[u8]) -> bool {
+    let family: Vec<u8> = NAME.encode_utf16().flat_map(u16::to_be_bytes).collect();
+    split(font)
+        .and_then(|t| {
+            let names = names(t.get(b"name")?)?;
+            Some(names.iter().any(|(_, text)| *text == family))
+        })
+        .unwrap_or(false)
+}
+
 /// The table with another family name and full name.
 fn rename(table: &[u8]) -> Option<Vec<u8>> {
-    const NAME: &str = "Sup Picture Emoji";
     let names = names(table)?;
     let mut out = vec![0, 0];
     out.extend((names.len() as u16).to_be_bytes());
@@ -635,11 +672,30 @@ pub(crate) mod tests {
             assert_eq!(draw(&font, size).placement.width, side);
         }
         // Glyph 5's box: 160 px wide from the origin, 126 px above the
-        // baseline and 34 px below, in 2048 units per 136 px.
+        // baseline and 34 px below, in 2048 units per 136 px, with 128
+        // units of room at both ends.
         let start = u32_at(&tables[b"loca"], 5 * 4).unwrap();
         let edge = |i: usize| u16_at(&tables[b"glyf"], start + i * 2).unwrap() as i16;
-        assert_eq!([edge(1), edge(2), edge(3), edge(4)], [0, -512, 2409, 1897]);
+        assert_eq!([edge(1), edge(2), edge(3), edge(4)], [0, -640, 2409, 2025]);
         assert_eq!(checksum(&font), 0xB1B0_AFBA, "the whole font adds up");
+    }
+
+    #[test]
+    fn an_almost_clear_pixel_stays_almost_clear() {
+        // A disc of many colors with a faint, bright ring around it.
+        let picture = RgbaImage::from_fn(56, 56, |x, y| {
+            let far = (x as f32 - 27.5).hypot(y as f32 - 27.5);
+            match far {
+                _ if far < 24.0 => image::Rgba([x as u8 * 4, y as u8 * 4, 90, 255]),
+                _ if far < 26.0 => image::Rgba([255, 255, 255, 4]),
+                _ => image::Rgba([0; 4]),
+            }
+        });
+        let png = encode(&picture, true).unwrap();
+        let out = image::load_from_memory(&png).unwrap().into_rgba8();
+        for (old, new) in picture.pixels().zip(out.pixels()) {
+            assert!(old[3].abs_diff(new[3]) < 16, "{old:?} became {new:?}");
+        }
     }
 
     #[test]

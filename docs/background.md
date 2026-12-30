@@ -12,7 +12,7 @@ Sup keeps running in the notification area, shows Windows notifications and can 
 - **Keep running in the tray** in Settings turns this off. Closing then quits.
 - **Start with Windows** writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\Sup`. The command starts Sup hidden in the same mode, such as `--live --tray`. A live start still waits for the warning screen before it connects.
 - One Sup runs per mode. A second launch brings the first window forward and exits.
-- Screenshots and measurements (`SUP_SNAPSHOT`, `SUP_MEASURE`, `SUP_STAGE`) run without the tray or notifications.
+- Screenshots and measurements (`SUP_SNAPSHOT`, `SUP_MEASURE`, `SUP_STAGE`) run without the tray or notifications. With `SUP_SNAPSHOT` the window also stays off the screen, out of the taskbar and without focus, so a run does not interrupt you.
 
 ## Notifications
 

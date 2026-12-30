@@ -252,6 +252,7 @@ pub fn install(app: &App) {
 /// Core Text adds the offset of an `sbix` picture to its glyph's box but
 /// reports the box without it, and Skia cuts the picture off there. Move
 /// each offset into the box: the picture stays in place and shows whole.
+/// The boxes of a font that Sup rebuilt already have room for theirs.
 #[cfg(any(target_os = "macos", test))]
 fn uncut(mut font: Vec<u8>) -> Vec<u8> {
     fn u16_at(font: &[u8], at: usize) -> Option<usize> {
@@ -301,6 +302,9 @@ fn uncut(mut font: Vec<u8>) -> Vec<u8> {
             out.push((edge, i16_at(font, edge)? + shift? as i32));
         }
         Some(out)
+    }
+    if bitmap_font::rebuilt(&font) {
+        return font;
     }
     let glyphs = table(&font, b"maxp").and_then(|at| u16_at(&font, at + 4));
     for g in 0..glyphs.unwrap_or(0) {
@@ -394,7 +398,7 @@ mod tests {
         assert!(usable(&ready) && !unfinished(&ready));
         assert_eq!(kind(&ready), "whatsapp");
         assert_eq!(prepare(ready.clone()).unwrap(), ready);
-        // A Mac's box already sits where the picture goes.
+        // A rebuilt font's boxes already hold their pictures.
         let mac = bitmap_font::to_sbix(&bitmap_font::tests::font()).unwrap();
         assert_eq!(uncut(mac.clone()), mac);
         assert!(prepare(b"no font".to_vec()).is_none());
