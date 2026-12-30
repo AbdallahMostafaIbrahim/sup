@@ -888,8 +888,15 @@ impl WinitWindowAdapter {
             window_attributes.inner_size = Some(preferred_size.into());
         }
 
+        #[cfg(target_os = "macos")]
+        let position = window_attributes.position;
         let winit_window =
             self.renderer.resume(active_event_loop, window_attributes, self.self_weak.clone())?;
+        // Sup: AppKit creates every window on a screen, whatever position was asked for.
+        #[cfg(target_os = "macos")]
+        if let Some(position) = position {
+            winit_window.set_outer_position(position);
+        }
         self.has_presentable_frame.set(false);
 
         #[cfg(target_os = "windows")]

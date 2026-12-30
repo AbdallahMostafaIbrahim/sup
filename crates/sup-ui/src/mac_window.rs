@@ -105,9 +105,9 @@ fn key_window() -> Option<Retained<NSWindow>> {
     NSApplication::sharedApplication(MainThreadMarker::new()?).keyWindow()
 }
 
-/// Let windows open off the screen. AppKit moves a window with a title bar
-/// back onto a screen when it is created and when it shows. Call this
-/// before the first window exists. It holds for the whole process.
+/// Let windows show off the screen. AppKit otherwise moves a window with a
+/// title bar back onto a screen when it shows. Call this before the first
+/// window exists. It holds for the whole process.
 pub fn allow_off_screen() {
     extern "C-unwind" fn keep(
         _: *const AnyObject,
