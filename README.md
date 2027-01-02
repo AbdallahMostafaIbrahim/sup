@@ -46,6 +46,7 @@ cargo bench -p sup-bench --bench inbox
 | [Protocol](docs/protocol.md) | Storage, the engine, the mock server and the whatsapp-rust adapter |
 | [Live test](docs/live-test.md) | How the owner links their own account for a manual test, and the risks |
 | [macOS](docs/macos.md) | Building Sup.app, what works on a Mac and what is missing |
+| [Crash reports](docs/crash-reports.md) | What Sup records when it crashes or freezes, and how to read it |
 | [Roadmap](docs/roadmap.md) | First prototype, release scope and open decisions |
 | [Checklist](docs/checklist.md) | Implementation status and verification |
 

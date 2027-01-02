@@ -1,3 +1,18 @@
+# Sup 0.1.11
+
+Released January 2, 2027. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. Macs with Apple silicon and macOS 13 or later, where 0.1.7 and later update themselves.
+
+Everything below is **tested** with synthetic data and **unverified live**.
+
+## What's new
+
+- **Crash reports on Windows.** When Sup crashes or stops responding, it writes what each part of the program was doing to a text file on your PC. The file holds no messages, names or keys, and Sup sends it nowhere. Settings, About, Diagnostics shows how many there are, and **Open log folder** leads to them. See [crash reports](crash-reports.md).
+- **The log shows a normal quit.** It ends with "Sup closed", so a sudden end stands out.
+
+## Known problems
+
+- Sup 0.1.10 stopped responding twice on the owner's PC. The cause is not known and not fixed here. This release records it if it happens again.
+
 # Sup 0.1.10
 
 Released December 31, 2026. Windows 10 and 11, 64-bit, where 0.1.1 and later update themselves. Macs with Apple silicon and macOS 13 or later, where 0.1.7 and later update themselves.

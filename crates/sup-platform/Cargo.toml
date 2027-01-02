@@ -5,6 +5,11 @@ license.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+# Plays the failing app and the report writer itself, so it has its own main.
+[[test]]
+name = "crash"
+harness = false
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -13,6 +18,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Kernel",
     "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
     "Win32_System_Power",

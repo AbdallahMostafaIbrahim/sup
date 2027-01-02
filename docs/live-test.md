@@ -79,7 +79,7 @@ A rate limit pauses every lookup above for at least five minutes. Group descript
 ## If something goes wrong
 
 - The footer shows the connection state. "Stopped" means WhatsApp ended the session. Sup will not retry until you restart it.
-- A local diagnostics log is at `%LOCALAPPDATA%\Sup\live\sup.log`. It holds connection events from Sup and whatsapp-rust, with phone numbers redacted and no message text. Read it before sharing it.
+- A local diagnostics log is at `%LOCALAPPDATA%\Sup\live\sup.log`. It holds connection events from Sup and whatsapp-rust, with phone numbers redacted and no message text. Read it before sharing it. If Sup crashes or freezes, [a report](crash-reports.md) is in the `crashes` folder next to it.
 
 ## Check during this test
 

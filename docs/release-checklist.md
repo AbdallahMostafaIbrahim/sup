@@ -125,7 +125,8 @@ Reviewed on December 18, 2026, from the code and its tests.
 - A panic writes "Crashed at <file>:<line> on thread <name>" and never its message ([diagnostics.rs](../crates/sup-ui/src/diagnostics.rs)). The default panic hook still runs after it and writes the message to standard error. A release build has no console, so the message goes nowhere unless someone redirects it by hand.
 - A panic inside a dependency names its path on the build machine, such as `C:\Users\<builder>\.cargo\registry\...`. That holds the builder's Windows user name, never the end user's data, and the same paths are already inside `sup.exe`. Proposal: build releases with `--remap-path-prefix`.
 - Unverified: whatsapp-rust can log names without quotes. A review of its info and warning lines found none that do, but a library update could.
-- Not covered: a native crash in Skia, SQLCipher or Media Foundation goes to Windows Error Reporting. A full dump, if Windows keeps one, holds process memory, which includes decrypted messages. Sup does not opt out of Windows Error Reporting.
+- Added January 2, 2027: a crash, a panic or a hang also writes [a report](crash-reports.md) of code addresses to `<data>\<mode>\crashes`. It holds no memory. The `crash` test plants text on the failing stack and does not find it in the report.
+- A native crash in Skia, SQLCipher or Media Foundation still goes to Windows Error Reporting too. A full dump, if Windows keeps one, holds process memory, which includes decrypted messages. Sup does not opt out of Windows Error Reporting.
 
 **Key storage.** Reviewed in [keys.rs](../crates/sup-store/src/keys.rs) and [sup-platform](../crates/sup-platform/src/lib.rs).
 

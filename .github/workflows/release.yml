@@ -111,6 +111,7 @@ jobs:
           name: sup-${{ matrix.flavor }}-installer
           path: |
             dist/Sup-*-${{ matrix.flavor }}-setup.exe
+            dist/Sup-*-${{ matrix.flavor }}-symbols.zip
             dist/Sup-*-SHA256SUMS.txt
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
@@ -183,6 +184,7 @@ jobs:
           New-Item -ItemType Directory -Force dist | Out-Null
           Get-ChildItem artifacts -Recurse -Filter "Sup-$version-*-setup.exe" | Copy-Item -Destination dist
           Get-ChildItem artifacts -Recurse -Filter "Sup-$version-*-macos-arm64.zip" | Copy-Item -Destination dist
+          Get-ChildItem artifacts -Recurse -Filter "Sup-$version-*-symbols.zip" | Copy-Item -Destination dist
           $lines = Get-ChildItem artifacts -Recurse -Filter "Sup-$version-SHA256SUMS.txt" | Get-Content
           # LF only: shasum -c on a Mac reads a CR as part of the file name.
           $lines = $lines | Sort-Object { ($_ -split '\s+', 2)[1] } -Unique

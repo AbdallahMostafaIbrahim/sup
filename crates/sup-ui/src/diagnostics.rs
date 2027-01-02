@@ -5,16 +5,23 @@
 //! more than it should. A crash writes where it happened and nothing of
 //! its message, since a panic message can hold any value. The file starts
 //! over when it passes 5 MB.
+//!
+//! On Windows a crash, a panic or a window that stops responding also leaves
+//! a report in `<data>/<mode>/crashes`. See [`sup_platform::crash`].
 
 use std::{
     fs::{File, OpenOptions},
     io::Write,
-    path::Path,
-    sync::Mutex,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
 };
+use sup_platform::crash;
 
 /// The file starts over past this size.
 const LIMIT: u64 = 5 << 20;
+
+/// Where this run's crash reports go.
+static CRASHES: OnceLock<PathBuf> = OnceLock::new();
 
 struct FileLog(Mutex<File>);
 
@@ -85,4 +92,45 @@ pub fn start(path: &Path) -> bool {
     }
     log::info!(target: "sup", "Sup {} started", env!("CARGO_PKG_VERSION"));
     true
+}
+
+/// Write a report to `<data>/<mode>/crashes` when Sup crashes or its window
+/// stops responding. Call it on the window's thread.
+pub fn watch(mode: &str) {
+    let folder = sup_platform::data_dir().join(mode).join("crashes");
+    let about = format!(
+        "Sup {} {} for Windows",
+        env!("CARGO_PKG_VERSION"),
+        crate::flavor()
+    );
+    crash::watch(&folder, &about, |event| {
+        // The name holds the time and the kind, never a folder.
+        let report = |file: Option<PathBuf>| {
+            file.and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .map_or("no report".into(), |n| format!("report {n}"))
+        };
+        match event {
+            crash::Event::Crashed(file) => log::error!(target: "sup", "Crashed, {}", report(file)),
+            crash::Event::Hung(file) => {
+                log::error!(target: "sup", "The window stopped responding, {}", report(file));
+            }
+            crash::Event::Back(s) => {
+                log::info!(target: "sup", "The window responds again after {s} more seconds");
+            }
+        }
+    });
+    let _ = CRASHES.set(folder);
+}
+
+/// How many crash reports there are and the newest one, for Settings →
+/// Diagnostics. `None` where Sup writes none.
+pub fn crashes() -> Option<String> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let found = crash::reports(CRASHES.get()?);
+    Some(match found.last().and_then(|f| f.file_stem()) {
+        None => "None".into(),
+        Some(newest) => format!("{} · newest {}", found.len(), newest.to_string_lossy()),
+    })
 }

@@ -762,6 +762,9 @@ impl Inbox {
                 "Not metered".into()
             },
         ));
+        if let Some(crashes) = crate::diagnostics::crashes() {
+            lines.push(line("Crash reports", crashes));
+        }
         lines.extend(
             crate::perf::lines()
                 .into_iter()

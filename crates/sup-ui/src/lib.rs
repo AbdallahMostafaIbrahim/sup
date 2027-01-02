@@ -875,6 +875,10 @@ fn choose_renderer() {
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
+    // A Sup that crashed or froze started this process to describe it.
+    if sup_platform::crash::helper() {
+        return Ok(());
+    }
     // An assistant started this process to reach the running Sup.
     if let Some(done) = mcp::bridge() {
         return Ok(done?);
@@ -913,6 +917,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         None
     };
+    if resident && (live || mock) {
+        diagnostics::watch(mode.trim_start_matches('-'));
+    }
     // The engine opens the archive while the window and system fonts load.
     let engine = (mock && !live).then(backend::launch_mock);
     choose_renderer();
@@ -1057,5 +1064,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     background::stop();
     // A ready update installs now: Restart asked for it, or Sup is quitting.
     update::finish();
+    // A log that ends without this line did not end with Quit.
+    log::info!(target: "sup", "Sup closed");
     Ok(())
 }

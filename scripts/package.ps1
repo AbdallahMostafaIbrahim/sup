@@ -123,6 +123,11 @@ foreach ($f in $flavors) {
     New-Item -ItemType Directory -Force (Split-Path $exe) | Out-Null
     Copy-Item (Join-Path $root 'target\release\sup.exe') $exe -Force
 
+    # The symbols name the functions in a crash report. Only the PDB of this
+    # exact build works. See docs\crash-reports.md.
+    $symbols = Join-Path $dist "Sup-$version-$f-symbols.zip"
+    Compress-Archive -Path (Join-Path $root 'target\release\sup.pdb') -DestinationPath $symbols -Force
+
     # build.rs renders the icon from assets\icon.svg into its OUT_DIR.
     $icon = Get-ChildItem (Join-Path $root 'target\release\build') -Recurse -Filter sup.ico |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1

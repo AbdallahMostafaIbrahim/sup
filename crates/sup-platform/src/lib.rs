@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod crash;
 pub mod drag;
 pub mod hello;
 pub mod ipc;
